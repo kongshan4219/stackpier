@@ -1,0 +1,13 @@
+# Pi 本地工作区
+/.pi/
+
+# 本地环境配置；保留可共享的示例
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# 操作系统生成的目录元数据
+.DS_Store
+Thumbs.db
+desktop.ini
