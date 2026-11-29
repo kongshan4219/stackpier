@@ -26,7 +26,7 @@ StackPier 的项目级开发规范入口。按任务查阅以下文档，目录�
 
 凡是修改文件的任务，都必须在最终回复前创建本地 git commit；受阻时如实报告原因和未提交范围。
 
-- 开始编辑前记录分支、基准 HEAD 与 `git status`，检查相关 worktree、活动资源及原型子模块（如有）；已有及并发改动视为用户所有。
+- 开始编辑前记录分支、基准 HEAD 与 `git status`，检查相关 worktree、活动资源及原型子模块（如有）；已有及并发改动视为用户所有。尚无提交时先按[首次提交](docs/workspace.md#首次提交)建立基线。
 - 提交前审阅最终 diff，按风险完成[适用验证](docs/development-workflow.md#验证与交付)；只暂存本任务文件或改动块，`git add` 后复核 `git diff --cached`。
 - 新任务默认新建独立 `<类型>/<简短描述>` 分支，类型见[分支类型](docs/workspace.md#分支类型)，续作沿用；提交用 `type(scope): summary`，稳定 scope、默认中文、无署名行；交付报告 commit hash、实际检查和未测项。
 - 完成任务只创建本地 commit，不自动 push（包括 force push）；推送必须由用户针对当前任务明确要求，之前任务的授权不得沿用。合并、部署与原型发布分别按当前任务授权执行。
