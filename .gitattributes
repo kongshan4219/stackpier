@@ -1,0 +1,2 @@
+# 文本文件统一以 LF 存储与检出，避免 core.autocrlf 转成 CRLF 后破坏 shell 脚本
+* text=auto eol=lf

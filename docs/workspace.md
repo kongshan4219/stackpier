@@ -2,9 +2,11 @@
 
 开发和测试使用隔离的实例与数据；操作真实资源前确认本次授权范围。Git 操作的授权与提交要求见[强制完成门](../AGENTS.md#强制完成门)。
 
-## 分支类型
+## 分支与提交类型
 
-按主要目的选择前缀：`feat` 新功能、`fix` 缺陷修复、`docs` 文档、`refactor` 重构、`test` 测试、`chore` 工程维护。例如：`docs/agent-rules`。
+分支前缀按主要目的选用：`feat` 新功能、`fix` 缺陷修复、`docs` 文档、`refactor` 重构、`test` 测试、`chore` 工程维护。例如：`docs/agent-rules`。
+
+提交 `type` 除上述 6 类外，还可选 `perf` 性能、`build` 构建与依赖、`ci` 持续集成、`revert` 回退；`type` 与 `scope` 用英文，无合理 `scope` 时可省略。破坏兼容的改动加 `!`（如 `feat(api)!: ...`）并在正文说明迁移要求。
 
 ## 首次提交
 
