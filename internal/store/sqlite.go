@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
@@ -14,14 +15,13 @@ import (
 	"strings"
 
 	"github.com/kongshan4219/stackpier/internal/clock"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 const (
 	// SettingKeyMasterKey is the system_settings key storing the synced master key.
 	SettingKeyMasterKey = "master_key"
 
-	sqliteDriverName     = "sqlite"
 	migrationsDir        = "migrations"
 	defaultBusyTimeoutMS = 5000
 )
@@ -57,10 +57,11 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 		}
 	}
 
-	db, err := sql.Open(sqliteDriverName, cleanedPath)
+	baseConnector, err := sqlite.NewConnector(cleanedPath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite database: %w", err)
 	}
+	db := sql.OpenDB(&pragmaConnector{base: baseConnector})
 
 	cleanup := true
 	defer func() {
@@ -69,8 +70,8 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 		}
 	}()
 
-	// Pin to a single non-expiring connection so connection-level PRAGMAs
-	// (foreign_keys, busy_timeout) persist and concurrent writes serialize cleanly.
+	// Serialize writes through a single pooled connection; connection-level PRAGMAs
+	// (busy_timeout, foreign_keys) are applied on every new connection by pragmaConnector.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
@@ -189,15 +190,79 @@ func GetSetting(ctx context.Context, db *sql.DB, key string) (string, error) {
 	return value, nil
 }
 
-func applyPragmas(ctx context.Context, db *sql.DB) error {
-	var busyTimeout int
-	if err := db.QueryRowContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d", defaultBusyTimeoutMS)).Scan(&busyTimeout); err != nil {
+type pragmaConnector struct {
+	base driver.Connector
+}
+
+func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.base.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyConnectionPragmas(ctx, conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (c *pragmaConnector) Driver() driver.Driver {
+	return c.base.Driver()
+}
+
+func applyConnectionPragmas(ctx context.Context, conn driver.Conn) error {
+	execer, ok := conn.(driver.ExecerContext)
+	if !ok {
+		return errors.New("sqlite driver connection does not implement ExecerContext")
+	}
+	queryer, ok := conn.(driver.QueryerContext)
+	if !ok {
+		return errors.New("sqlite driver connection does not implement QueryerContext")
+	}
+
+	busyTimeout, err := queryConnInt64(ctx, queryer, fmt.Sprintf("PRAGMA busy_timeout = %d", defaultBusyTimeoutMS))
+	if err != nil {
 		return fmt.Errorf("apply PRAGMA busy_timeout: %w", err)
 	}
 	if busyTimeout != defaultBusyTimeoutMS {
 		return fmt.Errorf("verify PRAGMA busy_timeout: got %d, want %d", busyTimeout, defaultBusyTimeoutMS)
 	}
 
+	if _, err := execer.ExecContext(ctx, `PRAGMA foreign_keys = ON`, nil); err != nil {
+		return fmt.Errorf("apply PRAGMA foreign_keys: %w", err)
+	}
+	foreignKeys, err := queryConnInt64(ctx, queryer, `PRAGMA foreign_keys`)
+	if err != nil {
+		return fmt.Errorf("verify PRAGMA foreign_keys: %w", err)
+	}
+	if foreignKeys != 1 {
+		return fmt.Errorf("verify PRAGMA foreign_keys: got %d, want 1", foreignKeys)
+	}
+
+	return nil
+}
+
+func queryConnInt64(ctx context.Context, queryer driver.QueryerContext, query string) (int64, error) {
+	rows, err := queryer.QueryContext(ctx, query, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	dest := make([]driver.Value, 1)
+	if err := rows.Next(dest); err != nil {
+		return 0, err
+	}
+	value, ok := dest[0].(int64)
+	if !ok {
+		return 0, fmt.Errorf("unexpected pragma value type %T", dest[0])
+	}
+	return value, nil
+}
+
+func applyPragmas(ctx context.Context, db *sql.DB) error {
 	var journalMode string
 	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode = WAL`).Scan(&journalMode); err != nil {
 		return fmt.Errorf("apply PRAGMA journal_mode: %w", err)
@@ -206,9 +271,14 @@ func applyPragmas(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("verify PRAGMA journal_mode: got %q, want %q", journalMode, "wal")
 	}
 
-	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
-		return fmt.Errorf("apply PRAGMA foreign_keys: %w", err)
+	var busyTimeout int
+	if err := db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
+		return fmt.Errorf("verify PRAGMA busy_timeout: %w", err)
 	}
+	if busyTimeout != defaultBusyTimeoutMS {
+		return fmt.Errorf("verify PRAGMA busy_timeout: got %d, want %d", busyTimeout, defaultBusyTimeoutMS)
+	}
+
 	var foreignKeys int
 	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
 		return fmt.Errorf("verify PRAGMA foreign_keys: %w", err)

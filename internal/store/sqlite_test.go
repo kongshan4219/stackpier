@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
@@ -507,4 +508,139 @@ func TestOpen_EnforcesForeignKeyConstraint(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO fk_child (id, parent_id) VALUES ('c1', 'missing-parent')`); err == nil {
 		t.Fatal("insert orphan child succeeded, want foreign key constraint error")
 	}
+}
+
+func TestOpen_ConnectionPragmasSurviveReconnect(t *testing.T) {
+	t.Parallel()
+
+	setupDB := func(t *testing.T, ctx context.Context) *sql.DB {
+		t.Helper()
+		dbPath := filepath.Join(t.TempDir(), "reconnect.db")
+		db, err := store.Open(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("Open(%q) failed: %v", dbPath, err)
+		}
+		t.Cleanup(func() {
+			_ = db.Close()
+		})
+
+		if _, err := db.ExecContext(ctx, `
+			CREATE TABLE fk_parent (id TEXT PRIMARY KEY);
+			CREATE TABLE fk_child (
+				id TEXT PRIMARY KEY,
+				parent_id TEXT NOT NULL REFERENCES fk_parent(id)
+			);
+		`); err != nil {
+			t.Fatalf("create fk test tables failed: %v", err)
+		}
+
+		assertSQLitePragmas(t, ctx, db)
+		return db
+	}
+
+	assertAfterReconnect := func(t *testing.T, ctx context.Context, db *sql.DB) {
+		t.Helper()
+		assertSQLitePragmas(t, ctx, db)
+		if _, err := db.ExecContext(ctx, `INSERT INTO fk_child (id, parent_id) VALUES ('c1', 'missing-parent')`); err == nil {
+			t.Fatal("insert orphan child after reconnect succeeded, want foreign key constraint error")
+		}
+	}
+
+	t.Run("interrupted query forces physical reconnect", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		db := setupDB(t, ctx)
+
+		// Interrupt an actively running infinite recursive CTE so modernc.org/sqlite
+		// calls sqlite3_interrupt, reports IsValid() == false, and database/sql
+		// discards the physical connection.
+		queryCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		errCh := make(chan error, 1)
+		go func() {
+			var maxVal int64
+			errCh <- db.QueryRowContext(
+				queryCtx,
+				`WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT MAX(x) FROM cnt`,
+			).Scan(&maxVal)
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for db.Stats().InUse == 0 {
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatal("timed out waiting for recursive query to acquire connection")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+
+		if err := <-errCh; err == nil {
+			t.Fatal("interrupted recursive query unexpectedly succeeded")
+		}
+
+		if open := db.Stats().OpenConnections; open != 0 {
+			t.Fatalf("OpenConnections after interrupted query = %d, want 0 (physical connection discarded)", open)
+		}
+
+		assertAfterReconnect(t, ctx, db)
+	})
+
+	t.Run("driver.ErrBadConn forces physical reconnect", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		db := setupDB(t, ctx)
+
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("db.Conn failed: %v", err)
+		}
+		if err := conn.Raw(func(any) error { return driver.ErrBadConn }); !errors.Is(err, driver.ErrBadConn) {
+			_ = conn.Close()
+			t.Fatalf("conn.Raw err = %v, want driver.ErrBadConn", err)
+		}
+		_ = conn.Close()
+
+		if open := db.Stats().OpenConnections; open != 0 {
+			t.Fatalf("OpenConnections after driver.ErrBadConn = %d, want 0 (physical connection discarded)", open)
+		}
+
+		assertAfterReconnect(t, ctx, db)
+	})
+
+	t.Run("canceled BeginTx preserves pragmas", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		db := setupDB(t, ctx)
+
+		txCtx, cancel := context.WithCancel(ctx)
+		tx, err := db.BeginTx(txCtx, nil)
+		if err != nil {
+			cancel()
+			t.Fatalf("BeginTx failed: %v", err)
+		}
+		cancel()
+
+		// Wait until Tx.awaitDone rolls back the transaction.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			_, err := tx.ExecContext(ctx, `SELECT 1`)
+			if errors.Is(err, sql.ErrTxDone) {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = tx.Rollback()
+				t.Fatalf("timed out waiting for canceled tx to terminate (last err=%v)", err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		_ = tx.Rollback()
+
+		assertAfterReconnect(t, ctx, db)
+	})
 }
