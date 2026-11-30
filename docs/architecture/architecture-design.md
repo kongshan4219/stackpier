@@ -1,0 +1,226 @@
+# StackPier 系统架构设计
+
+> 单二进制 Go 模块化单体 + 单 SQLite 文件；以 `RemoteExecutor` 隔离纯 SSH 远端通信，以统一 `Workload` / `Driver` 与异步 `Task` 承接四类成品托管。
+
+本文定义 StackPier 后端的模块职责边界、状态所有权、进程生命周期、远端执行机制、存储与并发调度架构及关键架构决定。用户可见行为与需求见[产品设计](../product/product-design.md)；API、数据模型与远端落盘格式见 [`docs/spec/`](../spec/api-protocol-spec.md)；通过标准见[验收与测试](../acceptance/acceptance-spec.md)；术语见[术语表](../glossary.md)。
+
+## 目录
+
+- [1. 总体架构与模块职责边界](#1-总体架构与模块职责边界)
+- [2. 状态所有权](#2-状态所有权)
+- [3. 进程模型与生命周期](#3-进程模型与生命周期)
+- [4. 远端执行与隔离机制](#4-远端执行与隔离机制)
+- [5. 存储架构](#5-存储架构)
+- [6. 异步任务调度与并发控制](#6-异步任务调度与并发控制)
+- [7. 安全边界](#7-安全边界)
+- [8. 代码组织](#8-代码组织)
+- [9. 关键架构决定](#9-关键架构决定)
+- [10. 待评审事项](#10-待评审事项)
+
+---
+
+## 1. 总体架构与模块职责边界
+
+技术栈：Go（1.23+）、标准库 `net/http` / `database/sql` / `log/slog` / `crypto/subtle` / `embed`、`modernc.org/sqlite`、`golang.org/x/crypto/ssh`。
+
+```text
+HTTP 客户端 / 未来 Web 前端
+             |
+       HTTP JSON API (/api/v1)
+             |
+  api (路由 / 封包) + auth (主密钥 Bearer Token)
+             |
+   +---------+----------+-----------+-----------+
+   |         |          |           |           |
+ server   monitor   artifact    workload      task
+ 台账/探测  采集/历史   成品存储    模型/同步/编排  异步执行引擎
+   |         |          |           |           |
+   +----+----+          |     workload/driver   |
+        |               |  (systemd / compose)  |
+        |               |           |           |
+        +-------+-------+-----------+-----------+
+                |                   |
+         store (SQLite)       remote (Executor)
+         本地磁盘成品库          remote/ssh (纯 Go SSH/SFTP)
+                                    |
+                          多台 Linux 目标服务器
+```
+
+### 模块职责
+
+| 模块 | 唯一职责 | 不承担 |
+| --- | --- | --- |
+| `config` | 加载并校验 JSON 配置文件，提供脱敏配置摘要 | 写入数据库、管理业务状态 |
+| `store` | 初始化 SQLite 运行参数、执行嵌入式顺序迁移、同步 `master_key` 配置项 | 业务逻辑校验、HTTP 响应拼装 |
+| `apperr` | 定义零内部依赖的结构化错误 `AppError` 与标准错误码常量 | 任何业务或传输实现 |
+| `auth` | 基于主密钥常量时间比较拦截受保护 HTTP 请求，提供 Token 核验处理器 | 用户管理、会话签发、数据库查询 |
+| `remote` / `remote/ssh` | 定义远端命令执行与文件传输抽象；通过 Go 原生 SSH/SFTP 实现连接复用、首次信任回调与指纹校验 | 业务表结构读写、驱动模板拼装 |
+| `server` | 管理服务器台账 CRUD、参数校验、同步连通与能力探测、指纹更新 | 后台轮询采集、工作负载控制 |
+| `monitor` | 调度 7×24 指标采集、解析主机资源输出、写入/查询/清理时间序列与离线判定 | 工作负载部署与启停 |
+| `artifact` | 管理本地磁盘成品文件落盘、SHA-256 校验与元数据查询/删除保护 | 远端 SFTP 分发、源码编译 |
+| `task` | 异步任务持久化、同 `Workload` 互斥锁、全局 worker 并发控制、日志截断与重启恢复 | 具体工作负载的远端命令拼装 |
+| `workload` / `driver` | 统一工作负载生命周期编排、配置修订管理、状态同步，以及按类型隔离的 `systemd` / `docker_compose` 远端操作 | 直接管理 HTTP 路由或底层 SSH 拨号 |
+| `api` | 注册 `/api/v1/*` 路由、解码校验请求 DTO、映射 `AppError` 为统一 JSON 响应 | 业务规则与远端命令执行 |
+
+---
+
+## 2. 状态所有权
+
+每类状态仅由单一权威模块写入，其他模块只读消费或通过拥有方接口变更：
+
+| 状态 | 权威拥有方 | 持久化位置 | 其他组件可持有 |
+| --- | --- | --- | --- |
+| 运行配置与主密钥基准 | `config`（JSON 配置文件） | 二进制同目录 `config.json`（缺失时自动创建；启动时单向同步至 SQLite `system_settings`） | `auth` 中间件持有只读 `master_key` 副本 |
+| 服务器配置、HostKey 指纹、在线状态与能力标记 | `server`（在线状态由 `server` 探测与 `monitor` 采集通过仓储接口更新） | SQLite `servers` | `remote` 仅通过回调请求 `server` 写回首次学习的指纹 |
+| 主机资源时间序列 | `monitor` | SQLite `metric_samples` | 内存仅保留每台主机上次 `/proc/stat` 与 `/proc/net/dev` 差值快照 |
+| 成品二进制文件与元数据 | `artifact` | 本地 `<data_dir>/artifacts/<sha256>` + SQLite `artifacts` | `workload` 只按 `artifact_id` 只读引用 |
+| 工作负载期望配置、`config_revision`、`deployed_revision`、`observed_state` | `workload` | SQLite `workloads` | 目标服务器承载实际运行态；`observed_state` 为同步投影（服务器离线时明确呈现 `server_offline`） |
+| 异步任务队列状态与执行输出 | `task` | SQLite `tasks` | 内存仅维护正在运行任务的互斥锁与 worker 槽位 |
+
+---
+
+## 3. 进程模型与生命周期
+
+StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（支持在 Windows 本地开发与单测）。
+
+### 启动顺序
+
+1. **配置加载**：定位当前可执行文件同目录的 `config.json`（唯一配置位置；文件缺失时自动创建并填入默认值），加载并校验配置（格式与初始化细则见[数据模型规范 §1](../spec/data-model-spec.md#1-json-配置文件格式)），打印脱敏后的启动摘要。
+2. **存储初始化与迁移**：打开 SQLite 数据库，配置运行参数并按序执行未应用的嵌入式 SQL 迁移。
+3. **主密钥单向同步**：读取 SQLite `system_settings` 中的 `master_key`；若尚未记录或与配置文件值不一致，则以 JSON 配置文件为准覆盖写入 SQLite。
+4. **中断任务恢复**：将数据库中异常遗留的 `pending`/`running` 任务统一置为 `failed`（错误码 `TASK_INTERRUPTED`），解除假死状态。
+5. **组件装配与后台启动**：构建 `remote/ssh` 客户端、业务服务与 HTTP 路由，启动后台任务 worker、监控采集调度器、样本过期清理定时器与工作负载状态同步循环。
+6. **开始监听**：绑定配置的 TCP 监听地址，对外提供 `/api/v1/*` 服务。
+
+### 优雅退出
+
+收到 `SIGINT` 或 `SIGTERM` 后：
+1. 停止接收新 HTTP 请求（默认等待 5 秒完成在途短请求）；
+2. 取消后台调度器上下文（监控采集、状态同步、过期清理停止派发新批次）；
+3. 通知异步任务队列停止领取新任务，给在途任务短暂收尾窗口，超时后退出；
+4. 关闭 SSH 连接池与 SQLite 连接。
+
+---
+
+## 4. 远端执行与隔离机制
+
+### 4.1 远端抽象层（`RemoteExecutor`）
+
+所有与目标服务器的交互必须经由 `internal/remote` 定义的统一接口（命令执行、文件上传/下载、HostKey 校验），不得在业务层或驱动层直接调用 `golang.org/x/crypto/ssh` 或外部 `os/exec`。
+
+- **生产实现**：`internal/remote/ssh` 基于 Go 原生 SSH 与 SFTP，维护按服务器复用的长连接池与空闲回收机制，不依赖宿主机 `ssh`/`rsync` 命令行。
+- **测试替身**：传输层测试使用进程内真实 Go SSH Server；业务层与 HTTP 集成测试注入 Mock `RemoteExecutor`，不触碰真实网络主机。
+
+### 4.2 SSH 首次信任与后续校验
+
+- **首次连接（指纹为空）**：无论由 `probe`、后台监控还是工作负载操作触发，当 `servers.host_key_fingerprint` 为空时，SSH 拨号默认接受对端主机公钥，并通过持久化回调立即将 SHA-256 指纹写入 SQLite；**若持久化回调失败，必须立即中止建连，不得继续执行远端命令**。
+- **后续连接（指纹非空）**：严格比对对端公钥指纹与已存指纹；不匹配时立即拒绝连接并返回结构化 `HostKeyMismatchError`（携带期望指纹与观测指纹）。
+- **指纹更新**：用户确认目标机重装或换密钥后调用 `trust-host-key`，只需传入显式布尔标记（表示本次预期指纹变更），后端重新建连抓取当前远端公钥指纹并覆盖写入 SQLite；未传确认布尔值或值为 `false` 时拒绝更新。
+
+### 4.3 非 `root` 与 `sudo` 执行模型
+
+- 当服务器配置 `use_sudo = true` 且 SSH 登录用户非 `root` 时，架构假设该用户具备免密 `NOPASSWD: ALL` 权限，统一使用非交互 `sudo -n` 执行提权命令，不维护受限 `sudoers` 命令白名单。
+- **SFTP 中转原子落盘**：Go 原生 SFTP 会话始终以 SSH 登录用户身份运行，无法直接写入 `/etc/systemd/system/` 或 `root` 属主的 `<managed_root>`。当需要提权落盘时，驱动先经 SFTP 将文件传至目标机临时目录（`/tmp/stackpier-stage-<task_id>-<rand>`），再通过 `sudo -n install` / `sudo -n mv` 原子移动到目标路径并设置属主与权限；任务结束时无论成败均清理临时目录。
+- **Docker 权限回退**：执行 `docker_compose` 时，若当前用户无 Docker Socket 访问权限且 `use_sudo = true`，自动切换为 `sudo -n docker compose`。
+
+### 4.4 探测与部署期权限检查分离
+
+- `POST /api/v1/servers/{id}/probe` 为同步接口（硬超时 10 秒），采集基础主机信息并分别检测 `sudo`、`systemd`、`docker_compose` 可用性，结果写入 `capabilities_json`。
+- 目标机缺少 `sudo` 或 `docker compose` 不导致 `probe` 整体失败（例如纯监控服务器或仅跑 Docker 的服务器仍可正常接入）；实际部署需要对应权限的工作负载前再校验并拦截。
+
+### 4.5 受管命名空间强隔离
+
+驱动在执行任意写入、启停、日志或卸载命令前，必须先通过公共命名空间校验辅助函数确认目标路径严格位于 `<managed_root>/workloads/<slug>/` 内、单元名严格匹配 `stackpier-<slug>.(service|timer)`、Compose 项目名严格匹配 `stackpier-<slug>`（细则见[远端运行时规范](../spec/remote-runtime-spec.md#2-受管命名空间与路径约束)）。
+
+---
+
+## 5. 存储架构
+
+- **SQLite 引擎**：使用纯 Go 驱动 `modernc.org/sqlite`，零 CGO 依赖。
+- **并发策略**：开启 `PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000`；写入路径通过单连接（`SetMaxOpenConns(1)`）或读写分离连接池串行化写入，规避 `SQLITE_BUSY`。
+- **Schema 迁移**：版本化 SQL 文件通过 `//go:embed` 打入单一二进制，启动时在事务中按文件名升序幂等执行并登记于 `schema_migrations` 表（Schema 细则见[数据模型规范](../spec/data-model-spec.md#3-数据表-schema)）。
+- **成品文件存储**：上传的二进制文件以内容寻址形式保存于本地磁盘 `<data_dir>/artifacts/<sha256>`，SQLite 仅保存元数据，避免数据库膨胀。
+
+---
+
+## 6. 异步任务调度与并发控制
+
+- **异步边界**：所有会改变目标机运行状态的动作（`deploy`、`start`、`stop`、`restart`、`trigger`、`remove`）一律先在 SQLite 创建 `pending` 状态 `Task` 后立即返回 HTTP `202`，由后台 worker 异步执行并实时落盘结果。
+- **同工作负载互斥**：同一 `Workload` 同一时刻只允许存在一个 `pending` 或 `running` 状态的任务；并发提交返回 `409 Conflict`（`WORKLOAD_BUSY`）。
+- **全局并发限制**：不同服务器或同一服务器上的不同工作负载可并发执行，由固定大小的内存 worker 池控制上限（默认 `4`），避免突发大并发耗尽 SSH 连接或目标机 I/O。
+- **输出日志保护**：任务执行过程中的远端 stdout/stderr 流式追加并做长度上限控制（默认保留尾部 512 KB），防止失控输出撑爆 SQLite。
+- **监控与状态同步调度**：
+  - 监控采集调度器按每台服务器的 `monitor_interval_sec`（默认 30 秒）异步并发拉取，单次超时 10 秒，连续失败 3 次置为 `offline` 并退避重试，单机故障不阻塞其他服务器；
+  - 监控过期清理任务每小时运行一次，删除早于 `monitor_retention_days`（默认 7 天）的样本；
+  - 工作负载状态同步调度器每 60 秒（及每次变更任务结束后立即）刷新在线服务器上的受管工作负载状态；当所属服务器处于 `offline` 时，明确标识工作负载状态为 `server_offline`，不使用上次同步结果。
+
+---
+
+## 7. 安全边界
+
+- **传输与接口鉴权**：无用户管理与登录会话，所有受保护 `/api/v1/*` 接口必须通过 `Authorization: Bearer <master_key>` 校验（常量时间比较）；仅 `GET /api/v1/health` 免鉴权。
+- **存储与日志脱敏边界**：按已确认决策，主密钥、SSH 密码/私钥/口令与工作负载环境变量**明文存于 SQLite**（及配置文件），因此数据库文件与配置文件的宿主操作系统文件权限（建议 `0600`）构成静态保护边界；**运行日志、错误详情、任务输出与未鉴权响应严禁出现上述任何敏感明文**。
+- **API 响应明文策略**：经 Bearer Token 鉴权通过后的服务器与工作负载查询接口允许全部明文返回 `ssh_secret`、`ssh_passphrase` 与 `env_json`，方便个人客户端直接回填编辑。
+- **输入与路径安全**：严格校验 `managed_root`（拒绝 `/`、相对路径、`..`、空白与 Shell 元字符）与 `slug`（仅 `[a-z0-9-]`），所有拼入远端 Shell 的参数统一按单引号安全转义，杜绝命令注入与路径逃逸。
+- **远端环境隔离**：敏感环境变量写入远端 `<workload_dir>/.env`（权限 `0600`）并通过 `EnvironmentFile=` / `--env-file` 加载，不拼入 `ExecStart` 命令行。
+
+---
+
+## 8. 代码组织
+
+代码采用标准 Go `cmd/` + `internal/` 布局，依赖方向严格自上而下，**禁止任何包循环导入**：
+
+```text
+stackpier/
+├── cmd/
+│   └── stackpier/              # 程序入口、配置加载、依赖装配、优雅退出
+└── internal/
+    ├── apperr/                 # 零内部依赖的统一错误模型与错误码常量
+    ├── clock/                  # 统一 Asia/Shanghai (+08:00) RFC 3339 时间工具（嵌入 time/tzdata）
+    ├── config/                 # JSON 配置加载、自动创建、校验与脱敏摘要
+    ├── store/                  # SQLite 打开、PRAGMA、嵌入式迁移与 system_settings
+    │   └── migrations/         # 001_init.sql ...
+    ├── auth/                   # 主密钥 Bearer Token 中间件与 /auth/verify
+    ├── remote/                 # Executor / FileTransfer 抽象接口与传输错误类型
+    │   └── ssh/                # Go 原生 SSH + SFTP 连接池实现
+    ├── server/                 # 服务器台账、参数校验、连通探测与指纹管理
+    ├── monitor/                # 7×24 主机探针、指标解析、定时调度与过期清理
+    ├── artifact/               # 成品本地磁盘存储、SHA-256 校验与元数据管理
+    ├── task/                   # 异步任务队列、互斥锁、输出截断与重启恢复
+    ├── workload/               # 工作负载模型、状态同步与变更编排
+    │   └── driver/             # systemd 与 docker_compose 驱动及命名空间辅助
+    └── api/                    # HTTP 路由注册、JSON 编解码与错误响应映射
+```
+
+**单向依赖约束**：
+- `apperr`、`clock`、`config`、`remote` 不依赖任何业务包；
+- `auth` 仅依赖 `apperr` 与标准库，不依赖 `api`；
+- `server`、`monitor`、`artifact`、`task`、`workload` 可依赖 `apperr`、`store`、`remote`，不得反向依赖 `api`；
+- `api` 仅负责组合路由和调用各业务服务，不直接操作 SQL 或 SSH。
+
+---
+
+## 9. 关键架构决定
+
+架构决定 ID 发布后不复用、不改含义。
+
+| ID | 决定 | 状态 | 理由与主要取舍 |
+| --- | --- | --- | --- |
+| `D01` | 纯 SSH 无代理连接目标服务器 | 已确认 | 零目标机安装与升级成本，个人多机规模足够；取舍是监控为秒级轮询且需 StackPier 可直连目标 SSH |
+| `D02` | 不做存量服务/容器/crontab 自动扫描与纳管 | 已确认 | 边界干净，避免与 1Panel 及系统服务缠绕；旧服务由用户手动停用后经 StackPier 重部署 |
+| `D03` | 只部署成品，不内置 Git 拉取与源码构建 | 已确认 | 聚焦分发、配置、启停与观测，避免演变为复杂 CI 系统 |
+| `D04` | 单二进制模块化单体 + 统一 `Workload`/`Driver` + 异步 `Task`（方案 A） | 已确认 | 四类工作负载共享模型、状态同步、任务追踪与测试框架，慢操作不阻塞 HTTP；相比平铺方案初期抽象略高 |
+| `D05` | 纯 Go SQLite（`modernc.org/sqlite`）+ 本地磁盘成品存储 | 已确认 | 零 CGO，Windows 本地开发测试与 Linux 生产二进制一致；大文件不进 SQLite BLOB |
+| `D06` | 二进制同目录唯一 `config.json`（缺省自动创建）、主密钥双存单向同步、明文存库与鉴权 API 明文回显、主密钥作 Bearer Token | 已确认 | 个人自用极简运维，免用户体系、路径多源混乱与密钥轮换重加密复杂度；由宿主机文件权限、Bearer 鉴权与日志脱敏守住边界 |
+| `D07` | SSH 首次连接默认信任并保存指纹，后续严格校验；重信通过布尔确认覆盖 | 已确认 | 降低首次接入与重装恢复操作成本，同时防御未授权主机替换；首次回调落库失败必须中止连接 |
+| `D08` | 定时任务落地为目标机本机 `systemd timer`（兼容 `OnCalendar` 与 5 段 Cron） | 已确认 | StackPier 重启或短时断网不影响定时任务准时触发；历史输出依赖目标机 `journalctl` |
+| `D09` | 非 `root` + `use_sudo` 按 `NOPASSWD: ALL` + `sudo -n` + SFTP 临时中转落盘 | 已确认 | 兼顾普通用户登录与系统目录写权限，逻辑统一；不兼容精细化命令白名单 `sudoers` |
+| `D10` | 同步 `probe`（10s 超时）采集能力标记，权限不足延迟到部署期拦截 | 已确认 | 允许纯监控机或仅 Docker 机无障碍接入，且不把异步任务引擎提前耦合进服务器基础切片 |
+| `D11` | 强隔离命名空间（`/opt/stackpier` + `stackpier-<slug>`）与关联删除保护 | 已确认 | 防止误伤系统与 1Panel 服务、防止产生远端孤儿服务；删除已部署负载需走异步 `remove` |
+| `D12` | 异步任务同 `Workload` 互斥、全局并发限制（默认 4）、日志尾部截断（512 KB）与启动中断恢复 | 已确认 | 避免同一工作负载竞态覆盖与重启后任务永久卡死 |
+
+---
+
+## 10. 待评审事项
+
+当前一期（`P0`）架构层待评审事项已全部确认并整合至上述对应章节。

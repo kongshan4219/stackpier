@@ -1,0 +1,63 @@
+# StackPier 术语表
+
+> 本表是 StackPier 全仓库领域术语的唯一权威来源。代码标识符、数据库列、API 字段、错误码及正式文档必须沿用此处定义，同一概念只使用一个词。
+
+## 目录
+
+- [1. 核心领域概念](#1-核心领域概念)
+- [2. 状态与版本概念](#2-状态与版本概念)
+- [3. 远端与边界概念](#3-远端与边界概念)
+- [4. 中英文用词对照表](#4-中英文用词对照表)
+
+---
+
+## 1. 核心领域概念
+
+| 术语 | 英文标识 | 定义 | 不用于 |
+| --- | --- | --- | --- |
+| 服务器 | `Server` | 由 StackPier 通过纯 SSH 连接与管理的单台 Linux 目标主机及其连接配置、能力标记与在线状态。 | 不称「节点（Node）」「主机（Host）」作为实体名；`host` 仅指网络地址字段。 |
+| 工作负载 | `Workload` | 经 StackPier 统一配置、部署并控制生命周期的单个受管部署单元。一期固定覆盖 `binary`、`systemd_service`、`docker_compose`、`systemd_timer` 四类。 | 不与「项目（Project）」「服务（Service）」「应用（App）」混用指代数据库实体。 |
+| 驱动 | `Driver` | 按工作负载运行形态封装远端落盘、启停、状态探测、日志读取与卸载清理逻辑的内部实现（如 `systemd` 驱动、`docker_compose` 驱动）。 | 不指数据库驱动（SQLite 驱动直称「SQLite 驱动」）。 |
+| 成品 | `Artifact` | 用户上传至 StackPier 本地磁盘、按 SHA-256 校验的已编译交付物（如可执行二进制文件），供 `binary` 类工作负载部署引用。 | 不指源代码仓库、构建任务或 Git 提交。 |
+| 异步任务 | `Task` | 记录一次工作负载变更操作（部署、启动、停止、重启、手动触发、卸载）从排队、执行到结束的全过程状态、输出日志与错误信息的持久化记录。 | 不指目标机上的定时任务（定时任务统一称 `systemd_timer` 或「定时任务」）。 |
+| 监控样本 | `MetricSample` | 单次对某台服务器采集得到的资源占用快照（CPU、负载、内存、磁盘、网络速率与运行时长），按时间序列持久化于 SQLite。 | 不指工作负载的运行状态同步记录。 |
+| 连通探测 | `Probe` | 对指定服务器发起的同步 SSH 连通检查，采集主机基础信息（OS、架构、CPU 核数、内存总量）与运行能力标记（`sudo` / `systemd` / `docker_compose`）。 | 不指后台周期性的监控样本采集。 |
+| 主密钥 | `MasterKey` | 配置于 JSON 配置文件并同步至 SQLite 的服务端密钥，在无用户管理模式下直接作为 HTTP API 的 Bearer Token 使用。 | 不称「管理员密码」或「加密密钥」（当前版本不做库内加密）。 |
+
+## 2. 状态与版本概念
+
+| 术语 | 英文标识 | 定义 |
+| --- | --- | --- |
+| 期望状态 | `Desired State`（`desired_state`） | 用户希望工作负载保持的目标状态：常驻类为 `running` / `stopped`，定时任务类为 `enabled` / `disabled`。 |
+| 观测状态 | `Observed State`（`observed_state`） | StackPier 最近一次经由远端同步观测到的工作负载实际运行状态（如 `running`、`stopped`、`failed`、`enabled`、`disabled`、`server_offline`、`unknown`）；所属服务器离线时明确标识为 `server_offline`，不使用上次同步结果。 |
+| 配置修订号 | `Config Revision`（`config_revision`） | 工作负载在数据库中的期望配置版本号；每次修改配置时单调递增。 |
+| 已部署修订号 | `Deployed Revision`（`deployed_revision`） | 已成功下发并在目标服务器生效的配置修订号；从未部署成功的草稿为 `0`。 |
+| 主机指纹 | `HostKey Fingerprint`（`host_key_fingerprint`） | 目标服务器 SSH 公钥的 SHA-256 指纹（`SHA256:...`），首次连接自动信任并保存，后续每次连接强制比对；重装或换密钥后由用户以布尔确认重信覆盖。 |
+| 能力标记 | `Capabilities`（`capabilities_json`） | 通过 `Probe` 探测记录的目标机可执行能力集合（`sudo`、`systemd`、`docker_compose` 是否可用）。 |
+
+## 3. 远端与边界概念
+
+| 术语 | 英文标识 | 定义 |
+| --- | --- | --- |
+| 远端执行器 | `RemoteExecutor` | 后端隔离网络与远端文件/命令执行的统一抽象接口，生产由纯 Go SSH/SFTP 客户端实现，测试中由进程内 SSH Server 或 Mock 替换。 |
+| 受管根目录 | `managed_root` | 每台服务器上专供 StackPier 存放工作负载文件与版本的根目录（默认 `/opt/stackpier`），严禁写入该目录与受管 `systemd` 单元之外的任意位置。 |
+| 受管命名空间 | Managed Namespace | 由 `<managed_root>/workloads/<slug>/` 目录、`stackpier-<slug>.service` / `.timer` 单元名及 `docker compose -p stackpier-<slug>` 项目名共同构成的操作边界，用于与系统服务及 1Panel 彻底隔离。 |
+| 工作负载标识 | `slug` | 同一服务器内唯一、仅包含小写字母/数字/连字符的短标识符，决定远端目录名、`systemd` 单元名与 Docker Compose 项目名。 |
+| 步行骨架 | Walking Skeleton | 具备完整编译、配置、存储迁移、鉴权、健康检查与自动化测试流水线的最薄可运行后端基座（对应里程碑 `M0`），不含具体业务模块。 |
+
+## 4. 中英文用词对照表
+
+| 中文 | 英文 / 代码标识 | 约束说明 |
+| --- | --- | --- |
+| 服务器 | `Server` / `server` | 禁用「节点」「机器实例」作接口或表名 |
+| 工作负载 | `Workload` / `workload` | 统一指代四类受管部署项；API 路径用 `/workloads` |
+| 二进制工作负载 | `binary` | 对应 `workloads.type = "binary"` |
+| systemd 服务 | `systemd_service` | 对应 `workloads.type = "systemd_service"` |
+| Docker Compose 项目 | `docker_compose` | 对应 `workloads.type = "docker_compose"` |
+| 本机定时任务 | `systemd_timer` | 对应 `workloads.type = "systemd_timer"` |
+| 成品 | `Artifact` / `artifact` | 禁用「包（Package）」「构建物（Build）」混称 |
+| 异步任务 | `Task` / `task` | 禁用「作业（Job）」在接口与表名中混用 |
+| 监控样本 | `MetricSample` / `metric_samples` | 禁用「日志（Log）」指代资源指标 |
+| 连通探测 | `Probe` / `probe` | 对应 `POST /api/v1/servers/{id}/probe` |
+| 卸载移除 | `remove` | 指清理目标机受管资源并删除记录的异步动作；纯本地删除草稿或强制清理称「删除记录」 |
+| 手动触发 | `trigger` | 专指立即执行一次 `systemd_timer` 对应的 `.service` |

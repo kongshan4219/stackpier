@@ -1,0 +1,208 @@
+# StackPier 数据模型与配置规范
+
+> 定义 JSON 配置文件格式、SQLite 运行参数与迁移表、核心数据表 Schema、状态枚举流转及本地成品文件存储布局。
+
+本文属于规范层（`docs/spec/`），只定义持久化结构与配置格式。产品行为见[产品设计](../product/product-design.md)；存储并发与状态所有权见[系统架构设计](../architecture/architecture-design.md)；HTTP DTO 见[API 协议规范](api-protocol-spec.md)；术语见[术语表](../glossary.md)。
+
+## 目录
+
+- [1. JSON 配置文件格式](#1-json-配置文件格式)
+- [2. SQLite 运行参数与迁移约定](#2-sqlite-运行参数与迁移约定)
+- [3. 数据表 Schema](#3-数据表-schema)
+- [4. 状态枚举与流转规则](#4-状态枚举与流转规则)
+- [5. 成品本地文件存储布局](#5-成品本地文件存储布局)
+- [6. 待评审事项](#6-待评审事项)
+
+---
+
+## 1. JSON 配置文件格式
+
+服务使用唯一固定位置的 JSON 配置文件：**构建后的二进制可执行文件同目录下的 `config.json`**（不提供命令行 `-config` 标志与环境变量覆盖；自动化测试仅通过 Go 内部函数参数注入临时路径隔离）。
+
+- **缺省自动创建**：当二进制同目录不存在 `config.json` 时，服务自动创建该文件（文件权限 `0600`）并写入全部默认值，其中 `master_key` 自动生成 **32 字节随机十六进制字符串**（64 位小写 hex），随后正常完成主密钥同步与启动；启动日志仅提示已生成的配置文件路径，严禁打印 `master_key` 明文。
+- **相对路径基准**：配置中的 `data_dir` 与 `db_path` 若为相对路径，统一相对于 `config.json` 所在目录解析，避免因进程当前工作目录不同导致数据分散。
+
+### 1.1 配置字段
+
+| 字段 | 类型 | 必填 | 默认值 | 校验规则 |
+| --- | --- | --- | --- | --- |
+| `listen_addr` | `string` | 否 | `":8080"` | 非空有效监听地址 |
+| `data_dir` | `string` | 否 | `"./data"` | 非空目录路径，启动按需创建 |
+| `db_path` | `string` | 否 | `<data_dir>/stackpier.db` | 非空 SQLite 文件路径 |
+| `master_key` | `string` | **是** | 首次自动生成 32 字节随机 hex | 去首尾空白后必须非空（人工清空或置为空白时拒绝启动；启动时单向同步到 SQLite） |
+| `max_artifact_size_bytes` | `int64` | 否 | `268435456`（256 MiB） | `>= 1024` |
+| `monitor_default_interval_sec` | `int` | 否 | `30`（已确认） | `>= 5` |
+| `monitor_retention_days` | `int` | 否 | `7`（已确认） | `>= 1` |
+| `probe_timeout_sec` | `int` | 否 | `10` | `>= 1` |
+| `task_max_concurrency` | `int` | 否 | `4` | `>= 1` |
+| `task_output_max_bytes` | `int` | 否 | `524288`（512 KiB） | `>= 4096` |
+
+- 用户显式将数值字段写为 `0` 或负数时，必须按非法值报错拒绝启动，不得静默回退为默认值。
+- 配置文件摘要打日志时，`master_key` 必须替换为 `[REDACTED]`。
+
+---
+
+## 2. SQLite 运行参数与迁移约定
+
+- **驱动（已确认）**：使用纯 Go 驱动 `modernc.org/sqlite`，零 CGO 依赖。
+- **连接与 PRAGMA 参数**：
+  - `PRAGMA journal_mode = WAL;`
+  - `PRAGMA foreign_keys = ON;`
+  - `PRAGMA busy_timeout = 5000;`
+  - 写连接限制为单写并发（如 `db.SetMaxOpenConns(1)`、`db.SetMaxIdleConns(1)`），防止多 goroutine 并发写触发 `SQLITE_BUSY`。
+- **嵌入式顺序迁移**：
+  - 迁移文件存放于 `internal/store/migrations/`（如 `001_init.sql`、`002_metrics.sql`），经 `//go:embed` 嵌入二进制；
+  - 由 `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)` 跟踪已执行版本；
+  - 启动时按文件名升序在事务内幂等应用未执行脚本，重复打开数据库不报错。
+
+---
+
+## 3. 数据表 Schema
+
+主键默认采用 UUID v4 字符串 `TEXT PRIMARY KEY`；所有时间戳字段统一存储上海时区（`Asia/Shanghai`）的 RFC 3339 字符串 `TEXT`（例如 `2026-11-30T13:30:00+08:00`，固定 `+08:00` 偏移可保证字典序与时间顺序严格一致）。所有表名与列名必须为英文 `snake_case`。
+
+### 3.1 `system_settings`（里程碑 `M0`）
+
+保存服务端系统级键值，其中 `key = 'master_key'` 用于与 JSON 配置文件双存并单向同步（已确认）。
+
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `key` | `TEXT PRIMARY KEY` | 配置键（如 `master_key`） |
+| `value` | `TEXT NOT NULL` | 配置值（`master_key` 明文存储，已确认） |
+| `updated_at` | `TEXT NOT NULL` | 最近同步时间 |
+
+### 3.2 `servers`（里程碑 `M1`）
+
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 服务器唯一标识 |
+| `name` | `TEXT NOT NULL` | 服务器显示名称 |
+| `host` | `TEXT NOT NULL` | SSH 主机地址（IP 或域名） |
+| `port` | `INTEGER NOT NULL DEFAULT 22` | SSH 端口（1–65535） |
+| `username` | `TEXT NOT NULL` | SSH 登录用户名 |
+| `auth_type` | `TEXT NOT NULL CHECK(auth_type IN ('password','private_key'))` | 认证方式 |
+| `ssh_secret` | `TEXT NOT NULL` | SSH 密码或私钥 PEM 原文（明文存库，已确认） |
+| `ssh_passphrase` | `TEXT NOT NULL DEFAULT ''` | 私钥口令原文（可选，明文存库，已确认） |
+| `host_key_fingerprint` | `TEXT NOT NULL DEFAULT ''` | SSH 公钥 SHA-256 指纹（空表示尚未首次连接） |
+| `use_sudo` | `INTEGER NOT NULL DEFAULT 0` | 是否以 `sudo -n` 提权（`0`/`1`） |
+| `managed_root` | `TEXT NOT NULL DEFAULT '/opt/stackpier'` | 目标机受管根目录 |
+| `monitor_enabled` | `INTEGER NOT NULL DEFAULT 1` | 是否参与 7×24 监控采集 |
+| `monitor_interval_sec` | `INTEGER NOT NULL DEFAULT 30` | 单机采集间隔（秒） |
+| `status` | `TEXT NOT NULL DEFAULT 'unknown'` | 见 §4.1 |
+| `last_error` | `TEXT NOT NULL DEFAULT ''` | 最近一次连接/探测/采集错误摘要（脱敏） |
+| `os_info` | `TEXT NOT NULL DEFAULT ''` | 目标机发行版信息 |
+| `arch` | `TEXT NOT NULL DEFAULT ''` | CPU 架构（如 `x86_64`、`aarch64`） |
+| `cpu_cores` | `INTEGER NOT NULL DEFAULT 0` | CPU 逻辑核数 |
+| `memory_total_bytes` | `INTEGER NOT NULL DEFAULT 0` | 总内存字节数 |
+| `capabilities_json` | `TEXT NOT NULL DEFAULT '{}'` | `probe` 探测的能力 JSON（`sudo`/`systemd`/`docker_compose`） |
+| `last_seen_at` | `TEXT` | 最近一次连通或采集成功时间（可空） |
+| `created_at` | `TEXT NOT NULL` | 创建时间 |
+| `updated_at` | `TEXT NOT NULL` | 更新时间 |
+
+### 3.3 `metric_samples`（里程碑 `M2`）
+
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 样本自增主键（时间序列高频写入） |
+| `server_id` | `TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE` | 所属服务器（删服务器级联清理历史样本） |
+| `collected_at` | `TEXT NOT NULL` | 采集时间（`Asia/Shanghai`，RFC 3339 `+08:00`） |
+| `cpu_percent` | `REAL NOT NULL` | CPU 使用率（0–100） |
+| `load_1` / `load_5` / `load_15` | `REAL NOT NULL` | 1/5/15 分钟平均负载 |
+| `mem_used_bytes` / `mem_total_bytes` | `INTEGER NOT NULL` | 已用与总内存字节 |
+| `disk_used_bytes` / `disk_total_bytes` | `INTEGER NOT NULL` | 根分区 `/` 已用与总字节 |
+| `disks_json` | `TEXT NOT NULL DEFAULT '[]'` | 过滤虚拟文件系统后的真实挂载点快照 |
+| `net_rx_bytes_per_sec` / `net_tx_bytes_per_sec` | `REAL NOT NULL DEFAULT 0` | 网卡聚合收发速率（字节/秒） |
+| `uptime_sec` | `INTEGER NOT NULL` | 主机运行时长（秒） |
+
+**索引**：`CREATE INDEX idx_metric_samples_server_time ON metric_samples(server_id, collected_at DESC);`
+
+### 3.4 `artifacts`（里程碑 `M3`）
+
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 成品唯一标识 |
+| `name` | `TEXT NOT NULL` | 成品名称 |
+| `version` | `TEXT NOT NULL` | 版本号（用户自定义标签） |
+| `filename` | `TEXT NOT NULL` | 原始文件名（清洗后仅保留基础文件名，禁止含路径分隔符） |
+| `sha256` | `TEXT NOT NULL` | 文件 SHA-256 十六进制小写摘要 |
+| `size_bytes` | `INTEGER NOT NULL` | 文件字节大小 |
+| `storage_path` | `TEXT NOT NULL` | 相对于 `<data_dir>` 的本地存储路径（如 `artifacts/<sha256>`） |
+| `created_at` | `TEXT NOT NULL` | 上传时间 |
+
+### 3.5 `workloads`（里程碑 `M3`–`M4`）
+
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 工作负载唯一标识 |
+| `server_id` | `TEXT NOT NULL REFERENCES servers(id) ON DELETE RESTRICT` | 所属服务器（外键限制防误删） |
+| `slug` | `TEXT NOT NULL` | 同一服务器内唯一受管标识，正则 `^[a-z0-9][a-z0-9-]{0,47}$` |
+| `name` | `TEXT NOT NULL` | 显示名称 |
+| `description` | `TEXT NOT NULL DEFAULT ''` | 备注说明 |
+| `type` | `TEXT NOT NULL CHECK(type IN ('binary','systemd_service','docker_compose','systemd_timer'))` | 一期锁定的四类工作负载（已确认） |
+| `spec_json` | `TEXT NOT NULL` | 按 `type` 校验的配置 JSON（结构见[远端运行时规范](remote-runtime-spec.md#3-四类-workload-远端落盘与控制合同)） |
+| `env_json` | `TEXT NOT NULL DEFAULT '{}'` | 环境变量键值对 JSON（明文存库，已确认） |
+| `config_revision` | `INTEGER NOT NULL DEFAULT 1` | 期望配置修订号 |
+| `deployed_revision` | `INTEGER NOT NULL DEFAULT 0` | 已部署修订号（`0` 表示草稿） |
+| `desired_state` | `TEXT NOT NULL` | 见 §4.2 |
+| `observed_state` | `TEXT NOT NULL DEFAULT 'unknown'` | 见 §4.2 |
+| `last_synced_at` | `TEXT` | 最近一次远端状态同步时间（可空） |
+| `created_at` | `TEXT NOT NULL` | 创建时间 |
+| `updated_at` | `TEXT NOT NULL` | 更新时间 |
+
+**唯一约束**：`UNIQUE(server_id, slug)`。
+
+### 3.6 `tasks`（里程碑 `M3`）
+
+| 列名 | 类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 任务唯一标识 |
+| `server_id` | `TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE` | 关联服务器 |
+| `workload_id` | `TEXT REFERENCES workloads(id) ON DELETE SET NULL` | 关联工作负载（可空；`remove` 成功删除工作负载后置为 `NULL`，任务记录与 `payload_json` 中的 `workload_slug`/`workload_name` 快照保留可查） |
+| `action` | `TEXT NOT NULL CHECK(action IN ('deploy','start','stop','restart','remove','trigger'))` | 异步动作类型 |
+| `status` | `TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed'))` | 见 §4.3 |
+| `payload_json` | `TEXT NOT NULL DEFAULT '{}'` | 动作附加参数（如 `{"purge_volumes": true}`） |
+| `output` | `TEXT NOT NULL DEFAULT ''` | 远端命令输出日志（受最大长度上限截断保护） |
+| `error_code` | `TEXT NOT NULL DEFAULT ''` | 失败时的标准错误码 |
+| `error_message` | `TEXT NOT NULL DEFAULT ''` | 失败时的脱敏错误摘要 |
+| `started_at` | `TEXT` | 开始执行时间 |
+| `finished_at` | `TEXT` | 结束时间 |
+| `created_at` | `TEXT NOT NULL` | 创建入队时间 |
+
+**索引**：`CREATE INDEX idx_tasks_workload_created ON tasks(workload_id, created_at DESC);`
+
+---
+
+## 4. 状态枚举与流转规则
+
+### 4.1 `servers.status`
+
+- 枚举值：`unknown` | `online` | `offline`
+- 流转：新建或修改 `host`/`port` 时为 `unknown`；`probe` 或监控采集成功置为 `online` 并更新 `last_seen_at`；监控连续失败达阈值（默认 3 次）或 `probe` 失败置为 `offline` 并写入 `last_error`。
+
+### 4.2 `workloads.desired_state` 与 `observed_state`
+
+- `desired_state`：
+  - 常驻类（`binary` / `systemd_service` / `docker_compose`）：`running` | `stopped`
+  - 定时任务类（`systemd_timer`）：`enabled` | `disabled`
+- `observed_state`：
+  - 枚举：`unknown` | `deploying` | `running` | `stopped` | `failed` | `enabled` | `disabled` | `removing` | `server_offline`
+  - **服务器离线规则**：当所属服务器处于 `offline` 时，必须明确标识工作负载状态为 `server_offline`（服务器离线），不使用上次同步结果，避免误报。
+
+### 4.3 `tasks.status`
+
+- 枚举值：`pending` | `running` | `succeeded` | `failed`
+- 流转：`pending` → `running` → `succeeded` / `failed`；服务端重启恢复时将遗留 `pending` / `running` 置为 `failed`（`error_code = 'TASK_INTERRUPTED'`）。
+
+---
+
+## 5. 成品本地文件存储布局
+
+- 成品文件保存在本地磁盘（已确认）：`<data_dir>/artifacts/<sha256>`。
+- 写入流程：先流式写入 `<data_dir>/artifacts/.tmp-<uuid>` 并同步计算 SHA-256 与校验字节上限；超过上限立即删除临时文件并返回 `413 PAYLOAD_TOO_LARGE`；校验通过后若目标 `<sha256>` 文件不存在则原子重命名落盘，已存在则复用底层文件并登记新的 `artifacts` 元数据记录。
+- 删除成品元数据记录时，仅当数据库不再有任何其他 `artifacts` 记录引用相同 `sha256` 时，才物理删除磁盘文件。
+
+---
+
+## 6. 待评审事项
+
+当前一期（`P0`）数据模型与配置规范待评审事项已全部确认并整合至上述对应章节。

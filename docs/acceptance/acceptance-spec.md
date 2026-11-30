@@ -1,0 +1,117 @@
+# StackPier 后端验收与测试规范
+
+> 定义后端独立验收的判定原则、测试分层与隔离夹具策略、里程碑发布门槛，以及与产品需求 ID 双向映射的可判定 P0 验收矩阵。
+
+本文属于验收层（`docs/acceptance/`），只定义通过标准与验证方式。需求来源见[产品设计](../product/product-design.md#5-需求清单)；系统机制见[系统架构设计](../architecture/architecture-design.md)；协议、Schema 与远端合同见 [`docs/spec/`](../spec/api-protocol-spec.md)；术语见[术语表](../glossary.md)。
+
+## 目录
+
+- [1. 验收原则与范围等级](#1-验收原则与范围等级)
+- [2. 测试分层与隔离夹具策略](#2-测试分层与隔离夹具策略)
+- [3. 里程碑发布门槛](#3-里程碑发布门槛)
+- [4. 验收条目矩阵](#4-验收条目矩阵)
+- [5. 待评审事项](#5-待评审事项)
+
+---
+
+## 1. 验收原则与范围等级
+
+### 1.1 一条验收如何判定通过
+
+- 条目中「必须观察到的结果」均已通过可重复执行的测试命令或明确记录的实机验证观察到；
+- 没有触发任何阻断级缺陷（见 §3.1）；
+- 交付记录区分**模拟环境（Mock/进程内 SSH Server）**、**真实 Linux 联调**与**跨平台构建**各自证据，不以 Mock 测试冒充真实 Linux `systemd`/Docker 联调通过。
+
+### 1.2 验收条目分类
+
+验收 ID 发布后不复用、不改含义；废弃条目保留编号并标注废弃。
+
+| 前缀 | 类别 | 条目范围 | 说明 |
+| --- | --- | --- | --- |
+| `AT` | 功能验收 | `AT-01`–`AT-14` | 对应业务需求与用户可见 API / 任务行为 |
+| `AR` | 架构与恢复验收 | `AR-01`–`AR-05` | 存储并发、回调中止、任务互斥/恢复与跨平台编译隔离 |
+| `SEC` | 安全与隔离验收 | `SEC-01`–`SEC-04` | 日志脱敏、输入防护、受管命名空间与远端权限清理 |
+
+---
+
+## 2. 测试分层与隔离夹具策略
+
+| 测试层 | 运行对象 | 隔离方式与夹具 | 重点验证 |
+| --- | --- | --- | --- |
+| 单元测试 | `config`、`apperr`、探针解析器、命名空间校验、模板渲染 | 纯内存与 `t.TempDir()` 临时文件 | 参数校验、边界字符拒绝、指标/状态解析精度、脱敏输出 |
+| 传输层测试 | `internal/remote/ssh` | 进程内真实 Go SSH Server（`net.Listen("tcp", "127.0.0.1:0")` + 临时生成密钥对） | 密码与带口令私钥认证、首次信任学习与回调失败中止、指纹变更拒绝、超时控制 |
+| 存储与集成测试 | `store`、业务服务、`api` 路由、`cmd/stackpier` 启停 | 每个用例独立临时 SQLite（`t.TempDir()`）+ Mock `RemoteExecutor` | 迁移幂等、主密钥同步、并发写、HTTP 合同、错误码映射、任务状态机与重启恢复 |
+| 静态检查与跨平台构建 | 全仓库 Go 代码 | `go vet ./...`、`go build` 与 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build` | 零 CGO、零外部命令依赖、Windows 本地与 Linux 目标产物可构建 |
+| 实机联调验收 | 真实测试 Linux 服务器（含 `systemd` / Docker） | 显式授权的隔离测试主机或容器，不触碰生产服务 | `M4` 后端封板前强制至少在 1 台真实测试 Linux 主机跑通监控与四类 Workload，验证真实 `systemctl`、`journalctl`、`docker compose`、`systemd-analyze calendar` 与 `/proc` 解析并记录证据 |
+
+**测试隔离硬规则**：自动化测试（`go test ./...`）必须可离线在任意开发机零配置跑通，严禁访问真实外部服务器，严禁读写仓库默认 `config.json` 或 `./data/` 目录。
+
+---
+
+## 3. 里程碑发布门槛
+
+### 3.1 阻断级缺陷（任意里程碑出现即判定不通过）
+
+- 受管命名空间越界：任意代码路径可修改、停用或删除非 `<managed_root>/workloads/<slug>/` 或非 `stackpier-` 前缀资源；
+- 凭据泄露：`master_key`、`ssh_secret`、`ssh_passphrase` 或 `env_json` 原文进入运行日志、任务输出或未授权响应（鉴权通过后的查询 API 按已确认策略允许明文回显）；
+- 鉴权旁路：除 `GET /api/v1/health` 外的任意 `/api/v1/*` 端点在缺少或错误 Bearer Token 时返回非 `401`；
+- 构建违约：引入 CGO 强依赖或调用宿主机 `ssh`/`rsync` 命令行；
+- 全量回归失败：`go test ./... -count=1` 或 `go vet ./...` 存在失败项。
+
+### 3.2 各里程碑最小必过集合
+
+| 里程碑 | 名称 | 最小必过验收条目 | 放行前提 |
+| --- | --- | --- | --- |
+| `M0` | 步行骨架 | `AT-01`, `AT-02`, `AR-01`, `AR-05`, `SEC-01` | 全部自动化通过 + `CGO_ENABLED=0` Linux amd64 编译通过 |
+| `M1` | 服务器管理切片 | `M0` 回归 + `AT-03`, `AT-04`, `AT-05`, `AR-02`, `SEC-02` | 含进程内真 SSH Server 全套指纹与认证测试通过 |
+| `M2` | 7×24 监控切片 | `M1` 回归 + `AT-06`, `AT-07` | 覆盖多挂载点解析、离线标记与 7 天样本清理 |
+| `M3` | 成品、任务与 `systemd` 切片 | `M2` 回归 + `AT-08`, `AT-09`, `AT-10`, `AT-14`, `AR-03`, `AR-04`, `SEC-03`, `SEC-04` | 覆盖 `binary`/`systemd_service` 全生命周期、并发互斥与重启恢复 |
+| `M4` | Docker、定时任务与后端总验收 | `M3` 回归 + `AT-11`, `AT-12`, `AT-13` + 后端全链路回归 | 全部 P0 条目绿灯，至少在 1 台真实测试 Linux 主机完成监控与四类 Workload 实机联调并记录证据，且 `docs/` 正式文档与实现核对一致后方可进入 `M5` |
+
+---
+
+## 4. 验收条目矩阵
+
+### 4.1 功能验收（`AT-01`–`AT-14`）
+
+| ID | 里程碑 | 覆盖需求 | 场景与输入 | 必须观察到的结果 |
+| --- | --- | --- | --- | --- |
+| `AT-01` | `M0` | `SYS-01`, `SYS-02`, `SYS-04` | 缺省 `config.json` 启动、以合法/非法 `config.json` 启动；修改配置文件 `master_key` 重启；发送退出信号 | 二进制同目录缺失 `config.json` 时自动创建默认配置（权限 `0600`）并自动生成 32 字节随机 hex `master_key` 同步入库直接启动，日志仅提示配置路径不打印明文；显式非法数值或手动置空主密钥拒绝启动；首次启动写入 `system_settings.master_key`，值相同时不误改，值不同时以配置文件覆盖 SQLite；重新打开库迁移幂等；收到退出信号优雅关闭无错误 |
+| `AT-02` | `M0` | `SYS-03` | 不带 Token、带错 Token、带正确 `Bearer <master_key>` 分别请求 `/api/v1/health`、`/api/v1/auth/verify` 与任意业务路径 | `/api/v1/health` 恒返回 `200`；其余路径缺失或错 Token 返回 `401 UNAUTHORIZED`；正确 Token 访问 `/api/v1/auth/verify` 返回 `200` |
+| `AT-03` | `M1` | `SRV-01`, `SRV-04` | 创建、列出、查询、局部 `PATCH` 更新、删除服务器（含存在工作负载的服务器） | 鉴权通过后的详情/列表响应明文返回凭据，运行日志不含凭据原文；仅改 `name` 时保留已有 `ssh_secret`/`ssh_passphrase` 与指纹；修改 `host`/`port` 自动清空 `host_key_fingerprint` 并将 `status` 重置为 `unknown`；存在关联工作负载时删除返回 `409 SERVER_HAS_WORKLOADS`，无工作负载删除成功返回 `200 {"data":{"deleted":true}}` |
+| `AT-04` | `M1` | `SRV-02` | 对目标服务器调用 `POST /api/v1/servers/{id}/probe`，分别覆盖完整权限、缺 `sudo`、缺 `docker compose` 与响应超时 | 正常与缺部分权限均返回 `200` 并准确更新 `os_info`/`arch`/`cpu_cores`/`memory_total_bytes` 与 `capabilities_json`；超过 10 秒硬超时返回 `504 SSH_TIMEOUT` |
+| `AT-05` | `M1` | `SRV-03` | 进程内真 SSH Server 首次连接、二次正常连接、服务端更换 HostKey 后重连、调用 `trust-host-key`（`confirm_change: false` vs `confirm_change: true`） | 首次连接成功并持久化 `SHA256:...` 指纹；二次连接通过；换密钥后拒绝并返回 `409 SSH_HOSTKEY_MISMATCH`（`details` 含期望与观测指纹）；`confirm_change: false` 返回 `400 VALIDATION_ERROR`，`confirm_change: true` 重新抓取当前远端指纹更新并恢复连通 |
+| `AT-06` | `M2` | `MON-01`, `MON-02` | 无样本时查询 `/metrics/latest`；启用监控的服务器按调度运行采集后，查询 `/metrics/latest` 与 `/metrics?from=&to=&step=` | 无样本时 `/metrics/latest` 返回 `200 {"data": null}`；采集后准确解析 `/proc/stat`、`/proc/meminfo`、`/proc/loadavg`、`/proc/uptime`、`/proc/net/dev` 与 `df`（过滤虚拟文件系统），入库并可通过最新与上海时区历史接口查回 |
+| `AT-07` | `M2` | `MON-03` | 模拟目标服务器连续采集失败与恢复；插入超过保留天数（7 天）的旧样本运行清理 | 连续失败达阈值后服务器 `status` 置为 `offline` 并记录 `last_error`，恢复后重新变回 `online`；超期样本被清理且期内样本保留 |
+| `AT-08` | `M3` | `ART-01`, `ART-02` | 上传合法二进制成品、上传超上限文件、删除被引用成品与未引用成品 | 合法上传按 `<data_dir>/artifacts/<sha256>` 落盘并返回准确 `sha256` 与 `size_bytes`；超上限返回 `413 PAYLOAD_TOO_LARGE` 且不留临时文件；被引用删除返回 `409 ARTIFACT_IN_USE`，无引用删除清理元数据与无共享磁盘文件 |
+| `AT-09` | `M3` | `WKL-01`, `WKL-06` | 创建 `binary` 工作负载 → `deploy` → `PATCH` 改参数（验证不自动部署）→ 再次 `deploy` → `stop`/`start`/`restart` → 查 `logs` → 尝试直接 `DELETE`（被拒）→ `actions/remove` | 远端生成 `releases/<id>/<fn>`、`current` 软链、`.env`（`0600`）与 `stackpier-<slug>.service`；改配置递增 `config_revision` 但不改 `deployed_revision`；`remove` 清理单元与目录后再删库记录 |
+| `AT-10` | `M3` | `WKL-02` | 创建 `systemd_service` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → `actions/remove` | 生成受管 `stackpier-<slug>.service` 与 `.env`，无需成品上传；启停、日志与卸载均作用于受管单元并正确更新状态 |
+| `AT-11` | `M4` | `WKL-03` | 创建 `docker_compose` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → 分别以默认和 `purge_volumes: true` 执行 `remove` | 远端落盘 `compose.yaml` 与 `.env`，所有命令带 `-p stackpier-<slug>`；无 Docker 权限且开 `use_sudo` 时使用 `sudo -n`；默认卸载不带 `-v`，显式传参才带 `-v` |
+| `AT-12` | `M4` | `WKL-04` | 创建 `systemd_timer` 工作负载（非法规则 vs 合法原生 `OnCalendar` vs 合法 5 段 Cron）→ `deploy` → `stop`/`start` 开关 → `trigger` 手动触发 → 查 `logs` → `remove` | 非法规则在部署前校验失败返回 `VALIDATION_ERROR`；原生 `OnCalendar` 与标准 5 段 Cron 均正确转换并经 `systemd-analyze calendar` 校验落地 `stackpier-<slug>.service` + `.timer`；启停控制 `.timer` 状态（`enabled`/`disabled`）；`trigger` 触发 `.service` 执行；日志来自 `journalctl` |
+| `AT-13` | `M4` | `WKL-05` | 在线服务器触发批量/单工作负载 `sync`；随后将服务器置为 `offline` 再查询/同步工作负载 | 在线同步更新 `observed_state` 与 `last_synced_at`；服务器处于 `offline` 时明确标识为 `server_offline`，不使用上次同步结果 |
+| `AT-14` | `M3` | `TSK-01` | 发起部署/启停/卸载等变更动作并轮询 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}` | 接口立即返回 `202` 与 `task_id`；任务状态沿 `pending` → `running` → `succeeded`/`failed` 演进，完整记录时间戳、输出日志与失败错误码；`remove` 完成后 `tasks.workload_id` 置空但任务记录与 `payload_json` 快照保留可查 |
+
+### 4.2 架构与恢复验收（`AR-01`–`AR-05`）
+
+| ID | 里程碑 | 覆盖需求 | 场景与输入 | 必须观察到的结果 |
+| --- | --- | --- | --- | --- |
+| `AR-01` | `M0` | `SYS-04`, `NFR-03` | 打开 SQLite 后检查 PRAGMA，并启动 16 个并发 goroutine 同时写入 | `journal_mode == wal`、`foreign_keys == 1`、`busy_timeout == 5000`；并发写入全部成功，零 `SQLITE_BUSY` 错误 |
+| `AR-02` | `M1` | `SRV-03` | 首次连接进程内真 SSH Server，且 `OnHostKeyLearned` 持久化回调返回错误 | 建连立即失败中止，绝不建立会话或执行后续远端命令 |
+| `AR-03` | `M3` | `TSK-02` | 同一 `Workload` 有任务处于 `running` 时提交第二个变更动作；同时对另一 `Workload` 提交变更动作 | 同 `Workload` 第二个请求立即返回 `409 WORKLOAD_BUSY`；另一 `Workload` 在并发上限内正常并行执行 |
+| `AR-04` | `M3` | `TSK-02` | 数据库预置 `pending`/`running` 遗留任务后重启服务；执行产生超过日志上限（512 KB）输出的任务 | 启动后遗留任务全部转为 `failed` 且 `error_code == TASK_INTERRUPTED`；超长输出安全截断保留尾部，不崩溃也不撑爆库 |
+| `AR-05` | `M0` | `NFR-03` | 在 Windows 本地执行全量 `go test ./... -count=1`、`go vet ./...`、`go build` 与 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build` | 全部命令退出码为 `0`；测试全程仅使用临时目录与内存/进程内服务，仓库工作区无未清理残留文件 |
+
+### 4.3 安全与隔离验收（`SEC-01`–`SEC-04`）
+
+| ID | 里程碑 | 覆盖需求 | 场景与输入 | 必须观察到的结果 |
+| --- | --- | --- | --- | --- |
+| `SEC-01` | `M0` | `NFR-02` | 触发配置摘要日志、鉴权拒绝日志、SSH 认证失败日志与工作负载部署任务输出 | 运行日志缓冲、错误详情、任务输出与未授权响应中均不含 `master_key`、`ssh_secret`、`ssh_passphrase` 与 `env_json` 敏感值原文 |
+| `SEC-02` | `M1` | `NFR-01` | 提交非法 `managed_root`（`/`、相对路径、含 `..`、含空格或 `;`/`|` 等 Shell 元字符）或非法 `slug` | 均在入库前拦截并返回 `400 VALIDATION_ERROR` |
+| `SEC-03` | `M3` | `NFR-01` | 驱动层尝试传入非 `stackpier-` 单元名、非受管目录或含越界路径的配置文件相对路径 | 驱动前置断言直接拒绝执行，不向 `RemoteExecutor` 发送任何远端修改/删除命令 |
+| `SEC-04` | `M3` | `NFR-01`, `NFR-02` | 非 `root` + `use_sudo = true` 部署成功与中途失败两种路径 | 无论成功或失败均清理 `/tmp/stackpier-stage-*` 临时目录；远端 `.env` 权限为 `0600`；`ExecStart` 命令行不含环境变量明文 |
+
+---
+
+## 5. 待评审事项
+
+当前一期（`P0`）后端验收与测试规范待评审事项已全部确认并整合至上述对应章节。
