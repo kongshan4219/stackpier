@@ -1,29 +1,70 @@
 # StackPier 文档目录
 
-本目录集中维护 StackPier 的工程规范、已确认需求、架构与模块设计。按任务定位并选读相关章节，不要通读全目录。
+本目录集中维护 StackPier 的工程规范、产品需求、系统架构、技术规范与验收标准，是项目的唯一权威来源。每个正式主题一篇完整文档、文首带目录；按任务定位并选读相关章节，不要通读全目录。
 
 ## 按任务阅读路线
 
 | 本次任务 | 先读什么 |
 | --- | --- |
 | 了解项目定位、当前范围与技术栈 | [根 README](../README.md) |
-| 明确需求、变更范围、接口调整或验收方式 | [开发流程](development-workflow.md) |
+| 明确阶段门、需求变更、接口调整或验收方式 | [开发流程](development-workflow.md) |
 | 处理分支、提交类型、首次提交、worktree 与收尾 | [工作区与版本管理](workspace.md) |
-| 维护规范、子目录 `README.md` / `AGENTS.md` 或过程稿边界 | [规范维护](documentation.md) |
-| 设计或实现具体业务模块 | 下方「业务与架构主题」对应文档 → 目标目录 `README.md` / `AGENTS.md` 与相邻测试 |
+| 维护规范、放置规则、ID 规则、子目录文档或过程稿边界 | [规范维护](documentation.md) |
+| 查阅统一领域词汇与中英文命名 | [术语表](glossary.md) |
+| 确认产品范围、场景、需求 ID 与里程碑 | [产品设计](product/product-design.md) |
+| 确认模块边界、状态所有权、执行/存储/并发机制与架构决定 | [系统架构设计](architecture/architecture-design.md) |
+| 查阅 HTTP 端点与错误码 / 配置与 SQLite Schema / 远端落盘格式 | [API 协议规范](spec/api-protocol-spec.md)、[数据模型规范](spec/data-model-spec.md)、[远端运行时规范](spec/remote-runtime-spec.md) |
+| 设计测试、核对发布门槛或执行里程碑验收 | [验收与测试规范](acceptance/acceptance-spec.md) |
 
 ## 工程规范
 
 | 文档 | 内容 |
 | --- | --- |
-| [开发流程](development-workflow.md) | 需求与决策、开工与阅读、实现变更、验证与交付。 |
+| [开发流程](development-workflow.md) | 阶段门、需求与决策、开工与阅读、实现变更、验证与交付。 |
 | [工作区与版本管理](workspace.md) | 资源隔离、分支与提交类型、首次提交、本地分支与 worktree 收尾。 |
-| [规范维护](documentation.md) | 事实归属、正式主题文档与过程稿分层、根与子目录规范维护规则。 |
+| [规范维护](documentation.md) | 事实归属、放置规则、ID 规则、正式文档与过程稿分层、子目录规范维护规则。 |
 
-## 业务与架构主题
+## 正式主题文档（唯一权威来源）
 
-具体业务模块（如服务器管理、部署、网络、巡检等）与整体架构随设计确认后逐个落盘并登记于此。历史仓库 `stackpier-legacy` 仅作参考，不自动视为本仓库已确认规范。
+| 文档 | 归属层 | 内容 |
+| --- | --- | --- |
+| [术语表](glossary.md) | 术语 | 核心领域概念、状态/版本术语、远端边界词汇与中英文唯一用词表。 |
+| [产品设计](product/product-design.md) | 产品 | 定位与不可退回约束、目标/非目标/反目标、工作流 `WF-01`–`WF-04`、需求清单、里程碑 `M0`–`M5`。 |
+| [系统架构设计](architecture/architecture-design.md) | 架构 | 模块边界与状态所有权、进程生命周期、远端执行与隔离、存储、任务调度、安全边界、代码组织、架构决定 `D01`–`D12`。 |
+| [API 协议规范](spec/api-protocol-spec.md) | 规范 | HTTP `/api/v1` 协议、Bearer Token 鉴权、统一响应/错误封包、错误码表与全部端点 DTO。 |
+| [数据模型规范](spec/data-model-spec.md) | 规范 | JSON 配置文件、SQLite 参数与迁移、数据表 Schema、状态枚举与流转、本地成品存储布局。 |
+| [远端运行时规范](spec/remote-runtime-spec.md) | 规范 | 目标机前提与能力探测输出、受管命名空间与路径约束、四类 Workload 落盘与控制合同、主机探针采样口径。 |
+| [验收与测试规范](acceptance/acceptance-spec.md) | 验收 | 测试分层与隔离策略、里程碑发布门槛、可判定 P0 验收矩阵 `AT-*`/`AR-*`/`SEC-*`。 |
+
+## 文档约定
+
+### 规范用语
+
+- **必须 / 不得**：硬约束，违反即视为缺陷。
+- **应 / 不应**：默认做法，偏离需说明理由并获确认。
+- **可**：允许的实现选择。
+- **〔待确认〕**：尚未经用户逐项拍板的默认假设，集中登记于所属文档末尾的「待评审事项」一章。
+
+### 范围标记
+
+| 标记 | 含义 |
+| --- | --- |
+| `P0` | 一期后端独立验收闭环必须具备 |
+| `P1` | 后续扩展能力（一期仅预留边界，不实现） |
+| `G` | 全阶段约束，对任意已实现里程碑始终生效，不可豁免 |
+
+### ID 体系
+
+完整编号规则见[规范维护](documentation.md#id-规则)。
+
+| 前缀 | 含义 | 定义位置 |
+| --- | --- | --- |
+| `WF-01`–`WF-04` | 核心端到端工作流 | [产品设计 §3](product/product-design.md#3-核心闭环与端到端使用场景) |
+| `SYS` `SRV` `MON` `ART` `WKL` `TSK` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
+| `M0`–`M5` | 交付里程碑（`M0` 为步行骨架） | [产品设计 §6](product/product-design.md#6-交付路线) |
+| `D01`–`D12` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
+| `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 
 ## 过程稿（`docs/superpowers/`）
 
-`docs/superpowers/specs/` 与 `docs/superpowers/plans/` 用于保存技能流程产出的单次任务设计稿与实现计划。它们属于过程记录，不替代正式主题文档；实现落地后，长期生效的接口、行为与决策须同步回 `docs/` 正式主题文档（见[规范维护](documentation.md#文档分层与过程稿)）。
+`docs/superpowers/specs/` 与 `docs/superpowers/plans/` 用于保存技能流程产出的单次任务设计稿与实现计划。它们属于过程记录，不替代正式主题文档；正式主题文档建立或新计划替代后，已过时的过程稿应及时删除清理（历史留存于 git），详见[规范维护](documentation.md#文档分层与过程稿)。
