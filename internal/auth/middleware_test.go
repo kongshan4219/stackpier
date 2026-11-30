@@ -117,6 +117,9 @@ func TestRouter_HealthExemptOnlyForExactGET(t *testing.T) {
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
 		}
+		if allow := rec.Header().Get("Allow"); !strings.Contains(allow, http.MethodGet) {
+			t.Fatalf("Allow header = %q, want it to include %q", allow, http.MethodGet)
+		}
 	})
 }
 
@@ -190,14 +193,38 @@ func TestRouter_BearerAuthAndLogRedaction(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /api/v1/unknown with valid master key reaches mux 404", func(t *testing.T) {
+	t.Run("GET /api/v1/unknown with valid master key returns unified JSON 404", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/unknown", nil)
 		req.Header.Set("Authorization", "Bearer "+testMasterKey)
 		router.ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+			t.Fatalf("status = %d, want %d (body=%s)", rec.Code, http.StatusNotFound, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != wantContentTypeJSON {
+			t.Fatalf("Content-Type = %q, want %q", got, wantContentTypeJSON)
+		}
+		if strings.Contains(rec.Body.String(), testMasterKey) {
+			t.Fatalf("404 response leaked master key: %s", rec.Body.String())
+		}
+
+		var raw map[string]map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("unmarshal 404 response: %v (body=%s)", err, rec.Body.String())
+		}
+		errObj, ok := raw["error"]
+		if !ok {
+			t.Fatalf("404 response missing error object: %s", rec.Body.String())
+		}
+		if errObj["code"] != apperr.CodeNotFound {
+			t.Fatalf("error.code = %v, want %q", errObj["code"], apperr.CodeNotFound)
+		}
+		if errObj["message"] != "endpoint not found" {
+			t.Fatalf("error.message = %v, want %q", errObj["message"], "endpoint not found")
+		}
+		if _, hasDetails := errObj["details"]; hasDetails {
+			t.Fatalf("error.details unexpectedly present in 404 response: %v", errObj["details"])
 		}
 	})
 

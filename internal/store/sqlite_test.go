@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -643,4 +644,73 @@ func TestOpen_ConnectionPragmasSurviveReconnect(t *testing.T) {
 
 		assertAfterReconnect(t, ctx, db)
 	})
+}
+
+func TestOpen_TightensDirectoryAndFilePermissions(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX 0700/0600 permission assertions on Windows where POSIX mode bits are not enforced")
+	}
+
+	ctx := context.Background()
+	root := t.TempDir()
+	outerDir := filepath.Join(root, "secure-outer")
+	innerDir := filepath.Join(outerDir, "secure-inner")
+	dbPath := filepath.Join(innerDir, "stackpier.db")
+
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = db.Close()
+		}
+	})
+
+	for _, dir := range []string{outerDir, innerDir} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("os.Stat(%q) failed: %v", dir, err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Fatalf("created parent directory %q perm = %04o, want 0700", dir, got)
+		}
+	}
+
+	dbInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%q) failed: %v", dbPath, err)
+	}
+	if got := dbInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("sqlite database file %q perm = %04o, want 0600", dbPath, got)
+	}
+
+	// Verify an existing overly-permissive database file is tightened back to 0600 on reopen.
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db failed: %v", err)
+	}
+	closed = true
+
+	if err := os.Chmod(dbPath, 0o644); err != nil {
+		t.Fatalf("os.Chmod(%q, 0644) failed: %v", dbPath, err)
+	}
+
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen Open(%q) failed: %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		_ = reopened.Close()
+	})
+
+	reopenedInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%q) after reopen failed: %v", dbPath, err)
+	}
+	if got := reopenedInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("reopened sqlite database file %q perm = %04o, want 0600", dbPath, got)
+	}
 }

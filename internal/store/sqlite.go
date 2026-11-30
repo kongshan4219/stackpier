@@ -24,6 +24,8 @@ const (
 
 	migrationsDir        = "migrations"
 	defaultBusyTimeoutMS = 5000
+	dbDirPerm            = 0o700
+	dbFilePerm           = 0o600
 )
 
 //go:embed migrations/*.sql
@@ -52,7 +54,7 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 
 	parentDir := filepath.Dir(cleanedPath)
 	if parentDir != "" && parentDir != "." {
-		if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		if err := os.MkdirAll(parentDir, dbDirPerm); err != nil {
 			return nil, fmt.Errorf("create sqlite parent directory: %w", err)
 		}
 	}
@@ -79,6 +81,11 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 
 	if err := db.PingContext(ctx); err != nil {
 		return nil, fmt.Errorf("ping sqlite database: %w", err)
+	}
+
+	// Tighten database file permissions before WAL mode creates -wal/-shm sidecar files.
+	if err := os.Chmod(cleanedPath, dbFilePerm); err != nil {
+		return nil, fmt.Errorf("chmod sqlite database file: %w", err)
 	}
 
 	if err := applyPragmas(ctx, db); err != nil {

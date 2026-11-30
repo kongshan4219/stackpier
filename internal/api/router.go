@@ -4,8 +4,11 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/auth"
 )
+
+const endpointNotFoundMessage = "endpoint not found"
 
 type healthPayload struct {
 	Status string `json:"status"`
@@ -20,9 +23,75 @@ func NewRouter(masterKey string, logger *slog.Logger, register func(mux *http.Se
 	if register != nil {
 		register(mux)
 	}
-	return auth.Middleware(masterKey, logger)(mux)
+	return auth.Middleware(masterKey, logger)(wrapMuxWithJSONNotFound(mux))
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	WriteData(w, http.StatusOK, healthPayload{Status: "ok"})
+}
+
+func wrapMuxWithJSONNotFound(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+
+		interceptor := newNotFoundInterceptor(w)
+		mux.ServeHTTP(interceptor, r)
+		if interceptor.intercepted {
+			WriteError(w, apperr.New(http.StatusNotFound, apperr.CodeNotFound, endpointNotFoundMessage, nil))
+		}
+	})
+}
+
+// notFoundInterceptor buffers headers for ServeMux fallback responses (when
+// pattern == "") so default text/plain 404 responses are discarded before
+// touching the underlying ResponseWriter, while 405 (with Allow header) and
+// 3xx canonicalization redirects pass through untouched.
+type notFoundInterceptor struct {
+	w           http.ResponseWriter
+	header      http.Header
+	wroteHeader bool
+	intercepted bool
+}
+
+func newNotFoundInterceptor(w http.ResponseWriter) *notFoundInterceptor {
+	return &notFoundInterceptor{
+		w:      w,
+		header: make(http.Header),
+	}
+}
+
+func (i *notFoundInterceptor) Header() http.Header {
+	if i.wroteHeader && !i.intercepted {
+		return i.w.Header()
+	}
+	return i.header
+}
+
+func (i *notFoundInterceptor) WriteHeader(statusCode int) {
+	if i.wroteHeader {
+		return
+	}
+	i.wroteHeader = true
+	if statusCode == http.StatusNotFound {
+		i.intercepted = true
+		return
+	}
+	dst := i.w.Header()
+	for k, vals := range i.header {
+		dst[k] = append([]string(nil), vals...)
+	}
+	i.w.WriteHeader(statusCode)
+}
+
+func (i *notFoundInterceptor) Write(p []byte) (int, error) {
+	if !i.wroteHeader {
+		i.WriteHeader(http.StatusOK)
+	}
+	if i.intercepted {
+		return len(p), nil
+	}
+	return i.w.Write(p)
 }
