@@ -19,3 +19,21 @@
 | [规范维护](docs/documentation.md) | 文档分层、子目录 `README.md` / `AGENTS.md` 与过程稿同步规则。 |
 
 首次阅读顺序：`AGENTS.md` → `docs/README.md` → 当前任务对应的主题文档、目标目录的 `README.md` / `AGENTS.md` 与相邻测试。
+
+## 本地开发与验收命令
+
+- **默认配置文件位置**：程序固定使用二进制可执行文件同目录下的 `config.json`（不提供 CLI 参数或环境变量覆盖路径）；首次启动且文件缺失时会自动创建默认配置并生成 32 字节随机十六进制 `master_key`，日志仅输出配置文件路径与脱敏摘要。
+
+```bash
+# 运行全量自动化测试（禁用测试缓存）
+go test ./... -count=1
+
+# 静态检查
+go vet ./...
+
+# 本地构建后端二进制
+go build ./cmd/stackpier
+
+# 零 CGO 交叉编译 Linux amd64 二进制
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/stackpier
+```
