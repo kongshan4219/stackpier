@@ -11,3 +11,12 @@
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 本地运行产物
+/config.json
+/data/
+/bin/
+*.db
+*.db-wal
+*.db-shm
+*.exe
