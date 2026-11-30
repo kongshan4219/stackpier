@@ -1,0 +1,510 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kongshan4219/stackpier/internal/clock"
+	"github.com/kongshan4219/stackpier/internal/store"
+)
+
+func assertShanghaiRFC3339(t *testing.T, label, value string) {
+	t.Helper()
+	if !strings.HasSuffix(value, "+08:00") {
+		t.Fatalf("%s = %q, want +08:00 suffix", label, value)
+	}
+	if _, err := time.Parse(time.RFC3339, value); err != nil {
+		t.Fatalf("%s = %q is not valid RFC3339: %v", label, value, err)
+	}
+}
+
+func assertSQLitePragmas(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+
+	var journalMode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		t.Fatalf("query PRAGMA journal_mode failed: %v", err)
+	}
+	if strings.ToLower(journalMode) != "wal" {
+		t.Fatalf("PRAGMA journal_mode = %q, want %q", journalMode, "wal")
+	}
+
+	var foreignKeys int
+	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
+		t.Fatalf("query PRAGMA foreign_keys failed: %v", err)
+	}
+	if foreignKeys != 1 {
+		t.Fatalf("PRAGMA foreign_keys = %d, want 1", foreignKeys)
+	}
+
+	var busyTimeout int
+	if err := db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
+		t.Fatalf("query PRAGMA busy_timeout failed: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Fatalf("PRAGMA busy_timeout = %d, want 5000", busyTimeout)
+	}
+}
+
+func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "nested", "data", "stackpier.db")
+
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	closedFirst := false
+	t.Cleanup(func() {
+		if !closedFirst {
+			_ = db.Close()
+		}
+	})
+
+	assertSQLitePragmas(t, ctx, db)
+
+	// Verify schema_migrations contains exactly 001_init.sql with +08:00 applied_at.
+	var migrationCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
+		t.Fatalf("count schema_migrations failed: %v", err)
+	}
+	if migrationCount != 1 {
+		t.Fatalf("schema_migrations count = %d, want 1", migrationCount)
+	}
+
+	var appliedAt string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"001_init.sql",
+	).Scan(&appliedAt); err != nil {
+		t.Fatalf("query 001_init.sql migration record failed: %v", err)
+	}
+	assertShanghaiRFC3339(t, "schema_migrations.applied_at", appliedAt)
+
+	// Verify 001_init.sql only creates system_settings (no future milestone tables).
+	rows, err := db.QueryContext(
+		ctx,
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
+	)
+	if err != nil {
+		t.Fatalf("query sqlite_master failed: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			t.Fatalf("scan table name failed: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatalf("iterate sqlite_master rows failed: %v", err)
+	}
+	_ = rows.Close()
+
+	wantTables := []string{"schema_migrations", "system_settings"}
+	if len(tables) != len(wantTables) || tables[0] != wantTables[0] || tables[1] != wantTables[1] {
+		t.Fatalf("tables = %v, want %v", tables, wantTables)
+	}
+
+	// Missing setting must preserve sql.ErrNoRows for errors.Is checks.
+	if _, err := store.GetSetting(ctx, db, store.SettingKeyMasterKey); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetSetting(master_key) before sync err = %v, want sql.ErrNoRows", err)
+	}
+	if _, err := store.GetSetting(ctx, db, "nonexistent_key"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetSetting(nonexistent_key) err = %v, want sql.ErrNoRows", err)
+	}
+
+	// First sync inserts key-v1 and writes +08:00 updated_at.
+	changed, err := store.SyncMasterKey(ctx, db, "key-v1")
+	if err != nil {
+		t.Fatalf("SyncMasterKey(key-v1) failed: %v", err)
+	}
+	if !changed {
+		t.Fatal("SyncMasterKey(key-v1) changed = false, want true")
+	}
+
+	gotVal, err := store.GetSetting(ctx, db, store.SettingKeyMasterKey)
+	if err != nil {
+		t.Fatalf("GetSetting(master_key) failed: %v", err)
+	}
+	if gotVal != "key-v1" {
+		t.Fatalf("GetSetting(master_key) = %q, want %q", gotVal, "key-v1")
+	}
+
+	var updatedAtV1 string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT updated_at FROM system_settings WHERE key = ?`,
+		store.SettingKeyMasterKey,
+	).Scan(&updatedAtV1); err != nil {
+		t.Fatalf("query updated_at failed: %v", err)
+	}
+	assertShanghaiRFC3339(t, "system_settings.updated_at (v1)", updatedAtV1)
+
+	// Set a distinct historical sentinel timestamp to deterministically prove
+	// syncing the same value does not rewrite the row or bump updated_at.
+	const sentinelUpdatedAt = "2020-01-02T03:04:05+08:00"
+	if _, err := db.ExecContext(
+		ctx,
+		`UPDATE system_settings SET updated_at = ? WHERE key = ?`,
+		sentinelUpdatedAt,
+		store.SettingKeyMasterKey,
+	); err != nil {
+		t.Fatalf("set sentinel updated_at failed: %v", err)
+	}
+
+	changed, err = store.SyncMasterKey(ctx, db, "key-v1")
+	if err != nil {
+		t.Fatalf("second SyncMasterKey(key-v1) failed: %v", err)
+	}
+	if changed {
+		t.Fatal("second SyncMasterKey(key-v1) changed = true, want false")
+	}
+
+	var updatedAfterNoop string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT updated_at FROM system_settings WHERE key = ?`,
+		store.SettingKeyMasterKey,
+	).Scan(&updatedAfterNoop); err != nil {
+		t.Fatalf("query updated_at after no-op sync failed: %v", err)
+	}
+	if updatedAfterNoop != sentinelUpdatedAt {
+		t.Fatalf("updated_at after no-op sync = %q, want unchanged %q", updatedAfterNoop, sentinelUpdatedAt)
+	}
+
+	// Different master_key overwrites value and refreshes updated_at with +08:00.
+	changed, err = store.SyncMasterKey(ctx, db, "key-v2")
+	if err != nil {
+		t.Fatalf("SyncMasterKey(key-v2) failed: %v", err)
+	}
+	if !changed {
+		t.Fatal("SyncMasterKey(key-v2) changed = false, want true")
+	}
+
+	gotVal, err = store.GetSetting(ctx, db, store.SettingKeyMasterKey)
+	if err != nil {
+		t.Fatalf("GetSetting(master_key) after update failed: %v", err)
+	}
+	if gotVal != "key-v2" {
+		t.Fatalf("GetSetting(master_key) = %q, want %q", gotVal, "key-v2")
+	}
+
+	var updatedAtV2 string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT updated_at FROM system_settings WHERE key = ?`,
+		store.SettingKeyMasterKey,
+	).Scan(&updatedAtV2); err != nil {
+		t.Fatalf("query updated_at after update failed: %v", err)
+	}
+	assertShanghaiRFC3339(t, "system_settings.updated_at (v2)", updatedAtV2)
+	if updatedAtV2 == sentinelUpdatedAt {
+		t.Fatalf("updated_at after value update stayed %q, want refreshed timestamp", updatedAtV2)
+	}
+
+	// Close and re-open the same database to verify migration idempotency and persistence.
+	if err := db.Close(); err != nil {
+		t.Fatalf("close first db handle failed: %v", err)
+	}
+	closedFirst = true
+
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("re-open Open(%q) failed: %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		_ = reopened.Close()
+	})
+
+	assertSQLitePragmas(t, ctx, reopened)
+
+	var reopenedMigrationCount int
+	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
+		t.Fatalf("count schema_migrations after reopen failed: %v", err)
+	}
+	if reopenedMigrationCount != 1 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 1", reopenedMigrationCount)
+	}
+
+	var reopenedAppliedAt string
+	if err := reopened.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"001_init.sql",
+	).Scan(&reopenedAppliedAt); err != nil {
+		t.Fatalf("query applied_at after reopen failed: %v", err)
+	}
+	if reopenedAppliedAt != appliedAt {
+		t.Fatalf("applied_at after reopen = %q, want original %q", reopenedAppliedAt, appliedAt)
+	}
+
+	gotVal, err = store.GetSetting(ctx, reopened, store.SettingKeyMasterKey)
+	if err != nil {
+		t.Fatalf("GetSetting after reopen failed: %v", err)
+	}
+	if gotVal != "key-v2" {
+		t.Fatalf("GetSetting after reopen = %q, want %q", gotVal, "key-v2")
+	}
+
+	changed, err = store.SyncMasterKey(ctx, reopened, "key-v2")
+	if err != nil {
+		t.Fatalf("SyncMasterKey(key-v2) after reopen failed: %v", err)
+	}
+	if changed {
+		t.Fatal("SyncMasterKey(key-v2) after reopen changed = true, want false")
+	}
+}
+
+func TestOpen_ConcurrentWritesDoNotTriggerSQLiteBusy(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
+
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	const (
+		workers       = 16
+		writesPerTask = 20
+	)
+
+	start := make(chan struct{})
+	errCh := make(chan error, workers*writesPerTask)
+	var wg sync.WaitGroup
+
+	for workerID := 0; workerID < workers; workerID++ {
+		workerID := workerID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+
+			key := fmt.Sprintf("worker_%02d", workerID)
+			for iter := 0; iter < writesPerTask; iter++ {
+				val := fmt.Sprintf("value_%02d_%02d", workerID, iter)
+				now := clock.FormatRFC3339(clock.Now())
+				if _, err := db.ExecContext(
+					ctx,
+					`INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)
+					 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+					key,
+					val,
+					now,
+				); err != nil {
+					errCh <- fmt.Errorf("worker %d iter %d write failed: %w", workerID, iter, err)
+					return
+				}
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Errorf("concurrent write error: %v", err)
+	}
+	if t.Failed() {
+		return
+	}
+
+	for workerID := 0; workerID < workers; workerID++ {
+		key := fmt.Sprintf("worker_%02d", workerID)
+		wantVal := fmt.Sprintf("value_%02d_%02d", workerID, writesPerTask-1)
+		gotVal, err := store.GetSetting(ctx, db, key)
+		if err != nil {
+			t.Fatalf("GetSetting(%q) failed: %v", key, err)
+		}
+		if gotVal != wantVal {
+			t.Fatalf("GetSetting(%q) = %q, want %q", key, gotVal, wantVal)
+		}
+	}
+}
+
+func TestOpen_RejectsInvalidPathAndCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("empty path", func(t *testing.T) {
+		t.Parallel()
+		db, err := store.Open(ctx, "")
+		if err == nil {
+			_ = db.Close()
+			t.Fatal("Open(\"\") succeeded, want error")
+		}
+	})
+
+	t.Run("whitespace path", func(t *testing.T) {
+		t.Parallel()
+		db, err := store.Open(ctx, "   \t\n  ")
+		if err == nil {
+			_ = db.Close()
+			t.Fatal("Open(whitespace) succeeded, want error")
+		}
+	})
+
+	t.Run("path is existing directory", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, err := store.Open(ctx, dir)
+		if err == nil {
+			_ = db.Close()
+			t.Fatalf("Open(%q) on directory succeeded, want error", dir)
+		}
+	})
+
+	t.Run("parent path is regular file", func(t *testing.T) {
+		t.Parallel()
+		parentFile := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(parentFile, []byte("x"), 0o600); err != nil {
+			t.Fatalf("create regular file failed: %v", err)
+		}
+		db, err := store.Open(ctx, filepath.Join(parentFile, "stackpier.db"))
+		if err == nil {
+			_ = db.Close()
+			t.Fatal("Open with file as parent directory succeeded, want error")
+		}
+	})
+
+	t.Run("canceled context closes handle cleanly", func(t *testing.T) {
+		t.Parallel()
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		dbPath := filepath.Join(t.TempDir(), "canceled.db")
+		db, err := store.Open(canceledCtx, dbPath)
+		if err == nil {
+			_ = db.Close()
+			t.Fatal("Open with canceled context succeeded, want error")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Open with canceled context err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("corrupted database file closes handle cleanly", func(t *testing.T) {
+		t.Parallel()
+		dbPath := filepath.Join(t.TempDir(), "corrupt.db")
+		if err := os.WriteFile(dbPath, []byte("not a valid sqlite database file"), 0o600); err != nil {
+			t.Fatalf("write corrupt file failed: %v", err)
+		}
+
+		db, err := store.Open(ctx, dbPath)
+		if err == nil {
+			_ = db.Close()
+			t.Fatal("Open on corrupted file succeeded, want error")
+		}
+		if err := os.Remove(dbPath); err != nil {
+			t.Fatalf("remove corrupt db after failed Open failed (possible leaked handle): %v", err)
+		}
+	})
+}
+
+func TestSyncMasterKey_ValidationAndSecretRedaction(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "validation.db")
+
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = db.Close()
+		}
+	})
+
+	for _, invalidKey := range []string{"", " ", "   \t\r\n  "} {
+		changed, err := store.SyncMasterKey(ctx, db, invalidKey)
+		if err == nil {
+			t.Fatalf("SyncMasterKey(%q) succeeded, want error", invalidKey)
+		}
+		if changed {
+			t.Fatalf("SyncMasterKey(%q) changed = true, want false", invalidKey)
+		}
+	}
+
+	if _, err := store.GetSetting(ctx, db, store.SettingKeyMasterKey); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetSetting after rejected sync err = %v, want sql.ErrNoRows", err)
+	}
+
+	if changed, err := store.SyncMasterKey(ctx, nil, "valid-key"); err == nil || changed {
+		t.Fatalf("SyncMasterKey(nil db) = (%v, %v), want (false, error)", changed, err)
+	}
+	if _, err := store.GetSetting(ctx, nil, store.SettingKeyMasterKey); err == nil {
+		t.Fatal("GetSetting(nil db) succeeded, want error")
+	}
+
+	// Ensure DB errors never leak the masterKey plaintext.
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db failed: %v", err)
+	}
+	closed = true
+
+	const secretKey = "ultra-secret-master-key-do-not-leak-9f8e7d"
+	changed, err := store.SyncMasterKey(ctx, db, secretKey)
+	if err == nil {
+		t.Fatal("SyncMasterKey on closed db succeeded, want error")
+	}
+	if changed {
+		t.Fatal("SyncMasterKey on closed db changed = true, want false")
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("SyncMasterKey error leaked masterKey plaintext: %v", err)
+	}
+}
+
+func TestOpen_EnforcesForeignKeyConstraint(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "fk.db")
+
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE fk_parent (id TEXT PRIMARY KEY);
+		CREATE TABLE fk_child (
+			id TEXT PRIMARY KEY,
+			parent_id TEXT NOT NULL REFERENCES fk_parent(id)
+		);
+	`); err != nil {
+		t.Fatalf("create fk test tables failed: %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO fk_child (id, parent_id) VALUES ('c1', 'missing-parent')`); err == nil {
+		t.Fatal("insert orphan child succeeded, want foreign key constraint error")
+	}
+}
