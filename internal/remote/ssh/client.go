@@ -334,9 +334,9 @@ func dialTCP(ctx context.Context, addr string) (net.Conn, error) {
 		}
 	}
 
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
+	// Rely on watchContextClose (driven strictly by <-ctx.Done()) to abort the
+	// connection on deadline/cancellation, guaranteeing ctx.Err() is already set
+	// before ssh.Session.Run observes a closed transport (avoiding ExitMissingError races).
 	return conn, nil
 }
 
