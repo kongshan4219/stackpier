@@ -531,6 +531,10 @@ type sessionOpenResult struct {
 }
 
 func (c *Client) openSession(ctx context.Context, key string, pc *pooledConn) (*gossh.Session, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+
 	resCh := make(chan sessionOpenResult, 1)
 	go func() {
 		s, err := pc.sshClient.NewSession()
@@ -542,8 +546,15 @@ func (c *Client) openSession(ctx context.Context, key string, pc *pooledConn) (*
 		return res.session, res.err
 	case <-ctx.Done():
 		ctxErr := ctx.Err()
-		c.evictAndClose(key, pc)
-		res := <-resCh
+		graceTimer := time.NewTimer(sessionCloseGraceTimeout)
+		var res sessionOpenResult
+		select {
+		case res = <-resCh:
+			graceTimer.Stop()
+		case <-graceTimer.C:
+			c.evictAndClose(key, pc)
+			res = <-resCh
+		}
 		if res.session != nil {
 			_ = res.session.Close()
 		}

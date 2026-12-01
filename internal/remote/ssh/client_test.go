@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,25 +30,73 @@ type execResponse struct {
 	delay    time.Duration
 }
 
+type blackholeConn struct {
+	net.Conn
+	blocked   atomic.Bool
+	closeOnce sync.Once
+	closeCh   chan struct{}
+}
+
+func newBlackholeConn(c net.Conn) *blackholeConn {
+	return &blackholeConn{
+		Conn:    c,
+		closeCh: make(chan struct{}),
+	}
+}
+
+func (b *blackholeConn) enableBlackhole() {
+	b.blocked.Store(true)
+}
+
+func (b *blackholeConn) Read(p []byte) (int, error) {
+	if b.blocked.Load() {
+		<-b.closeCh
+		return 0, net.ErrClosed
+	}
+	n, err := b.Conn.Read(p)
+	if b.blocked.Load() {
+		<-b.closeCh
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (b *blackholeConn) Write(p []byte) (int, error) {
+	if b.blocked.Load() {
+		<-b.closeCh
+		return 0, net.ErrClosed
+	}
+	return b.Conn.Write(p)
+}
+
+func (b *blackholeConn) Close() error {
+	b.closeOnce.Do(func() {
+		close(b.closeCh)
+	})
+	return b.Conn.Close()
+}
+
 type testSSHServer struct {
 	t        *testing.T
 	listener net.Listener
 	host     string
 	port     int
 
-	mu             sync.Mutex
-	hostSigner     gossh.Signer
-	password       string
-	username       string
-	authorizedPub  gossh.PublicKey
-	handshakeDelay time.Duration
-	execHandler    func(cmd string) execResponse
-	activeConns    map[net.Conn]struct{}
-	closed         bool
+	mu              sync.Mutex
+	hostSigner      gossh.Signer
+	password        string
+	username        string
+	authorizedPub   gossh.PublicKey
+	handshakeDelay  time.Duration
+	execHandler     func(cmd string) execResponse
+	sessionOpenHook func(stop <-chan struct{})
+	activeConns     map[*blackholeConn]struct{}
+	closed          bool
 
-	acceptCount atomic.Int64
-	execCount   atomic.Int64
-	wg          sync.WaitGroup
+	acceptCount      atomic.Int64
+	sessionOpenCount atomic.Int64
+	execCount        atomic.Int64
+	wg               sync.WaitGroup
 }
 
 func generateTestSigner(t *testing.T) (gossh.Signer, ed25519.PrivateKey) {
@@ -92,7 +141,7 @@ func startTestSSHServer(t *testing.T, username, password string, authorizedPub g
 		username:      username,
 		password:      password,
 		authorizedPub: authorizedPub,
-		activeConns:   make(map[net.Conn]struct{}),
+		activeConns:   make(map[*blackholeConn]struct{}),
 		execHandler: func(cmd string) execResponse {
 			if cmd == "echo hello" {
 				return execResponse{stdout: "hello\n", exitCode: 0}
@@ -120,6 +169,10 @@ func (s *testSSHServer) AcceptCount() int64 {
 	return s.acceptCount.Load()
 }
 
+func (s *testSSHServer) SessionOpenCount() int64 {
+	return s.sessionOpenCount.Load()
+}
+
 func (s *testSSHServer) ActiveConnCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,7 +181,7 @@ func (s *testSSHServer) ActiveConnCount() int {
 
 func (s *testSSHServer) CloseAllConns() {
 	s.mu.Lock()
-	conns := make([]net.Conn, 0, len(s.activeConns))
+	conns := make([]*blackholeConn, 0, len(s.activeConns))
 	for conn := range s.activeConns {
 		conns = append(conns, conn)
 	}
@@ -137,6 +190,25 @@ func (s *testSSHServer) CloseAllConns() {
 	for _, conn := range conns {
 		_ = conn.Close()
 	}
+}
+
+func (s *testSSHServer) BlackholeActiveConns() {
+	s.mu.Lock()
+	conns := make([]*blackholeConn, 0, len(s.activeConns))
+	for conn := range s.activeConns {
+		conns = append(conns, conn)
+	}
+	s.mu.Unlock()
+
+	for _, conn := range conns {
+		conn.enableBlackhole()
+	}
+}
+
+func (s *testSSHServer) setSessionOpenHook(fn func(stop <-chan struct{})) {
+	s.mu.Lock()
+	s.sessionOpenHook = fn
+	s.mu.Unlock()
 }
 
 func (s *testSSHServer) fingerprint() string {
@@ -174,22 +246,23 @@ func (s *testSSHServer) acceptLoop() {
 		if err != nil {
 			return
 		}
+		bc := newBlackholeConn(conn)
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
-			_ = conn.Close()
+			_ = bc.Close()
 			return
 		}
-		s.activeConns[conn] = struct{}{}
+		s.activeConns[bc] = struct{}{}
 		s.mu.Unlock()
 
 		s.acceptCount.Add(1)
 		s.wg.Add(1)
-		go s.handleConn(conn)
+		go s.handleConn(bc)
 	}
 }
 
-func (s *testSSHServer) handleConn(conn net.Conn) {
+func (s *testSSHServer) handleConn(conn *blackholeConn) {
 	defer s.wg.Done()
 	defer func() {
 		s.mu.Lock()
@@ -244,17 +317,28 @@ func (s *testSSHServer) handleConn(conn net.Conn) {
 			_ = newChannel.Reject(gossh.UnknownChannelType, "unknown channel type")
 			continue
 		}
-		ch, chReqs, err := newChannel.Accept()
-		if err != nil {
-			return
-		}
+		s.sessionOpenCount.Add(1)
+
+		s.mu.Lock()
+		openHook := s.sessionOpenHook
+		s.mu.Unlock()
+
 		s.wg.Add(1)
-		go s.handleSession(ch, chReqs)
+		go func(nc gossh.NewChannel) {
+			defer s.wg.Done()
+			if openHook != nil {
+				openHook(conn.closeCh)
+			}
+			ch, chReqs, err := nc.Accept()
+			if err != nil {
+				return
+			}
+			s.handleSession(ch, chReqs)
+		}(newChannel)
 	}
 }
 
 func (s *testSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
-	defer s.wg.Done()
 	defer func() {
 		_ = ch.Close()
 	}()
@@ -1052,18 +1136,28 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 
 	hangStarted := make(chan struct{})
 	releaseHang := make(chan struct{})
-	var hangStartedOnce sync.Once
-	var releaseHangOnce sync.Once
-	release := func() {
+	spanningStarted := make(chan struct{})
+	allowSpanningFinish := make(chan struct{})
+	var (
+		hangStartedOnce     sync.Once
+		releaseHangOnce     sync.Once
+		spanningStartedOnce sync.Once
+		releaseSpanningOnce sync.Once
+	)
+	releaseAll := func() {
 		releaseHangOnce.Do(func() {
 			close(releaseHang)
 		})
+		releaseSpanningOnce.Do(func() {
+			close(allowSpanningFinish)
+		})
 	}
-	// Release hanging server handler before startTestSSHServer's wg.Wait cleanup.
-	t.Cleanup(release)
+	// Release blocked server handlers before startTestSSHServer's wg.Wait cleanup.
+	t.Cleanup(releaseAll)
 
 	srv.setExecHandler(func(cmd string) execResponse {
-		if cmd == "hang" {
+		switch cmd {
+		case "hang":
 			hangStartedOnce.Do(func() {
 				close(hangStarted)
 			})
@@ -1072,8 +1166,18 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 			case <-time.After(2 * time.Second):
 			}
 			return execResponse{stdout: "never\n", exitCode: 0}
+		case "spanning":
+			spanningStartedOnce.Do(func() {
+				close(spanningStarted)
+			})
+			select {
+			case <-allowSpanningFinish:
+			case <-time.After(2 * time.Second):
+			}
+			return execResponse{stdout: "span:ok\n", exitCode: 0}
+		default:
+			return execResponse{stdout: "fast:" + cmd + "\n", exitCode: 0}
 		}
-		return execResponse{stdout: "fast:" + cmd + "\n", exitCode: 0}
 	})
 
 	client := remotessh.NewClient()
@@ -1091,7 +1195,7 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 		HostKeyFingerprint: srv.fingerprint(),
 	}
 
-	// Pre-warm pooled connection so both concurrent Execs share the same pooled client.
+	// Pre-warm pooled connection so all concurrent Execs share the same pooled client.
 	warmCtx, warmCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if _, err := client.Exec(warmCtx, target, "warm"); err != nil {
 		warmCancel()
@@ -1103,16 +1207,35 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 	}
 
 	var (
-		wg       sync.WaitGroup
-		slowErr  error
-		slowTook time.Duration
-		fastRes  remote.CommandResult
-		fastErr  error
+		wg           sync.WaitGroup
+		slowErr      error
+		slowTook     time.Duration
+		slowReturned = make(chan struct{})
+		fastRes      remote.CommandResult
+		fastErr      error
+		spanningRes  remote.CommandResult
+		spanningErr  error
 	)
+
+	// Start a healthy command that stays in flight across slow's timeout point.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		spanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		spanningRes, spanningErr = client.Exec(spanCtx, target, "spanning")
+	}()
+
+	select {
+	case <-spanningStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for spanning command to reach server")
+	}
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer close(slowReturned)
 		slowCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 		start := time.Now()
@@ -1135,6 +1258,18 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 		fastRes, fastErr = client.Exec(fastCtx, target, "quick")
 	}()
 
+	// Wait for slow command to time out while spanning is still running on the shared connection.
+	select {
+	case <-slowReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hanging command timeout to return")
+	}
+
+	// Only release spanning AFTER slow has already timed out and returned.
+	releaseSpanningOnce.Do(func() {
+		close(allowSpanningFinish)
+	})
+
 	wg.Wait()
 
 	if fastErr != nil {
@@ -1142,6 +1277,12 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 	}
 	if fastRes.Stdout != "fast:quick\n" || fastRes.ExitCode != 0 {
 		t.Fatalf("concurrent fast Exec result = %+v, want stdout=%q exitCode=0", fastRes, "fast:quick\n")
+	}
+	if spanningErr != nil {
+		t.Fatalf("concurrent spanning Exec across timeout failed: %v", spanningErr)
+	}
+	if spanningRes.Stdout != "span:ok\n" || spanningRes.ExitCode != 0 {
+		t.Fatalf("concurrent spanning Exec result = %+v, want stdout=%q exitCode=0", spanningRes, "span:ok\n")
 	}
 
 	var timeoutErr *remote.TimeoutError
@@ -1152,7 +1293,7 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 		t.Fatalf("hanging Exec took %v, expected prompt timeout abort without waiting for hang", slowTook)
 	}
 
-	// Subsequent Exec after timeout recovery must succeed cleanly without deadlock.
+	// Subsequent Exec after timeout recovery must reuse the same shared TCP connection.
 	afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer afterCancel()
 	afterRes, err := client.Exec(afterCtx, target, "after")
@@ -1162,4 +1303,524 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 	if afterRes.Stdout != "fast:after\n" || afterRes.ExitCode != 0 {
 		t.Fatalf("subsequent Exec result = %+v, want stdout=%q exitCode=0", afterRes, "fast:after\n")
 	}
+	if got := srv.AcceptCount(); got != 1 {
+		t.Fatalf("AcceptCount after single timeout isolation = %d, want 1 (shared conn must not be evicted)", got)
+	}
+}
+
+type countdownCancelContext struct {
+	context.Context
+	cancelAt atomic.Int32
+	calls    atomic.Int32
+	cancel   context.CancelFunc
+}
+
+func newCountdownCancelContext(parent context.Context, cancelOnErrCall int32) *countdownCancelContext {
+	base, cancel := context.WithCancel(parent)
+	c := &countdownCancelContext{
+		Context: base,
+		cancel:  cancel,
+	}
+	c.cancelAt.Store(cancelOnErrCall)
+	return c
+}
+
+func (c *countdownCancelContext) Err() error {
+	if c.calls.Add(1) >= c.cancelAt.Load() {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestClient_OpenSessionCancelAndGracePreservesPooledConn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pre-canceled context before openSession does not open channel or evict conn", func(t *testing.T) {
+		t.Parallel()
+
+		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+
+		spanningStarted := make(chan struct{})
+		allowSpanningFinish := make(chan struct{})
+		var spanningStartedOnce sync.Once
+		var releaseSpanningOnce sync.Once
+		releaseSpanning := func() {
+			releaseSpanningOnce.Do(func() {
+				close(allowSpanningFinish)
+			})
+		}
+		t.Cleanup(releaseSpanning)
+
+		srv.setExecHandler(func(cmd string) execResponse {
+			if cmd == "spanning" {
+				spanningStartedOnce.Do(func() {
+					close(spanningStarted)
+				})
+				select {
+				case <-allowSpanningFinish:
+				case <-time.After(2 * time.Second):
+				}
+				return execResponse{stdout: "span:ok\n", exitCode: 0}
+			}
+			return execResponse{stdout: "ok:" + cmd + "\n", exitCode: 0}
+		})
+
+		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
+
+		target := remote.Target{
+			ServerID:           "srv-open-precancel",
+			Host:               srv.host,
+			Port:               srv.port,
+			Username:           "ops",
+			AuthType:           remote.AuthTypePassword,
+			Secret:             "s3cr3t-password",
+			HostKeyFingerprint: srv.fingerprint(),
+		}
+
+		warmCtx, warmCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if _, err := client.Exec(warmCtx, target, "warm"); err != nil {
+			warmCancel()
+			t.Fatalf("warm Exec failed: %v", err)
+		}
+		warmCancel()
+		if got := srv.AcceptCount(); got != 1 {
+			t.Fatalf("AcceptCount after warm Exec = %d, want 1", got)
+		}
+
+		var (
+			wg          sync.WaitGroup
+			spanningRes remote.CommandResult
+			spanningErr error
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			spanningRes, spanningErr = client.Exec(ctx, target, "spanning")
+		}()
+
+		select {
+		case <-spanningStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for spanning command to reach server")
+		}
+
+		opensBefore := srv.SessionOpenCount()
+
+		// 1st ctx.Err() check at Exec entry returns nil; 2nd ctx.Err() at openSession entry cancels.
+		preCancelCtx := newCountdownCancelContext(context.Background(), 2)
+		defer preCancelCtx.cancel()
+
+		_, err := client.Exec(preCancelCtx, target, "should-not-open")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("pre-canceled openSession Exec error = %T (%v), want context.Canceled", err, err)
+		}
+		if got := srv.SessionOpenCount(); got != opensBefore {
+			t.Fatalf("SessionOpenCount = %d after pre-canceled openSession, want unchanged %d", got, opensBefore)
+		}
+
+		releaseSpanning()
+		wg.Wait()
+
+		if spanningErr != nil {
+			t.Fatalf("concurrent spanning Exec failed after openSession pre-cancel: %v", spanningErr)
+		}
+		if spanningRes.Stdout != "span:ok\n" || spanningRes.ExitCode != 0 {
+			t.Fatalf("concurrent spanning Exec result = %+v, want stdout=%q exitCode=0", spanningRes, "span:ok\n")
+		}
+
+		afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer afterCancel()
+		afterRes, err := client.Exec(afterCtx, target, "after")
+		if err != nil {
+			t.Fatalf("Exec after openSession pre-cancel failed: %v", err)
+		}
+		if afterRes.Stdout != "ok:after\n" || afterRes.ExitCode != 0 {
+			t.Fatalf("Exec after openSession pre-cancel result = %+v, want stdout=%q exitCode=0", afterRes, "ok:after\n")
+		}
+		if got := srv.AcceptCount(); got != 1 {
+			t.Fatalf("AcceptCount = %d, want 1 (shared conn must stay pooled)", got)
+		}
+	})
+
+	t.Run("timeout during slow NewSession within grace window preserves shared conn", func(t *testing.T) {
+		t.Parallel()
+
+		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+
+		spanningStarted := make(chan struct{})
+		allowSpanningFinish := make(chan struct{})
+		openEntered := make(chan struct{})
+		releaseSlowOpen := make(chan struct{})
+		var (
+			spanningStartedOnce sync.Once
+			releaseSpanningOnce sync.Once
+			openEnteredOnce     sync.Once
+			releaseSlowOpenOnce sync.Once
+			neverRunExecuted    atomic.Bool
+		)
+		releaseAll := func() {
+			releaseSpanningOnce.Do(func() {
+				close(allowSpanningFinish)
+			})
+			releaseSlowOpenOnce.Do(func() {
+				close(releaseSlowOpen)
+			})
+		}
+		t.Cleanup(releaseAll)
+
+		srv.setExecHandler(func(cmd string) execResponse {
+			switch cmd {
+			case "spanning":
+				spanningStartedOnce.Do(func() {
+					close(spanningStarted)
+				})
+				select {
+				case <-allowSpanningFinish:
+				case <-time.After(2 * time.Second):
+				}
+				return execResponse{stdout: "span:ok\n", exitCode: 0}
+			case "never-run":
+				neverRunExecuted.Store(true)
+				return execResponse{stdout: "bad\n", exitCode: 0}
+			default:
+				return execResponse{stdout: "ok:" + cmd + "\n", exitCode: 0}
+			}
+		})
+
+		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
+
+		target := remote.Target{
+			ServerID:           "srv-open-grace",
+			Host:               srv.host,
+			Port:               srv.port,
+			Username:           "ops",
+			AuthType:           remote.AuthTypePassword,
+			Secret:             "s3cr3t-password",
+			HostKeyFingerprint: srv.fingerprint(),
+		}
+
+		warmCtx, warmCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if _, err := client.Exec(warmCtx, target, "warm"); err != nil {
+			warmCancel()
+			t.Fatalf("warm Exec failed: %v", err)
+		}
+		warmCancel()
+		if got := srv.AcceptCount(); got != 1 {
+			t.Fatalf("AcceptCount after warm Exec = %d, want 1", got)
+		}
+
+		var (
+			wg          sync.WaitGroup
+			spanningRes remote.CommandResult
+			spanningErr error
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			spanningRes, spanningErr = client.Exec(ctx, target, "spanning")
+		}()
+
+		select {
+		case <-spanningStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for spanning command to reach server")
+		}
+
+		// Delay only the next NewSession channel accept until shortly after the caller times out.
+		var delayedOnce atomic.Bool
+		srv.setSessionOpenHook(func(stop <-chan struct{}) {
+			if !delayedOnce.CompareAndSwap(false, true) {
+				return
+			}
+			openEnteredOnce.Do(func() {
+				close(openEntered)
+			})
+			select {
+			case <-releaseSlowOpen:
+			case <-stop:
+			case <-time.After(2 * time.Second):
+			}
+		})
+
+		openCtx, openCancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer openCancel()
+
+		var (
+			slowOpenErr  error
+			slowOpenTook time.Duration
+			slowOpenDone = make(chan struct{})
+		)
+		go func() {
+			defer close(slowOpenDone)
+			start := time.Now()
+			_, slowOpenErr = client.Exec(openCtx, target, "never-run")
+			slowOpenTook = time.Since(start)
+		}()
+
+		select {
+		case <-openEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for NewSession request to reach server")
+		}
+
+		// Wait until openCtx expires so openSession enters its grace-timeout select,
+		// then allow Accept() to complete well inside the 250ms grace window.
+		<-openCtx.Done()
+		time.Sleep(20 * time.Millisecond)
+		releaseSlowOpenOnce.Do(func() {
+			close(releaseSlowOpen)
+		})
+
+		select {
+		case <-slowOpenDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for slow NewSession Exec to return")
+		}
+
+		var timeoutErr *remote.TimeoutError
+		if !errors.As(slowOpenErr, &timeoutErr) {
+			t.Fatalf("slow openSession Exec error = %T (%v), want *remote.TimeoutError", slowOpenErr, slowOpenErr)
+		}
+		if slowOpenTook >= 500*time.Millisecond {
+			t.Fatalf("slow openSession Exec took %v, expected prompt grace-window return", slowOpenTook)
+		}
+		if neverRunExecuted.Load() {
+			t.Fatal("timed-out openSession unexpectedly executed remote command")
+		}
+
+		// Release concurrent spanning command only AFTER openSession timed out and recovered.
+		releaseSpanningOnce.Do(func() {
+			close(allowSpanningFinish)
+		})
+		wg.Wait()
+
+		if spanningErr != nil {
+			t.Fatalf("concurrent spanning Exec failed when slow openSession timed out within grace: %v", spanningErr)
+		}
+		if spanningRes.Stdout != "span:ok\n" || spanningRes.ExitCode != 0 {
+			t.Fatalf("concurrent spanning Exec result = %+v, want stdout=%q exitCode=0", spanningRes, "span:ok\n")
+		}
+
+		afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer afterCancel()
+		afterRes, err := client.Exec(afterCtx, target, "after")
+		if err != nil {
+			t.Fatalf("subsequent Exec after openSession grace recovery failed: %v", err)
+		}
+		if afterRes.Stdout != "ok:after\n" || afterRes.ExitCode != 0 {
+			t.Fatalf("subsequent Exec result = %+v, want stdout=%q exitCode=0", afterRes, "ok:after\n")
+		}
+		if got := srv.AcceptCount(); got != 1 {
+			t.Fatalf("AcceptCount = %d, want 1 (healthy shared conn must not be evicted within grace)", got)
+		}
+	})
+}
+
+func allGoroutineStacks() string {
+	buf := make([]byte, 64*1024)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return string(buf[:n])
+		}
+		buf = make([]byte, len(buf)*2)
+	}
+}
+
+func assertNoGoroutineMatching(t *testing.T, forbidden []string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		stacks := allGoroutineStacks()
+		var matched []string
+		for _, needle := range forbidden {
+			if strings.Contains(stacks, needle) {
+				matched = append(matched, needle)
+			}
+		}
+		if len(matched) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leaked goroutine(s) still active after %v matching %v:\n%s", timeout, matched, stacks)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
+	// Intentionally non-parallel so goroutine-leak assertions inspect this test in isolation.
+	sessionGoroutines := []string{
+		"internal/remote/ssh.(*Client).openSession",
+		"internal/remote/ssh.(*Client).runSession",
+		"golang.org/x/crypto/ssh.(*Client).NewSession",
+		"golang.org/x/crypto/ssh.(*Session).Run",
+		"golang.org/x/crypto/ssh.(*Session).wait",
+	}
+	allClientAndMuxGoroutines := append(append([]string{}, sessionGoroutines...),
+		"internal/remote/ssh.(*Client).reapLoop",
+		"golang.org/x/crypto/ssh.(*mux).loop",
+	)
+
+	t.Run("runSession blackhole forces eviction after grace timeout without goroutine leak", func(t *testing.T) {
+		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+
+		releaseHang := make(chan struct{})
+		var releaseHangOnce sync.Once
+		release := func() {
+			releaseHangOnce.Do(func() {
+				close(releaseHang)
+			})
+		}
+		t.Cleanup(release)
+
+		srv.setExecHandler(func(cmd string) execResponse {
+			if cmd == "hang" {
+				// Simulate silent network black hole once remote command is running.
+				srv.BlackholeActiveConns()
+				select {
+				case <-releaseHang:
+				case <-time.After(2 * time.Second):
+				}
+				return execResponse{stdout: "never\n", exitCode: 0}
+			}
+			return execResponse{stdout: "ok:" + cmd + "\n", exitCode: 0}
+		})
+
+		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
+
+		target := remote.Target{
+			ServerID:           "srv-blackhole-run",
+			Host:               srv.host,
+			Port:               srv.port,
+			Username:           "ops",
+			AuthType:           remote.AuthTypePassword,
+			Secret:             "s3cr3t-password",
+			HostKeyFingerprint: srv.fingerprint(),
+		}
+
+		warmCtx, warmCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if _, err := client.Exec(warmCtx, target, "warm"); err != nil {
+			warmCancel()
+			t.Fatalf("warm Exec failed: %v", err)
+		}
+		warmCancel()
+		if got := srv.AcceptCount(); got != 1 {
+			t.Fatalf("AcceptCount after warm Exec = %d, want 1", got)
+		}
+
+		slowCtx, slowCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		start := time.Now()
+		_, err := client.Exec(slowCtx, target, "hang")
+		took := time.Since(start)
+		slowCancel()
+
+		var timeoutErr *remote.TimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("blackhole runSession Exec error = %T (%v), want *remote.TimeoutError", err, err)
+		}
+		if took < 300*time.Millisecond || took >= 2*time.Second {
+			t.Fatalf("blackhole runSession Exec took %v, want ~330ms (80ms timeout + 250ms grace) and < 2s", took)
+		}
+
+		// Session goroutines must exit promptly after forced eviction.
+		assertNoGoroutineMatching(t, sessionGoroutines, 500*time.Millisecond)
+
+		// Next Exec must dial a fresh connection because the blackholed conn was evicted.
+		afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer afterCancel()
+		afterRes, err := client.Exec(afterCtx, target, "after")
+		if err != nil {
+			t.Fatalf("Exec after blackhole runSession eviction failed: %v", err)
+		}
+		if afterRes.Stdout != "ok:after\n" || afterRes.ExitCode != 0 {
+			t.Fatalf("Exec after blackhole runSession result = %+v, want stdout=%q exitCode=0", afterRes, "ok:after\n")
+		}
+		if got := srv.AcceptCount(); got != 2 {
+			t.Fatalf("AcceptCount after blackhole runSession eviction = %d, want 2", got)
+		}
+
+		release()
+		if err := client.Close(); err != nil {
+			t.Fatalf("client.Close() failed: %v", err)
+		}
+		srv.CloseAllConns()
+		waitForActiveConns(t, srv, 0, 500*time.Millisecond)
+		assertNoGoroutineMatching(t, allClientAndMuxGoroutines, 500*time.Millisecond)
+	})
+
+	t.Run("openSession blackhole forces eviction after grace timeout without goroutine leak", func(t *testing.T) {
+		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+
+		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
+
+		target := remote.Target{
+			ServerID:           "srv-blackhole-open",
+			Host:               srv.host,
+			Port:               srv.port,
+			Username:           "ops",
+			AuthType:           remote.AuthTypePassword,
+			Secret:             "s3cr3t-password",
+			HostKeyFingerprint: srv.fingerprint(),
+		}
+
+		warmCtx, warmCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if _, err := client.Exec(warmCtx, target, "warm"); err != nil {
+			warmCancel()
+			t.Fatalf("warm Exec failed: %v", err)
+		}
+		warmCancel()
+		if got := srv.AcceptCount(); got != 1 {
+			t.Fatalf("AcceptCount after warm Exec = %d, want 1", got)
+		}
+
+		// Turn the pooled TCP connection into a silent black hole before NewSession().
+		srv.BlackholeActiveConns()
+
+		openCtx, openCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		start := time.Now()
+		_, err := client.Exec(openCtx, target, "probe")
+		took := time.Since(start)
+		openCancel()
+
+		var timeoutErr *remote.TimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("blackhole openSession Exec error = %T (%v), want *remote.TimeoutError", err, err)
+		}
+		if took < 300*time.Millisecond || took >= 2*time.Second {
+			t.Fatalf("blackhole openSession Exec took %v, want ~330ms (80ms timeout + 250ms grace) and < 2s", took)
+		}
+
+		// openSession / NewSession goroutines must exit promptly after forced eviction.
+		assertNoGoroutineMatching(t, sessionGoroutines, 500*time.Millisecond)
+
+		// Next Exec must dial a fresh connection because the blackholed conn was evicted.
+		afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer afterCancel()
+		afterRes, err := client.Exec(afterCtx, target, "after")
+		if err != nil {
+			t.Fatalf("Exec after blackhole openSession eviction failed: %v", err)
+		}
+		if afterRes.Stdout != "ok:after\n" || afterRes.ExitCode != 0 {
+			t.Fatalf("Exec after blackhole openSession result = %+v, want stdout=%q exitCode=0", afterRes, "ok:after\n")
+		}
+		if got := srv.AcceptCount(); got != 2 {
+			t.Fatalf("AcceptCount after blackhole openSession eviction = %d, want 2", got)
+		}
+
+		if err := client.Close(); err != nil {
+			t.Fatalf("client.Close() failed: %v", err)
+		}
+		srv.CloseAllConns()
+		waitForActiveConns(t, srv, 0, 500*time.Millisecond)
+		assertNoGoroutineMatching(t, allClientAndMuxGoroutines, 500*time.Millisecond)
+	})
 }
