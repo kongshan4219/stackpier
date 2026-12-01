@@ -20,3 +20,6 @@ desktop.ini
 *.db-wal
 *.db-shm
 *.exe
+
+# IDE 本地配置
+.idea/
