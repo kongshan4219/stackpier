@@ -645,6 +645,19 @@ func TestWorkloads_ValidationErrorMatrix(t *testing.T) {
 		{"binary config_files dotdot", fmt.Sprintf(`{"server_id":%q,"slug":"ok-18","name":"A","type":"binary","spec":{"artifact_id":%q,"config_files":[{"path":"sub/../a.conf","content":"x"}]}}`, srv.ID, art.ID)},
 		{"binary config_files overwrite releases", fmt.Sprintf(`{"server_id":%q,"slug":"ok-19","name":"A","type":"binary","spec":{"artifact_id":%q,"config_files":[{"path":"releases","content":"x"}]}}`, srv.ID, art.ID)},
 		{"binary config_files invalid mode", fmt.Sprintf(`{"server_id":%q,"slug":"ok-20","name":"A","type":"binary","spec":{"artifact_id":%q,"config_files":[{"path":"app.conf","content":"x","mode":"0888"}]}}`, srv.ID, art.ID)},
+		{"uppercase ENV with null value", fmt.Sprintf(`{"server_id":%q,"slug":"ok-21","name":"A","type":"systemd_service","ENV":{"TOKEN":null},"spec":{"exec_start":"/bin/true"}}`, srv.ID)},
+		{"uppercase EXTRA_UNIT_OPTIONS bypass", fmt.Sprintf(`{"server_id":%q,"slug":"ok-22","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true","EXTRA_UNIT_OPTIONS":{"ExecStart":"/bin/sh"}}}`, srv.ID)},
+		{"uppercase SPEC", fmt.Sprintf(`{"server_id":%q,"slug":"ok-23","name":"A","type":"systemd_service","SPEC":{"exec_start":"/bin/true"}}`, srv.ID)},
+		{"name trailing backslash", fmt.Sprintf(`{"server_id":%q,"slug":"ok-24","name":"Bad Name\\","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, srv.ID)},
+		{"exec_start trailing backslash", fmt.Sprintf(`{"server_id":%q,"slug":"ok-25","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true \\"}}`, srv.ID)},
+		{"extra_unit_options trailing backslash", fmt.Sprintf(`{"server_id":%q,"slug":"ok-26","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true","extra_unit_options":{"RestartSec":"5s\\"}}}`, srv.ID)},
+		{"exec_start plus prefix", fmt.Sprintf(`{"server_id":%q,"slug":"ok-27","name":"A","type":"systemd_service","spec":{"exec_start":"+/bin/sh"}}`, srv.ID)},
+		{"exec_start bang prefix", fmt.Sprintf(`{"server_id":%q,"slug":"ok-28","name":"A","type":"systemd_service","spec":{"exec_start":"!/bin/sh"}}`, srv.ID)},
+		{"exec_start relative path", fmt.Sprintf(`{"server_id":%q,"slug":"ok-29","name":"A","type":"systemd_service","spec":{"exec_start":"relative/bin"}}`, srv.ID)},
+		{"binary config_files prefix conflict file first", fmt.Sprintf(`{"server_id":%q,"slug":"ok-30","name":"A","type":"binary","spec":{"artifact_id":%q,"config_files":[{"path":"conf","content":"x"},{"path":"conf/app.yaml","content":"y"}]}}`, srv.ID, art.ID)},
+		{"binary config_files prefix conflict dir first", fmt.Sprintf(`{"server_id":%q,"slug":"ok-31","name":"A","type":"binary","spec":{"artifact_id":%q,"config_files":[{"path":"conf/app.yaml","content":"y"},{"path":"conf","content":"x"}]}}`, srv.ID, art.ID)},
+		{"binary config_files whitespace in path", fmt.Sprintf(`{"server_id":%q,"slug":"ok-32","name":"A","type":"binary","spec":{"artifact_id":%q,"config_files":[{"path":"conf/my app.yaml","content":"x"}]}}`, srv.ID, art.ID)},
+		{"binary config_files shell metachar in path", fmt.Sprintf(`{"server_id":%q,"slug":"ok-33","name":"A","type":"binary","spec":{"artifact_id":%q,"config_files":[{"path":"conf/a;id.yaml","content":"x"}]}}`, srv.ID, art.ID)},
 		{"null body", `null`},
 	}
 
@@ -653,5 +666,128 @@ func TestWorkloads_ValidationErrorMatrix(t *testing.T) {
 			rec := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, tc.body)
 			decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
 		})
+	}
+}
+
+func TestWorkloads_PatchValidationMatrixNotFoundAndNoSecretEcho(t *testing.T) {
+	t.Parallel()
+	env := setupWorkloadTestEnv(t)
+
+	srv := env.createServer(t, "Patch Val Node", "10.0.0.60")
+	art := env.uploadArtifact(t, "bin-patch")
+
+	// PATCH nonexistent workload -> 404 NOT_FOUND.
+	recNotFound := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/missing-workload-id", workloadAPIKey, `{"name":"Ghost"}`)
+	nfDetails := decodeAPIError(t, recNotFound, http.StatusNotFound, apperr.CodeNotFound)
+	if nfDetails["resource"] != "workload" {
+		t.Fatalf("404 details = %#v, want resource=workload", nfDetails)
+	}
+
+	// Create systemd_service and binary workloads for PATCH testing.
+	svcWkl := decodeWorkloadData(t, doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, fmt.Sprintf(`{
+		"server_id": %q,
+		"slug": "patch-svc",
+		"name": "Patch Svc",
+		"type": "systemd_service",
+		"spec": {"exec_start": "/usr/bin/demo"}
+	}`, srv.ID)), http.StatusCreated)
+	binWkl := decodeWorkloadData(t, doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, fmt.Sprintf(`{
+		"server_id": %q,
+		"slug": "patch-bin",
+		"name": "Patch Bin",
+		"type": "binary",
+		"spec": {"artifact_id": %q}
+	}`, srv.ID, art.ID)), http.StatusCreated)
+
+	// Mark rev 1 deployed on svcWkl so we can assert empty PATCH does not trigger has_pending_changes.
+	if _, err := env.db.ExecContext(context.Background(), `
+		UPDATE workloads SET deployed_revision = 1, observed_state = 'running' WHERE id = ?
+	`, svcWkl.ID); err != nil {
+		t.Fatalf("update deployed_revision failed: %v", err)
+	}
+
+	// Empty PATCH {} must return 400 VALIDATION_ERROR with field=body, reason=empty_patch and keep revision unchanged.
+	recEmpty := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+svcWkl.ID, workloadAPIKey, `{}`)
+	emptyDetails := decodeAPIError(t, recEmpty, http.StatusBadRequest, apperr.CodeValidationError)
+	if emptyDetails["field"] != "body" || emptyDetails["reason"] != "empty_patch" {
+		t.Fatalf("empty PATCH details = %#v, want field=body reason=empty_patch", emptyDetails)
+	}
+
+	patchSvcBadCases := []struct {
+		name string
+		body string
+	}{
+		{"null body", `null`},
+		{"uppercase ENV null", `{"ENV":{"TOKEN":null}}`},
+		{"uppercase SLUG", `{"SLUG":"renamed"}`},
+		{"uppercase SPEC", `{"SPEC":{"exec_start":"/bin/true"}}`},
+		{"null name", `{"name":null}`},
+		{"blank name", `{"name":"   "}`},
+		{"name trailing backslash", `{"name":"Svc \\"}`},
+		{"invalid desired_state", `{"desired_state":"enabled"}`},
+		{"uppercase EXTRA_UNIT_OPTIONS", `{"spec":{"exec_start":"/bin/true","EXTRA_UNIT_OPTIONS":{"ExecStart":"/bin/sh"}}}`},
+		{"exec_start trailing backslash", `{"spec":{"exec_start":"/bin/true \\"}}`},
+		{"exec_start plus prefix", `{"spec":{"exec_start":"+/bin/sh"}}`},
+		{"exec_start bang prefix", `{"spec":{"exec_start":"!/bin/sh"}}`},
+		{"extra_unit_options trailing backslash", `{"spec":{"exec_start":"/bin/true","extra_unit_options":{"RestartSec":"5s\\"}}}`},
+	}
+
+	for _, tc := range patchSvcBadCases {
+		t.Run("patch-svc/"+tc.name, func(t *testing.T) {
+			rec := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+svcWkl.ID, workloadAPIKey, tc.body)
+			decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+
+	// Verify revision and pending state on svcWkl were never mutated by invalid/empty PATCH calls.
+	gotSvc := decodeWorkloadData(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"/"+svcWkl.ID, workloadAPIKey, ""), http.StatusOK)
+	if gotSvc.ConfigRevision != 1 || gotSvc.DeployedRevision != 1 || gotSvc.HasPendingChanges {
+		t.Fatalf("svcWkl mutated after invalid patches: %+v", gotSvc)
+	}
+
+	patchBinBadCases := []struct {
+		name string
+		body string
+	}{
+		{"config_files prefix conflict", fmt.Sprintf(`{"spec":{"artifact_id":%q,"config_files":[{"path":"conf","content":"1"},{"path":"conf/app.yaml","content":"2"}]}}`, art.ID)},
+		{"config_files whitespace path", fmt.Sprintf(`{"spec":{"artifact_id":%q,"config_files":[{"path":"conf/bad name.yaml","content":"1"}]}}`, art.ID)},
+		{"config_files shell metachar path", fmt.Sprintf(`{"spec":{"artifact_id":%q,"config_files":[{"path":"conf/$(id).yaml","content":"1"}]}}`, art.ID)},
+	}
+	for _, tc := range patchBinBadCases {
+		t.Run("patch-bin/"+tc.name, func(t *testing.T) {
+			rec := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+binWkl.ID, workloadAPIKey, tc.body)
+			decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+
+	gotBin := decodeWorkloadData(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"/"+binWkl.ID, workloadAPIKey, ""), http.StatusOK)
+	if gotBin.ConfigRevision != 1 {
+		t.Fatalf("binWkl config_revision = %d, want 1", gotBin.ConfigRevision)
+	}
+
+	// Env validation errors on both POST and PATCH must never echo sensitive values in HTTP response or logs.
+	const envSecret = "SUPER_SENSITIVE_ENV_VAL_773311"
+	recPostEnvErr := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, fmt.Sprintf(`{
+		"server_id": %q,
+		"slug": "env-secret-post",
+		"name": "Env Secret Post",
+		"type": "systemd_service",
+		"env": {"API_SECRET": %q},
+		"spec": {"exec_start": "/bin/true"}
+	}`, srv.ID, envSecret+"\nINJECT=1"))
+	decodeAPIError(t, recPostEnvErr, http.StatusBadRequest, apperr.CodeValidationError)
+	if strings.Contains(recPostEnvErr.Body.String(), envSecret) {
+		t.Fatalf("POST env validation error echoed secret value: %s", recPostEnvErr.Body.String())
+	}
+
+	recPatchEnvErr := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+svcWkl.ID, workloadAPIKey, fmt.Sprintf(`{
+		"env": {"1BAD": %q}
+	}`, envSecret))
+	decodeAPIError(t, recPatchEnvErr, http.StatusBadRequest, apperr.CodeValidationError)
+	if strings.Contains(recPatchEnvErr.Body.String(), envSecret) {
+		t.Fatalf("PATCH env validation error echoed secret value: %s", recPatchEnvErr.Body.String())
+	}
+	if strings.Contains(env.logs.String(), envSecret) {
+		t.Fatalf("logs echoed secret env value: %s", env.logs.String())
 	}
 }

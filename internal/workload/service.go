@@ -19,7 +19,10 @@ import (
 	"modernc.org/sqlite"
 )
 
-const sqliteConstraintUniqueCode = 2067
+const (
+	sqliteConstraintForeignKeyCode = 787
+	sqliteConstraintUniqueCode     = 2067
+)
 
 // ActiveTaskCheck inspects within the caller's transaction whether workloadID has
 // an active (pending/running) task. Returning a non-empty activeTaskID blocks deletion
@@ -195,6 +198,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		if isUniqueConstraintError(err) {
 			return Workload{}, slugConflictError()
 		}
+		if isForeignKeyConstraintError(err) {
+			return Workload{}, resourceNotFound("server", serverID)
+		}
 		return Workload{}, fmt.Errorf("insert workload: %w", err)
 	}
 
@@ -203,6 +209,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 			INSERT INTO workload_artifact_refs (workload_id, artifact_id) VALUES (?, ?)`,
 			w.ID, artifactID,
 		); err != nil {
+			if isForeignKeyConstraintError(err) {
+				return Workload{}, resourceNotFound("artifact", artifactID)
+			}
 			return Workload{}, fmt.Errorf("insert workload artifact ref: %w", err)
 		}
 	}
@@ -337,6 +346,9 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 	if s == nil || s.db == nil {
 		return Workload{}, errors.New("workload service db is not configured")
 	}
+	if in.Name == nil && in.Description == nil && in.Spec == nil && in.Env == nil && in.DesiredState == nil {
+		return Workload{}, validationError("body", "empty_patch", "patch request must specify at least one updatable field")
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -447,6 +459,9 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 			ON CONFLICT(workload_id) DO UPDATE SET artifact_id = excluded.artifact_id`,
 			id, newArtifactID,
 		); err != nil {
+			if isForeignKeyConstraintError(err) {
+				return Workload{}, resourceNotFound("artifact", newArtifactID)
+			}
 			return Workload{}, fmt.Errorf("update workload artifact ref: %w", err)
 		}
 	}
@@ -836,9 +851,23 @@ func slugConflictError() *apperr.AppError {
 }
 
 func isUniqueConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqliteConstraintUniqueCode {
 		return true
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
+}
+
+func isForeignKeyConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqliteConstraintForeignKeyCode {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "foreign key constraint failed")
 }

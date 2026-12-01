@@ -17,11 +17,12 @@ import (
 )
 
 var (
-	slugPattern          = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
-	envKeyPattern        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	workingDirPattern    = regexp.MustCompile(`^[A-Za-z0-9/_.-]+$`)
-	runUserPattern       = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	octalFileModePattern = regexp.MustCompile(`^0?[0-7]{3}$`)
+	slugPattern           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+	envKeyPattern         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	workingDirPattern     = regexp.MustCompile(`^[A-Za-z0-9/_.-]+$`)
+	configFilePathPattern = regexp.MustCompile(`^[A-Za-z0-9/_.-]+$`)
+	runUserPattern        = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	octalFileModePattern  = regexp.MustCompile(`^0?[0-7]{3}$`)
 )
 
 var allowedRestartPolicies = map[string]struct{}{
@@ -90,9 +91,15 @@ func validateName(raw string) (string, error) {
 	if containsControlChar(raw) {
 		return "", validationError("name", "invalid_characters", "name must not contain control characters")
 	}
+	if hasTrailingBackslash(raw) {
+		return "", validationError("name", "trailing_backslash", "name must not end with a line-continuation backslash")
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", validationError("name", "required", "name must not be empty")
+	}
+	if hasTrailingBackslash(trimmed) {
+		return "", validationError("name", "trailing_backslash", "name must not end with a line-continuation backslash")
 	}
 	return trimmed, nil
 }
@@ -265,6 +272,7 @@ func parseAndValidateBinarySpec(raw json.RawMessage) (BinarySpec, error) {
 	if len(in.ConfigFiles) > 0 {
 		configFiles = make([]ConfigFile, 0, len(in.ConfigFiles))
 		seenPaths := make(map[string]struct{}, len(in.ConfigFiles))
+		seenDirs := make(map[string]struct{}, len(in.ConfigFiles))
 		for i, elem := range in.ConfigFiles {
 			fieldPrefix := fmt.Sprintf("spec.config_files[%d]", i)
 			var rawCF rawConfigFile
@@ -278,7 +286,18 @@ func parseAndValidateBinarySpec(raw json.RawMessage) (BinarySpec, error) {
 			if _, dup := seenPaths[relPath]; dup {
 				return BinarySpec{}, validationError(fieldPrefix+".path", "duplicate_path", fmt.Sprintf("duplicate config_files path %q", relPath))
 			}
+			if _, dirConflict := seenDirs[relPath]; dirConflict {
+				return BinarySpec{}, validationError(fieldPrefix+".path", "path_conflict", fmt.Sprintf("config_files path %q conflicts with parent directory of another config file", relPath))
+			}
+			for dir := path.Dir(relPath); dir != "." && dir != "/"; dir = path.Dir(dir) {
+				if _, fileConflict := seenPaths[dir]; fileConflict {
+					return BinarySpec{}, validationError(fieldPrefix+".path", "path_conflict", fmt.Sprintf("config_files path %q conflicts with existing config file %q", relPath, dir))
+				}
+			}
 			seenPaths[relPath] = struct{}{}
+			for dir := path.Dir(relPath); dir != "." && dir != "/"; dir = path.Dir(dir) {
+				seenDirs[dir] = struct{}{}
+			}
 
 			if strings.ContainsRune(rawCF.Content, '\x00') {
 				return BinarySpec{}, validationError(fieldPrefix+".content", "invalid_characters", "config_files content must not contain NUL bytes")
@@ -307,11 +326,11 @@ func parseAndValidateBinarySpec(raw json.RawMessage) (BinarySpec, error) {
 }
 
 type rawSystemdServiceSpec struct {
-	ExecStart        string            `json:"exec_start"`
-	WorkingDir       string            `json:"working_dir"`
-	RunUser          string            `json:"run_user"`
-	RestartPolicy    *string           `json:"restart_policy"`
-	ExtraUnitOptions map[string]string `json:"extra_unit_options"`
+	ExecStart        string          `json:"exec_start"`
+	WorkingDir       string          `json:"working_dir"`
+	RunUser          string          `json:"run_user"`
+	RestartPolicy    *string         `json:"restart_policy"`
+	ExtraUnitOptions json.RawMessage `json:"extra_unit_options"`
 }
 
 func parseAndValidateSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec, error) {
@@ -321,12 +340,9 @@ func parseAndValidateSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec
 		return SystemdServiceSpec{}, err
 	}
 
-	if containsControlChar(in.ExecStart) {
-		return SystemdServiceSpec{}, validationError("spec.exec_start", "invalid_characters", "spec.exec_start must not contain control characters or newlines")
-	}
-	execStart := strings.TrimSpace(in.ExecStart)
-	if execStart == "" {
-		return SystemdServiceSpec{}, validationError("spec.exec_start", "required", "spec.exec_start must not be empty")
+	execStart, err := validateSystemdExecStart(in.ExecStart, "spec.exec_start")
+	if err != nil {
+		return SystemdServiceSpec{}, err
 	}
 
 	workingDir, err := validateWorkingDir(in.WorkingDir, "spec.working_dir")
@@ -344,13 +360,14 @@ func parseAndValidateSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec
 
 	var extraOpts map[string]string
 	if rawExtra, ok := rawFields["extra_unit_options"]; ok {
-		if err := validateStrictStringMapJSON(rawExtra, "spec.extra_unit_options"); err != nil {
+		parsedExtra, err := decodeStrictStringMapJSON(rawExtra, "spec.extra_unit_options")
+		if err != nil {
 			return SystemdServiceSpec{}, err
 		}
-		if len(in.ExtraUnitOptions) > 0 {
-			extraOpts = make(map[string]string, len(in.ExtraUnitOptions))
-			keys := make([]string, 0, len(in.ExtraUnitOptions))
-			for k := range in.ExtraUnitOptions {
+		if len(parsedExtra) > 0 {
+			extraOpts = make(map[string]string, len(parsedExtra))
+			keys := make([]string, 0, len(parsedExtra))
+			for k := range parsedExtra {
 				keys = append(keys, k)
 			}
 			sort.Strings(keys)
@@ -359,13 +376,19 @@ func parseAndValidateSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec
 				if _, allowed := allowedExtraUnitOptions[k]; !allowed {
 					return SystemdServiceSpec{}, validationError(entryField, "disallowed_option", fmt.Sprintf("extra_unit_options key %q is not allowed", k))
 				}
-				val := in.ExtraUnitOptions[k]
+				val := parsedExtra[k]
 				if containsControlChar(val) {
 					return SystemdServiceSpec{}, validationError(entryField, "invalid_characters", "extra_unit_options value must not contain control characters or newlines")
+				}
+				if hasTrailingBackslash(val) {
+					return SystemdServiceSpec{}, validationError(entryField, "trailing_backslash", "extra_unit_options value must not end with a line-continuation backslash")
 				}
 				trimmedVal := strings.TrimSpace(val)
 				if trimmedVal == "" {
 					return SystemdServiceSpec{}, validationError(entryField, "required", "extra_unit_options value must not be empty")
+				}
+				if hasTrailingBackslash(trimmedVal) {
+					return SystemdServiceSpec{}, validationError(entryField, "trailing_backslash", "extra_unit_options value must not end with a line-continuation backslash")
 				}
 				extraOpts[k] = trimmedVal
 			}
@@ -379,6 +402,99 @@ func parseAndValidateSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec
 		RestartPolicy:    restartPolicy,
 		ExtraUnitOptions: extraOpts,
 	}, nil
+}
+
+// hasTrailingBackslash returns true if s (or s without trailing horizontal whitespace)
+// ends with a backslash, which systemd.syntax(7) interprets as line continuation.
+func hasTrailingBackslash(s string) bool {
+	if strings.HasSuffix(s, `\`) {
+		return true
+	}
+	trimmed := strings.TrimRight(s, " \t")
+	return strings.HasSuffix(trimmed, `\`)
+}
+
+func validateSystemdExecStart(raw, field string) (string, error) {
+	if containsControlChar(raw) {
+		return "", validationError(field, "invalid_characters", field+" must not contain control characters or newlines")
+	}
+	if hasTrailingBackslash(raw) {
+		return "", validationError(field, "trailing_backslash", field+" must not end with a line-continuation backslash")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", validationError(field, "required", field+" must not be empty")
+	}
+	if hasTrailingBackslash(trimmed) {
+		return "", validationError(field, "trailing_backslash", field+" must not end with a line-continuation backslash")
+	}
+
+	// Reject systemd privilege-escalation prefixes (+, !, !!) in any leading modifier combination
+	// (e.g., +, !, !!, -+, @!, :-!!) per systemd.service(5) defense-in-depth.
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return "", validationError(field, "required", field+" must not be empty")
+	}
+	firstToken := fields[0]
+	rest := firstToken
+	for len(rest) > 0 {
+		switch rest[0] {
+		case '+', '!':
+			return "", validationError(field, "disallowed_prefix", field+" must not use systemd privilege-escalation prefixes ('+' or '!')")
+		case '@', '-', ':':
+			rest = rest[1:]
+		default:
+			goto donePrefixCheck
+		}
+	}
+donePrefixCheck:
+	if rest == "" {
+		return "", validationError(field, "invalid_format", field+" must specify an executable command after prefix modifiers")
+	}
+
+	prefixLen := len(firstToken) - len(rest)
+	afterPrefix := trimmed[prefixLen:]
+	execPath, ok := extractExecStartPath(afterPrefix, rest)
+	if !ok {
+		return "", validationError(field, "invalid_format", field+" has malformed executable path quoting")
+	}
+	if !strings.HasPrefix(execPath, "/") || execPath == "/" || strings.HasSuffix(execPath, "/") {
+		return "", validationError(field, "invalid_format", field+" executable must be an absolute file path starting with '/'")
+	}
+	for _, seg := range strings.Split(execPath, "/") {
+		if seg == ".." {
+			return "", validationError(field, "path_traversal", field+" executable path must not contain '..' segments")
+		}
+	}
+
+	return trimmed, nil
+}
+
+func extractExecStartPath(afterPrefix, fallbackToken string) (string, bool) {
+	if len(afterPrefix) == 0 {
+		return "", false
+	}
+	quote := afterPrefix[0]
+	if quote != '"' && quote != '\'' {
+		return fallbackToken, true
+	}
+	var b strings.Builder
+	for i := 1; i < len(afterPrefix); i++ {
+		ch := afterPrefix[i]
+		if quote == '"' && ch == '\\' && i+1 < len(afterPrefix) {
+			i++
+			b.WriteByte(afterPrefix[i])
+			continue
+		}
+		if ch == quote {
+			if i+1 < len(afterPrefix) && afterPrefix[i+1] != ' ' && afterPrefix[i+1] != '\t' {
+				return "", false
+			}
+			return b.String(), true
+		}
+		b.WriteByte(ch)
+	}
+	return "", false
 }
 
 func validateWorkingDir(raw, field string) (string, error) {
@@ -438,6 +554,9 @@ func validateConfigFilePath(raw, field string) (string, error) {
 	}
 	if strings.TrimSpace(raw) != raw {
 		return "", validationError(field, "invalid_characters", field+" must not have leading or trailing whitespace")
+	}
+	if !configFilePathPattern.MatchString(raw) {
+		return "", validationError(field, "invalid_characters", field+" contains disallowed characters or whitespace")
 	}
 
 	for _, seg := range strings.Split(raw, "/") {

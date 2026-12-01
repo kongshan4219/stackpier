@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
@@ -426,5 +427,612 @@ func TestService_ArtifactReferenceCheckAndDeployHelpers(t *testing.T) {
 	}
 	if _, err := svc.Get(context.Background(), w1.ID); err == nil {
 		t.Fatal("Get after DeleteTx succeeded, want NOT_FOUND")
+	}
+}
+
+func TestStrictJSONRejectsCaseVariantKeys(t *testing.T) {
+	t.Parallel()
+
+	createCases := []struct {
+		name string
+		raw  string
+	}{
+		{"uppercase ENV with null entry", `{"server_id":"s1","slug":"a","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true"},"ENV":{"TOKEN":null}}`},
+		{"uppercase ENV with string entry", `{"server_id":"s1","slug":"a","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true"},"ENV":{"TOKEN":"v"}}`},
+		{"mixed-case Env", `{"server_id":"s1","slug":"a","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true"},"Env":{"TOKEN":"v"}}`},
+		{"uppercase SPEC", `{"server_id":"s1","slug":"a","name":"A","type":"systemd_service","SPEC":{"exec_start":"/bin/true"}}`},
+		{"uppercase SLUG", `{"server_id":"s1","SLUG":"a","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`},
+		{"uppercase SERVER_ID", `{"SERVER_ID":"s1","slug":"a","name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`},
+		{"uppercase NAME", `{"server_id":"s1","slug":"a","NAME":"A","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`},
+	}
+
+	for _, tc := range createCases {
+		t.Run("create/"+tc.name, func(t *testing.T) {
+			var in workload.CreateInput
+			err := json.Unmarshal([]byte(tc.raw), &in)
+			assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+
+	patchCases := []struct {
+		name string
+		raw  string
+	}{
+		{"uppercase ENV with null entry", `{"ENV":{"TOKEN":null}}`},
+		{"uppercase SPEC", `{"SPEC":{"exec_start":"/bin/true"}}`},
+		{"uppercase SLUG", `{"SLUG":"other"}`},
+		{"uppercase NAME", `{"NAME":"Updated"}`},
+	}
+
+	for _, tc := range patchCases {
+		t.Run("patch/"+tc.name, func(t *testing.T) {
+			var in workload.PatchInput
+			err := json.Unmarshal([]byte(tc.raw), &in)
+			assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+
+	// Nested spec & config_files case-variant keys must also be rejected with 400 VALIDATION_ERROR.
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	seedArtifact(t, db, "art-1")
+	svc := workload.NewService(db, nil)
+
+	specCases := []struct {
+		name string
+		in   workload.CreateInput
+	}{
+		{
+			name: "uppercase EXTRA_UNIT_OPTIONS bypass attempt",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "case-1", Name: "Case 1", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","EXTRA_UNIT_OPTIONS":{"ExecStart":"/bin/sh"}}`),
+			},
+		},
+		{
+			name: "mixed-case Extra_Unit_Options",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "case-2", Name: "Case 2", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","Extra_Unit_Options":{"RestartSec":"5s"}}`),
+			},
+		},
+		{
+			name: "uppercase EXEC_START",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "case-3", Name: "Case 3", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"EXEC_START":"/bin/true"}`),
+			},
+		},
+		{
+			name: "uppercase ARTIFACT_ID",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "case-4", Name: "Case 4", Type: workload.TypeBinary,
+				Spec: json.RawMessage(`{"ARTIFACT_ID":"art-1"}`),
+			},
+		},
+		{
+			name: "uppercase config_files PATH",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "case-5", Name: "Case 5", Type: workload.TypeBinary,
+				Spec: json.RawMessage(`{"artifact_id":"art-1","config_files":[{"PATH":"app.conf","content":"x"}]}`),
+			},
+		},
+	}
+
+	for _, tc := range specCases {
+		t.Run("spec/"+tc.name, func(t *testing.T) {
+			_, err := svc.Create(context.Background(), tc.in)
+			assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+}
+
+func TestService_SystemdBackslashAndExecStartValidation(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	svc := workload.NewService(db, nil)
+
+	badInputs := []struct {
+		name string
+		in   workload.CreateInput
+	}{
+		{
+			name: "name trailing backslash",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "bs-1", Name: `My Service\`, Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true"}`),
+			},
+		},
+		{
+			name: "name trailing backslash with spaces",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "bs-2", Name: "My Service\\   ", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true"}`),
+			},
+		},
+		{
+			name: "exec_start trailing backslash",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "bs-3", Name: "BS 3", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/usr/bin/demo \\"}`),
+			},
+		},
+		{
+			name: "exec_start trailing backslash with spaces",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "bs-4", Name: "BS 4", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/usr/bin/demo --flag \\   "}`),
+			},
+		},
+		{
+			name: "extra_unit_options trailing backslash",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "bs-5", Name: "BS 5", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/usr/bin/demo","extra_unit_options":{"After":"network.target \\"}}`),
+			},
+		},
+		{
+			name: "extra_unit_options trailing backslash with spaces",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "bs-6", Name: "BS 6", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/usr/bin/demo","extra_unit_options":{"RestartSec":"5s\\   "}}`),
+			},
+		},
+		{
+			name: "exec_start plus prefix",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-1", Name: "PX 1", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"+/bin/sh -c id"}`),
+			},
+		},
+		{
+			name: "exec_start bang prefix",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-2", Name: "PX 2", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"!/bin/sh"}`),
+			},
+		},
+		{
+			name: "exec_start double-bang prefix",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-3", Name: "PX 3", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"!!/bin/sh"}`),
+			},
+		},
+		{
+			name: "exec_start combined modifier with plus",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-4", Name: "PX 4", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"-+/bin/sh"}`),
+			},
+		},
+		{
+			name: "exec_start combined modifier with bang",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-5", Name: "PX 5", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":":-!!/bin/sh"}`),
+			},
+		},
+		{
+			name: "exec_start standalone plus modifier",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-6", Name: "PX 6", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"+ /bin/sh"}`),
+			},
+		},
+		{
+			name: "exec_start standalone dash modifier",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-7", Name: "PX 7", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"- /bin/sh"}`),
+			},
+		},
+		{
+			name: "exec_start relative path",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-8", Name: "PX 8", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"relative/bin --flag"}`),
+			},
+		},
+		{
+			name: "exec_start bare command without slash",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-9", Name: "PX 9", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"sh -c id"}`),
+			},
+		},
+		{
+			name: "exec_start root slash only",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-10", Name: "PX 10", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/"}`),
+			},
+		},
+		{
+			name: "exec_start directory trailing slash",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-11", Name: "PX 11", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/usr/bin/"}`),
+			},
+		},
+		{
+			name: "exec_start path traversal segment",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "px-12", Name: "PX 12", Type: workload.TypeSystemdService,
+				Spec: json.RawMessage(`{"exec_start":"/usr/bin/../../bin/sh"}`),
+			},
+		},
+	}
+
+	for _, tc := range badInputs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Create(context.Background(), tc.in)
+			assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+
+	// Valid exec_start formats (including allowed '-' modifier and quoted absolute path) remain accepted.
+	for i, execStart := range []string{
+		"/usr/local/bin/demo --serve",
+		"-/usr/local/bin/demo --optional",
+		`"/usr/local/bin/my app" --flag`,
+	} {
+		w, err := svc.Create(context.Background(), workload.CreateInput{
+			ServerID: "srv-1",
+			Slug:     "valid-exec-" + string(rune('a'+i)),
+			Name:     "Valid Exec",
+			Type:     workload.TypeSystemdService,
+			Spec:     json.RawMessage(`{"exec_start":` + mustMarshalJSONString(t, execStart) + `}`),
+		})
+		if err != nil {
+			t.Fatalf("Create valid exec_start %q failed: %v", execStart, err)
+		}
+		if w.ID == "" {
+			t.Fatalf("empty ID for valid exec_start %q", execStart)
+		}
+	}
+}
+
+func mustMarshalJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("json.Marshal(%q) failed: %v", s, err)
+	}
+	return string(b)
+}
+
+func TestService_ConfigFilesPrefixConflictAndSafeCharset(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	seedArtifact(t, db, "art-1")
+	svc := workload.NewService(db, nil)
+
+	badCases := []struct {
+		name string
+		spec string
+	}{
+		{
+			name: "file then nested file under same name",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"conf","content":"1"},{"path":"conf/app.yaml","content":"2"}]}`,
+		},
+		{
+			name: "nested file then file with parent dir name",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"conf/app.yaml","content":"1"},{"path":"conf","content":"2"}]}`,
+		},
+		{
+			name: "deep nested prefix conflict file first",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"a/b","content":"1"},{"path":"a/b/c/d.yaml","content":"2"}]}`,
+		},
+		{
+			name: "deep nested prefix conflict dir first",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"a/b/c/d.yaml","content":"1"},{"path":"a/b","content":"2"}]}`,
+		},
+		{
+			name: "path containing space",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"conf/my app.yaml","content":"1"}]}`,
+		},
+		{
+			name: "path containing semicolon",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"conf/a;id.yaml","content":"1"}]}`,
+		},
+		{
+			name: "path containing command substitution",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"conf/$(id).yaml","content":"1"}]}`,
+		},
+		{
+			name: "path containing single quote",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"conf/a'b.yaml","content":"1"}]}`,
+		},
+		{
+			name: "path containing dollar sign",
+			spec: `{"artifact_id":"art-1","config_files":[{"path":"conf/a$HOME.yaml","content":"1"}]}`,
+		},
+	}
+
+	for i, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Create(context.Background(), workload.CreateInput{
+				ServerID: "srv-1",
+				Slug:     "cf-bad-" + string(rune('a'+i)),
+				Name:     "CF Bad",
+				Type:     workload.TypeBinary,
+				Spec:     json.RawMessage(tc.spec),
+			})
+			assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+
+	// Non-conflicting sibling/prefix-like names must remain valid.
+	_, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID: "srv-1",
+		Slug:     "cf-good",
+		Name:     "CF Good",
+		Type:     workload.TypeBinary,
+		Spec: json.RawMessage(`{
+			"artifact_id": "art-1",
+			"config_files": [
+				{"path": "conf", "content": "x"},
+				{"path": "conf2/app.yaml", "content": "y"},
+				{"path": "sub/a.yaml", "content": "1"},
+				{"path": "sub/b_1-2.yaml", "content": "2"}
+			]
+		}`),
+	})
+	if err != nil {
+		t.Fatalf("Create with non-conflicting config_files failed: %v", err)
+	}
+}
+
+func TestService_EmptyPatchRejectedWithoutRevisionIncrement(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	svc := workload.NewService(db, nil)
+
+	created, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID: "srv-1",
+		Slug:     "empty-patch-app",
+		Name:     "Empty Patch App",
+		Type:     workload.TypeSystemdService,
+		Spec:     json.RawMessage(`{"exec_start":"/bin/true"}`),
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	// Mark rev 1 deployed so has_pending_changes == false.
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	if err := svc.ApplyDeploySuccessTx(context.Background(), tx, created.ID, 1, workload.ObservedStateRunning, clock.FormatRFC3339(clock.Now())); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("ApplyDeploySuccessTx failed: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	_, err = svc.Patch(context.Background(), created.ID, workload.PatchInput{})
+	appErr := assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+	details, _ := appErr.Details.(map[string]any)
+	if details["field"] != "body" || details["reason"] != "empty_patch" {
+		t.Fatalf("empty patch details = %#v, want field=body reason=empty_patch", details)
+	}
+
+	got, err := svc.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if got.ConfigRevision != 1 || got.DeployedRevision != 1 || got.HasPendingChanges {
+		t.Fatalf("after empty patch = %+v, want config_revision=1 deployed_revision=1 has_pending_changes=false", got)
+	}
+}
+
+func TestService_ApplyDeploySuccessTxPreservesConcurrentPatchRevision(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	svc := workload.NewService(db, nil)
+
+	created, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID: "srv-1",
+		Slug:     "concurrent-patch",
+		Name:     "Rev 1",
+		Type:     workload.TypeSystemdService,
+		Env:      map[string]string{"MODE": "v1"},
+		Spec:     json.RawMessage(`{"exec_start":"/usr/bin/demo --v1"}`),
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	// Simulate PATCH arriving while deploy for revision 1 is in flight -> increments config_revision to 2.
+	newName := "Rev 2"
+	newEnv := map[string]string{"MODE": "v2"}
+	patched, err := svc.Patch(context.Background(), created.ID, workload.PatchInput{
+		Name: &newName,
+		Env:  &newEnv,
+	})
+	if err != nil {
+		t.Fatalf("Patch failed: %v", err)
+	}
+	if patched.ConfigRevision != 2 || patched.DeployedRevision != 0 || !patched.HasPendingChanges {
+		t.Fatalf("after Patch = %+v, want rev 2/0 pending=true", patched)
+	}
+
+	// Now deploy for revision 1 completes: ApplyDeploySuccessTx must record deployed_revision=1
+	// while keeping config_revision=2 and has_pending_changes=true.
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	syncedAt := clock.FormatRFC3339(clock.Now())
+	if err := svc.ApplyDeploySuccessTx(context.Background(), tx, created.ID, 1, workload.ObservedStateRunning, syncedAt); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("ApplyDeploySuccessTx failed: %v", err)
+	}
+	gotTx, _, err := svc.GetByIDTx(context.Background(), tx, created.ID)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("GetByIDTx failed: %v", err)
+	}
+	if gotTx.ConfigRevision != 2 || gotTx.DeployedRevision != 1 || !gotTx.HasPendingChanges {
+		_ = tx.Rollback()
+		t.Fatalf("GetByIDTx after deploy rev 1 = %+v, want config_revision=2 deployed_revision=1 has_pending_changes=true", gotTx)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	got, err := svc.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if got.ConfigRevision != 2 || got.DeployedRevision != 1 || !got.HasPendingChanges {
+		t.Fatalf("Get after deploy rev 1 = %+v, want config_revision=2 deployed_revision=1 has_pending_changes=true", got)
+	}
+	if got.Name != "Rev 2" || got.Env["MODE"] != "v2" || got.ObservedState != workload.ObservedStateRunning {
+		t.Fatalf("patched fields clobbered after deploy: %+v", got)
+	}
+}
+
+func TestService_ForeignKeyConstraintFallbackMapsToNotFound(t *testing.T) {
+	t.Parallel()
+
+	t.Run("create missing server fk race", func(t *testing.T) {
+		db := openTestDB(t)
+		seedServer(t, db, "srv-fk", "online")
+		svc := workload.NewService(db, nil)
+
+		if _, err := db.ExecContext(context.Background(), `
+			CREATE TRIGGER race_delete_server BEFORE INSERT ON workloads
+			BEGIN
+				DELETE FROM servers WHERE id = NEW.server_id;
+			END;
+		`); err != nil {
+			t.Fatalf("create trigger failed: %v", err)
+		}
+
+		_, err := svc.Create(context.Background(), workload.CreateInput{
+			ServerID: "srv-fk",
+			Slug:     "fk-srv",
+			Name:     "FK Server",
+			Type:     workload.TypeSystemdService,
+			Spec:     json.RawMessage(`{"exec_start":"/bin/true"}`),
+		})
+		appErr := assertAppError(t, err, http.StatusNotFound, apperr.CodeNotFound)
+		details, _ := appErr.Details.(map[string]any)
+		if details["resource"] != "server" || details["id"] != "srv-fk" {
+			t.Fatalf("details = %#v, want resource=server id=srv-fk", details)
+		}
+	})
+
+	t.Run("create missing artifact fk race", func(t *testing.T) {
+		db := openTestDB(t)
+		seedServer(t, db, "srv-fk", "online")
+		seedArtifact(t, db, "art-fk")
+		svc := workload.NewService(db, nil)
+
+		if _, err := db.ExecContext(context.Background(), `
+			CREATE TRIGGER race_delete_artifact_create BEFORE INSERT ON workload_artifact_refs
+			BEGIN
+				DELETE FROM artifacts WHERE id = NEW.artifact_id;
+			END;
+		`); err != nil {
+			t.Fatalf("create trigger failed: %v", err)
+		}
+
+		_, err := svc.Create(context.Background(), workload.CreateInput{
+			ServerID: "srv-fk",
+			Slug:     "fk-art",
+			Name:     "FK Art",
+			Type:     workload.TypeBinary,
+			Spec:     json.RawMessage(`{"artifact_id":"art-fk"}`),
+		})
+		appErr := assertAppError(t, err, http.StatusNotFound, apperr.CodeNotFound)
+		details, _ := appErr.Details.(map[string]any)
+		if details["resource"] != "artifact" || details["id"] != "art-fk" {
+			t.Fatalf("details = %#v, want resource=artifact id=art-fk", details)
+		}
+	})
+
+	t.Run("patch missing artifact fk race", func(t *testing.T) {
+		db := openTestDB(t)
+		seedServer(t, db, "srv-fk", "online")
+		seedArtifact(t, db, "art-1")
+		seedArtifact(t, db, "art-2")
+		svc := workload.NewService(db, nil)
+
+		w, err := svc.Create(context.Background(), workload.CreateInput{
+			ServerID: "srv-fk",
+			Slug:     "fk-patch",
+			Name:     "FK Patch",
+			Type:     workload.TypeBinary,
+			Spec:     json.RawMessage(`{"artifact_id":"art-1"}`),
+		})
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+
+		if _, err := db.ExecContext(context.Background(), `
+			CREATE TRIGGER race_delete_artifact_patch BEFORE INSERT ON workload_artifact_refs
+			BEGIN
+				DELETE FROM artifacts WHERE id = NEW.artifact_id;
+			END;
+		`); err != nil {
+			t.Fatalf("create trigger failed: %v", err)
+		}
+
+		newSpec := json.RawMessage(`{"artifact_id":"art-2"}`)
+		_, err = svc.Patch(context.Background(), w.ID, workload.PatchInput{Spec: &newSpec})
+		appErr := assertAppError(t, err, http.StatusNotFound, apperr.CodeNotFound)
+		details, _ := appErr.Details.(map[string]any)
+		if details["resource"] != "artifact" || details["id"] != "art-2" {
+			t.Fatalf("details = %#v, want resource=artifact id=art-2", details)
+		}
+	})
+}
+
+func TestService_EnvValidationErrorDoesNotEchoSensitiveValues(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	svc := workload.NewService(db, nil)
+
+	const secretVal = "TOP_SECRET_CREDENTIAL_847291"
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"newline in value", map[string]string{"DB_PASS": secretVal + "\nINJECTED=1"}},
+		{"nul in value", map[string]string{"DB_PASS": secretVal + "\x00tail"}},
+		{"invalid key with secret value", map[string]string{"1BAD_KEY": secretVal}},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Create(context.Background(), workload.CreateInput{
+				ServerID: "srv-1",
+				Slug:     "env-leak-" + string(rune('a'+i)),
+				Name:     "Env Leak",
+				Type:     workload.TypeSystemdService,
+				Env:      tc.env,
+				Spec:     json.RawMessage(`{"exec_start":"/bin/true"}`),
+			})
+			appErr := assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+			payload, _ := json.Marshal(appErr)
+			if strings.Contains(appErr.Error(), secretVal) || strings.Contains(string(payload), secretVal) {
+				t.Fatalf("validation error echoed sensitive env value: err=%q payload=%s", appErr.Error(), string(payload))
+			}
+		})
 	}
 }

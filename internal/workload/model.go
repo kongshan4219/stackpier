@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -152,44 +153,74 @@ func DecodeSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec, error) {
 	return spec, nil
 }
 
-// UnmarshalJSON strictly decodes CreateInput, disallowing unknown fields and explicit JSON nulls.
+type rawCreateInput struct {
+	ServerID     string          `json:"server_id"`
+	Slug         string          `json:"slug"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	Type         string          `json:"type"`
+	Spec         json.RawMessage `json:"spec"`
+	Env          json.RawMessage `json:"env"`
+	DesiredState *string         `json:"desired_state"`
+}
+
+type rawPatchInput struct {
+	Name         *string          `json:"name"`
+	Description  *string          `json:"description"`
+	Spec         *json.RawMessage `json:"spec"`
+	Env          json.RawMessage  `json:"env"`
+	DesiredState *string          `json:"desired_state"`
+}
+
+// UnmarshalJSON strictly decodes CreateInput, disallowing unknown/case-variant fields and explicit JSON nulls.
 func (c *CreateInput) UnmarshalJSON(data []byte) error {
-	type alias CreateInput
-	var aux alias
-	rawFields, err := decodeStrictObjectNoNull(data, "", &aux)
+	var raw rawCreateInput
+	rawFields, err := decodeStrictObjectNoNull(data, "", &raw)
 	if err != nil {
 		return err
 	}
+	var env map[string]string
 	if rawEnv, ok := rawFields["env"]; ok {
-		if err := validateStrictStringMapJSON(rawEnv, "env"); err != nil {
+		env, err = decodeStrictStringMapJSON(rawEnv, "env")
+		if err != nil {
 			return err
 		}
-		if aux.Env == nil {
-			aux.Env = make(map[string]string)
-		}
 	}
-	*c = CreateInput(aux)
+	*c = CreateInput{
+		ServerID:     raw.ServerID,
+		Slug:         raw.Slug,
+		Name:         raw.Name,
+		Description:  raw.Description,
+		Type:         raw.Type,
+		Spec:         raw.Spec,
+		Env:          env,
+		DesiredState: raw.DesiredState,
+	}
 	return nil
 }
 
-// UnmarshalJSON strictly decodes PatchInput, disallowing unknown/immutable fields and explicit JSON nulls.
+// UnmarshalJSON strictly decodes PatchInput, disallowing unknown/immutable/case-variant fields and explicit JSON nulls.
 func (p *PatchInput) UnmarshalJSON(data []byte) error {
-	type alias PatchInput
-	var aux alias
-	rawFields, err := decodeStrictObjectNoNull(data, "", &aux)
+	var raw rawPatchInput
+	rawFields, err := decodeStrictObjectNoNull(data, "", &raw)
 	if err != nil {
 		return err
 	}
+	var envPtr *map[string]string
 	if rawEnv, ok := rawFields["env"]; ok {
-		if err := validateStrictStringMapJSON(rawEnv, "env"); err != nil {
+		envMap, err := decodeStrictStringMapJSON(rawEnv, "env")
+		if err != nil {
 			return err
 		}
-		if aux.Env == nil {
-			empty := make(map[string]string)
-			aux.Env = &empty
-		}
+		envPtr = &envMap
 	}
-	*p = PatchInput(aux)
+	*p = PatchInput{
+		Name:         raw.Name,
+		Description:  raw.Description,
+		Spec:         raw.Spec,
+		Env:          envPtr,
+		DesiredState: raw.DesiredState,
+	}
 	return nil
 }
 
@@ -206,19 +237,14 @@ func decodeStrictObjectNoNull(data []byte, fieldPrefix string, dst any) (map[str
 		return nil, validationError(fieldPrefix, reason, fmt.Sprintf("%s must not be null", fieldLabel(fieldPrefix)))
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	var rawFields map[string]json.RawMessage
+	rawDec := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := rawDec.Decode(&rawFields); err != nil {
 		return nil, mapSpecJSONError(err, fieldPrefix)
 	}
 	var trailing json.RawMessage
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+	if err := rawDec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, validationError(fieldPrefix, "trailing_data", fmt.Sprintf("%s must contain a single JSON object", fieldLabel(fieldPrefix)))
-	}
-
-	var rawFields map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &rawFields); err != nil {
-		return nil, mapSpecJSONError(err, fieldPrefix)
 	}
 
 	keys := make([]string, 0, len(rawFields))
@@ -226,6 +252,18 @@ func decodeStrictObjectNoNull(data []byte, fieldPrefix string, dst any) (map[str
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+
+	// Enforce exact case-sensitive JSON tag key matching before decoding into dst so Go's
+	// case-insensitive encoding/json struct matching cannot bypass field-specific checks.
+	if allowed := exactJSONFieldNames(dst); allowed != nil {
+		for _, k := range keys {
+			if _, ok := allowed[k]; !ok {
+				fullField := joinFieldPath(fieldPrefix, k)
+				return nil, validationError(fullField, "unknown_field", fmt.Sprintf("unknown field %q", fullField))
+			}
+		}
+	}
+
 	for _, k := range keys {
 		if bytes.Equal(bytes.TrimSpace(rawFields[k]), []byte("null")) {
 			fullField := joinFieldPath(fieldPrefix, k)
@@ -233,36 +271,78 @@ func decodeStrictObjectNoNull(data []byte, fieldPrefix string, dst any) (map[str
 		}
 	}
 
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return nil, mapSpecJSONError(err, fieldPrefix)
+	}
+	var trailingDst json.RawMessage
+	if err := dec.Decode(&trailingDst); !errors.Is(err, io.EOF) {
+		return nil, validationError(fieldPrefix, "trailing_data", fmt.Sprintf("%s must contain a single JSON object", fieldLabel(fieldPrefix)))
+	}
+
 	return rawFields, nil
 }
 
-func validateStrictStringMapJSON(raw json.RawMessage, fieldPath string) error {
+func exactJSONFieldNames(dst any) map[string]struct{} {
+	t := reflect.TypeOf(dst)
+	if t == nil {
+		return nil
+	}
+	if t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	allowed := make(map[string]struct{}, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name := strings.Split(tag, ",")[0]
+		if name == "" {
+			name = f.Name
+		}
+		allowed[name] = struct{}{}
+	}
+	return allowed
+}
+
+func decodeStrictStringMapJSON(raw json.RawMessage, fieldPath string) (map[string]string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if bytes.Equal(trimmed, []byte("null")) {
-		return validationError(fieldPath, "null_value", fmt.Sprintf("%s must not be null", fieldPath))
+		return nil, validationError(fieldPath, "null_value", fmt.Sprintf("%s must not be null", fieldPath))
 	}
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &rawMap); err != nil {
-		return validationError(fieldPath, "invalid_type", fmt.Sprintf("%s must be a JSON object of strings", fieldPath))
+		return nil, validationError(fieldPath, "invalid_type", fmt.Sprintf("%s must be a JSON object of strings", fieldPath))
 	}
 	keys := make([]string, 0, len(rawMap))
 	for k := range rawMap {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	out := make(map[string]string, len(rawMap))
 	for _, k := range keys {
 		val := bytes.TrimSpace(rawMap[k])
 		if bytes.Equal(val, []byte("null")) {
 			entryField := joinFieldPath(fieldPath, k)
-			return validationError(entryField, "null_value", fmt.Sprintf("%s must not be null", entryField))
+			return nil, validationError(entryField, "null_value", fmt.Sprintf("%s must not be null", entryField))
 		}
 		var s string
 		if err := json.Unmarshal(val, &s); err != nil {
 			entryField := joinFieldPath(fieldPath, k)
-			return validationError(entryField, "invalid_type", fmt.Sprintf("%s must be a string", entryField))
+			return nil, validationError(entryField, "invalid_type", fmt.Sprintf("%s must be a string", entryField))
 		}
+		out[k] = s
 	}
-	return nil
+	return out, nil
 }
 
 func joinFieldPath(prefix, name string) string {
