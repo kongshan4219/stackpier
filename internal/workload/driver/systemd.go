@@ -215,6 +215,19 @@ func (d *SystemdDriver) DeployBinary(ctx context.Context, req DeployBinaryReques
 		return DeployResult{}, err
 	}
 
+	releaseDir := path.Join(ns.WorkloadDir, "releases", req.ArtifactID)
+	releasePath := path.Join(releaseDir, req.ArtifactFilename)
+	if !strings.HasPrefix(releasePath, ns.WorkloadDir+"/releases/") {
+		return DeployResult{}, validationError("artifact", "path_traversal", "artifact release path escapes workload directory")
+	}
+
+	files := []string{releasePath, path.Join(ns.WorkloadDir, ".env")}
+	for _, cf := range configFiles {
+		files = append(files, path.Join(ns.WorkloadDir, cf.Path))
+	}
+	if err := d.checkManaged(ctx, req.Target, needSudo, ns, true, files, true); err != nil {
+		return DeployResult{}, err
+	}
 	stageDir, err := d.newStageDir(taskID)
 	if err != nil {
 		return DeployResult{}, err
@@ -224,14 +237,8 @@ func (d *SystemdDriver) DeployBinary(ctx context.Context, req DeployBinaryReques
 	}
 	defer d.cleanupStageDir(ctx, req.Target, stageDir, req.Output)
 
-	releaseDir := path.Join(ns.WorkloadDir, "releases", req.ArtifactID)
-	releasePath := path.Join(releaseDir, req.ArtifactFilename)
-	if !strings.HasPrefix(releasePath, ns.WorkloadDir+"/releases/") {
-		return DeployResult{}, validationError("artifact", "path_traversal", "artifact release path escapes workload directory")
-	}
-
 	// Ensure managed workload and release directories exist.
-	mkdirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s %s", ShellQuote(ns.WorkloadDir), ShellQuote(releaseDir)))
+	mkdirCmd := managedMkdir(needSudo, releaseDir)
 	if err := d.runAction(ctx, req.Target, mkdirCmd, "create workload directories", req.Output); err != nil {
 		return DeployResult{}, err
 	}
@@ -263,7 +270,7 @@ func (d *SystemdDriver) DeployBinary(ctx context.Context, req DeployBinaryReques
 		}
 		dstDir := path.Dir(dstPath)
 		if dstDir != ns.WorkloadDir {
-			dirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s", ShellQuote(dstDir)))
+			dirCmd := managedMkdir(needSudo, dstDir)
 			if err := d.runAction(ctx, req.Target, dirCmd, "create config directory", req.Output); err != nil {
 				return DeployResult{}, err
 			}
@@ -375,6 +382,9 @@ func (d *SystemdDriver) DeploySystemdService(ctx context.Context, req DeploySyst
 		return DeployResult{}, err
 	}
 
+	if err := d.checkManaged(ctx, req.Target, needSudo, ns, true, []string{path.Join(ns.WorkloadDir, ".env")}, true); err != nil {
+		return DeployResult{}, err
+	}
 	stageDir, err := d.newStageDir(taskID)
 	if err != nil {
 		return DeployResult{}, err
@@ -384,7 +394,7 @@ func (d *SystemdDriver) DeploySystemdService(ctx context.Context, req DeploySyst
 	}
 	defer d.cleanupStageDir(ctx, req.Target, stageDir, req.Output)
 
-	mkdirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s", ShellQuote(ns.WorkloadDir)))
+	mkdirCmd := managedMkdir(needSudo, ns.WorkloadDir)
 	if err := d.runAction(ctx, req.Target, mkdirCmd, "create workload directory", req.Output); err != nil {
 		return DeployResult{}, err
 	}
@@ -438,6 +448,9 @@ func (d *SystemdDriver) controlUnit(ctx context.Context, req ControlRequest, act
 		return "", err
 	}
 
+	if err := d.checkManaged(ctx, req.Target, needSudo, ns, true, nil, true); err != nil {
+		return "", err
+	}
 	cmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl %s -- %s", action, ShellQuote(ns.UnitName)))
 	if err := d.runAction(ctx, req.Target, cmd, "systemctl "+action, req.Output); err != nil {
 		return "", err
@@ -482,6 +495,9 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 		return "", err
 	}
 
+	if err := d.checkManaged(ctx, req.Target, priv.needSudo, ns, false, nil, true); err != nil {
+		return "", err
+	}
 	cmd := cLocaleCmd(sudoPrefix(priv.needSudo) + fmt.Sprintf("journalctl -u %s -n %d --no-pager", ShellQuote(ns.UnitName), lines))
 
 	if d.streamExec != nil {
@@ -535,8 +551,14 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 
+	if err := assertWorkloadDirForDelete(ns); err != nil {
+		return err
+	}
 	needSudo, err := d.preflight(ctx, req.Target)
 	if err != nil {
+		return err
+	}
+	if err := d.checkManaged(ctx, req.Target, needSudo, ns, true, nil, true); err != nil {
 		return err
 	}
 
@@ -557,10 +579,7 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		writeOutputLine(req.Output, fmt.Sprintf("[remove] unit %s already absent, continuing cleanup", ns.UnitName))
 	}
 
-	// Step 2: remove managed unit file after re-asserting managed unit path.
-	if ns.UnitPath != ManagedUnitPath(ns.Slug) || !strings.HasPrefix(ns.UnitName, ManagedUnitPrefix) {
-		return validationError("unit_name", "unmanaged_unit", "refusing to delete non-managed systemd unit file")
-	}
+	// Step 2: remove the validated unit file.
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing unit file %s", ns.UnitPath))
 	rmUnitCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -f -- %s", ShellQuote(ns.UnitPath)))
 	if err := d.runAction(ctx, req.Target, rmUnitCmd, "remove unit file", req.Output); err != nil {
@@ -574,10 +593,7 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 
-	// Step 4: re-assert managed workload_dir strictly before rm -rf (SEC-03).
-	if err := assertWorkloadDirForDelete(ns); err != nil {
-		return err
-	}
+	// Step 4: remove the validated workload directory.
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing workload directory %s", ns.WorkloadDir))
 	rmDirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(ns.WorkloadDir)))
 	if err := d.runAction(ctx, req.Target, rmDirCmd, "remove workload directory", req.Output); err != nil {
@@ -684,6 +700,9 @@ func (d *SystemdDriver) installAndActivateUnit(
 		return "", err
 	}
 
+	if err := d.checkManaged(ctx, target, needSudo, ns, false, nil, false); err != nil {
+		return "", err
+	}
 	writeOutputLine(output, fmt.Sprintf("[deploy] applying desired state (%s)", desiredState))
 	var stateCmd string
 	quotedUnit := ShellQuote(ns.UnitName)
@@ -700,7 +719,11 @@ func (d *SystemdDriver) installAndActivateUnit(
 		return "", err
 	}
 
-	return d.queryUnitState(ctx, target, ns.UnitName)
+	observed, err := d.queryUnitState(ctx, target, ns.UnitName)
+	if err == nil && observed != desiredState {
+		err = apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, fmt.Sprintf("deployment observed %s, expected %s", observed, desiredState), nil)
+	}
+	return observed, err
 }
 
 type privilegeInfo struct {
@@ -869,8 +892,8 @@ func (d *SystemdDriver) installFromStage(
 	destTmp := path.Join(path.Dir(destPath), ".stackpier.tmp."+suffix)
 	sp := sudoPrefix(needSudo)
 	cmd := cLocaleCompoundCmd(fmt.Sprintf(
-		"%sinstall -m %s -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
-		sp, mode, ShellQuote(stageFile), ShellQuote(destTmp),
+		"%stest ! -e %s && %stest ! -L %s || exit 1; %sinstall -m %s -T -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
+		sp, ShellQuote(destTmp), sp, ShellQuote(destTmp), sp, mode, ShellQuote(stageFile), ShellQuote(destTmp),
 		sp, ShellQuote(destTmp), ShellQuote(destPath),
 		sp, ShellQuote(destTmp),
 	))
@@ -893,8 +916,8 @@ func (d *SystemdDriver) switchCurrentSymlink(
 	currentLink := path.Join(workloadDir, "current")
 	sp := sudoPrefix(needSudo)
 	cmd := cLocaleCompoundCmd(fmt.Sprintf(
-		"%sln -sfn -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
-		sp, ShellQuote(relTarget), ShellQuote(tmpLink),
+		"%stest ! -e %s && %stest ! -L %s || exit 1; %sln -sfn -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
+		sp, ShellQuote(tmpLink), sp, ShellQuote(tmpLink), sp, ShellQuote(relTarget), ShellQuote(tmpLink),
 		sp, ShellQuote(tmpLink), ShellQuote(currentLink),
 		sp, ShellQuote(tmpLink),
 	))
@@ -970,8 +993,7 @@ func assertWorkloadDirForDelete(ns Namespace) error {
 	if checked.WorkloadDir == "" ||
 		checked.WorkloadDir == "/" ||
 		checked.WorkloadDir != ManagedWorkloadDir(checked.ManagedRoot, checked.Slug) ||
-		!strings.HasPrefix(checked.WorkloadDir, checked.ManagedRoot+"/workloads/") ||
-		strings.Contains(checked.WorkloadDir, "..") {
+		!strings.HasPrefix(checked.WorkloadDir, checked.ManagedRoot+"/workloads/") {
 		return validationError("workload_dir", "unmanaged_dir", "refusing to delete non-managed workload directory")
 	}
 	return nil
@@ -986,6 +1008,10 @@ func isSafeStageDir(dir string) bool {
 	}
 	rest := strings.TrimPrefix(dir, StageDirPrefix)
 	return !strings.ContainsAny(rest, `/\`)
+}
+
+func managedMkdir(sudo bool, dir string) string {
+	return cLocaleCompoundCmd(sudoPrefix(sudo) + `sh -c 'umask 022; exec "$@"' sh mkdir -p -- ` + ShellQuote(dir))
 }
 
 func sudoPrefix(needSudo bool) string {

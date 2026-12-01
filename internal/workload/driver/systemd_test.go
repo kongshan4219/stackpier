@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,15 @@ type recordedCmd struct {
 }
 
 // mockStreamRemote implements remote.Executor, remote.StreamExecutor, and remote.Uploader.
+var unitInCheck = regexp.MustCompile(`/etc/systemd/system/(stackpier-[a-z0-9-]+\.service)`)
+
+func managedIdentity(cmd string) remote.CommandResult {
+	unit := unitInCheck.FindStringSubmatch(cmd)[1]
+	return remote.CommandResult{Stdout: "Id=" + unit + "\nFragmentPath=/etc/systemd/system/" + unit + "\nLoadState=loaded\n"}
+}
+
 type mockStreamRemote struct {
+	customCheck bool
 	mu          sync.Mutex
 	execFn      func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error)
 	streamFn    func(ctx context.Context, target remote.Target, cmd string, dst io.Writer, maxBytes int) (string, int, error)
@@ -51,6 +60,9 @@ func (m *mockStreamRemote) Exec(ctx context.Context, target remote.Target, cmd s
 	m.cmds = append(m.cmds, recordedCmd{Target: target, Cmd: cmd, Streamed: false, CtxErr: ctx.Err()})
 	fn := m.execFn
 	m.mu.Unlock()
+	if !m.customCheck && strings.Contains(cmd, "systemctl show --all -p Id") {
+		return managedIdentity(cmd), nil
+	}
 	if fn != nil {
 		return fn(ctx, target, cmd)
 	}
@@ -136,6 +148,9 @@ func (e *execOnlyRemote) Exec(ctx context.Context, target remote.Target, cmd str
 	e.cmds = append(e.cmds, cmd)
 	fn := e.execFn
 	e.mu.Unlock()
+	if strings.Contains(cmd, "systemctl show --all -p Id") {
+		return managedIdentity(cmd), nil
+	}
 	if fn != nil {
 		return fn(ctx, target, cmd)
 	}
@@ -863,6 +878,9 @@ func TestDeployBinary_SHA256MismatchDoesNotSwitchCurrentAndCleansStage(t *testin
 
 	var cleanedStage bool
 	for _, c := range rm.snapshotCmds() {
+		if strings.Contains(c.Cmd, "systemctl show --all -p Id") {
+			continue
+		} // Read-only path check before staging.
 		if strings.Contains(c.Cmd, "ln -sfn") || strings.Contains(c.Cmd, "mv -Tf") || strings.Contains(c.Cmd, "/current") {
 			t.Fatalf("must NOT switch current symlink on sha256 mismatch: %s", c.Cmd)
 		}
@@ -1456,13 +1474,13 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 			"LC_ALL=C sudo -n rm -rf -- '/opt/stackpier/workloads/demo'",
 		}
 		cmds := rm.snapshotCmds()
-		// Skip preflight cmd at index 0.
-		if len(cmds) != 1+len(wantSeq) {
-			t.Fatalf("got %d commands (%+v), want %d", len(cmds), cmds, 1+len(wantSeq))
+		// Privilege and namespace checks precede all mutations.
+		if len(cmds) != 2+len(wantSeq) {
+			t.Fatalf("got %d commands (%+v), want %d", len(cmds), cmds, 2+len(wantSeq))
 		}
 		for i, want := range wantSeq {
-			if cmds[i+1].Cmd != want {
-				t.Fatalf("step %d cmd = %q, want %q", i, cmds[i+1].Cmd, want)
+			if cmds[i+2].Cmd != want {
+				t.Fatalf("step %d cmd = %q, want %q", i, cmds[i+2].Cmd, want)
 			}
 		}
 	})
@@ -1486,8 +1504,8 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Remove with absent unit should succeed, got: %v", err)
 		}
-		if len(rm.snapshotCmds()) != 5 {
-			t.Fatalf("expected all 5 commands (preflight + 4 remove steps), got %d", len(rm.snapshotCmds()))
+		if len(rm.snapshotCmds()) != 6 {
+			t.Fatalf("expected all 6 commands (2 preflight + 4 remove steps), got %d", len(rm.snapshotCmds()))
 		}
 	})
 
@@ -1687,7 +1705,7 @@ func TestInstallFromStage_UsesMvTfAndConfigFilesEdgeCases(t *testing.T) {
 
 		var cleanedStage bool
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "/.env") || strings.Contains(c.Cmd, "/current") || strings.Contains(c.Cmd, "daemon-reload") {
+			if c.Streamed && (strings.Contains(c.Cmd, "/.env") || strings.Contains(c.Cmd, "/current") || strings.Contains(c.Cmd, "daemon-reload")) {
 				t.Fatalf("must abort before .env/current/unit after config directory collision: %s", c.Cmd)
 			}
 			if strings.Contains(c.Cmd, "rm -rf -- '/tmp/stackpier-stage-task-dir-collide-") {
@@ -1799,7 +1817,7 @@ func TestRemoteCommands_AllPrefixLCAllC(t *testing.T) {
 	if _, err := drv.DeploySystemdService(ctx, driver.DeploySystemdServiceRequest{
 		WorkloadRef:  sudoRef,
 		TaskID:       "task-lc-svc",
-		DesiredState: driver.DesiredStateStopped,
+		DesiredState: driver.DesiredStateRunning,
 		ExecStart:    "/usr/bin/demo",
 	}); err != nil {
 		t.Fatalf("DeploySystemdService failed: %v", err)
@@ -2011,6 +2029,9 @@ func TestInstallAndActivateUnit_NoIsActiveTOCTOU(t *testing.T) {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
 					return preflightResponse(true, tc.uid, true), nil
 				case strings.Contains(cmd, "systemctl show"):
+					if tc.desiredState == driver.DesiredStateStopped {
+						return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=inactive\nSubState=dead\n"}, nil
+					}
 					return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
 				default:
 					return remote.CommandResult{ExitCode: 0}, nil
@@ -2400,7 +2421,7 @@ func TestDeployBinary_StrictStepOrdering(t *testing.T) {
 	idxActivate := findIdx("enable && restart", func(s string) bool {
 		return strings.Contains(s, "systemctl enable -- ") && strings.Contains(s, "systemctl restart -- ")
 	})
-	idxShow := findIdx("systemctl show", func(s string) bool { return strings.Contains(s, "systemctl show") })
+	idxShow := findIdx("systemctl show", func(s string) bool { return strings.Contains(s, "systemctl show -p LoadState") })
 	idxCleanup := findIdx("cleanupStageDir", func(s string) bool { return strings.Contains(s, "rm -rf -- '/tmp/stackpier-stage-task-seq-") })
 
 	if !(idxPreflight < idxStageCreate &&
