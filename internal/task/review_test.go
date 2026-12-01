@@ -79,7 +79,7 @@ func TestSnapshotInvalidUTF8DoesNotJoinSecret(t *testing.T) {
 }
 
 func TestCompletionRecovery(t *testing.T) {
-	for _, mode := range []string{"panic", "deadline", "connection"} {
+	for _, mode := range []string{"panic", "deadline", "permanent", "connection", "terminal", "busy"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "complete.db"))
@@ -93,10 +93,11 @@ func TestCompletionRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := NewService(db, nil)
-			var callback OnCompleteFunc
-			want := StatusFailed
+			calls := 0
+			want := StatusSucceeded
+			wantEffects, wantCalls := 1, 1
+			var lock *sql.Tx
 			if mode == "connection" {
-				want = StatusSucceeded
 				conn, err := db.Conn(context.Background())
 				if err != nil {
 					t.Fatal(err)
@@ -104,17 +105,45 @@ func TestCompletionRecovery(t *testing.T) {
 				defer conn.Close()
 				timer := time.AfterFunc(completionTxTimeout+200*time.Millisecond, func() { conn.Close() })
 				defer timer.Stop()
+			} else if mode == "busy" {
+				db.SetMaxOpenConns(2)
+				lock, err = db.Begin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Rollback()
+				if _, err := lock.Exec(`INSERT INTO effects VALUES (0)`); err != nil {
+					t.Fatal(err)
+				}
+				wantCalls = 2
+			} else if mode == "terminal" {
+				wantCalls = 2
 			} else {
-				callback = func(ctx context.Context, tx *sql.Tx) error {
-					if _, err := tx.ExecContext(ctx, `INSERT INTO effects VALUES (1)`); err != nil {
-						return err
+				want, wantEffects = StatusFailed, 0
+			}
+			callback := func(ctx context.Context, tx *sql.Tx) error {
+				calls++
+				if _, err := tx.ExecContext(ctx, `INSERT INTO effects VALUES (1)`); err != nil {
+					if lock != nil {
+						lock.Rollback()
 					}
-					if mode == "panic" {
-						panic("callback failed")
-					}
+					return err
+				}
+				switch mode {
+				case "panic":
+					panic("callback failed")
+				case "permanent":
+					return errors.New("business failure")
+				case "deadline":
 					<-ctx.Done()
 					return ctx.Err()
+				case "terminal":
+					if calls == 1 {
+						_, err := tx.Exec(`CREATE TEMP TRIGGER fail_update BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'terminal write failed'); END`)
+						return err
+					}
 				}
+				return nil
 			}
 			defer func() {
 				if p := recover(); p != nil {
@@ -129,8 +158,8 @@ func TestCompletionRecovery(t *testing.T) {
 			if err := db.QueryRow(`SELECT status,(SELECT count(*) FROM task_executions),(SELECT count(*) FROM effects) FROM tasks`).Scan(&status, &inputs, &effects); err != nil {
 				t.Fatal(err)
 			}
-			if status != want || inputs != 0 || effects != 0 {
-				t.Fatalf("status=%s inputs=%d effects=%d", status, inputs, effects)
+			if status != want || inputs != 0 || effects != wantEffects || calls != wantCalls {
+				t.Fatalf("status=%s inputs=%d effects=%d calls=%d", status, inputs, effects, calls)
 			}
 		})
 	}

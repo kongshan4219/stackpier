@@ -14,6 +14,8 @@ import (
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/clock"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 const completionTxTimeout = 5 * time.Second
@@ -476,35 +478,42 @@ func (s *Service) completeTask(
 	onComplete OnCompleteFunc,
 	secrets []string,
 ) error {
-	dbCtx, cancel := context.WithTimeout(context.Background(), completionTxTimeout)
-	err := s.runCompleteTx(dbCtx, taskID, status, output, errorCode, errorMessage, onComplete)
-	cancel()
-	if err == nil {
-		s.logger.Info("task completed", "task_id", taskID, "status", status, "error_code", errorCode)
-		return nil
-	}
-	if onComplete != nil {
-		if status == StatusSucceeded || errorCode == "" {
-			errorCode, errorMessage = s.classifyTaskError(context.Background(), err, secrets)
-		}
-		status = StatusFailed
-	}
-	// Never replay callback side effects. Retry only terminal persistence and cleanup.
-	retryCtx, cancelRetry := context.WithTimeout(context.Background(), completionTxTimeout)
-	defer cancelRetry()
+	ctx, cancel := context.WithTimeout(context.Background(), completionTxTimeout)
+	defer cancel()
+	retrying := false
 	for {
-		err = s.runCompleteTx(retryCtx, taskID, status, output, errorCode, errorMessage, nil)
+		err := s.runCompleteTx(ctx, taskID, status, output, errorCode, errorMessage, onComplete)
 		if err == nil {
-			s.logger.Info("task completed after retry", "task_id", taskID, "status", status, "error_code", errorCode)
+			s.logger.Info("task completed", "task_id", taskID, "status", status, "error_code", errorCode)
 			return nil
 		}
+		_, callbackFailed := err.(*completionCallbackError)
+		if callbackFailed {
+			if status == StatusSucceeded || errorCode == "" {
+				errorCode, errorMessage = s.classifyTaskError(context.Background(), err, secrets)
+			}
+			status = StatusFailed
+			onComplete = nil
+		}
+		if !retrying || callbackFailed {
+			// Give retries (or a newly required failure fallback) their own deadline.
+			cancel()
+			ctx, cancel = context.WithTimeout(context.Background(), completionTxTimeout)
+			defer cancel()
+			retrying = true
+			continue
+		}
 		select {
-		case <-retryCtx.Done():
+		case <-ctx.Done():
 			return err
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }
+
+type completionCallbackError struct{ error }
+
+func (e *completionCallbackError) Unwrap() error { return e.error }
 
 func invokeCompletion(ctx context.Context, tx *sql.Tx, callback OnCompleteFunc) (err error) {
 	defer func() {
@@ -530,7 +539,14 @@ func (s *Service) runCompleteTx(
 
 	if onComplete != nil {
 		if err := invokeCompletion(ctx, tx, onComplete); err != nil {
-			return err
+			var dbErr *sqlite.Error
+			if errors.As(err, &dbErr) {
+				switch dbErr.Code() & 0xff { // SQLite primary result code
+				case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+					return err
+				}
+			}
+			return &completionCallbackError{err}
 		}
 	}
 

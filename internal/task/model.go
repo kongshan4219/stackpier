@@ -119,7 +119,8 @@ type EnqueueRequest struct {
 
 // OnCompleteFunc executes inside the single task completion transaction alongside
 // deleting task_executions and persisting the task's terminal status.
-// Callers must use the provided tx rather than *sql.DB.
+// Completion may retry after rollback. Confine side effects to the provided tx
+// and perform remote operations in Runner.Run.
 type OnCompleteFunc func(ctx context.Context, tx *sql.Tx) error
 
 // ExecutionResult captures optional transactional follow-up work executed atomically
