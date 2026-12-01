@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,13 +76,13 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 
 	assertSQLitePragmas(t, ctx, db)
 
-	// Verify schema_migrations contains embedded migrations (001_init.sql and 002_servers.sql) with +08:00 applied_at.
+	// Verify schema_migrations contains embedded migrations (001_init.sql, 002_servers.sql, 003_metric_samples.sql) with +08:00 applied_at.
 	var migrationCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations failed: %v", err)
 	}
-	if migrationCount != 2 {
-		t.Fatalf("schema_migrations count = %d, want 2", migrationCount)
+	if migrationCount != 3 {
+		t.Fatalf("schema_migrations count = %d, want 3", migrationCount)
 	}
 
 	var appliedAt string
@@ -104,7 +105,17 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	assertShanghaiRFC3339(t, "schema_migrations.applied_at (002_servers.sql)", appliedAt002)
 
-	// Verify embedded migrations create schema_migrations, servers, and system_settings.
+	var appliedAt003 string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"003_metric_samples.sql",
+	).Scan(&appliedAt003); err != nil {
+		t.Fatalf("query 003_metric_samples.sql migration record failed: %v", err)
+	}
+	assertShanghaiRFC3339(t, "schema_migrations.applied_at (003_metric_samples.sql)", appliedAt003)
+
+	// Verify embedded migrations create metric_samples, schema_migrations, servers, and system_settings.
 	rows, err := db.QueryContext(
 		ctx,
 		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
@@ -127,8 +138,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	wantTables := []string{"schema_migrations", "servers", "system_settings"}
-	if len(tables) != len(wantTables) || tables[0] != wantTables[0] || tables[1] != wantTables[1] || tables[2] != wantTables[2] {
+	wantTables := []string{"metric_samples", "schema_migrations", "servers", "system_settings"}
+	if !slices.Equal(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
 	}
 
@@ -249,8 +260,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
 		t.Fatalf("count schema_migrations after reopen failed: %v", err)
 	}
-	if reopenedMigrationCount != 2 {
-		t.Fatalf("schema_migrations count after reopen = %d, want 2", reopenedMigrationCount)
+	if reopenedMigrationCount != 3 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 3", reopenedMigrationCount)
 	}
 
 	var reopenedAppliedAt string
@@ -275,6 +286,18 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	if reopenedAppliedAt002 != appliedAt002 {
 		t.Fatalf("002_servers.sql applied_at after reopen = %q, want original %q", reopenedAppliedAt002, appliedAt002)
+	}
+
+	var reopenedAppliedAt003 string
+	if err := reopened.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"003_metric_samples.sql",
+	).Scan(&reopenedAppliedAt003); err != nil {
+		t.Fatalf("query 003_metric_samples.sql applied_at after reopen failed: %v", err)
+	}
+	if reopenedAppliedAt003 != appliedAt003 {
+		t.Fatalf("003_metric_samples.sql applied_at after reopen = %q, want original %q", reopenedAppliedAt003, appliedAt003)
 	}
 
 	gotVal, err = store.GetSetting(ctx, reopened, store.SettingKeyMasterKey)
@@ -734,5 +757,116 @@ func TestOpen_TightensDirectoryAndFilePermissions(t *testing.T) {
 	}
 	if got := reopenedInfo.Mode().Perm(); got != 0o600 {
 		t.Fatalf("reopened sqlite database file %q perm = %04o, want 0600", dbPath, got)
+	}
+}
+
+func TestOpen_MetricSamplesMigrationAndCascadeDelete(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "metric-samples.db")
+
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	// Verify metric_samples table exists.
+	var tableCount int
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'metric_samples'`,
+	).Scan(&tableCount); err != nil {
+		t.Fatalf("check metric_samples table failed: %v", err)
+	}
+	if tableCount != 1 {
+		t.Fatalf("metric_samples table count = %d, want 1", tableCount)
+	}
+
+	// Verify idx_metric_samples_server_time index exists on metric_samples.
+	var indexCount int
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_metric_samples_server_time' AND tbl_name = 'metric_samples'`,
+	).Scan(&indexCount); err != nil {
+		t.Fatalf("check idx_metric_samples_server_time index failed: %v", err)
+	}
+	if indexCount != 1 {
+		t.Fatalf("idx_metric_samples_server_time index count = %d, want 1", indexCount)
+	}
+
+	now := clock.FormatRFC3339(clock.Now())
+
+	// Orphan sample referencing a nonexistent server must be rejected by foreign key constraint.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO metric_samples (
+			server_id, collected_at, cpu_percent, load_1, load_5, load_15,
+			mem_used_bytes, mem_total_bytes, disk_used_bytes, disk_total_bytes,
+			disks_json, net_rx_bytes_per_sec, net_tx_bytes_per_sec, uptime_sec
+		) VALUES (?, ?, 12.5, 0.2, 0.3, 0.4, 100, 200, 300, 400, '[]', 10.5, 20.5, 1000)
+	`, "missing-server", now); err == nil {
+		t.Fatal("insert orphan metric_sample succeeded, want foreign key constraint error")
+	}
+
+	// Insert two servers and metric samples for each.
+	for _, srvID := range []string{"srv-cascade-1", "srv-cascade-2"} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO servers (
+				id, name, host, port, username, auth_type, ssh_secret, created_at, updated_at
+			) VALUES (?, ?, '127.0.0.1', 22, 'root', 'password', 'secret', ?, ?)
+		`, srvID, "server-"+srvID, now, now); err != nil {
+			t.Fatalf("insert server %s failed: %v", srvID, err)
+		}
+	}
+
+	for _, entry := range []struct {
+		serverID    string
+		collectedAt string
+	}{
+		{"srv-cascade-1", "2026-12-01T10:00:00+08:00"},
+		{"srv-cascade-1", "2026-12-01T10:00:30+08:00"},
+		{"srv-cascade-2", "2026-12-01T10:00:00+08:00"},
+	} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO metric_samples (
+				server_id, collected_at, cpu_percent, load_1, load_5, load_15,
+				mem_used_bytes, mem_total_bytes, disk_used_bytes, disk_total_bytes,
+				uptime_sec
+			) VALUES (?, ?, 25.0, 0.5, 0.4, 0.3, 1024, 2048, 4096, 8192, 3600)
+		`, entry.serverID, entry.collectedAt); err != nil {
+			t.Fatalf("insert metric_sample for %s failed: %v", entry.serverID, err)
+		}
+	}
+
+	// Delete srv-cascade-1 and verify ON DELETE CASCADE removes only its metric_samples rows.
+	if _, err := db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, "srv-cascade-1"); err != nil {
+		t.Fatalf("delete server srv-cascade-1 failed: %v", err)
+	}
+
+	var remainingSrv1 int
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM metric_samples WHERE server_id = ?`,
+		"srv-cascade-1",
+	).Scan(&remainingSrv1); err != nil {
+		t.Fatalf("count metric_samples for deleted server failed: %v", err)
+	}
+	if remainingSrv1 != 0 {
+		t.Fatalf("remaining metric_samples for deleted server = %d, want 0 (ON DELETE CASCADE)", remainingSrv1)
+	}
+
+	var remainingSrv2 int
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM metric_samples WHERE server_id = ?`,
+		"srv-cascade-2",
+	).Scan(&remainingSrv2); err != nil {
+		t.Fatalf("count metric_samples for surviving server failed: %v", err)
+	}
+	if remainingSrv2 != 1 {
+		t.Fatalf("remaining metric_samples for surviving server = %d, want 1", remainingSrv2)
 	}
 }
