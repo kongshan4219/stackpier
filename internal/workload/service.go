@@ -1,0 +1,844 @@
+package workload
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/google/uuid"
+	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/clock"
+	"github.com/kongshan4219/stackpier/internal/server"
+	"modernc.org/sqlite"
+)
+
+const sqliteConstraintUniqueCode = 2067
+
+// ActiveTaskCheck inspects within the caller's transaction whether workloadID has
+// an active (pending/running) task. Returning a non-empty activeTaskID blocks deletion
+// with 409 WORKLOAD_BUSY.
+type ActiveTaskCheck func(ctx context.Context, tx *sql.Tx, workloadID string) (activeTaskID string, err error)
+
+// Service manages workload configuration persistence, validation, and artifact references.
+type Service struct {
+	db     *sql.DB
+	logger *slog.Logger
+
+	checkMu         sync.RWMutex
+	activeTaskCheck ActiveTaskCheck
+}
+
+// NewService constructs a workload domain service backed by db.
+func NewService(db *sql.DB, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{
+		db:     db,
+		logger: logger,
+	}
+}
+
+// SetActiveTaskCheck attaches or clears the transactional hook checked during Delete
+// to guard against deleting a workload while an async task is pending or running.
+func (s *Service) SetActiveTaskCheck(check ActiveTaskCheck) {
+	if s == nil {
+		return
+	}
+	s.checkMu.Lock()
+	s.activeTaskCheck = check
+	s.checkMu.Unlock()
+}
+
+func (s *Service) getActiveTaskCheck() ActiveTaskCheck {
+	if s == nil {
+		return nil
+	}
+	s.checkMu.RLock()
+	check := s.activeTaskCheck
+	s.checkMu.RUnlock()
+	return check
+}
+
+const workloadSelectJoinColumns = `
+	w.id, w.server_id, w.slug, w.name, w.description, w.type,
+	w.spec_json, w.env_json, w.config_revision, w.deployed_revision,
+	w.desired_state, w.observed_state, w.last_synced_at, w.created_at, w.updated_at,
+	s.status
+`
+
+// Create validates input, verifies server/artifact existence and per-server slug uniqueness
+// inside a single transaction, inserts the workload draft (deployed_revision = 0), and records
+// its artifact reference when type is binary.
+func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return Workload{}, errors.New("workload service db is not configured")
+	}
+
+	serverID, err := validateServerID(in.ServerID)
+	if err != nil {
+		return Workload{}, err
+	}
+	if err := ValidateSlug(in.Slug); err != nil {
+		return Workload{}, err
+	}
+	name, err := validateName(in.Name)
+	if err != nil {
+		return Workload{}, err
+	}
+	description, err := validateDescription(in.Description)
+	if err != nil {
+		return Workload{}, err
+	}
+	if err := validateCreateType(in.Type); err != nil {
+		return Workload{}, err
+	}
+
+	desiredState := DefaultDesiredState
+	if in.DesiredState != nil {
+		desiredState = *in.DesiredState
+	}
+	if err := validateDesiredState(in.Type, desiredState); err != nil {
+		return Workload{}, err
+	}
+
+	env, err := validateEnv(in.Env)
+	if err != nil {
+		return Workload{}, err
+	}
+	envBytes, err := json.Marshal(env)
+	if err != nil {
+		return Workload{}, fmt.Errorf("marshal env: %w", err)
+	}
+
+	specJSON, artifactID, err := validateSpec(in.Type, in.Spec)
+	if err != nil {
+		return Workload{}, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Workload{}, fmt.Errorf("begin create workload tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var serverStatus string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM servers WHERE id = ?`, serverID).Scan(&serverStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Workload{}, resourceNotFound("server", serverID)
+	}
+	if err != nil {
+		return Workload{}, fmt.Errorf("check server existence: %w", err)
+	}
+
+	if artifactID != "" {
+		var exists int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM artifacts WHERE id = ?`, artifactID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Workload{}, resourceNotFound("artifact", artifactID)
+		}
+		if err != nil {
+			return Workload{}, fmt.Errorf("check artifact existence: %w", err)
+		}
+	}
+
+	var dup int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM workloads WHERE server_id = ? AND slug = ?`, serverID, in.Slug).Scan(&dup)
+	if err == nil {
+		return Workload{}, slugConflictError()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Workload{}, fmt.Errorf("check slug uniqueness: %w", err)
+	}
+
+	now := clock.FormatRFC3339(clock.Now())
+	w := Workload{
+		ID:               uuid.NewString(),
+		ServerID:         serverID,
+		Slug:             in.Slug,
+		Name:             name,
+		Description:      description,
+		Type:             in.Type,
+		Spec:             specJSON,
+		Env:              env,
+		ConfigRevision:   1,
+		DeployedRevision: 0,
+		DesiredState:     desiredState,
+		ObservedState:    ObservedStateUnknown,
+		LastSyncedAt:     nil,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO workloads (
+			id, server_id, slug, name, description, type,
+			spec_json, env_json, config_revision, deployed_revision,
+			desired_state, observed_state, last_synced_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		w.ID, w.ServerID, w.Slug, w.Name, w.Description, w.Type,
+		string(w.Spec), string(envBytes), w.ConfigRevision, w.DeployedRevision,
+		w.DesiredState, w.ObservedState, nil, w.CreatedAt, w.UpdatedAt,
+	); err != nil {
+		if isUniqueConstraintError(err) {
+			return Workload{}, slugConflictError()
+		}
+		return Workload{}, fmt.Errorf("insert workload: %w", err)
+	}
+
+	if artifactID != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO workload_artifact_refs (workload_id, artifact_id) VALUES (?, ?)`,
+			w.ID, artifactID,
+		); err != nil {
+			return Workload{}, fmt.Errorf("insert workload artifact ref: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Workload{}, fmt.Errorf("commit create workload tx: %w", err)
+	}
+
+	finalizeWorkloadDTO(&w, serverStatus)
+	s.logger.Info("workload created",
+		slog.String("workload_id", w.ID),
+		slog.String("server_id", w.ServerID),
+		slog.String("slug", w.Slug),
+		slog.String("type", w.Type),
+	)
+	return w, nil
+}
+
+// List returns workloads filtered by optional server_id and type, joining servers.status
+// so workloads on offline servers always present observed_state = "server_offline".
+func (s *Service) List(ctx context.Context, filter ListFilter) ([]Workload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return nil, errors.New("workload service db is not configured")
+	}
+
+	if err := validateListType(filter.Type); err != nil {
+		return nil, err
+	}
+
+	var (
+		clauses []string
+		args    []any
+	)
+	if filter.ServerID != "" {
+		clauses = append(clauses, "w.server_id = ?")
+		args = append(args, filter.ServerID)
+	}
+	if filter.Type != "" {
+		clauses = append(clauses, "w.type = ?")
+		args = append(args, filter.Type)
+	}
+
+	query := `SELECT ` + workloadSelectJoinColumns + ` FROM workloads w JOIN servers s ON s.id = w.server_id`
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	query += " ORDER BY w.created_at ASC, w.id ASC"
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list workloads: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	items := make([]Workload, 0)
+	for rows.Next() {
+		w, serverStatus, err := scanWorkloadWithServerStatus(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan workload row: %w", err)
+		}
+		finalizeWorkloadDTO(&w, serverStatus)
+		items = append(items, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate workload rows: %w", err)
+	}
+	return items, nil
+}
+
+// Get fetches a single workload by ID, mapping observed_state to "server_offline"
+// whenever its server is currently offline.
+func (s *Service) Get(ctx context.Context, id string) (Workload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return Workload{}, errors.New("workload service db is not configured")
+	}
+
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+workloadSelectJoinColumns+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
+		id,
+	)
+	w, serverStatus, err := scanWorkloadWithServerStatus(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Workload{}, resourceNotFound("workload", id)
+	}
+	if err != nil {
+		return Workload{}, fmt.Errorf("query workload by id: %w", err)
+	}
+	finalizeWorkloadDTO(&w, serverStatus)
+	return w, nil
+}
+
+// GetByIDTx retrieves a workload and its server status within an existing transaction.
+// Intended for Task 3/5 deploy admission and state synchronization flows.
+func (s *Service) GetByIDTx(ctx context.Context, tx *sql.Tx, id string) (Workload, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return Workload{}, "", errors.New("transaction must not be nil")
+	}
+
+	row := tx.QueryRowContext(ctx,
+		`SELECT `+workloadSelectJoinColumns+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
+		id,
+	)
+	w, serverStatus, err := scanWorkloadWithServerStatus(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Workload{}, "", resourceNotFound("workload", id)
+	}
+	if err != nil {
+		return Workload{}, "", fmt.Errorf("query workload in tx: %w", err)
+	}
+	finalizeWorkloadDTO(&w, serverStatus)
+	return w, serverStatus, nil
+}
+
+// Patch updates mutable desired configuration fields (name, description, spec, env, desired_state),
+// increments config_revision without modifying deployed_revision or calling remote hosts,
+// and updates workload_artifact_refs within the same transaction.
+func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return Workload{}, errors.New("workload service db is not configured")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Workload{}, fmt.Errorf("begin patch workload tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	row := tx.QueryRowContext(ctx,
+		`SELECT `+workloadSelectJoinColumns+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
+		id,
+	)
+	existing, serverStatus, err := scanWorkloadWithServerStatus(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Workload{}, resourceNotFound("workload", id)
+	}
+	if err != nil {
+		return Workload{}, fmt.Errorf("query workload for patch: %w", err)
+	}
+
+	next := existing
+	if in.Name != nil {
+		name, err := validateName(*in.Name)
+		if err != nil {
+			return Workload{}, err
+		}
+		next.Name = name
+	}
+	if in.Description != nil {
+		desc, err := validateDescription(*in.Description)
+		if err != nil {
+			return Workload{}, err
+		}
+		next.Description = desc
+	}
+	if in.DesiredState != nil {
+		if err := validateDesiredState(existing.Type, *in.DesiredState); err != nil {
+			return Workload{}, err
+		}
+		next.DesiredState = *in.DesiredState
+	}
+	if in.Env != nil {
+		env, err := validateEnv(*in.Env)
+		if err != nil {
+			return Workload{}, err
+		}
+		next.Env = env
+	}
+
+	var newArtifactID string
+	if in.Spec != nil {
+		specJSON, artifactID, err := validateSpec(existing.Type, *in.Spec)
+		if err != nil {
+			return Workload{}, err
+		}
+		if artifactID != "" {
+			var exists int
+			err = tx.QueryRowContext(ctx, `SELECT 1 FROM artifacts WHERE id = ?`, artifactID).Scan(&exists)
+			if errors.Is(err, sql.ErrNoRows) {
+				return Workload{}, resourceNotFound("artifact", artifactID)
+			}
+			if err != nil {
+				return Workload{}, fmt.Errorf("check patched artifact existence: %w", err)
+			}
+			newArtifactID = artifactID
+		}
+		next.Spec = specJSON
+	}
+
+	if next.Env == nil {
+		next.Env = make(map[string]string)
+	}
+	envBytes, err := json.Marshal(next.Env)
+	if err != nil {
+		return Workload{}, fmt.Errorf("marshal patched env: %w", err)
+	}
+
+	next.ConfigRevision = existing.ConfigRevision + 1
+	next.UpdatedAt = clock.FormatRFC3339(clock.Now())
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE workloads
+		SET name = ?,
+			description = ?,
+			spec_json = ?,
+			env_json = ?,
+			config_revision = ?,
+			desired_state = ?,
+			updated_at = ?
+		WHERE id = ?`,
+		next.Name,
+		next.Description,
+		string(next.Spec),
+		string(envBytes),
+		next.ConfigRevision,
+		next.DesiredState,
+		next.UpdatedAt,
+		id,
+	); err != nil {
+		return Workload{}, fmt.Errorf("update workload: %w", err)
+	}
+
+	if newArtifactID != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO workload_artifact_refs (workload_id, artifact_id)
+			VALUES (?, ?)
+			ON CONFLICT(workload_id) DO UPDATE SET artifact_id = excluded.artifact_id`,
+			id, newArtifactID,
+		); err != nil {
+			return Workload{}, fmt.Errorf("update workload artifact ref: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Workload{}, fmt.Errorf("commit patch workload tx: %w", err)
+	}
+
+	finalizeWorkloadDTO(&next, serverStatus)
+	s.logger.Info("workload patched",
+		slog.String("workload_id", next.ID),
+		slog.Int("config_revision", next.ConfigRevision),
+		slog.Int("deployed_revision", next.DeployedRevision),
+	)
+	return next, nil
+}
+
+// Delete removes a workload record synchronously inside a transaction when allowed:
+// - If an active task exists (via ActiveTaskCheck), returns 409 WORKLOAD_BUSY.
+// - If deployed_revision > 0 and !forceLocal, returns 409 WORKLOAD_REMOTE_ACTIVE.
+// - Otherwise deletes the workload row (cascading workload_artifact_refs).
+func (s *Service) Delete(ctx context.Context, id string, forceLocal bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return errors.New("workload service db is not configured")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete workload tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var deployedRevision int
+	err = tx.QueryRowContext(ctx, `SELECT deployed_revision FROM workloads WHERE id = ?`, id).Scan(&deployedRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return resourceNotFound("workload", id)
+	}
+	if err != nil {
+		return fmt.Errorf("query workload for delete: %w", err)
+	}
+
+	if check := s.getActiveTaskCheck(); check != nil {
+		activeTaskID, err := check(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if activeTaskID != "" {
+			return apperr.New(
+				http.StatusConflict,
+				apperr.CodeWorkloadBusy,
+				"workload has an active task in progress",
+				map[string]any{
+					"workload_id":    id,
+					"active_task_id": activeTaskID,
+				},
+			)
+		}
+	}
+
+	if deployedRevision > 0 && !forceLocal {
+		return apperr.New(
+			http.StatusConflict,
+			apperr.CodeWorkloadRemoteActive,
+			"deployed workload cannot be deleted directly without force_local=true",
+			map[string]any{
+				"workload_id":       id,
+				"deployed_revision": deployedRevision,
+			},
+		)
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM workloads WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete workload: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check deleted workload rows: %w", err)
+	}
+	if affected == 0 {
+		return resourceNotFound("workload", id)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete workload tx: %w", err)
+	}
+
+	s.logger.Info("workload deleted",
+		slog.String("workload_id", id),
+		slog.Bool("force_local", forceLocal),
+	)
+	return nil
+}
+
+// ReferencedWorkloadIDsTx returns the sorted list of workload IDs whose desired configuration
+// currently references artifactID, queried within the caller's transaction.
+func (s *Service) ReferencedWorkloadIDsTx(ctx context.Context, tx *sql.Tx, artifactID string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return nil, errors.New("transaction must not be nil")
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT workload_id FROM workload_artifact_refs WHERE artifact_id = ? ORDER BY workload_id ASC`,
+		artifactID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query workload artifact references: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var wid string
+		if err := rows.Scan(&wid); err != nil {
+			return nil, fmt.Errorf("scan workload artifact reference: %w", err)
+		}
+		ids = append(ids, wid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate workload artifact references: %w", err)
+	}
+	return ids, nil
+}
+
+// ArtifactReferenceCheck returns an artifact.ReferenceCheck preventing deletion of any
+// artifact referenced by a workload's desired configuration.
+func (s *Service) ArtifactReferenceCheck() artifact.ReferenceCheck {
+	return func(ctx context.Context, tx *sql.Tx, artifactID string) error {
+		ids, err := s.ReferencedWorkloadIDsTx(ctx, tx, artifactID)
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			return apperr.New(
+				http.StatusConflict,
+				apperr.CodeArtifactInUse,
+				"artifact is referenced by one or more workloads",
+				map[string]any{
+					"artifact_id":  artifactID,
+					"workload_ids": ids,
+				},
+			)
+		}
+		return nil
+	}
+}
+
+// ApplyDeploySuccessTx records a successful deployment revision and observed state inside
+// the caller's transaction without modifying config_revision, spec_json, or env_json
+// (preserving concurrent PATCH updates per AT-09).
+func (s *Service) ApplyDeploySuccessTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	id string,
+	deployedRevision int,
+	observedState string,
+	syncedAt string,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return errors.New("transaction must not be nil")
+	}
+	now := clock.FormatRFC3339(clock.Now())
+	res, err := tx.ExecContext(ctx, `
+		UPDATE workloads
+		SET deployed_revision = ?,
+			observed_state = ?,
+			last_synced_at = ?,
+			updated_at = ?
+		WHERE id = ?`,
+		deployedRevision,
+		observedState,
+		syncedAt,
+		now,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("apply workload deploy result: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check updated workload rows: %w", err)
+	}
+	if n == 0 {
+		return resourceNotFound("workload", id)
+	}
+	return nil
+}
+
+// DeleteTx deletes a workload record inside the caller's transaction (for async remove completion).
+func (s *Service) DeleteTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return errors.New("transaction must not be nil")
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM workloads WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete workload in tx: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check deleted workload rows in tx: %w", err)
+	}
+	if n == 0 {
+		return resourceNotFound("workload", id)
+	}
+	return nil
+}
+
+// UpdateObservedState updates observed_state and optional last_synced_at for a workload.
+func (s *Service) UpdateObservedState(ctx context.Context, id, observedState string, syncedAt *string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return errors.New("workload service db is not configured")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update workload observed state tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if err := s.UpdateObservedStateTx(ctx, tx, id, observedState, syncedAt); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit update workload observed state tx: %w", err)
+	}
+	return nil
+}
+
+// UpdateObservedStateTx updates observed_state and optional last_synced_at within the caller's transaction.
+func (s *Service) UpdateObservedStateTx(ctx context.Context, tx *sql.Tx, id, observedState string, syncedAt *string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return errors.New("transaction must not be nil")
+	}
+
+	now := clock.FormatRFC3339(clock.Now())
+	var (
+		res sql.Result
+		err error
+	)
+	if syncedAt != nil {
+		res, err = tx.ExecContext(ctx, `
+			UPDATE workloads
+			SET observed_state = ?,
+				last_synced_at = ?,
+				updated_at = ?
+			WHERE id = ?`,
+			observedState, *syncedAt, now, id,
+		)
+	} else {
+		res, err = tx.ExecContext(ctx, `
+			UPDATE workloads
+			SET observed_state = ?,
+				updated_at = ?
+			WHERE id = ?`,
+			observedState, now, id,
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("update workload observed state: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check updated workload rows: %w", err)
+	}
+	if n == 0 {
+		return resourceNotFound("workload", id)
+	}
+	return nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) {
+	var (
+		w            Workload
+		specStr      string
+		envStr       string
+		lastSyncedAt sql.NullString
+		serverStatus string
+	)
+
+	err := scanner.Scan(
+		&w.ID,
+		&w.ServerID,
+		&w.Slug,
+		&w.Name,
+		&w.Description,
+		&w.Type,
+		&specStr,
+		&envStr,
+		&w.ConfigRevision,
+		&w.DeployedRevision,
+		&w.DesiredState,
+		&w.ObservedState,
+		&lastSyncedAt,
+		&w.CreatedAt,
+		&w.UpdatedAt,
+		&serverStatus,
+	)
+	if err != nil {
+		return Workload{}, "", err
+	}
+
+	if lastSyncedAt.Valid {
+		ts := lastSyncedAt.String
+		w.LastSyncedAt = &ts
+	}
+
+	trimmedSpec := strings.TrimSpace(specStr)
+	if trimmedSpec == "" {
+		trimmedSpec = "{}"
+	}
+	w.Spec = json.RawMessage(trimmedSpec)
+
+	w.Env = make(map[string]string)
+	if trimmedEnv := strings.TrimSpace(envStr); trimmedEnv != "" && trimmedEnv != "{}" {
+		if err := json.Unmarshal([]byte(trimmedEnv), &w.Env); err != nil {
+			return Workload{}, "", fmt.Errorf("unmarshal env_json: %w", err)
+		}
+		if w.Env == nil {
+			w.Env = make(map[string]string)
+		}
+	}
+
+	return w, serverStatus, nil
+}
+
+func finalizeWorkloadDTO(w *Workload, serverStatus string) {
+	if w == nil {
+		return
+	}
+	w.HasPendingChanges = w.ConfigRevision != w.DeployedRevision
+	if w.Env == nil {
+		w.Env = make(map[string]string)
+	}
+	if serverStatus == server.StatusOffline {
+		w.ObservedState = ObservedStateServerOffline
+	}
+}
+
+func resourceNotFound(resource, id string) *apperr.AppError {
+	return apperr.New(
+		http.StatusNotFound,
+		apperr.CodeNotFound,
+		resource+" not found",
+		map[string]any{
+			"resource": resource,
+			"id":       id,
+		},
+	)
+}
+
+func slugConflictError() *apperr.AppError {
+	return apperr.New(
+		http.StatusConflict,
+		apperr.CodeConflict,
+		"workload slug already exists on this server",
+		map[string]any{
+			"field": "slug",
+		},
+	)
+}
+
+func isUniqueConstraintError(err error) bool {
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqliteConstraintUniqueCode {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
+}

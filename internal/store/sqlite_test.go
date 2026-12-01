@@ -76,13 +76,13 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 
 	assertSQLitePragmas(t, ctx, db)
 
-	// Verify schema_migrations contains embedded migrations through 004_artifacts.sql with +08:00 applied_at.
+	// Verify schema_migrations contains embedded migrations through 005_workloads.sql with +08:00 applied_at.
 	var migrationCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations failed: %v", err)
 	}
-	if migrationCount != 4 {
-		t.Fatalf("schema_migrations count = %d, want 4", migrationCount)
+	if migrationCount != 5 {
+		t.Fatalf("schema_migrations count = %d, want 5", migrationCount)
 	}
 
 	var appliedAt string
@@ -125,6 +125,16 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	assertShanghaiRFC3339(t, "schema_migrations.applied_at (004_artifacts.sql)", appliedAt004)
 
+	var appliedAt005 string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"005_workloads.sql",
+	).Scan(&appliedAt005); err != nil {
+		t.Fatalf("query 005_workloads.sql migration record failed: %v", err)
+	}
+	assertShanghaiRFC3339(t, "schema_migrations.applied_at (005_workloads.sql)", appliedAt005)
+
 	// Verify the complete set of migrated tables.
 	rows, err := db.QueryContext(
 		ctx,
@@ -148,7 +158,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	wantTables := []string{"artifact_pending_deletes", "artifacts", "metric_samples", "schema_migrations", "servers", "system_settings"}
+	wantTables := []string{"artifact_pending_deletes", "artifacts", "metric_samples", "schema_migrations", "servers", "system_settings", "workload_artifact_refs", "workloads"}
 	if !slices.Equal(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
 	}
@@ -270,8 +280,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
 		t.Fatalf("count schema_migrations after reopen failed: %v", err)
 	}
-	if reopenedMigrationCount != 4 {
-		t.Fatalf("schema_migrations count after reopen = %d, want 4", reopenedMigrationCount)
+	if reopenedMigrationCount != 5 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 5", reopenedMigrationCount)
 	}
 
 	var reopenedAppliedAt string
@@ -320,6 +330,18 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	if reopenedAppliedAt004 != appliedAt004 {
 		t.Fatalf("004_artifacts.sql applied_at after reopen = %q, want original %q", reopenedAppliedAt004, appliedAt004)
+	}
+
+	var reopenedAppliedAt005 string
+	if err := reopened.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"005_workloads.sql",
+	).Scan(&reopenedAppliedAt005); err != nil {
+		t.Fatalf("query 005_workloads.sql applied_at after reopen failed: %v", err)
+	}
+	if reopenedAppliedAt005 != appliedAt005 {
+		t.Fatalf("005_workloads.sql applied_at after reopen = %q, want original %q", reopenedAppliedAt005, appliedAt005)
 	}
 
 	gotVal, err = store.GetSetting(ctx, reopened, store.SettingKeyMasterKey)
@@ -890,5 +912,163 @@ func TestOpen_MetricSamplesMigrationAndCascadeDelete(t *testing.T) {
 	}
 	if remainingSrv2 != 1 {
 		t.Fatalf("remaining metric_samples for surviving server = %d, want 1", remainingSrv2)
+	}
+}
+
+func TestOpen_WorkloadsMigrationConstraintsAndIdempotency(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "workloads.db")
+
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = db.Close()
+		}
+	})
+
+	for _, tbl := range []string{"workloads", "workload_artifact_refs"} {
+		var count int
+		if err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+			tbl,
+		).Scan(&count); err != nil {
+			t.Fatalf("check table %s failed: %v", tbl, err)
+		}
+		if count != 1 {
+			t.Fatalf("table %s count = %d, want 1", tbl, count)
+		}
+	}
+
+	for _, idx := range []struct {
+		name  string
+		table string
+	}{
+		{"idx_workloads_server_id", "workloads"},
+		{"idx_workloads_type", "workloads"},
+		{"idx_workload_artifact_refs_artifact", "workload_artifact_refs"},
+	} {
+		var count int
+		if err := db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ? AND tbl_name = ?`,
+			idx.name,
+			idx.table,
+		).Scan(&count); err != nil {
+			t.Fatalf("check index %s failed: %v", idx.name, err)
+		}
+		if count != 1 {
+			t.Fatalf("index %s on %s count = %d, want 1", idx.name, idx.table, count)
+		}
+	}
+
+	now := clock.FormatRFC3339(clock.Now())
+	for _, srvID := range []string{"srv-wkl-1", "srv-wkl-2"} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO servers (
+				id, name, host, port, username, auth_type, ssh_secret, created_at, updated_at
+			) VALUES (?, ?, '127.0.0.1', 22, 'root', 'password', 'secret', ?, ?)
+		`, srvID, "server-"+srvID, now, now); err != nil {
+			t.Fatalf("insert server %s failed: %v", srvID, err)
+		}
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO artifacts (id, name, version, filename, sha256, size_bytes, storage_path, created_at)
+		VALUES ('art-1', 'demo', 'v1', 'demo', 'deadbeef', 8, 'artifacts/deadbeef', ?)
+	`, now); err != nil {
+		t.Fatalf("insert artifact failed: %v", err)
+	}
+
+	// Verify all 4 spec-defined types pass the CHECK constraint and invalid type fails.
+	for i, wtype := range []string{"binary", "systemd_service", "docker_compose", "systemd_timer"} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO workloads (
+				id, server_id, slug, name, type, spec_json, desired_state, created_at, updated_at
+			) VALUES (?, 'srv-wkl-1', ?, ?, ?, '{}', 'running', ?, ?)
+		`, fmt.Sprintf("wkl-type-%d", i), fmt.Sprintf("app-%d", i), "App", wtype, now, now); err != nil {
+			t.Fatalf("insert workload type %q failed: %v", wtype, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workloads (
+			id, server_id, slug, name, type, spec_json, desired_state, created_at, updated_at
+		) VALUES ('wkl-bad-type', 'srv-wkl-1', 'bad-type', 'Bad', 'invalid_type', '{}', 'running', ?, ?)
+	`, now, now); err == nil {
+		t.Fatal("insert invalid workload type succeeded, want CHECK constraint error")
+	}
+
+	// Verify UNIQUE(server_id, slug) blocks same-server duplicate and allows cross-server reuse.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workloads (
+			id, server_id, slug, name, type, spec_json, desired_state, created_at, updated_at
+		) VALUES ('wkl-dup', 'srv-wkl-1', 'app-0', 'Dup', 'binary', '{}', 'running', ?, ?)
+	`, now, now); err == nil {
+		t.Fatal("insert duplicate (server_id, slug) succeeded, want UNIQUE constraint error")
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workloads (
+			id, server_id, slug, name, type, spec_json, desired_state, created_at, updated_at
+		) VALUES ('wkl-other-srv', 'srv-wkl-2', 'app-0', 'Other', 'binary', '{}', 'running', ?, ?)
+	`, now, now); err != nil {
+		t.Fatalf("insert same slug on another server failed: %v", err)
+	}
+
+	// Verify server ON DELETE RESTRICT while workloads exist.
+	if _, err := db.ExecContext(ctx, `DELETE FROM servers WHERE id = 'srv-wkl-2'`); err == nil {
+		t.Fatal("delete server with workload succeeded, want ON DELETE RESTRICT error")
+	}
+
+	// Verify workload_artifact_refs RESTRICT on artifact and CASCADE on workload.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workload_artifact_refs (workload_id, artifact_id) VALUES ('wkl-other-srv', 'art-1')
+	`); err != nil {
+		t.Fatalf("insert workload_artifact_refs failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM artifacts WHERE id = 'art-1'`); err == nil {
+		t.Fatal("delete referenced artifact succeeded, want ON DELETE RESTRICT error")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM workloads WHERE id = 'wkl-other-srv'`); err != nil {
+		t.Fatalf("delete workload failed: %v", err)
+	}
+	var refCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workload_artifact_refs WHERE workload_id = 'wkl-other-srv'`).Scan(&refCount); err != nil {
+		t.Fatalf("count cascaded workload_artifact_refs failed: %v", err)
+	}
+	if refCount != 0 {
+		t.Fatalf("remaining workload_artifact_refs = %d, want 0", refCount)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM artifacts WHERE id = 'art-1'`); err != nil {
+		t.Fatalf("delete unreferenced artifact failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM servers WHERE id = 'srv-wkl-2'`); err != nil {
+		t.Fatalf("delete server without workloads failed: %v", err)
+	}
+
+	// Reopen database to verify 005_workloads.sql migration idempotency.
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db failed: %v", err)
+	}
+	closed = true
+
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen db failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = reopened.Close()
+	})
+	var applied int
+	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = '005_workloads.sql'`).Scan(&applied); err != nil {
+		t.Fatalf("query 005_workloads.sql after reopen failed: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("005_workloads.sql migration rows = %d, want 1", applied)
 	}
 }

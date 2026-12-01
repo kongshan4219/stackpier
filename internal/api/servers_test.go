@@ -399,11 +399,13 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 
 	// 15. DELETE blocked by foreign key workload -> 409 SERVER_HAS_WORKLOADS.
 	if _, err := db.ExecContext(ctx, `
-		CREATE TABLE workloads (
-			id        TEXT PRIMARY KEY,
-			server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE RESTRICT
+		INSERT INTO workloads (
+			id, server_id, slug, name, type, spec_json, desired_state, created_at, updated_at
+		) VALUES (
+			'wl-1', ?, 'demo-svc', 'Demo Service', 'systemd_service',
+			'{"exec_start":"/bin/true","restart_policy":"on-failure"}', 'running',
+			'2026-12-01T12:00:00+08:00', '2026-12-01T12:00:00+08:00'
 		);
-		INSERT INTO workloads (id, server_id) VALUES ('wl-1', ?);
 	`, srv.ID); err != nil {
 		t.Fatalf("seed workload FK failed: %v", err)
 	}
