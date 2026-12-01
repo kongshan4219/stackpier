@@ -6,9 +6,12 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kongshan4219/stackpier/internal/store"
 )
 
 func TestOutputReviewBoundaries(t *testing.T) {
@@ -48,6 +51,29 @@ func TestOutputReviewBoundaries(t *testing.T) {
 		b.Flush()
 		if got := b.String(); !utf8.ValidString(got) || len(got) > limit {
 			t.Fatalf("final = %q", got)
+		}
+	}
+}
+
+func TestSnapshotInvalidUTF8DoesNotJoinSecret(t *testing.T) {
+	const secret = "abcdef"
+	for limit := 1; limit <= 12; limit++ {
+		b := NewOutputBuffer(limit, secret)
+		check := func() {
+			t.Helper()
+			got := b.Snapshot()
+			if strings.Contains(got, secret) || !utf8.ValidString(got) || len(got) > limit {
+				t.Errorf("limit %d: unsafe snapshot %q", limit, got)
+			}
+		}
+		for _, chunk := range []string{"界abc", "\xff", "def"} {
+			b.Write([]byte(chunk))
+			check()
+		}
+		b.Flush()
+		check()
+		if limit >= 3 && !strings.HasSuffix(b.String(), "def") {
+			t.Errorf("limit %d: missing valid tail in %q", limit, b.String())
 		}
 	}
 }
@@ -159,54 +185,99 @@ func TestClaimWaitingForConnection(t *testing.T) {
 	}
 }
 
-// stopBarrier holds an old Stop in its wait select while the next generation starts.
-type stopBarrier struct {
-	context.Context
-	waiting chan struct{}
-	release chan struct{}
-}
-
-func (b *stopBarrier) Done() <-chan struct{} { close(b.waiting); <-b.release; return b.Context.Done() }
-
 func TestConcurrentStopKeepsRestartedPoolActive(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "task.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := NewService(db, nil, WithMaxConcurrency(1))
-	generation := make(chan context.Context, 1)
-	s.SetClaimGate(func(ctx context.Context) error {
+	started := make(chan context.Context, 1)
+	finish := make(chan struct{})
+	s := NewService(db, RunnerFunc(func(run context.Context, _ *Execution) (ExecutionResult, error) {
+		started <- run
 		select {
-		case generation <- ctx:
-		case <-ctx.Done():
+		case <-finish:
+		case <-run.Done():
 		}
-		<-ctx.Done()
-		return ctx.Err()
+		return ExecutionResult{}, run.Err()
+	}), WithMaxConcurrency(1))
+	oldGate := make(chan struct{})
+	s.SetClaimGate(func(claim context.Context) error {
+		close(oldGate)
+		<-claim.Done()
+		return claim.Err()
 	})
-	if err := s.Start(context.Background()); err != nil {
+	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	first := <-generation
-	stopCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	barrier := &stopBarrier{stopCtx, make(chan struct{}), make(chan struct{})}
-	done := make(chan struct{})
-	go func() { defer close(done); s.Stop(barrier) }()
-	<-barrier.waiting
-	<-first.Done()
-	// A second Stop joins the first generation before Start publishes its successor.
-	s.Stop(context.Background())
-	if err := s.Start(context.Background()); err != nil {
+	<-oldGate
+	// Delay only the old Stop's exit notification. The worker can retire
+	// normally and Start can publish the successor before the deadline wins.
+	s.lifeMu.Lock()
+	old := s.pool
+	waitingPool := *old
+	waitingPool.done = make(chan struct{})
+	releaseStop := make(chan struct{}, 1)
+	defer close(releaseStop)
+	waitingPool.stopClaim = func() {
+		old.stopClaim()
+		<-releaseStop
+	}
+	waitingPool.stopRun = func(cause error) {
+		old.stopRun(cause)
+		close(waitingPool.done)
+	}
+	s.pool = &waitingPool
+	s.lifeMu.Unlock()
+	deadline, expire := context.WithDeadline(ctx, time.Now())
+	defer expire()
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.Stop(deadline) }()
+	<-old.done
+	claimStarted := make(chan context.Context, 1)
+	s.SetClaimGate(func(claim context.Context) error {
+		select {
+		case claimStarted <- claim:
+		default:
+		}
+		return nil
+	})
+	_, err = db.ExecContext(ctx, `INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,created_at,updated_at) VALUES ('s','server','host',22,'user','password','secret','now','now');
+		INSERT INTO tasks(id,server_id,action,status,created_at) VALUES ('t','s','start','pending','now');
+		INSERT INTO task_executions(task_id,workload_id,input_json,created_at) VALUES ('t','w','{}','now')`)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Stop(context.Background())
-	second := <-generation
-	cancel()
-	close(barrier.release)
-	<-done
-	if second.Err() != nil {
-		t.Fatal("old Stop canceled the restarted pool")
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(ctx)
+	var run context.Context
+	select {
+	case run = <-started:
+	case <-ctx.Done():
+		t.Fatal("new runner did not start")
+	}
+	claim := <-claimStarted
+	releaseStop <- struct{}{}
+	select {
+	case err := <-stopped:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("old Stop returned %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("old Stop did not finish its timeout branch")
+	}
+	if claim.Err() != nil || run.Err() != nil {
+		t.Errorf("new pool after old timeout: claim=%v run=%v", claim.Err(), run.Err())
+	}
+	close(finish)
+	s.Stop(ctx)
+	var status string
+	if err := db.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id='t'`).Scan(&status); err != nil || status != StatusSucceeded {
+		t.Fatalf("new task status=%q err=%v", status, err)
 	}
 }
 

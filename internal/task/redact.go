@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/kongshan4219/stackpier/internal/config"
 )
@@ -195,7 +196,23 @@ func (b *OutputBuffer) Snapshot() string {
 	defer b.mu.Unlock()
 	out := make([]byte, b.tail.size)
 	b.tail.copyOut(out)
-	return strings.ToValidUTF8(string(out), "")
+	if len(b.secrets) == 0 {
+		return strings.ToValidUTF8(string(out), "")
+	}
+	// Keep the latest contiguous run of complete runes. Joining two runs
+	// across a malformed byte could recreate a secret after redaction.
+	var start, end int
+	for pos := 0; pos < len(out); {
+		r, size := utf8.DecodeRune(out[pos:])
+		if r != utf8.RuneError || size != 1 {
+			if pos != end {
+				start = pos
+			}
+			end = pos + size
+		}
+		pos += size
+	}
+	return string(out[start:end])
 }
 
 func (b *OutputBuffer) String() string { return b.Snapshot() }
