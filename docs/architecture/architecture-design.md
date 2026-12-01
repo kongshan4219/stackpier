@@ -146,6 +146,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 ## 6. 异步任务调度与并发控制
 
 - **异步边界**：所有会改变目标机运行状态的动作（`deploy`、`start`、`stop`、`restart`、`trigger`、`remove`）一律先在 SQLite 创建 `pending` 状态 `Task` 后立即返回 HTTP `202`，由后台 worker 异步执行并实时落盘结果。
+- **部署修订**：受理 `deploy` 时固定 `config_revision`、该版完整配置及其引用的成品。排队和执行期间允许编辑期望配置，活跃任务引用的成品受删除保护。部署成功仅将 `deployed_revision` 更新为实际部署的修订，失败时保留上次成功修订。
 - **同工作负载互斥**：同一 `Workload` 同一时刻只允许存在一个 `pending` 或 `running` 状态的任务；并发提交返回 `409 Conflict`（`WORKLOAD_BUSY`）。
 - **全局并发限制**：不同服务器或同一服务器上的不同工作负载可并发执行，由固定大小的内存 worker 池控制上限（默认 `4`），避免突发大并发耗尽 SSH 连接或目标机 I/O。
 - **输出日志保护**：任务执行过程中的远端 stdout/stderr 流式追加并做长度上限控制（默认保留尾部 512 KB），防止失控输出撑爆 SQLite。

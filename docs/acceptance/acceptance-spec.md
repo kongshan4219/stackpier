@@ -91,6 +91,8 @@
 | `AT-13` | `M4` | `WKL-05` | 在线服务器触发批量/单工作负载 `sync`；随后将服务器置为 `offline` 再查询/同步工作负载 | 在线同步更新 `observed_state` 与 `last_synced_at`；服务器处于 `offline` 时明确标识为 `server_offline`，不使用上次同步结果 |
 | `AT-14` | `M3` | `TSK-01` | 发起部署/启停/卸载等变更动作并轮询 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}` | 接口立即返回 `202` 与 `task_id`；任务状态沿 `pending` → `running` → `succeeded`/`failed` 演进，完整记录时间戳、输出日志与失败错误码；`remove` 完成后 `tasks.workload_id` 置空但任务记录与 `payload_json` 快照保留可查 |
 
+`AT-09` 并发用例：阻塞 worker，使第 3 版（成品 A）的部署处于 `pending`。通过 `PATCH` 将参数、环境变量与成品更新为第 4 版（成品 B）。尝试删除 A 应返回 `409 ARTIFACT_IN_USE`。放行 worker，检查远端收到 A 及第 3 版参数和环境，详情返回 `config_revision = 4`、`deployed_revision = 3`、`has_pending_changes = true`。再次部署成功后，两修订号均为 4。
+
 ### 4.2 架构与恢复验收（`AR-01`–`AR-05`）
 
 | ID | 里程碑 | 覆盖需求 | 场景与输入 | 必须观察到的结果 |
