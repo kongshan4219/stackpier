@@ -1,0 +1,158 @@
+package task
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+)
+
+// Task actions locked by docs/spec/data-model-spec.md §3.6.
+const (
+	ActionDeploy  = "deploy"
+	ActionStart   = "start"
+	ActionStop    = "stop"
+	ActionRestart = "restart"
+	ActionRemove  = "remove"
+	ActionTrigger = "trigger"
+)
+
+// Task lifecycle statuses locked by docs/spec/data-model-spec.md §4.3.
+const (
+	StatusPending   = "pending"
+	StatusRunning   = "running"
+	StatusSucceeded = "succeeded"
+	StatusFailed    = "failed"
+)
+
+// Pagination bounds for task listing.
+const (
+	DefaultListLimit = 50
+	MinListLimit     = 1
+	MaxListLimit     = 200
+)
+
+// RedactedPlaceholder replaces sensitive values in task output and error messages.
+const RedactedPlaceholder = "[REDACTED]"
+
+// IsValidAction reports whether action is a valid task action enum value.
+func IsValidAction(action string) bool {
+	switch action {
+	case ActionDeploy, ActionStart, ActionStop, ActionRestart, ActionRemove, ActionTrigger:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidStatus reports whether status is a valid task status enum value.
+func IsValidStatus(status string) bool {
+	switch status {
+	case StatusPending, StatusRunning, StatusSucceeded, StatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Task is the public API DTO and persisted view of an asynchronous task.
+// Payload contains only public metadata (such as workload_slug, workload_name,
+// config_revision, artifact_id, purge_volumes) and must never hold sensitive
+// environment values or SSH credentials.
+type Task struct {
+	ID           string          `json:"id"`
+	ServerID     string          `json:"server_id"`
+	WorkloadID   *string         `json:"workload_id"`
+	Action       string          `json:"action"`
+	Status       string          `json:"status"`
+	Payload      json.RawMessage `json:"payload"`
+	Output       string          `json:"output"`
+	ErrorCode    string          `json:"error_code"`
+	ErrorMessage string          `json:"error_message"`
+	StartedAt    *string         `json:"started_at"`
+	FinishedAt   *string         `json:"finished_at"`
+	CreatedAt    string          `json:"created_at"`
+}
+
+// ListFilter narrows and paginates task listing queries.
+type ListFilter struct {
+	ServerID   string
+	WorkloadID string
+	Status     string
+	Limit      int
+	Offset     int
+}
+
+// PreparedExecution holds the fixed public and internal execution snapshot produced
+// within EnqueueRequest.PrepareTx inside the single task admission transaction.
+type PreparedExecution struct {
+	ServerID   string
+	WorkloadID string
+	Payload    json.RawMessage
+	InputJSON  json.RawMessage
+	ArtifactID string
+}
+
+// EnqueueRequest describes a new asynchronous task submission.
+// When PrepareTx is provided, it runs inside the single SQLite admission transaction
+// (callers must execute all DB queries through the provided tx, not *sql.DB, because
+// SQLite uses a single serialized write connection).
+type EnqueueRequest struct {
+	ServerID   string
+	WorkloadID string
+	Action     string
+	Payload    json.RawMessage
+	InputJSON  json.RawMessage
+	ArtifactID string
+	PrepareTx  func(ctx context.Context, tx *sql.Tx) (PreparedExecution, error)
+}
+
+// OnCompleteFunc executes inside the single task completion transaction alongside
+// deleting task_executions and persisting the task's terminal status.
+// Callers must use the provided tx rather than *sql.DB.
+type OnCompleteFunc func(ctx context.Context, tx *sql.Tx) error
+
+// ExecutionResult captures optional transactional follow-up work executed atomically
+// when the task reaches a terminal state (succeeded or failed).
+type ExecutionResult struct {
+	OnCompleteTx OnCompleteFunc
+}
+
+// Execution carries the fixed task snapshot and streaming redacted output sink
+// passed to Runner.Run.
+type Execution struct {
+	Task       Task
+	WorkloadID string
+	ArtifactID string
+	InputJSON  json.RawMessage
+	Output     io.Writer
+
+	addSecrets func(secrets ...string)
+}
+
+// AddSecrets registers sensitive values (environment secrets, SSH credentials, passphrases)
+// that must be redacted from both streaming Output and final ErrorMessage.
+func (e *Execution) AddSecrets(secrets ...string) {
+	if e == nil || e.addSecrets == nil {
+		return
+	}
+	e.addSecrets(secrets...)
+}
+
+// Runner executes a claimed asynchronous task.
+type Runner interface {
+	Run(ctx context.Context, exec *Execution) (ExecutionResult, error)
+}
+
+// RunnerFunc adapts a plain function to Runner.
+type RunnerFunc func(ctx context.Context, exec *Execution) (ExecutionResult, error)
+
+// Run implements Runner.
+func (f RunnerFunc) Run(ctx context.Context, exec *Execution) (ExecutionResult, error) {
+	return f(ctx, exec)
+}
+
+// RecoverFunc executes inside the single RecoverInterrupted transaction after
+// leftover pending/running tasks have been marked TASK_INTERRUPTED and their
+// task_executions rows have been deleted. Callers must use the provided tx.
+type RecoverFunc func(ctx context.Context, tx *sql.Tx, interrupted []Task) error

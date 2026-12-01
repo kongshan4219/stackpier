@@ -1,0 +1,560 @@
+package task
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/clock"
+)
+
+const completionTxTimeout = 5 * time.Second
+
+type claimedTask struct {
+	task       Task
+	workloadID string
+	artifactID string
+	inputJSON  json.RawMessage
+}
+
+// Start launches the fixed-size worker pool (maxConcurrency goroutines) to claim
+// and execute pending tasks. Calling Start while already running is a no-op.
+func (s *Service) Start(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return errors.New("task service db is not configured")
+	}
+
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+
+	if s.started {
+		return nil
+	}
+
+	claimCtx, claimCancel := context.WithCancel(ctx)
+	runCtx, runCancel := context.WithCancel(ctx)
+
+	s.claimMu.Lock()
+	s.stopping = false
+	s.claimMu.Unlock()
+
+	doneCh := make(chan struct{})
+	s.started = true
+	s.claimCancel = claimCancel
+	s.runCancel = runCancel
+	s.doneCh = doneCh
+
+	var wg sync.WaitGroup
+	workers := s.maxConcurrency
+	if workers <= 0 {
+		workers = 1
+	}
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(workerIdx int) {
+			defer wg.Done()
+			s.workerLoop(workerIdx, claimCtx, runCtx)
+		}(i)
+	}
+
+	go func() {
+		wg.Wait()
+		claimCancel()
+		runCancel()
+		s.lifeMu.Lock()
+		if s.doneCh == doneCh {
+			s.started = false
+			s.claimCancel = nil
+			s.runCancel = nil
+			s.doneCh = nil
+		}
+		s.lifeMu.Unlock()
+		close(doneCh)
+	}()
+
+	s.notifyPending()
+	return nil
+}
+
+// Stop halts claiming new pending tasks and waits for in-flight tasks to finish
+// within ctx's deadline. If ctx expires before in-flight tasks complete, Stop cancels
+// their execution context, waits for workers to persist terminal state and exit safely,
+// and returns ctx.Err().
+func (s *Service) Stop(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil {
+		return nil
+	}
+
+	s.lifeMu.Lock()
+	if !s.started {
+		s.lifeMu.Unlock()
+		return nil
+	}
+	claimCancel := s.claimCancel
+	runCancel := s.runCancel
+	doneCh := s.doneCh
+	s.lifeMu.Unlock()
+
+	// Synchronize stopping flag under claimMu so once Stop proceeds, no worker
+	// can claim another pending task from SQLite.
+	s.claimMu.Lock()
+	s.stopping = true
+	s.claimMu.Unlock()
+
+	if claimCancel != nil {
+		claimCancel()
+	}
+
+	select {
+	case <-doneCh:
+		return nil
+	case <-ctx.Done():
+		if runCancel != nil {
+			runCancel()
+		}
+		<-doneCh
+		return ctx.Err()
+	}
+}
+
+// Pause prevents workers from claiming any further pending tasks until Resume is called.
+// Synchronized with task claiming so tasks enqueued after Pause returns remain pending.
+func (s *Service) Pause() {
+	if s == nil {
+		return
+	}
+	s.claimMu.Lock()
+	if !s.paused {
+		s.paused = true
+		s.resumeCh = make(chan struct{})
+	}
+	s.claimMu.Unlock()
+}
+
+// Resume unblocks paused workers and immediately notifies them to claim pending tasks.
+func (s *Service) Resume() {
+	if s == nil {
+		return
+	}
+	s.claimMu.Lock()
+	if s.paused {
+		s.paused = false
+		if s.resumeCh != nil {
+			close(s.resumeCh)
+			s.resumeCh = nil
+		}
+	}
+	s.claimMu.Unlock()
+	s.notifyPending()
+}
+
+// SetClaimGate registers an optional hook invoked right before a worker attempts
+// to claim a pending task. Returning a non-nil error skips claiming on that cycle.
+func (s *Service) SetClaimGate(fn func(ctx context.Context) error) {
+	if s == nil {
+		return
+	}
+	s.claimMu.Lock()
+	s.claimGate = fn
+	s.claimMu.Unlock()
+}
+
+func (s *Service) notifyPending() {
+	if s == nil || s.wakeCh == nil {
+		return
+	}
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) waitIfPaused(ctx context.Context) bool {
+	for {
+		s.claimMu.Lock()
+		paused := s.paused
+		ch := s.resumeCh
+		stopping := s.stopping
+		s.claimMu.Unlock()
+
+		if stopping || ctx.Err() != nil {
+			return false
+		}
+		if !paused || ch == nil {
+			return true
+		}
+
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (s *Service) getClaimGate() func(ctx context.Context) error {
+	s.claimMu.Lock()
+	gate := s.claimGate
+	s.claimMu.Unlock()
+	return gate
+}
+
+func (s *Service) workerLoop(workerIdx int, claimCtx, runCtx context.Context) {
+	timer := time.NewTimer(s.pollInterval)
+	defer timer.Stop()
+
+	for {
+		if !s.waitIfPaused(claimCtx) {
+			return
+		}
+
+		if gate := s.getClaimGate(); gate != nil {
+			if err := gate(claimCtx); err != nil {
+				if claimCtx.Err() != nil {
+					return
+				}
+				continue
+			}
+		}
+
+		claimed, found, err := s.tryClaimNextTask(claimCtx)
+		if err != nil {
+			if claimCtx.Err() != nil {
+				return
+			}
+			s.logger.Warn("failed to claim pending task",
+				slog.Int("worker", workerIdx),
+				slog.Any("error", err),
+			)
+		} else if found {
+			// Wake sibling idle workers in case additional pending tasks are waiting.
+			s.notifyPending()
+			s.executeClaimedTask(runCtx, claimed)
+			continue
+		}
+
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(s.pollInterval)
+
+		select {
+		case <-claimCtx.Done():
+			return
+		case <-s.wakeCh:
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *Service) tryClaimNextTask(ctx context.Context) (claimedTask, bool, error) {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+
+	if s.paused || s.stopping || ctx.Err() != nil {
+		return claimedTask{}, false, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return claimedTask{}, false, fmt.Errorf("begin claim task tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	row := tx.QueryRowContext(ctx, `
+		SELECT `+taskSelectColumns+` FROM tasks
+		WHERE status = 'pending'
+		ORDER BY created_at ASC, rowid ASC
+		LIMIT 1`,
+	)
+	tsk, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return claimedTask{}, false, nil
+	}
+	if err != nil {
+		return claimedTask{}, false, fmt.Errorf("select pending task: %w", err)
+	}
+
+	startedAt := clock.FormatRFC3339(clock.Now())
+	res, err := tx.ExecContext(ctx, `
+		UPDATE tasks
+		SET status = ?, started_at = ?
+		WHERE id = ? AND status = 'pending'`,
+		StatusRunning, startedAt, tsk.ID,
+	)
+	if err != nil {
+		return claimedTask{}, false, fmt.Errorf("claim task %s: %w", tsk.ID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return claimedTask{}, false, fmt.Errorf("check claimed task rows: %w", err)
+	}
+	if affected == 0 {
+		return claimedTask{}, false, nil
+	}
+
+	var (
+		execWorkloadID string
+		execArtifactID sql.NullString
+		execInputStr   string
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT workload_id, artifact_id, input_json
+		FROM task_executions
+		WHERE task_id = ?`,
+		tsk.ID,
+	).Scan(&execWorkloadID, &execArtifactID, &execInputStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		if tsk.WorkloadID != nil {
+			execWorkloadID = *tsk.WorkloadID
+		}
+		execInputStr = "{}"
+	} else if err != nil {
+		return claimedTask{}, false, fmt.Errorf("load task_execution %s: %w", tsk.ID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return claimedTask{}, false, fmt.Errorf("commit claim task %s: %w", tsk.ID, err)
+	}
+
+	ts := startedAt
+	tsk.Status = StatusRunning
+	tsk.StartedAt = &ts
+
+	trimmedInput := strings.TrimSpace(execInputStr)
+	if trimmedInput == "" {
+		trimmedInput = "{}"
+	}
+
+	return claimedTask{
+		task:       tsk,
+		workloadID: execWorkloadID,
+		artifactID: execArtifactID.String,
+		inputJSON:  json.RawMessage(trimmedInput),
+	}, true, nil
+}
+
+func (s *Service) executeClaimedTask(runCtx context.Context, claimed claimedTask) {
+	outBuf := NewOutputBuffer(s.outputMaxBytes)
+	exec := &Execution{
+		Task:       claimed.task,
+		WorkloadID: claimed.workloadID,
+		ArtifactID: claimed.artifactID,
+		InputJSON:  claimed.inputJSON,
+		Output:     outBuf,
+		addSecrets: outBuf.AddSecrets,
+	}
+
+	flushDone := make(chan struct{})
+	stopFlush := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		s.outputFlushLoop(runCtx, claimed.task.ID, outBuf, stopFlush)
+	}()
+
+	result, runErr := s.invokeRunnerSafely(runCtx, exec)
+
+	close(stopFlush)
+	<-flushDone
+
+	outBuf.Flush()
+	finalOutput := outBuf.String()
+	secrets := outBuf.Secrets()
+
+	status := StatusSucceeded
+	errorCode := ""
+	errorMessage := ""
+	if runErr != nil {
+		status = StatusFailed
+		errorCode, errorMessage = s.classifyTaskError(runCtx, runErr, secrets)
+	}
+
+	if err := s.completeTask(claimed.task.ID, status, finalOutput, errorCode, errorMessage, result.OnCompleteTx, secrets); err != nil {
+		s.logger.Error("failed to persist terminal task state",
+			slog.String("task_id", claimed.task.ID),
+			slog.String("status", status),
+			slog.String("error_code", errorCode),
+			slog.Any("error", err),
+		)
+		return
+	}
+
+	s.logger.Info("task completed",
+		slog.String("task_id", claimed.task.ID),
+		slog.String("action", claimed.task.Action),
+		slog.String("status", status),
+		slog.String("error_code", errorCode),
+	)
+}
+
+func (s *Service) outputFlushLoop(runCtx context.Context, taskID string, outBuf *OutputBuffer, stopCh <-chan struct{}) {
+	ticker := time.NewTicker(s.flushInterval)
+	defer ticker.Stop()
+
+	var lastVersion uint64
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			ver := outBuf.Version()
+			if ver == lastVersion {
+				continue
+			}
+			snapshot := outBuf.Snapshot()
+			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), completionTxTimeout)
+			_, err := s.db.ExecContext(flushCtx, `
+				UPDATE tasks
+				SET output = ?
+				WHERE id = ? AND status = 'running'`,
+				snapshot, taskID,
+			)
+			cancel()
+			if err != nil {
+				s.logger.Warn("failed to flush streaming task output",
+					slog.String("task_id", taskID),
+					slog.Any("error", err),
+				)
+				continue
+			}
+			lastVersion = ver
+		}
+	}
+}
+
+func (s *Service) invokeRunnerSafely(ctx context.Context, exec *Execution) (res ExecutionResult, err error) {
+	runner := s.getRunner()
+	if runner == nil {
+		return ExecutionResult{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "task runner is not configured", nil)
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			err = apperr.New(
+				http.StatusInternalServerError,
+				apperr.CodeInternalError,
+				fmt.Sprintf("task runner panicked: %v", r),
+				nil,
+			)
+			res = ExecutionResult{}
+		}
+	}()
+
+	return runner.Run(ctx, exec)
+}
+
+func (s *Service) classifyTaskError(runCtx context.Context, err error, secrets []string) (string, string) {
+	var appErr *apperr.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		code := appErr.Code
+		if code == "" {
+			code = apperr.CodeInternalError
+		}
+		msg := appErr.Message
+		if msg == "" {
+			msg = appErr.Error()
+		}
+		return code, RedactString(msg, secrets...)
+	}
+
+	if errors.Is(err, context.Canceled) && runCtx.Err() != nil {
+		s.claimMu.Lock()
+		stopping := s.stopping
+		s.claimMu.Unlock()
+		if stopping {
+			return apperr.CodeTaskInterrupted, interruptedShutdownMessage
+		}
+	}
+
+	return apperr.CodeInternalError, RedactString(err.Error(), secrets...)
+}
+
+func (s *Service) completeTask(
+	taskID, status, output, errorCode, errorMessage string,
+	onComplete OnCompleteFunc,
+	secrets []string,
+) error {
+	dbCtx, cancel := context.WithTimeout(context.Background(), completionTxTimeout)
+	defer cancel()
+
+	if err := s.runCompleteTx(dbCtx, taskID, status, output, errorCode, errorMessage, onComplete); err != nil {
+		if onComplete == nil {
+			return err
+		}
+		// Fallback transaction without onComplete so task never remains stuck in
+		// running and task_executions never leaks an artifact reference.
+		fallbackCode := errorCode
+		fallbackMsg := errorMessage
+		if status == StatusSucceeded || fallbackCode == "" {
+			fallbackCode, fallbackMsg = s.classifyTaskError(context.Background(), err, secrets)
+		}
+		s.logger.Warn("task OnCompleteTx failed; recording fallback failed state",
+			slog.String("task_id", taskID),
+			slog.String("error_code", fallbackCode),
+		)
+		return s.runCompleteTx(dbCtx, taskID, StatusFailed, output, fallbackCode, fallbackMsg, nil)
+	}
+	return nil
+}
+
+func (s *Service) runCompleteTx(
+	ctx context.Context,
+	taskID, status, output, errorCode, errorMessage string,
+	onComplete OnCompleteFunc,
+) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin complete task tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if onComplete != nil {
+		if err := onComplete(ctx, tx); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM task_executions WHERE task_id = ?`, taskID); err != nil {
+		return fmt.Errorf("delete task_execution %s: %w", taskID, err)
+	}
+
+	finishedAt := clock.FormatRFC3339(clock.Now())
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks
+		SET status = ?,
+			output = ?,
+			error_code = ?,
+			error_message = ?,
+			finished_at = ?
+		WHERE id = ?`,
+		status, output, errorCode, errorMessage, finishedAt, taskID,
+	); err != nil {
+		return fmt.Errorf("update completed task %s: %w", taskID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit complete task %s: %w", taskID, err)
+	}
+	return nil
+}

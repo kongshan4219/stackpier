@@ -1,0 +1,725 @@
+package task
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/clock"
+	"github.com/kongshan4219/stackpier/internal/config"
+	"modernc.org/sqlite"
+)
+
+const (
+	defaultFlushInterval = 250 * time.Millisecond
+	defaultPollInterval  = 100 * time.Millisecond
+
+	sqliteConstraintUniqueCode = 2067
+
+	interruptedRecoveryMessage = "task interrupted by server restart"
+	interruptedShutdownMessage = "task interrupted during graceful shutdown"
+)
+
+const taskSelectColumns = `
+	id, server_id, workload_id, action, status,
+	payload_json, output, error_code, error_message,
+	started_at, finished_at, created_at
+`
+
+// Option configures a task Service.
+type Option func(*Service)
+
+// WithMaxConcurrency sets the maximum number of tasks executed concurrently.
+// Non-positive values keep the default (config.DefaultTaskMaxConcurrency).
+func WithMaxConcurrency(n int) Option {
+	return func(s *Service) {
+		if n > 0 {
+			s.maxConcurrency = n
+		}
+	}
+}
+
+// WithOutputMaxBytes sets the maximum retained tail size for task output logs.
+// Non-positive values keep the default (config.DefaultTaskOutputMaxBytes).
+func WithOutputMaxBytes(n int) Option {
+	return func(s *Service) {
+		if n > 0 {
+			s.outputMaxBytes = n
+		}
+	}
+}
+
+// WithLogger sets the structured logger used by the task service.
+func WithLogger(logger *slog.Logger) Option {
+	return func(s *Service) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
+}
+
+// WithFlushInterval overrides how frequently running tasks flush redacted tail output
+// to SQLite. Non-positive values keep the default.
+func WithFlushInterval(d time.Duration) Option {
+	return func(s *Service) {
+		if d > 0 {
+			s.flushInterval = d
+		}
+	}
+}
+
+// WithPollInterval overrides the fallback queue polling interval.
+// Non-positive values keep the default.
+func WithPollInterval(d time.Duration) Option {
+	return func(s *Service) {
+		if d > 0 {
+			s.pollInterval = d
+		}
+	}
+}
+
+// Service manages asynchronous task admission, querying, recovery, and worker execution.
+type Service struct {
+	db             *sql.DB
+	maxConcurrency int
+	outputMaxBytes int
+	flushInterval  time.Duration
+	pollInterval   time.Duration
+	logger         *slog.Logger
+
+	runnerMu sync.RWMutex
+	runner   Runner
+
+	// Lifecycle coordination for Start/Stop.
+	lifeMu      sync.Mutex
+	started     bool
+	claimCancel context.CancelFunc
+	runCancel   context.CancelFunc
+	doneCh      chan struct{}
+	wakeCh      chan struct{}
+
+	// Claim serialization and deterministic test controls (Pause/Resume/ClaimGate).
+	claimMu   sync.Mutex
+	stopping  bool
+	paused    bool
+	resumeCh  chan struct{}
+	claimGate func(ctx context.Context) error
+}
+
+// NewService constructs a task Service backed by db with an optional Runner.
+func NewService(db *sql.DB, runner Runner, opts ...Option) *Service {
+	s := &Service{
+		db:             db,
+		runner:         runner,
+		maxConcurrency: config.DefaultTaskMaxConcurrency,
+		outputMaxBytes: config.DefaultTaskOutputMaxBytes,
+		flushInterval:  defaultFlushInterval,
+		pollInterval:   defaultPollInterval,
+		logger:         slog.Default(),
+		wakeCh:         make(chan struct{}, 1),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	if s.logger == nil {
+		s.logger = slog.Default()
+	}
+	return s
+}
+
+// SetRunner attaches or replaces the Runner executed by worker goroutines.
+func (s *Service) SetRunner(runner Runner) {
+	if s == nil {
+		return
+	}
+	s.runnerMu.Lock()
+	s.runner = runner
+	s.runnerMu.Unlock()
+}
+
+func (s *Service) getRunner() Runner {
+	if s == nil {
+		return nil
+	}
+	s.runnerMu.RLock()
+	r := s.runner
+	s.runnerMu.RUnlock()
+	return r
+}
+
+// Enqueue admits a new pending asynchronous task inside a single SQLite transaction.
+// It rejects concurrent active tasks on the same workload with 409 WORKLOAD_BUSY
+// (enforced both explicitly and by partial unique index idx_tasks_active_workload),
+// runs optional req.PrepareTx to fix config/artifact/env snapshots atomically,
+// inserts into tasks and task_executions, and wakes an idle worker after commit.
+func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return Task{}, errors.New("task service db is not configured")
+	}
+	if !IsValidAction(req.Action) {
+		return Task{}, validationError("action", "invalid_value", fmt.Sprintf("unsupported task action %q", req.Action))
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, fmt.Errorf("begin enqueue task tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	serverID := strings.TrimSpace(req.ServerID)
+	workloadID := strings.TrimSpace(req.WorkloadID)
+	payload := req.Payload
+	inputJSON := req.InputJSON
+	artifactID := strings.TrimSpace(req.ArtifactID)
+
+	if workloadID != "" {
+		activeID, err := s.ActiveTaskIDTx(ctx, tx, workloadID)
+		if err != nil {
+			return Task{}, err
+		}
+		if activeID != "" {
+			return Task{}, workloadBusyError(workloadID, activeID)
+		}
+	}
+
+	if req.PrepareTx != nil {
+		prepared, err := req.PrepareTx(ctx, tx)
+		if err != nil {
+			return Task{}, err
+		}
+		if v := strings.TrimSpace(prepared.ServerID); v != "" {
+			serverID = v
+		}
+		if v := strings.TrimSpace(prepared.WorkloadID); v != "" {
+			workloadID = v
+		}
+		if len(bytes.TrimSpace(prepared.Payload)) > 0 {
+			payload = prepared.Payload
+		}
+		if len(bytes.TrimSpace(prepared.InputJSON)) > 0 {
+			inputJSON = prepared.InputJSON
+		}
+		if v := strings.TrimSpace(prepared.ArtifactID); v != "" {
+			artifactID = v
+		}
+	}
+
+	if serverID == "" {
+		return Task{}, validationError("server_id", "required", "server_id is required")
+	}
+	if workloadID == "" {
+		return Task{}, validationError("workload_id", "required", "workload_id is required")
+	}
+
+	if workloadID != strings.TrimSpace(req.WorkloadID) {
+		activeID, err := s.ActiveTaskIDTx(ctx, tx, workloadID)
+		if err != nil {
+			return Task{}, err
+		}
+		if activeID != "" {
+			return Task{}, workloadBusyError(workloadID, activeID)
+		}
+	}
+
+	normalizedPayload, err := normalizeObjectJSON(payload, "payload")
+	if err != nil {
+		return Task{}, err
+	}
+	normalizedInput, err := normalizeRawJSON(inputJSON, "input_json")
+	if err != nil {
+		return Task{}, err
+	}
+
+	now := clock.FormatRFC3339(clock.Now())
+	taskID := uuid.NewString()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO tasks (
+			id, server_id, workload_id, action, status,
+			payload_json, output, error_code, error_message,
+			started_at, finished_at, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, '', '', '', NULL, NULL, ?)`,
+		taskID, serverID, workloadID, req.Action, StatusPending, string(normalizedPayload), now,
+	); err != nil {
+		if isUniqueConstraintError(err) {
+			activeID, _ := s.ActiveTaskIDTx(ctx, tx, workloadID)
+			return Task{}, workloadBusyError(workloadID, activeID)
+		}
+		return Task{}, fmt.Errorf("insert task: %w", err)
+	}
+
+	nullArtifact := sql.NullString{String: artifactID, Valid: artifactID != ""}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO task_executions (task_id, workload_id, artifact_id, input_json, created_at)
+		VALUES (?, ?, ?, ?, ?)`,
+		taskID, workloadID, nullArtifact, string(normalizedInput), now,
+	); err != nil {
+		return Task{}, fmt.Errorf("insert task execution: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Task{}, fmt.Errorf("commit enqueue task tx: %w", err)
+	}
+
+	s.notifyPending()
+
+	wid := workloadID
+	created := Task{
+		ID:           taskID,
+		ServerID:     serverID,
+		WorkloadID:   &wid,
+		Action:       req.Action,
+		Status:       StatusPending,
+		Payload:      normalizedPayload,
+		Output:       "",
+		ErrorCode:    "",
+		ErrorMessage: "",
+		StartedAt:    nil,
+		FinishedAt:   nil,
+		CreatedAt:    now,
+	}
+
+	s.logger.Info("task enqueued",
+		slog.String("task_id", created.ID),
+		slog.String("server_id", created.ServerID),
+		slog.String("workload_id", workloadID),
+		slog.String("action", created.Action),
+	)
+	return created, nil
+}
+
+// ActiveTaskIDTx returns the ID of the active (pending or running) task for workloadID
+// within tx, or empty string when none exists. Matches workload.ActiveTaskCheck.
+func (s *Service) ActiveTaskIDTx(ctx context.Context, tx *sql.Tx, workloadID string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return "", errors.New("transaction must not be nil")
+	}
+
+	var activeID string
+	err := tx.QueryRowContext(ctx, `
+		SELECT id FROM tasks
+		WHERE workload_id = ? AND status IN ('pending', 'running')
+		ORDER BY created_at ASC, rowid ASC
+		LIMIT 1`,
+		workloadID,
+	).Scan(&activeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("query active task for workload %s: %w", workloadID, err)
+	}
+	return activeID, nil
+}
+
+// ReferencedWorkloadIDsTx returns the sorted unique list of workload IDs whose active
+// task executions currently reference artifactID, queried within tx.
+func (s *Service) ReferencedWorkloadIDsTx(ctx context.Context, tx *sql.Tx, artifactID string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return nil, errors.New("transaction must not be nil")
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT workload_id FROM task_executions
+		WHERE artifact_id = ?
+		ORDER BY workload_id ASC`,
+		artifactID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query active task artifact references: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var wid string
+		if err := rows.Scan(&wid); err != nil {
+			return nil, fmt.Errorf("scan task artifact reference: %w", err)
+		}
+		ids = append(ids, wid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate task artifact references: %w", err)
+	}
+	return ids, nil
+}
+
+// ArtifactReferenceCheck returns a transactional reference check compatible with
+// artifact.ReferenceCheck that blocks deleting any artifact referenced by active tasks.
+func (s *Service) ArtifactReferenceCheck() func(context.Context, *sql.Tx, string) error {
+	return func(ctx context.Context, tx *sql.Tx, artifactID string) error {
+		ids, err := s.ReferencedWorkloadIDsTx(ctx, tx, artifactID)
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			return apperr.New(
+				http.StatusConflict,
+				apperr.CodeArtifactInUse,
+				"artifact is referenced by one or more active tasks",
+				map[string]any{
+					"artifact_id":  artifactID,
+					"workload_ids": ids,
+				},
+			)
+		}
+		return nil
+	}
+}
+
+// Get retrieves a single task by ID, returning 404 NOT_FOUND if absent.
+func (s *Service) Get(ctx context.Context, id string) (Task, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return Task{}, errors.New("task service db is not configured")
+	}
+
+	row := s.db.QueryRowContext(ctx, `SELECT `+taskSelectColumns+` FROM tasks WHERE id = ?`, id)
+	t, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, taskNotFoundError(id)
+	}
+	if err != nil {
+		return Task{}, fmt.Errorf("query task %s: %w", id, err)
+	}
+	return t, nil
+}
+
+// List returns tasks matching filter ordered by created_at DESC along with the total
+// count of matching tasks across all pages.
+func (s *Service) List(ctx context.Context, filter ListFilter) ([]Task, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return nil, 0, errors.New("task service db is not configured")
+	}
+
+	if filter.Status != "" && !IsValidStatus(filter.Status) {
+		return nil, 0, validationError("status", "invalid_value", fmt.Sprintf("unsupported task status %q", filter.Status))
+	}
+
+	limit := filter.Limit
+	if limit == 0 {
+		limit = DefaultListLimit
+	}
+	if limit < MinListLimit || limit > MaxListLimit {
+		return nil, 0, validationError("limit", "out_of_range", fmt.Sprintf("limit must be between %d and %d", MinListLimit, MaxListLimit))
+	}
+	if filter.Offset < 0 {
+		return nil, 0, validationError("offset", "out_of_range", "offset must be >= 0")
+	}
+
+	var (
+		clauses []string
+		args    []any
+	)
+	if filter.ServerID != "" {
+		clauses = append(clauses, "server_id = ?")
+		args = append(args, filter.ServerID)
+	}
+	if filter.WorkloadID != "" {
+		clauses = append(clauses, "workload_id = ?")
+		args = append(args, filter.WorkloadID)
+	}
+	if filter.Status != "" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, filter.Status)
+	}
+
+	whereSQL := ""
+	if len(clauses) > 0 {
+		whereSQL = " WHERE " + strings.Join(clauses, " AND ")
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin list tasks tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks`+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count tasks: %w", err)
+	}
+
+	pageArgs := append(append([]any{}, args...), limit, filter.Offset)
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT `+taskSelectColumns+` FROM tasks`+whereSQL+` ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
+		pageArgs...,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list tasks: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	items := make([]Task, 0)
+	for rows.Next() {
+		item, err := scanTask(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("scan task row: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate task rows: %w", err)
+	}
+	return items, total, nil
+}
+
+// RecoverInterrupted transitions all leftover pending/running tasks to failed with
+// error_code = TASK_INTERRUPTED, deletes their task_executions rows to release active
+// artifact references and sensitive snapshots, and invokes any optional recovery hooks
+// within a single SQLite transaction.
+func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...RecoverFunc) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.db == nil {
+		return 0, errors.New("task service db is not configured")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin recover interrupted tasks tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT `+taskSelectColumns+` FROM tasks
+		WHERE status IN ('pending', 'running')
+		ORDER BY created_at ASC, rowid ASC`,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("query interrupted tasks: %w", err)
+	}
+
+	interrupted := make([]Task, 0)
+	for rows.Next() {
+		item, err := scanTask(rows)
+		if err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan interrupted task: %w", err)
+		}
+		interrupted = append(interrupted, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("iterate interrupted tasks: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("close interrupted tasks rows: %w", err)
+	}
+
+	if len(interrupted) == 0 {
+		return 0, nil
+	}
+
+	finishedAt := clock.FormatRFC3339(clock.Now())
+	for i := range interrupted {
+		id := interrupted[i].ID
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE tasks
+			SET status = ?,
+				error_code = ?,
+				error_message = ?,
+				finished_at = ?
+			WHERE id = ?`,
+			StatusFailed,
+			apperr.CodeTaskInterrupted,
+			interruptedRecoveryMessage,
+			finishedAt,
+			id,
+		); err != nil {
+			return 0, fmt.Errorf("mark interrupted task %s failed: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM task_executions WHERE task_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("delete interrupted task_execution %s: %w", id, err)
+		}
+		ts := finishedAt
+		interrupted[i].Status = StatusFailed
+		interrupted[i].ErrorCode = apperr.CodeTaskInterrupted
+		interrupted[i].ErrorMessage = interruptedRecoveryMessage
+		interrupted[i].FinishedAt = &ts
+	}
+
+	for _, cb := range onRecoverTx {
+		if cb == nil {
+			continue
+		}
+		if err := cb(ctx, tx, interrupted); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit recover interrupted tasks tx: %w", err)
+	}
+
+	s.logger.Info("recovered interrupted tasks", slog.Int("count", len(interrupted)))
+	return len(interrupted), nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTask(scanner rowScanner) (Task, error) {
+	var (
+		t          Task
+		workloadID sql.NullString
+		payloadStr string
+		startedAt  sql.NullString
+		finishedAt sql.NullString
+	)
+	err := scanner.Scan(
+		&t.ID,
+		&t.ServerID,
+		&workloadID,
+		&t.Action,
+		&t.Status,
+		&payloadStr,
+		&t.Output,
+		&t.ErrorCode,
+		&t.ErrorMessage,
+		&startedAt,
+		&finishedAt,
+		&t.CreatedAt,
+	)
+	if err != nil {
+		return Task{}, err
+	}
+
+	if workloadID.Valid {
+		wid := workloadID.String
+		t.WorkloadID = &wid
+	}
+	if startedAt.Valid {
+		ts := startedAt.String
+		t.StartedAt = &ts
+	}
+	if finishedAt.Valid {
+		ts := finishedAt.String
+		t.FinishedAt = &ts
+	}
+
+	trimmed := strings.TrimSpace(payloadStr)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	t.Payload = json.RawMessage(trimmed)
+	return t, nil
+}
+
+func normalizeObjectJSON(raw json.RawMessage, field string) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	if !json.Valid(trimmed) {
+		return nil, validationError(field, "invalid_json", field+" must be valid JSON")
+	}
+	if trimmed[0] != '{' {
+		return nil, validationError(field, "invalid_type", field+" must be a JSON object")
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err != nil {
+		return nil, validationError(field, "invalid_json", field+" must be valid JSON")
+	}
+	return json.RawMessage(compact.Bytes()), nil
+}
+
+func normalizeRawJSON(raw json.RawMessage, field string) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	if !json.Valid(trimmed) {
+		return nil, validationError(field, "invalid_json", field+" must be valid JSON")
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err != nil {
+		return nil, validationError(field, "invalid_json", field+" must be valid JSON")
+	}
+	return json.RawMessage(compact.Bytes()), nil
+}
+
+func validationError(field, reason, message string) *apperr.AppError {
+	details := map[string]any{"reason": reason}
+	if field != "" {
+		details["field"] = field
+	}
+	return apperr.New(http.StatusBadRequest, apperr.CodeValidationError, message, details)
+}
+
+func taskNotFoundError(id string) *apperr.AppError {
+	return apperr.New(
+		http.StatusNotFound,
+		apperr.CodeNotFound,
+		"task not found",
+		map[string]any{
+			"resource": "task",
+			"id":       id,
+		},
+	)
+}
+
+func workloadBusyError(workloadID, activeTaskID string) *apperr.AppError {
+	details := map[string]any{
+		"workload_id": workloadID,
+	}
+	if activeTaskID != "" {
+		details["active_task_id"] = activeTaskID
+	}
+	return apperr.New(
+		http.StatusConflict,
+		apperr.CodeWorkloadBusy,
+		"workload already has an active task in progress",
+		details,
+	)
+}
+
+func isUniqueConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqliteConstraintUniqueCode {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
+}
