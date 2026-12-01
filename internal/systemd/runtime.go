@@ -37,6 +37,9 @@ func New(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.
 }
 
 func (r *Runtime) Start(ctx context.Context) error {
+	if err := r.Operations.InitializeHistory(ctx); err != nil {
+		return err
+	}
 	if err := r.Artifacts.Cleanup(ctx); err != nil {
 		return err
 	}

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"modernc.org/sqlite"
 )
 
@@ -224,6 +226,18 @@ func (r *Repository) UpdateInTx(
 		return Server{}, err
 	}
 
+	if existing.Host != next.Host || existing.Port != next.Port || existing.ManagedRoot != next.ManagedRoot {
+		var bound bool
+		err := tx.QueryRowContext(ctx, `
+ SELECT EXISTS(SELECT 1 FROM workloads WHERE server_id=? AND deployed_revision>0)
+     OR EXISTS(SELECT 1 FROM tasks WHERE server_id=? AND status IN ('pending','running'))`, id, id).Scan(&bound)
+		if err != nil {
+			return Server{}, fmt.Errorf("check deployment destination: %w", err)
+		}
+		if bound {
+			return Server{}, apperr.New(http.StatusConflict, apperr.CodeConflict, "cannot change host, port or managed_root while workloads are deployed or tasks are active", map[string]any{"server_id": id})
+		}
+	}
 	if endpointChanged {
 		res, err := tx.ExecContext(ctx, `
 			UPDATE servers

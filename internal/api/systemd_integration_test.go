@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,30 +28,49 @@ import (
 	"github.com/kongshan4219/stackpier/internal/systemd"
 )
 
+var fixtureUnit = regexp.MustCompile(`stackpier-[a-z0-9-]+\.service`)
+
 type systemdHost struct {
 	countingRemoteExecutor
-	mu             sync.Mutex
-	files          map[string]string
-	fail           string
-	commands       []string
-	blockUnit      string
-	gate           chan struct{}
-	noisy          bool
-	stopped        bool
-	transportError string
+	mu              sync.Mutex
+	files           map[string]string
+	installed       map[string]bool
+	echo            string
+	fail            string
+	commands        []string
+	blockUnit       string
+	gate            chan struct{}
+	entered         chan struct{}
+	noisy           bool
+	stopped         bool
+	transportError  string
+	beforeShow      func(context.Context) (remote.CommandResult, error)
+	missingDeadline bool
 }
 
 func (m *systemdHost) Upload(ctx context.Context, target remote.Target, name string, r io.Reader) error {
 	b, err := io.ReadAll(r)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.files[path.Base(name)] = string(b)
+	_, bounded := ctx.Deadline()
+	m.missingDeadline = m.missingDeadline || !bounded
+	m.files[name] = string(b)
 	return err
 }
 func (m *systemdHost) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 	m.mu.Lock()
+	if m.beforeShow != nil && strings.Contains(cmd, "-p ActiveState") {
+		f := m.beforeShow
+		m.beforeShow = nil
+		m.mu.Unlock()
+		return f(ctx)
+	}
 	if m.blockUnit != "" && strings.Contains(cmd, "systemctl restart") && strings.Contains(cmd, m.blockUnit) {
 		gate := m.gate
+		if m.entered != nil {
+			close(m.entered)
+			m.entered = nil
+		}
 		m.mu.Unlock()
 		select {
 		case <-gate:
@@ -66,22 +87,35 @@ func (m *systemdHost) Exec(ctx context.Context, target remote.Target, cmd string
 		}
 	}
 	out := ""
+	unit := fixtureUnit.FindString(cmd)
+	key := target.ServerID + "/" + unit
 	switch {
 	case m.transportError != "" && strings.Contains(cmd, m.transportError):
 		return remote.CommandResult{}, &remote.AuthError{Message: "login s3cr3t secret-four fixture-pass " + workloadAPIKey}
 	case m.fail != "" && strings.Contains(cmd, m.fail):
-		return remote.CommandResult{ExitCode: 1, Stderr: "s3cr3t " + workloadAPIKey + " secret-four"}, nil
+		return remote.CommandResult{ExitCode: 1, Stderr: "s3cr3t " + workloadAPIKey + " secret-four " + m.echo}, nil
 	case strings.Contains(cmd, "CAP_SYSTEMD"):
 		out = "UID=0\nCAP_SYSTEMD=true\nCAP_SUDO=true"
 		if target.UseSudo {
 			out = "UID=1000\nCAP_SYSTEMD=true\nCAP_SUDO=true"
 		}
 	case strings.Contains(cmd, "sha256sum"):
-		out = fmt.Sprintf("%x  artifact", sha256.Sum256([]byte(m.files["artifact"])))
+		name := strings.Trim(strings.TrimSpace(strings.Split(cmd, "sha256sum -- ")[1]), "'")
+		out = fmt.Sprintf("%x  artifact", sha256.Sum256([]byte(m.files[name])))
+	case unit != "" && strings.Contains(cmd, "install -m 0644"):
+		m.installed[key] = true
+	case unit != "" && strings.Contains(cmd, "rm -f --") && strings.Contains(cmd, "/etc/systemd/system/"):
+		delete(m.installed, key)
 	case strings.Contains(cmd, "systemctl stop"):
 		m.stopped = true
+		out = m.echo
 	case strings.Contains(cmd, "systemctl start") || strings.Contains(cmd, "systemctl restart"):
 		m.stopped = false
+	case strings.Contains(cmd, "-p FragmentPath"):
+		if !m.installed[key] {
+			return remote.CommandResult{ExitCode: 4, Stdout: "Id=" + unit + "\nFragmentPath=\nLoadState=not-found"}, nil
+		}
+		out = "Id=" + unit + "\nFragmentPath=/etc/systemd/system/" + unit + "\nLoadState=loaded"
 	case strings.Contains(cmd, "systemctl show"):
 		out = "LoadState=loaded\nActiveState=active\nSubState=running"
 		if m.stopped {
@@ -90,9 +124,64 @@ func (m *systemdHost) Exec(ctx context.Context, target remote.Target, cmd string
 	case m.noisy && strings.Contains(cmd, "daemon-reload"):
 		out = strings.Repeat("x", 530000) + " s3cr3t secret-four fixture-pass " + workloadAPIKey + " end-of-output"
 	case strings.Contains(cmd, "journalctl"):
-		out = "journal: s3cr3t secret-four fixture-pass " + workloadAPIKey
+		out = "journal: s3cr3t secret-four fixture-pass " + workloadAPIKey + " " + m.echo
+		if strings.Contains(cmd, "stackpier-app.service") {
+			out += " secret-three"
+		}
 	}
 	return remote.CommandResult{Stdout: out}, nil
+}
+
+func (m *systemdHost) checkUpload(t *testing.T, id, artifact, arg, token string) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	files := map[string]string{}
+	for name, content := range m.files {
+		if strings.HasPrefix(name, "/tmp/stackpier-stage-"+id+"-") {
+			files[path.Base(name)] = content
+		}
+	}
+	var args []string
+	for _, line := range strings.Split(files["unit.service"], "\n") {
+		if value, ok := strings.CutPrefix(line, "ExecStart="); ok {
+			for value = strings.TrimSpace(value); value != ""; value = strings.TrimSpace(value) {
+				var token string
+				if strings.HasPrefix(value, `"`) {
+					quoted, err := strconv.QuotedPrefix(value)
+					if err != nil {
+						t.Fatal("invalid quoted ExecStart argument")
+					}
+					token, err = strconv.Unquote(quoted)
+					if err != nil {
+						t.Fatal(err)
+					}
+					value = value[len(quoted):]
+				} else {
+					token, value, _ = strings.Cut(value, " ")
+				}
+				args = append(args, token)
+			}
+		}
+	}
+	env := map[string]string{}
+	for _, line := range strings.Split(files["env"], "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, raw, ok := strings.Cut(line, "=")
+		v, err := strconv.Unquote(raw)
+		if !ok || err != nil {
+			t.Fatal("invalid environment assignment")
+		}
+		env[key] = v
+	}
+	if files["artifact"] != artifact || len(args) != 2 || args[0] != "/opt/stackpier/workloads/app/current" || args[1] != arg || len(env) != 1 || env["TOKEN"] != token || strings.Contains(files["unit.service"], token) {
+		t.Errorf("task %s upload mismatch", id)
+	}
+	if m.missingDeadline {
+		t.Errorf("upload missing deadline")
+	}
 }
 
 func setupSystemd(t *testing.T) (*workloadTestEnv, *systemdHost, *systemd.Runtime) {
@@ -103,7 +192,7 @@ func setupSystemd(t *testing.T) (*workloadTestEnv, *systemdHost, *systemd.Runtim
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	host := &systemdHost{files: map[string]string{}}
+	host := &systemdHost{files: map[string]string{}, installed: map[string]bool{}}
 	repo := server.NewRepository(db)
 	logBuf := &apiSyncBuffer{}
 	logger := slog.New(slog.NewTextHandler(logBuf, nil))
@@ -176,8 +265,13 @@ func TestSystemdHTTP(t *testing.T) {
 	pause()
 	id := enqueue(url, "deploy")
 	wait(id, "pending")
+	req("PATCH", "/api/v1/servers/"+server.ID, `{"port":2222}`, 409)
 	req("POST", url+"/actions/remove", "", 409)
-	req("PATCH", url, "{"+patch(b.ID, "arg-four", "secret-four")+"}", 200)
+	req("PATCH", url, "{"+patch(b.ID, "arg four", "secret-four")+"}", 200)
+	activeLogs := req("GET", url+"/logs", "", 200)
+	if strings.Contains(fmt.Sprint(activeLogs), "secret-three") {
+		t.Error("active snapshot journal leaked environment")
+	}
 	other := req("POST", workloadsURL, fmt.Sprintf(`{"server_id":%q,"slug":"other","name":"other","type":"binary",%s}`, server.ID, patch(a.ID, "other", "other-env")), 201)
 	blocked := doJSONRequest(t, e.handler, "DELETE", artifactsURL+"/"+a.ID, workloadAPIKey, "")
 	if blocked.Code != 409 || !strings.Contains(blocked.Body.String(), "ARTIFACT_IN_USE") || !strings.Contains(blocked.Body.String(), w["id"].(string)) || !strings.Contains(blocked.Body.String(), other["id"].(string)) {
@@ -198,15 +292,16 @@ func TestSystemdHTTP(t *testing.T) {
 		}
 	}
 	assertRevision(3, true)
-	host.mu.Lock()
-	uploaded := host.files["artifact"] == "binary A" && strings.Contains(host.files["unit.service"], "arg-three") && strings.Contains(host.files["env"], "secret-three")
-	host.mu.Unlock()
+	host.checkUpload(t, id, "binary A", "arg-three", "secret-three")
 	if req("GET", "/api/v1/servers/"+server.ID, "", 200)["host_key_fingerprint"] != "SHA256:fixture" {
 		t.Fatal("first-use host key missing")
 	}
-	if !uploaded {
-		t.Fatal("remote uploads did not contain revision 3")
+	checkDestination := func() {
+		for _, body := range []string{`{"host":"other.example"}`, `{"port":2222}`, `{"managed_root":"/srv/new"}`} {
+			req("PATCH", "/api/v1/servers/"+server.ID, body, 409)
+		}
 	}
+	checkDestination()
 	req("DELETE", artifactsURL+"/"+a.ID, "", 200)
 	setFailure := func(s string) { host.mu.Lock(); host.fail = s; host.mu.Unlock() }
 	req("PATCH", "/api/v1/servers/"+server.ID, `{"use_sudo":true,"username":"deployer"}`, 200)
@@ -230,7 +325,9 @@ func TestSystemdHTTP(t *testing.T) {
 	host.transportError = ""
 	host.noisy = true
 	host.mu.Unlock()
-	done := wait(enqueue(url, "deploy"), "succeeded")
+	retry := enqueue(url, "deploy")
+	done := wait(retry, "succeeded")
+	host.checkUpload(t, retry, "binary B", "arg four", "secret-four")
 	out := done["output"].(string)
 	if len(out) > 512*1024 || !strings.Contains(out, "end-of-output") || done["started_at"] == nil || done["finished_at"] == nil {
 		t.Fatal("task output tail or timestamps missing")
@@ -243,12 +340,15 @@ func TestSystemdHTTP(t *testing.T) {
 	host.mu.Lock()
 	commands := strings.Join(host.commands, "\n")
 	host.noisy = false
-	remoteB := host.files["artifact"] == "binary B" && strings.Contains(host.files["unit.service"], "arg-four") && !strings.Contains(host.files["unit.service"], "secret-four") && strings.Contains(host.files["env"], "secret-four")
+
 	host.mu.Unlock()
-	if !remoteB || !strings.Contains(commands, "sudo -n install -m 0600") || strings.Count(commands, "rm -rf -- '/tmp/stackpier-stage-") < 3 {
+	if !strings.Contains(commands, "sudo -n install -m 0600") || strings.Count(commands, "rm -rf -- '/tmp/stackpier-stage-") < 3 {
 		t.Fatalf("revision 4 upload, sudo mode or cleanup missing: %s", commands)
 	}
 	assertRevision(4, false)
+	if strings.Contains(fmt.Sprint(req("GET", url+"/logs", "", 200)), "secret-three") {
+		t.Error("rotated secret in journal")
+	}
 	service := req("POST", workloadsURL, fmt.Sprintf(`{"server_id":%q,"slug":"svc","name":"svc","type":"systemd_service","spec":{"exec_start":"/bin/true"},"env":{"TOKEN":"secret-four"}}`, server.ID), 201)
 	svcURL := workloadsURL + "/" + service["id"].(string)
 	req("POST", svcURL+"/actions/start", "", 400)
@@ -416,6 +516,196 @@ func TestSystemdNamespaceRejection(t *testing.T) {
 	defer host.mu.Unlock()
 	if len(host.commands) != 0 || len(host.files) != 0 {
 		t.Fatal("invalid namespace reached remote")
+	}
+}
+
+func TestEnvironmentHistoryAfterRestart(t *testing.T) {
+	e, host, first := setupSystemd(t)
+	ctx := t.Context()
+	srv := e.createServer(t, "history", "localhost")
+	w := decodeWorkloadData(t, doJSONRequest(t, e.handler, "POST", workloadsURL, workloadAPIKey, fmt.Sprintf(`{"server_id":%q,"slug":"history","name":"history","type":"systemd_service","spec":{"exec_start":"/bin/true"},"env":{"TOKEN":"previous-value"}}`, srv.ID)), 201)
+	runAction := func(r *systemd.Runtime, action, want string) string {
+		t.Helper()
+		job, err := r.Operations.Enqueue(ctx, w.ID, action, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			v, err := r.Tasks.Get(ctx, job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Status == want {
+				return v.Output + v.ErrorMessage
+			}
+			if v.Status == "failed" || v.Status == "succeeded" {
+				t.Fatalf("action %s: %s", action, v.Status)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("task did not finish")
+		return ""
+	}
+	rotate := func(value string) {
+		r := doJSONRequest(t, e.handler, "PATCH", workloadsURL+"/"+w.ID, workloadAPIKey, fmt.Sprintf(`{"env":{"TOKEN":%q}}`, value))
+		if r.Code != 200 {
+			t.Fatalf("patch: %d", r.Code)
+		}
+	}
+	gate, entered := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	host.mu.Lock()
+	host.blockUnit = "stackpier-history.service"
+	host.gate = gate
+	host.entered = entered
+	host.echo = "marker previous-value"
+	host.mu.Unlock()
+	job, err := first.Operations.Enqueue(ctx, w.ID, "deploy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("deploy never reached restart")
+	}
+	rotate("failed-version-value")
+	logs, err := first.Operations.Logs(ctx, w.ID, 10)
+	if err != nil || strings.Contains(logs, "previous-value") || !strings.Contains(logs, "marker") {
+		t.Fatal("running snapshot journal redaction failed")
+	}
+	release()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		v, err := first.Tasks.Get(ctx, job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Status == "succeeded" {
+			break
+		}
+		if v.Status == "failed" || time.Now().After(deadline) {
+			t.Fatal("first deploy failed")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	host.mu.Lock()
+	host.fail = "daemon-reload"
+	host.mu.Unlock()
+	runAction(first, "deploy", "failed")
+	rotate("current-value")
+	var count int
+	if err := e.db.QueryRow(`SELECT count(*) FROM workload_env_history WHERE workload_id=? AND instr(sealed_values,'-value')=0`, w.ID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("sealed revisions=%d err=%v", count, err)
+	}
+	if err := first.Tasks.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var file string
+	var seq int
+	var schema string
+	if err := e.db.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &file); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := systemd.New(db, config.Config{DataDir: filepath.Dir(file), MasterKey: "rotated-api-key", ProbeTimeoutSec: 2}, server.NewRepository(db), host, nil)
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Tasks.Stop(ctx)
+	host.mu.Lock()
+	host.fail = ""
+	host.echo = "marker previous-value failed-version-value current-value"
+	host.mu.Unlock()
+	check := func(out string) {
+		t.Helper()
+		if !strings.Contains(out, "marker") || strings.Contains(out, "-value") {
+			t.Fatal("missing marker or unredacted historical environment")
+		}
+	}
+	logs, err = r.Operations.Logs(ctx, w.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(logs)
+	check(runAction(r, "stop", "succeeded"))
+	host.mu.Lock()
+	host.fail = "systemctl stop"
+	host.mu.Unlock()
+	check(runAction(r, "stop", "failed"))
+	// A blocked control command must also observe worker shutdown before its remote deadline.
+	entered = make(chan struct{})
+	gate = make(chan struct{})
+	defer close(gate)
+	host.mu.Lock()
+	host.entered = entered
+	host.gate = gate
+	host.fail = ""
+	host.mu.Unlock()
+	blocked, err := r.Operations.Enqueue(ctx, w.ID, "restart", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("restart did not reach remote")
+	}
+	stopCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.Tasks.Stop(stopCtx) }()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("remote command did not observe shutdown")
+	}
+	result, err := r.Tasks.Get(ctx, blocked.ID)
+	if err != nil || result.Status != "failed" {
+		t.Fatalf("cancelled task status=%s err=%v", result.Status, err)
+	}
+}
+
+func TestConcurrentSync(t *testing.T) {
+	e, host, r := setupSystemd(t)
+	s := e.createServer(t, "sync", "localhost")
+	w := decodeWorkloadData(t, doJSONRequest(t, e.handler, "POST", workloadsURL, workloadAPIKey, fmt.Sprintf(`{"server_id":%q,"slug":"svc","name":"svc","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, s.ID)), 201)
+	entered, release := make(chan struct{}), make(chan struct{})
+	host.mu.Lock()
+	host.beforeShow = func(ctx context.Context) (remote.CommandResult, error) {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return remote.CommandResult{}, ctx.Err()
+		}
+		return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=inactive\nSubState=dead"}, nil
+	}
+	host.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { _, err := r.Operations.Sync(context.Background(), w.ID); done <- err }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first sync did not reach state query")
+	}
+	_, err := r.Operations.Sync(context.Background(), w.ID)
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.Workloads.Get(context.Background(), w.ID)
+	if err != nil || v.ObservedState != "running" {
+		t.Fatalf("state=%s err=%v", v.ObservedState, err)
 	}
 }
 

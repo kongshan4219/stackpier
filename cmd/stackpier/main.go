@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/monitor"
@@ -75,6 +77,29 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 
 	if err := os.MkdirAll(cfg.DataDir, dataDirPerm); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), dataDirPerm); err != nil {
+		return fmt.Errorf("create database directory: %w", err)
+	}
+	dbPath := cfg.DBPath
+	if resolved, err := filepath.EvalSymlinks(dbPath); err == nil {
+		dbPath = resolved
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	// Keep both locks until workers, SSH and the database have closed. The OS
+	// releases ownership on process exit. Never unlink a potentially shared inode.
+	for _, name := range []string{filepath.Join(cfg.DataDir, ".stackpier.lock"), dbPath + ".lock"} {
+		lock := flock.New(name)
+		ok, err := lock.TryLock()
+		if err != nil {
+			return fmt.Errorf("lock storage %s: %w", name, err)
+		}
+		if !ok {
+			return fmt.Errorf("storage in use: %s", name)
+		}
+		defer lock.Unlock()
 	}
 
 	db, err := store.Open(ctx, cfg.DBPath)

@@ -3,6 +3,7 @@ module github.com/kongshan4219/stackpier
 go 1.26.0
 
 require (
+	github.com/gofrs/flock v0.12.1
 	github.com/google/uuid v1.6.0
 	github.com/pkg/sftp v1.13.13
 	golang.org/x/crypto v0.59.0

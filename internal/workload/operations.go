@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -25,10 +26,11 @@ type Operations struct {
 	servers   *server.Repository
 	driver    *driver.SystemdDriver
 	cfg       config.Config
+	history   cipher.AEAD
 }
 
 func NewOperations(w *Service, t *task.Service, s *server.Repository, d *driver.SystemdDriver, c config.Config) *Operations {
-	return &Operations{w, t, s, d, c}
+	return &Operations{workloads: w, tasks: t, servers: s, driver: d, cfg: c}
 }
 
 type snapshotWorkload Workload // Persist only one copy of the configuration, without HTTP aliases.
@@ -80,6 +82,10 @@ func (o *Operations) Enqueue(ctx context.Context, id, action string, purge *bool
 		if err != nil {
 			return p, err
 		}
+		// Admission, the execution snapshot and its redaction history commit together.
+		if err := o.rememberEnv(ctx, tx, id, w.ConfigRevision, w.Env); err != nil {
+			return p, err
+		}
 		switch action {
 		case task.ActionDeploy:
 			err = o.workloads.UpdateObservedStateTx(ctx, tx, id, ObservedStateDeploying, nil)
@@ -105,7 +111,11 @@ func (o *Operations) Recover(ctx context.Context) error {
 }
 
 func (o *Operations) reference(ctx context.Context, w Workload) (driver.WorkloadRef, []string, bool, error) {
-	secrets := []string{o.cfg.MasterKey}
+	secrets, err := o.historicalSecrets(ctx, w.ID)
+	if err != nil {
+		return driver.WorkloadRef{}, nil, false, err
+	}
+	secrets = append(secrets, o.cfg.MasterKey)
 	for _, v := range w.Env {
 		secrets = append(secrets, v)
 	}
@@ -130,7 +140,9 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	state := ObservedStateUnknown
 	action := e.Task.Action
 	if err == nil {
-		state, err = o.execute(ctx, e, snap, ref)
+		remoteCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		state, err = o.execute(remoteCtx, e, snap, ref)
+		cancel()
 	}
 	// Deploy and control already read systemctl show after their last remote mutation.
 	// Refresh on failure as well, but preserve the original action error and revision.
@@ -229,6 +241,14 @@ func (o *Operations) queryContext(ctx context.Context) (context.Context, context
 func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 	// Capture the task generation before the probe. An older observation must never
 	// overwrite a newly admitted action or its terminal state.
+	var syncGeneration int64
+	err := o.workloads.db.QueryRowContext(ctx, `UPDATE workloads SET sync_generation=sync_generation+1 WHERE id=? RETURNING sync_generation`, id).Scan(&syncGeneration)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Workload{}, resourceNotFound("workload", id)
+	}
+	if err != nil {
+		return Workload{}, err
+	}
 	var generation int64
 	var active bool
 	if err := o.workloads.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid),0),COUNT(*) FILTER (WHERE status IN ('pending','running'))>0 FROM tasks WHERE workload_id=?`, id).Scan(&generation, &active); err != nil {
@@ -252,7 +272,7 @@ func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 		}
 	}
 	now := clock.FormatRFC3339(clock.Now())
-	_, err = o.workloads.db.ExecContext(ctx, `UPDATE workloads SET observed_state=?,last_synced_at=?,updated_at=? WHERE id=? AND ?=(SELECT COALESCE(MAX(rowid),0) FROM tasks WHERE workload_id=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE workload_id=? AND status IN ('pending','running'))`, state, now, now, id, generation, id, id)
+	_, err = o.workloads.db.ExecContext(ctx, `UPDATE workloads SET observed_state=?,last_synced_at=?,updated_at=? WHERE id=? AND sync_generation=? AND ?=(SELECT COALESCE(MAX(rowid),0) FROM tasks WHERE workload_id=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE workload_id=? AND status IN ('pending','running'))`, state, now, now, id, syncGeneration, generation, id, id)
 	if err != nil {
 		return w, err
 	}
@@ -271,6 +291,12 @@ func (o *Operations) Logs(ctx context.Context, id string, lines int) (string, er
 	probe, cancel := o.queryContext(ctx)
 	defer cancel()
 	logs, err := o.driver.ReadLogs(probe, driver.ReadLogsRequest{WorkloadRef: ref, Lines: lines})
+	// A deploy can be admitted while journalctl is reading. Include its snapshot too.
+	latest, historyErr := o.historicalSecrets(ctx, id)
+	if historyErr != nil {
+		return "", historyErr
+	}
+	secrets = append(secrets, latest...)
 	if err != nil {
 		return "", redactOperationError(err, secrets)
 	}
