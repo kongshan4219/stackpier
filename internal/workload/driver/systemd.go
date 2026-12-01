@@ -43,7 +43,10 @@ type WorkloadRef struct {
 // DeployBinaryRequest contains inputs for deploying a binary workload.
 type DeployBinaryRequest struct {
 	WorkloadRef
-	TaskID           string
+	TaskID string
+	// Description is a single-line systemd [Unit] Description= value.
+	// Control characters, newlines, and trailing line-continuation backslashes ('\') are forbidden;
+	// pass a single-line summary or leave empty to use the default StackPier description.
 	Description      string
 	DesiredState     string
 	ArtifactID       string
@@ -62,7 +65,10 @@ type DeployBinaryRequest struct {
 // DeploySystemdServiceRequest contains inputs for deploying a systemd_service workload.
 type DeploySystemdServiceRequest struct {
 	WorkloadRef
-	TaskID           string
+	TaskID string
+	// Description is a single-line systemd [Unit] Description= value.
+	// Control characters, newlines, and trailing line-continuation backslashes ('\') are forbidden;
+	// pass a single-line summary or leave empty to use the default StackPier description.
 	Description      string
 	DesiredState     string
 	ExecStart        string
@@ -86,9 +92,12 @@ type SyncStatusRequest struct {
 }
 
 // ReadLogsRequest contains inputs for ReadLogs.
+// Lines defaults to DefaultLogLines (200) when 0.
+// MaxBytes bounds the returned log payload (keeping the tail) and defaults to DefaultLogMaxBytes (512 KiB) when 0.
 type ReadLogsRequest struct {
 	WorkloadRef
-	Lines int
+	Lines    int
+	MaxBytes int
 }
 
 // DeployResult captures the observed remote state and resolved namespace after deployment.
@@ -210,11 +219,10 @@ func (d *SystemdDriver) DeployBinary(ctx context.Context, req DeployBinaryReques
 	if err != nil {
 		return DeployResult{}, err
 	}
-	defer d.cleanupStageDir(ctx, req.Target, stageDir, req.Output)
-
 	if err := d.createStageDir(ctx, req.Target, stageDir, req.Output); err != nil {
 		return DeployResult{}, err
 	}
+	defer d.cleanupStageDir(ctx, req.Target, stageDir, req.Output)
 
 	releaseDir := path.Join(ns.WorkloadDir, "releases", req.ArtifactID)
 	releasePath := path.Join(releaseDir, req.ArtifactFilename)
@@ -223,7 +231,7 @@ func (d *SystemdDriver) DeployBinary(ctx context.Context, req DeployBinaryReques
 	}
 
 	// Ensure managed workload and release directories exist.
-	mkdirCmd := sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s %s", ShellQuote(ns.WorkloadDir), ShellQuote(releaseDir))
+	mkdirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s %s", ShellQuote(ns.WorkloadDir), ShellQuote(releaseDir)))
 	if err := d.runAction(ctx, req.Target, mkdirCmd, "create workload directories", req.Output); err != nil {
 		return DeployResult{}, err
 	}
@@ -255,7 +263,7 @@ func (d *SystemdDriver) DeployBinary(ctx context.Context, req DeployBinaryReques
 		}
 		dstDir := path.Dir(dstPath)
 		if dstDir != ns.WorkloadDir {
-			dirCmd := sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s", ShellQuote(dstDir))
+			dirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s", ShellQuote(dstDir)))
 			if err := d.runAction(ctx, req.Target, dirCmd, "create config directory", req.Output); err != nil {
 				return DeployResult{}, err
 			}
@@ -371,13 +379,12 @@ func (d *SystemdDriver) DeploySystemdService(ctx context.Context, req DeploySyst
 	if err != nil {
 		return DeployResult{}, err
 	}
-	defer d.cleanupStageDir(ctx, req.Target, stageDir, req.Output)
-
 	if err := d.createStageDir(ctx, req.Target, stageDir, req.Output); err != nil {
 		return DeployResult{}, err
 	}
+	defer d.cleanupStageDir(ctx, req.Target, stageDir, req.Output)
 
-	mkdirCmd := sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s", ShellQuote(ns.WorkloadDir))
+	mkdirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("mkdir -p -- %s", ShellQuote(ns.WorkloadDir)))
 	if err := d.runAction(ctx, req.Target, mkdirCmd, "create workload directory", req.Output); err != nil {
 		return DeployResult{}, err
 	}
@@ -431,7 +438,7 @@ func (d *SystemdDriver) controlUnit(ctx context.Context, req ControlRequest, act
 		return "", err
 	}
 
-	cmd := sudoPrefix(needSudo) + fmt.Sprintf("systemctl %s -- %s", action, ShellQuote(ns.UnitName))
+	cmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl %s -- %s", action, ShellQuote(ns.UnitName)))
 	if err := d.runAction(ctx, req.Target, cmd, "systemctl "+action, req.Output); err != nil {
 		return "", err
 	}
@@ -451,7 +458,8 @@ func (d *SystemdDriver) SyncStatus(ctx context.Context, req SyncStatusRequest) (
 	return d.queryUnitState(ctx, req.Target, ns.UnitName)
 }
 
-// ReadLogs fetches recent journalctl logs for the managed systemd service unit.
+// ReadLogs fetches recent journalctl logs for the managed systemd service unit
+// with bounded memory usage (DefaultLogMaxBytes = 512 KiB by default).
 func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (string, error) {
 	ns, err := ValidateNamespace(req.ManagedRoot, req.Slug, req.UnitName, req.WorkloadDir)
 	if err != nil {
@@ -461,19 +469,48 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 	if err != nil {
 		return "", err
 	}
+	maxBytes, err := validateLogMaxBytes(req.MaxBytes)
+	if err != nil {
+		return "", err
+	}
 	if err := d.requireExec(); err != nil {
 		return "", err
 	}
 
-	needSudo := req.Target.UseSudo && req.Target.Username != "root"
-	cmd := sudoPrefix(needSudo) + fmt.Sprintf("journalctl -u %s -n %d --no-pager", ShellQuote(ns.UnitName), lines)
+	priv, err := d.resolvePrivilege(ctx, req.Target, false)
+	if err != nil {
+		return "", err
+	}
+
+	cmd := cLocaleCmd(sudoPrefix(priv.needSudo) + fmt.Sprintf("journalctl -u %s -n %d --no-pager", ShellQuote(ns.UnitName), lines))
+
+	if d.streamExec != nil {
+		tail, exitCode, err := d.streamExec.ExecStream(ctx, req.Target, cmd, nil, maxBytes)
+		if err != nil {
+			return "", mapRemoteError(err)
+		}
+		if exitCode != 0 {
+			if isPermissionDeniedOutput(tail) || isJournalctlPermissionHint(tail) {
+				return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
+			}
+			if isSystemdMissingOutput(tail) {
+				return "", permissionDeniedError("systemd", "systemd/journalctl is unavailable on target server")
+			}
+			return "", commandFailedError("journalctl", exitCode, tail)
+		}
+		if isJournalctlPermissionHint(tail) && (!hasJournalLogContent(tail) || (!priv.isRoot && !priv.needSudo)) {
+			return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
+		}
+		return truncateTailBytes(tail, maxBytes), nil
+	}
+
 	res, err := d.exec.Exec(ctx, req.Target, cmd)
 	if err != nil {
 		return "", mapRemoteError(err)
 	}
 	if res.ExitCode != 0 {
 		combined := res.Stdout + "\n" + res.Stderr
-		if isPermissionDeniedOutput(combined) {
+		if isPermissionDeniedOutput(combined) || isJournalctlPermissionHint(combined) {
 			return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
 		}
 		if isSystemdMissingOutput(combined) {
@@ -481,7 +518,10 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 		}
 		return "", commandFailedError("journalctl", res.ExitCode, combined)
 	}
-	return res.Stdout, nil
+	if isJournalctlPermissionHint(res.Stderr) && (!hasJournalLogContent(res.Stdout) || (!priv.isRoot && !priv.needSudo)) {
+		return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
+	}
+	return truncateTailBytes(res.Stdout, maxBytes), nil
 }
 
 // Remove disables and deletes the managed systemd unit, reloads systemd, and deletes <workload_dir>.
@@ -502,7 +542,7 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 
 	// Step 1: disable --now (tolerate already-absent unit, never swallow permission/transport errors).
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] disabling %s", ns.UnitName))
-	disableCmd := sudoPrefix(needSudo) + fmt.Sprintf("systemctl disable --now -- %s", ShellQuote(ns.UnitName))
+	disableCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl disable --now -- %s", ShellQuote(ns.UnitName)))
 	disableOut, disableCode, err := d.execStreaming(ctx, req.Target, disableCmd, req.Output)
 	if err != nil {
 		return mapRemoteError(err)
@@ -522,14 +562,14 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return validationError("unit_name", "unmanaged_unit", "refusing to delete non-managed systemd unit file")
 	}
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing unit file %s", ns.UnitPath))
-	rmUnitCmd := sudoPrefix(needSudo) + fmt.Sprintf("rm -f -- %s", ShellQuote(ns.UnitPath))
+	rmUnitCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -f -- %s", ShellQuote(ns.UnitPath)))
 	if err := d.runAction(ctx, req.Target, rmUnitCmd, "remove unit file", req.Output); err != nil {
 		return err
 	}
 
 	// Step 3: reload systemd daemon.
 	writeOutputLine(req.Output, "[remove] reloading systemd daemon")
-	reloadCmd := sudoPrefix(needSudo) + "systemctl daemon-reload"
+	reloadCmd := cLocaleCmd(sudoPrefix(needSudo) + "systemctl daemon-reload")
 	if err := d.runAction(ctx, req.Target, reloadCmd, "systemctl daemon-reload", req.Output); err != nil {
 		return err
 	}
@@ -539,7 +579,7 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing workload directory %s", ns.WorkloadDir))
-	rmDirCmd := sudoPrefix(needSudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(ns.WorkloadDir))
+	rmDirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(ns.WorkloadDir)))
 	if err := d.runAction(ctx, req.Target, rmDirCmd, "remove workload directory", req.Output); err != nil {
 		return err
 	}
@@ -547,8 +587,8 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 	return nil
 }
 
-// ParseSystemdShow maps `systemctl show -p LoadState -p ActiveState -p SubState --value`
-// output (or key=value lines) to a StackPier observed_state string.
+// ParseSystemdShow maps `systemctl show -p LoadState -p ActiveState -p SubState -- <unit>`
+// Key=Value output (and legacy value-only lines) to a StackPier observed_state string.
 func ParseSystemdShow(output string) string {
 	var loadState, activeState, subState string
 	lines := make([]string, 0, 3)
@@ -639,7 +679,7 @@ func (d *SystemdDriver) installAndActivateUnit(
 	}
 
 	writeOutputLine(output, "[deploy] reloading systemd daemon")
-	reloadCmd := sudoPrefix(needSudo) + "systemctl daemon-reload"
+	reloadCmd := cLocaleCmd(sudoPrefix(needSudo) + "systemctl daemon-reload")
 	if err := d.runAction(ctx, target, reloadCmd, "systemctl daemon-reload", output); err != nil {
 		return "", err
 	}
@@ -649,12 +689,12 @@ func (d *SystemdDriver) installAndActivateUnit(
 	quotedUnit := ShellQuote(ns.UnitName)
 	sp := sudoPrefix(needSudo)
 	if desiredState == DesiredStateRunning {
-		stateCmd = fmt.Sprintf(
-			"if %ssystemctl is-active --quiet -- %s; then %ssystemctl enable -- %s && %ssystemctl restart -- %s; else %ssystemctl enable --now -- %s; fi",
-			sp, quotedUnit, sp, quotedUnit, sp, quotedUnit, sp, quotedUnit,
-		)
+		stateCmd = cLocaleCompoundCmd(fmt.Sprintf(
+			"%ssystemctl enable -- %s && %ssystemctl restart -- %s",
+			sp, quotedUnit, sp, quotedUnit,
+		))
 	} else {
-		stateCmd = fmt.Sprintf("%ssystemctl disable --now -- %s", sp, quotedUnit)
+		stateCmd = cLocaleCmd(fmt.Sprintf("%ssystemctl disable --now -- %s", sp, quotedUnit))
 	}
 	if err := d.runAction(ctx, target, stateCmd, "apply desired_state", output); err != nil {
 		return "", err
@@ -663,8 +703,21 @@ func (d *SystemdDriver) installAndActivateUnit(
 	return d.queryUnitState(ctx, target, ns.UnitName)
 }
 
+type privilegeInfo struct {
+	isRoot   bool
+	needSudo bool
+}
+
 func (d *SystemdDriver) preflight(ctx context.Context, target remote.Target) (bool, error) {
-	const checkCmd = `sh -c '
+	priv, err := d.resolvePrivilege(ctx, target, true)
+	if err != nil {
+		return false, err
+	}
+	return priv.needSudo, nil
+}
+
+func (d *SystemdDriver) resolvePrivilege(ctx context.Context, target remote.Target, requireElevated bool) (privilegeInfo, error) {
+	const checkCmd = `LC_ALL=C sh -c '
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   printf "CAP_SYSTEMD=true\n"
 else
@@ -682,10 +735,10 @@ fi
 '`
 	res, err := d.exec.Exec(ctx, target, checkCmd)
 	if err != nil {
-		return false, mapRemoteError(err)
+		return privilegeInfo{}, mapRemoteError(err)
 	}
 	if res.ExitCode != 0 {
-		return false, commandFailedError("preflight check", res.ExitCode, res.Stdout+"\n"+res.Stderr)
+		return privilegeInfo{}, commandFailedError("preflight check", res.ExitCode, res.Stdout+"\n"+res.Stderr)
 	}
 
 	var hasSystemd, hasSudo bool
@@ -709,19 +762,25 @@ fi
 	}
 
 	if !hasSystemd {
-		return false, permissionDeniedError("systemd", "target server does not have an active systemd runtime")
+		return privilegeInfo{}, permissionDeniedError("systemd", "target server does not have an active systemd runtime")
 	}
 	if uid == 0 {
-		return false, nil
+		return privilegeInfo{isRoot: true, needSudo: false}, nil
 	}
-	if !target.UseSudo || !hasSudo {
-		return false, permissionDeniedError("root_or_passwordless_sudo", "target server requires root or passwordless sudo privileges")
+	if target.UseSudo {
+		if !hasSudo {
+			return privilegeInfo{}, permissionDeniedError("root_or_passwordless_sudo", "target server requires root or passwordless sudo privileges")
+		}
+		return privilegeInfo{isRoot: false, needSudo: true}, nil
 	}
-	return true, nil
+	if requireElevated {
+		return privilegeInfo{}, permissionDeniedError("root_or_passwordless_sudo", "target server requires root or passwordless sudo privileges")
+	}
+	return privilegeInfo{isRoot: false, needSudo: false}, nil
 }
 
 func (d *SystemdDriver) queryUnitState(ctx context.Context, target remote.Target, unitName string) (string, error) {
-	cmd := fmt.Sprintf("systemctl show -p LoadState -p ActiveState -p SubState --value -- %s", ShellQuote(unitName))
+	cmd := cLocaleCmd(fmt.Sprintf("systemctl show -p LoadState -p ActiveState -p SubState -- %s", ShellQuote(unitName)))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return "", mapRemoteError(err)
@@ -737,7 +796,7 @@ func (d *SystemdDriver) queryUnitState(ctx context.Context, target remote.Target
 }
 
 func (d *SystemdDriver) verifyRemoteSHA256(ctx context.Context, target remote.Target, remotePath, expectedSHA string) error {
-	cmd := fmt.Sprintf("sha256sum -- %s", ShellQuote(remotePath))
+	cmd := cLocaleCmd(fmt.Sprintf("sha256sum -- %s", ShellQuote(remotePath)))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return mapRemoteError(err)
@@ -775,7 +834,7 @@ func (d *SystemdDriver) createStageDir(ctx context.Context, target remote.Target
 	if !isSafeStageDir(stageDir) {
 		return validationError("stage_dir", "invalid_stage_dir", "invalid staging directory path")
 	}
-	cmd := fmt.Sprintf("umask 077 && mkdir -p -- %s && chmod 0700 -- %s", ShellQuote(stageDir), ShellQuote(stageDir))
+	cmd := cLocaleCompoundCmd(fmt.Sprintf("umask 077 && mkdir -m 0700 -- %s", ShellQuote(stageDir)))
 	return d.runAction(ctx, target, cmd, "create staging directory", output)
 }
 
@@ -786,7 +845,7 @@ func (d *SystemdDriver) cleanupStageDir(ctx context.Context, target remote.Targe
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.cleanupTimeout)
 	defer cancel()
 
-	cmd := fmt.Sprintf("rm -rf -- %s", ShellQuote(stageDir))
+	cmd := cLocaleCmd(fmt.Sprintf("rm -rf -- %s", ShellQuote(stageDir)))
 	res, err := d.exec.Exec(cleanupCtx, target, cmd)
 	if err != nil || res.ExitCode != 0 {
 		writeOutputLine(output, "[deploy] warning: failed to remove remote staging directory")
@@ -809,12 +868,12 @@ func (d *SystemdDriver) installFromStage(
 	}
 	destTmp := path.Join(path.Dir(destPath), ".stackpier.tmp."+suffix)
 	sp := sudoPrefix(needSudo)
-	cmd := fmt.Sprintf(
-		"%sinstall -m %s -- %s %s && %smv -f -- %s %s || { %srm -f -- %s; exit 1; }",
+	cmd := cLocaleCompoundCmd(fmt.Sprintf(
+		"%sinstall -m %s -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
 		sp, mode, ShellQuote(stageFile), ShellQuote(destTmp),
 		sp, ShellQuote(destTmp), ShellQuote(destPath),
 		sp, ShellQuote(destTmp),
-	)
+	))
 	return d.runAction(ctx, target, cmd, stepName, output)
 }
 
@@ -833,12 +892,12 @@ func (d *SystemdDriver) switchCurrentSymlink(
 	tmpLink := path.Join(workloadDir, ".current.tmp."+suffix)
 	currentLink := path.Join(workloadDir, "current")
 	sp := sudoPrefix(needSudo)
-	cmd := fmt.Sprintf(
+	cmd := cLocaleCompoundCmd(fmt.Sprintf(
 		"%sln -sfn -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
 		sp, ShellQuote(relTarget), ShellQuote(tmpLink),
 		sp, ShellQuote(tmpLink), ShellQuote(currentLink),
 		sp, ShellQuote(tmpLink),
-	)
+	))
 	return d.runAction(ctx, target, cmd, "switch current symlink", output)
 }
 
@@ -936,6 +995,21 @@ func sudoPrefix(needSudo bool) string {
 	return ""
 }
 
+func cLocaleCmd(cmd string) string {
+	return "LC_ALL=C " + cmd
+}
+
+func cLocaleCompoundCmd(cmd string) string {
+	return "export LC_ALL=C; " + cmd
+}
+
+func truncateTailBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	return s[len(s)-maxBytes:]
+}
+
 func writeOutputLine(w io.Writer, line string) {
 	if w == nil {
 		return
@@ -1016,10 +1090,36 @@ func isPermissionDeniedOutput(output string) bool {
 		"access denied",
 		"permission denied",
 		"operation not permitted",
+		"sudo: command not found",
+		"sudo: not found",
 	} {
 		if strings.Contains(lower, needle) {
 			return true
 		}
+	}
+	return false
+}
+
+func isJournalctlPermissionHint(output string) bool {
+	return strings.Contains(strings.ToLower(output), "not seeing messages from other users and the system")
+}
+
+func hasJournalLogContent(output string) bool {
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "not seeing messages from other users and the system") ||
+			(strings.Contains(lower, "users in") && strings.Contains(lower, "can see all messages")) ||
+			strings.Contains(lower, "pass -q to turn off this notice") ||
+			lower == "-- no entries --" ||
+			(strings.HasPrefix(lower, "-- logs begin at ") && strings.HasSuffix(lower, " --")) ||
+			(strings.HasPrefix(lower, "-- journal begins at ") && strings.HasSuffix(lower, " --")) {
+			continue
+		}
+		return true
 	}
 	return false
 }

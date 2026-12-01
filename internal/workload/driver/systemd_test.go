@@ -28,6 +28,7 @@ type recordedCmd struct {
 	Target   remote.Target
 	Cmd      string
 	Streamed bool
+	MaxBytes int
 	CtxErr   error
 }
 
@@ -63,7 +64,7 @@ func (m *mockStreamRemote) FetchHostKey(ctx context.Context, target remote.Targe
 func (m *mockStreamRemote) ExecStream(ctx context.Context, target remote.Target, cmd string, dst io.Writer, maxBytes int) (string, int, error) {
 	m.mu.Lock()
 	m.streamCalls++
-	m.cmds = append(m.cmds, recordedCmd{Target: target, Cmd: cmd, Streamed: true, CtxErr: ctx.Err()})
+	m.cmds = append(m.cmds, recordedCmd{Target: target, Cmd: cmd, Streamed: true, MaxBytes: maxBytes, CtxErr: ctx.Err()})
 	fn := m.streamFn
 	efn := m.execFn
 	m.mu.Unlock()
@@ -647,10 +648,10 @@ func TestDeployBinary_RootSuccess(t *testing.T) {
 		switch {
 		case strings.Contains(cmd, "CAP_SYSTEMD="):
 			return preflightResponse(true, 0, true), nil
-		case strings.HasPrefix(cmd, "sha256sum "):
+		case strings.Contains(cmd, "sha256sum "):
 			return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 		case strings.Contains(cmd, "systemctl show"):
-			return remote.CommandResult{Stdout: "loaded\nactive\nrunning\n", ExitCode: 0}, nil
+			return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
 		default:
 			return remote.CommandResult{Stdout: "ok\n", ExitCode: 0}, nil
 		}
@@ -691,19 +692,21 @@ func TestDeployBinary_RootSuccess(t *testing.T) {
 	}
 
 	cmds := rm.snapshotCmds()
-	var (
-		hasStageCreate   bool
-		hasStageCleanup  bool
-		hasBinaryInstall bool
-		hasEnv0600       bool
-		hasCfg0640       bool
-		hasCfg0644       bool
-		hasSymlinkSwitch bool
-		hasUnit0644      bool
-		hasDaemonReload  bool
-		hasEnableNow     bool
-	)
-	for _, c := range cmds {
+	idxStageCreate := -1
+	idxSHA := -1
+	idxBinaryInstall := -1
+	idxCfg0640 := -1
+	idxCfg0644 := -1
+	idxEnv0600 := -1
+	idxSymlinkSwitch := -1
+	idxUnit0644 := -1
+	idxDaemonReload := -1
+	idxEnableRestart := -1
+	idxShow := -1
+	idxStageCleanup := -1
+
+	for i, c := range cmds {
+		assertHasLCAllC(t, c.Cmd)
 		// Root mode must not invoke sudo -n.
 		if strings.Contains(c.Cmd, "sudo -n") && !strings.Contains(c.Cmd, "CAP_SUDO=") {
 			t.Fatalf("unexpected sudo -n in root mode command: %s", c.Cmd)
@@ -712,41 +715,65 @@ func TestDeployBinary_RootSuccess(t *testing.T) {
 		if strings.Contains(c.Cmd, "s3cr3t") || strings.Contains(c.Cmd, "TOP_SECRET") {
 			t.Fatalf("secret leaked into remote command: %s", c.Cmd)
 		}
-		if strings.Contains(c.Cmd, "chmod 0700") && strings.Contains(c.Cmd, "/tmp/stackpier-stage-task-100-") {
-			hasStageCreate = true
+		if strings.Contains(c.Cmd, "umask 077 && mkdir -m 0700 -- '/tmp/stackpier-stage-task-100-") {
+			idxStageCreate = i
 		}
-		if strings.Contains(c.Cmd, "rm -rf -- '/tmp/stackpier-stage-task-100-") {
-			hasStageCleanup = true
+		if strings.Contains(c.Cmd, "sha256sum -- '/tmp/stackpier-stage-task-100-") {
+			idxSHA = i
 		}
-		if strings.Contains(c.Cmd, "install -m 0755") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/releases/art-01/demo-api") {
-			hasBinaryInstall = true
+		if strings.Contains(c.Cmd, "install -m 0755") && strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/releases/art-01/demo-api") {
+			idxBinaryInstall = i
 		}
-		if strings.Contains(c.Cmd, "install -m 0600") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/.env") {
-			hasEnv0600 = true
+		if strings.Contains(c.Cmd, "install -m 0640") && strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/config/app.toml") {
+			idxCfg0640 = i
 		}
-		if strings.Contains(c.Cmd, "install -m 0640") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/config/app.toml") {
-			hasCfg0640 = true
+		if strings.Contains(c.Cmd, "install -m 0644") && strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/plain.txt") {
+			idxCfg0644 = i
 		}
-		if strings.Contains(c.Cmd, "install -m 0644") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/plain.txt") {
-			hasCfg0644 = true
+		if strings.Contains(c.Cmd, "install -m 0600") && strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/.env") {
+			idxEnv0600 = i
 		}
-		if strings.Contains(c.Cmd, "ln -sfn -- 'releases/art-01/demo-api'") && strings.Contains(c.Cmd, "mv -Tf") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/current") {
-			hasSymlinkSwitch = true
+		if strings.Contains(c.Cmd, "ln -sfn -- 'releases/art-01/demo-api'") && strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, "/opt/stackpier/workloads/demo-api/current") {
+			idxSymlinkSwitch = i
 		}
-		if strings.Contains(c.Cmd, "install -m 0644") && strings.Contains(c.Cmd, "/etc/systemd/system/stackpier-demo-api.service") {
-			hasUnit0644 = true
+		if strings.Contains(c.Cmd, "install -m 0644") && strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, "/etc/systemd/system/stackpier-demo-api.service") {
+			idxUnit0644 = i
 		}
 		if strings.Contains(c.Cmd, "systemctl daemon-reload") {
-			hasDaemonReload = true
+			idxDaemonReload = i
 		}
-		if strings.Contains(c.Cmd, "enable --now") && strings.Contains(c.Cmd, "stackpier-demo-api.service") {
-			hasEnableNow = true
+		if strings.Contains(c.Cmd, "systemctl enable -- 'stackpier-demo-api.service' && systemctl restart -- 'stackpier-demo-api.service'") {
+			idxEnableRestart = i
+		}
+		if strings.Contains(c.Cmd, "systemctl show -p LoadState -p ActiveState -p SubState -- 'stackpier-demo-api.service'") {
+			idxShow = i
+		}
+		if strings.Contains(c.Cmd, "rm -rf -- '/tmp/stackpier-stage-task-100-") {
+			idxStageCleanup = i
 		}
 	}
 
-	if !hasStageCreate || !hasStageCleanup || !hasBinaryInstall || !hasEnv0600 || !hasCfg0640 || !hasCfg0644 || !hasSymlinkSwitch || !hasUnit0644 || !hasDaemonReload || !hasEnableNow {
-		t.Fatalf("missing expected deployment steps: stageCreate=%v stageCleanup=%v bin0755=%v env0600=%v cfg0640=%v cfg0644=%v symlink=%v unit0644=%v reload=%v enableNow=%v",
-			hasStageCreate, hasStageCleanup, hasBinaryInstall, hasEnv0600, hasCfg0640, hasCfg0644, hasSymlinkSwitch, hasUnit0644, hasDaemonReload, hasEnableNow)
+	if idxStageCreate < 0 || idxSHA < 0 || idxBinaryInstall < 0 || idxCfg0640 < 0 || idxCfg0644 < 0 ||
+		idxEnv0600 < 0 || idxSymlinkSwitch < 0 || idxUnit0644 < 0 || idxDaemonReload < 0 ||
+		idxEnableRestart < 0 || idxShow < 0 || idxStageCleanup < 0 {
+		t.Fatalf("missing expected deployment steps: stageCreate=%d sha=%d bin0755=%d cfg0640=%d cfg0644=%d env0600=%d symlink=%d unit0644=%d reload=%d enableRestart=%d show=%d stageCleanup=%d",
+			idxStageCreate, idxSHA, idxBinaryInstall, idxCfg0640, idxCfg0644, idxEnv0600, idxSymlinkSwitch, idxUnit0644, idxDaemonReload, idxEnableRestart, idxShow, idxStageCleanup)
+	}
+	// Assert strict chronological ordering of critical deployment milestones.
+	if !(idxStageCreate < idxSHA &&
+		idxSHA < idxBinaryInstall &&
+		idxBinaryInstall < idxSymlinkSwitch &&
+		idxCfg0640 < idxSymlinkSwitch &&
+		idxCfg0644 < idxSymlinkSwitch &&
+		idxEnv0600 < idxSymlinkSwitch &&
+		idxSymlinkSwitch < idxUnit0644 &&
+		idxUnit0644 < idxDaemonReload &&
+		idxDaemonReload < idxEnableRestart &&
+		idxEnableRestart < idxShow &&
+		idxShow < idxStageCleanup &&
+		idxStageCleanup == len(cmds)-1) {
+		t.Fatalf("deployment steps out of order: stageCreate=%d sha=%d bin0755=%d cfg0640=%d cfg0644=%d env0600=%d symlink=%d unit0644=%d reload=%d enableRestart=%d show=%d stageCleanup=%d (total=%d)",
+			idxStageCreate, idxSHA, idxBinaryInstall, idxCfg0640, idxCfg0644, idxEnv0600, idxSymlinkSwitch, idxUnit0644, idxDaemonReload, idxEnableRestart, idxShow, idxStageCleanup, len(cmds))
 	}
 
 	// Verify uploaded .env contents.
@@ -808,7 +835,7 @@ func TestDeployBinary_SHA256MismatchDoesNotSwitchCurrentAndCleansStage(t *testin
 		switch {
 		case strings.Contains(cmd, "CAP_SYSTEMD="):
 			return preflightResponse(true, 1000, true), nil
-		case strings.HasPrefix(cmd, "sha256sum "):
+		case strings.Contains(cmd, "sha256sum "):
 			return remote.CommandResult{Stdout: wrongSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 		default:
 			return remote.CommandResult{ExitCode: 0}, nil
@@ -864,10 +891,10 @@ func TestSEC04_SudoStagingSuccessAndMidwayFailureCleanup(t *testing.T) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
 				return preflightResponse(true, 1000, true), nil
-			case strings.HasPrefix(cmd, "sha256sum "):
+			case strings.Contains(cmd, "sha256sum "):
 				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 			case strings.Contains(cmd, "systemctl show"):
-				return remote.CommandResult{Stdout: "loaded\nactive\nrunning\n", ExitCode: 0}, nil
+				return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
 			default:
 				return remote.CommandResult{ExitCode: 0}, nil
 			}
@@ -928,7 +955,7 @@ func TestSEC04_SudoStagingSuccessAndMidwayFailureCleanup(t *testing.T) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
 				return preflightResponse(true, 1000, true), nil
-			case strings.HasPrefix(cmd, "sha256sum "):
+			case strings.Contains(cmd, "sha256sum "):
 				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 			case strings.Contains(cmd, "systemctl daemon-reload"):
 				// Simulate cancellation + failure midway through deployment.
@@ -1012,10 +1039,10 @@ func TestDeployBinary_DesiredStateStopped(t *testing.T) {
 		switch {
 		case strings.Contains(cmd, "CAP_SYSTEMD="):
 			return preflightResponse(true, 0, true), nil
-		case strings.HasPrefix(cmd, "sha256sum "):
+		case strings.Contains(cmd, "sha256sum "):
 			return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 		case strings.Contains(cmd, "systemctl show"):
-			return remote.CommandResult{Stdout: "loaded\ninactive\ndead\n", ExitCode: 0}, nil
+			return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=inactive\nSubState=dead\n", ExitCode: 0}, nil
 		default:
 			return remote.CommandResult{ExitCode: 0}, nil
 		}
@@ -1174,22 +1201,22 @@ func TestStartStopRestart(t *testing.T) {
 		{
 			name:      "Start",
 			call:      func(d *driver.SystemdDriver, req driver.ControlRequest) (string, error) { return d.Start(ctx, req) },
-			wantCmd:   "sudo -n systemctl start -- 'stackpier-demo.service'",
-			showOut:   "loaded\nactive\nrunning\n",
+			wantCmd:   "LC_ALL=C sudo -n systemctl start -- 'stackpier-demo.service'",
+			showOut:   "LoadState=loaded\nActiveState=active\nSubState=running\n",
 			wantState: driver.ObservedStateRunning,
 		},
 		{
 			name:      "Stop",
 			call:      func(d *driver.SystemdDriver, req driver.ControlRequest) (string, error) { return d.Stop(ctx, req) },
-			wantCmd:   "sudo -n systemctl stop -- 'stackpier-demo.service'",
-			showOut:   "loaded\ninactive\ndead\n",
+			wantCmd:   "LC_ALL=C sudo -n systemctl stop -- 'stackpier-demo.service'",
+			showOut:   "LoadState=loaded\nActiveState=inactive\nSubState=dead\n",
 			wantState: driver.ObservedStateStopped,
 		},
 		{
 			name:      "Restart",
 			call:      func(d *driver.SystemdDriver, req driver.ControlRequest) (string, error) { return d.Restart(ctx, req) },
-			wantCmd:   "sudo -n systemctl restart -- 'stackpier-demo.service'",
-			showOut:   "loaded\nactive\nrunning\n",
+			wantCmd:   "LC_ALL=C sudo -n systemctl restart -- 'stackpier-demo.service'",
+			showOut:   "LoadState=loaded\nActiveState=active\nSubState=running\n",
 			wantState: driver.ObservedStateRunning,
 		},
 	}
@@ -1271,9 +1298,9 @@ func TestSyncStatusAndStateMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rm := &mockStreamRemote{
 				execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-					if !strings.Contains(cmd, "systemctl show -p LoadState -p ActiveState -p SubState --value") ||
-						!strings.Contains(cmd, "'stackpier-demo.service'") {
-						t.Fatalf("unexpected SyncStatus cmd: %s", cmd)
+					want := "LC_ALL=C systemctl show -p LoadState -p ActiveState -p SubState -- 'stackpier-demo.service'"
+					if cmd != want {
+						t.Fatalf("unexpected SyncStatus cmd: %q, want %q", cmd, want)
 					}
 					return remote.CommandResult{Stdout: tc.stdout, ExitCode: 0}, nil
 				},
@@ -1338,7 +1365,10 @@ func TestReadLogs(t *testing.T) {
 	t.Run("default 200 lines as root", func(t *testing.T) {
 		rm := &mockStreamRemote{
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-				want := "journalctl -u 'stackpier-demo.service' -n 200 --no-pager"
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 0, true), nil
+				}
+				want := "LC_ALL=C journalctl -u 'stackpier-demo.service' -n 200 --no-pager"
 				if cmd != want {
 					t.Fatalf("cmd = %q, want %q", cmd, want)
 				}
@@ -1358,7 +1388,10 @@ func TestReadLogs(t *testing.T) {
 	t.Run("custom lines with sudo -n for non-root", func(t *testing.T) {
 		rm := &mockStreamRemote{
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-				want := "sudo -n journalctl -u 'stackpier-demo.service' -n 2000 --no-pager"
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 1000, true), nil
+				}
+				want := "LC_ALL=C sudo -n journalctl -u 'stackpier-demo.service' -n 2000 --no-pager"
 				if cmd != want {
 					t.Fatalf("cmd = %q, want %q", cmd, want)
 				}
@@ -1378,7 +1411,10 @@ func TestReadLogs(t *testing.T) {
 	t.Run("boundary lines=1 and permission denied mapping", func(t *testing.T) {
 		rm := &mockStreamRemote{
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-				if cmd != "journalctl -u 'stackpier-demo.service' -n 1 --no-pager" {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 0, true), nil
+				}
+				if cmd != "LC_ALL=C journalctl -u 'stackpier-demo.service' -n 1 --no-pager" {
 					t.Fatalf("unexpected cmd: %s", cmd)
 				}
 				return remote.CommandResult{Stderr: "No journal files were opened due to insufficient permissions.\n", ExitCode: 1}, nil
@@ -1414,10 +1450,10 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 		}
 
 		wantSeq := []string{
-			"sudo -n systemctl disable --now -- 'stackpier-demo.service'",
-			"sudo -n rm -f -- '/etc/systemd/system/stackpier-demo.service'",
-			"sudo -n systemctl daemon-reload",
-			"sudo -n rm -rf -- '/opt/stackpier/workloads/demo'",
+			"LC_ALL=C sudo -n systemctl disable --now -- 'stackpier-demo.service'",
+			"LC_ALL=C sudo -n rm -f -- '/etc/systemd/system/stackpier-demo.service'",
+			"LC_ALL=C sudo -n systemctl daemon-reload",
+			"LC_ALL=C sudo -n rm -rf -- '/opt/stackpier/workloads/demo'",
 		}
 		cmds := rm.snapshotCmds()
 		// Skip preflight cmd at index 0.
@@ -1539,5 +1575,847 @@ func TestShellQuoteAndRenderEnvFile(t *testing.T) {
 	bIdx := strings.Index(envText, `B_KEY="hello \"world\" \\ $1"`)
 	if aIdx < 0 || bIdx < 0 || aIdx >= bIdx {
 		t.Fatalf("unexpected RenderEnvFile output:\n%s", envText)
+	}
+}
+
+func assertHasLCAllC(t *testing.T, cmd string) {
+	t.Helper()
+	isCompound := strings.Contains(cmd, "&&") || strings.Contains(cmd, "||") || strings.Contains(cmd, ";")
+	if isCompound && !strings.HasPrefix(cmd, "LC_ALL=C sh -c ") {
+		if !strings.HasPrefix(cmd, "export LC_ALL=C; ") {
+			t.Fatalf("compound remote command missing 'export LC_ALL=C; ' prefix: %q", cmd)
+		}
+		return
+	}
+	if !strings.HasPrefix(cmd, "LC_ALL=C ") && !strings.HasPrefix(cmd, "export LC_ALL=C; ") {
+		t.Fatalf("remote command missing 'LC_ALL=C ' prefix: %q", cmd)
+	}
+}
+
+func TestInstallFromStage_UsesMvTfAndConfigFilesEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	binBytes := []byte("mv-tf-binary")
+	binSHA := sha256Hex(binBytes)
+
+	t.Run("installFromStage uses mv -Tf for binary, config, env, and unit", func(t *testing.T) {
+		for _, target := range []remote.Target{rootTarget(), sudoTarget()} {
+			uid := 0
+			if target.Username != "root" {
+				uid = 1000
+			}
+			rm := &mockStreamRemote{}
+			rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case strings.Contains(cmd, "CAP_SYSTEMD="):
+					return preflightResponse(true, uid, true), nil
+				case strings.Contains(cmd, "sha256sum "):
+					return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
+				case strings.Contains(cmd, "systemctl show"):
+					return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
+				default:
+					return remote.CommandResult{ExitCode: 0}, nil
+				}
+			}
+
+			drv := driver.NewSystemdDriver(rm, rm)
+			_, err := drv.DeployBinary(ctx, driver.DeployBinaryRequest{
+				WorkloadRef:      driver.WorkloadRef{Target: target, ManagedRoot: "/opt/stackpier", Slug: "demo"},
+				TaskID:           "task-mvtf",
+				DesiredState:     driver.DesiredStateRunning,
+				ArtifactID:       "art-1",
+				ArtifactFilename: "demo",
+				ArtifactSHA256:   binSHA,
+				ArtifactContent:  bytes.NewReader(binBytes),
+				ConfigFiles:      []driver.ConfigFile{{Path: "conf/app.yaml", Content: "a: 1\n", Mode: "0640"}},
+				Env:              map[string]string{"K": "V"},
+			})
+			if err != nil {
+				t.Fatalf("DeployBinary failed (user=%s): %v", target.Username, err)
+			}
+
+			installCount := 0
+			for _, c := range rm.snapshotCmds() {
+				if strings.Contains(c.Cmd, "install -m ") {
+					installCount++
+					if strings.Contains(c.Cmd, "mv -f ") {
+						t.Fatalf("installFromStage must not use 'mv -f': %s", c.Cmd)
+					}
+					if !strings.Contains(c.Cmd, "mv -Tf -- ") {
+						t.Fatalf("installFromStage must use 'mv -Tf --': %s", c.Cmd)
+					}
+					if !strings.Contains(c.Cmd, "rm -f -- ") || !strings.Contains(c.Cmd, "exit 1") {
+						t.Fatalf("installFromStage missing failure cleanup clause: %s", c.Cmd)
+					}
+				}
+			}
+			if installCount != 4 {
+				t.Fatalf("expected 4 installFromStage commands (binary, config, env, unit), got %d", installCount)
+			}
+		}
+	})
+
+	t.Run("config_files colliding with existing remote directory fails via mv -Tf and cleans stage", func(t *testing.T) {
+		rm := &mockStreamRemote{}
+		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+			switch {
+			case strings.Contains(cmd, "CAP_SYSTEMD="):
+				return preflightResponse(true, 1000, true), nil
+			case strings.Contains(cmd, "sha256sum "):
+				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
+			case strings.Contains(cmd, "mv -Tf -- ") && strings.Contains(cmd, "'/opt/stackpier/workloads/demo/existing-dir'"):
+				return remote.CommandResult{
+					Stderr:   "mv: cannot overwrite directory '/opt/stackpier/workloads/demo/existing-dir' with non-directory\n",
+					ExitCode: 1,
+				}, nil
+			default:
+				return remote.CommandResult{ExitCode: 0}, nil
+			}
+		}
+
+		drv := driver.NewSystemdDriver(rm, rm)
+		_, err := drv.DeployBinary(ctx, driver.DeployBinaryRequest{
+			WorkloadRef:      driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			TaskID:           "task-dir-collide",
+			DesiredState:     driver.DesiredStateRunning,
+			ArtifactID:       "art-1",
+			ArtifactFilename: "demo",
+			ArtifactSHA256:   binSHA,
+			ArtifactContent:  bytes.NewReader(binBytes),
+			ConfigFiles:      []driver.ConfigFile{{Path: "existing-dir", Content: "not-a-dir\n"}},
+		})
+		assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)
+
+		var cleanedStage bool
+		for _, c := range rm.snapshotCmds() {
+			if strings.Contains(c.Cmd, "/.env") || strings.Contains(c.Cmd, "/current") || strings.Contains(c.Cmd, "daemon-reload") {
+				t.Fatalf("must abort before .env/current/unit after config directory collision: %s", c.Cmd)
+			}
+			if strings.Contains(c.Cmd, "rm -rf -- '/tmp/stackpier-stage-task-dir-collide-") {
+				cleanedStage = true
+			}
+		}
+		if !cleanedStage {
+			t.Fatalf("expected stage directory cleanup after config_files directory collision")
+		}
+	})
+
+	t.Run("config_files with special shell characters and leading dash are safely quoted", func(t *testing.T) {
+		rm := &mockStreamRemote{}
+		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+			switch {
+			case strings.Contains(cmd, "CAP_SYSTEMD="):
+				return preflightResponse(true, 0, true), nil
+			case strings.Contains(cmd, "sha256sum "):
+				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
+			case strings.Contains(cmd, "systemctl show"):
+				return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
+			default:
+				return remote.CommandResult{ExitCode: 0}, nil
+			}
+		}
+
+		specialPath := "conf dir's/my' app $(id) $HOME;-v1.toml"
+		dashPath := "-dash-config.yaml"
+		drv := driver.NewSystemdDriver(rm, rm)
+		_, err := drv.DeployBinary(ctx, driver.DeployBinaryRequest{
+			WorkloadRef:      driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			TaskID:           "task-special-cfg",
+			DesiredState:     driver.DesiredStateRunning,
+			ArtifactID:       "art-1",
+			ArtifactFilename: "demo",
+			ArtifactSHA256:   binSHA,
+			ArtifactContent:  bytes.NewReader(binBytes),
+			ConfigFiles: []driver.ConfigFile{
+				{Path: specialPath, Content: "x = 1\n", Mode: "0640"},
+				{Path: dashPath, Content: "y: 2\n", Mode: "0644"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("DeployBinary with special config_files failed: %v", err)
+		}
+
+		wantDirQuoted := driver.ShellQuote("/opt/stackpier/workloads/demo/conf dir's")
+		wantSpecialQuoted := driver.ShellQuote("/opt/stackpier/workloads/demo/" + specialPath)
+		wantDashQuoted := driver.ShellQuote("/opt/stackpier/workloads/demo/" + dashPath)
+		var sawDirMkdir, sawSpecialInstall, sawDashInstall bool
+		for _, c := range rm.snapshotCmds() {
+			if strings.Contains(c.Cmd, "mkdir -p -- "+wantDirQuoted) {
+				sawDirMkdir = true
+			}
+			if strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, wantSpecialQuoted) {
+				sawSpecialInstall = true
+			}
+			if strings.Contains(c.Cmd, "mv -Tf -- ") && strings.Contains(c.Cmd, wantDashQuoted) {
+				sawDashInstall = true
+			}
+		}
+		if !sawDirMkdir || !sawSpecialInstall || !sawDashInstall {
+			t.Fatalf("missing safely quoted config commands: dirMkdir=%v specialInstall=%v dashInstall=%v",
+				sawDirMkdir, sawSpecialInstall, sawDashInstall)
+		}
+	})
+}
+
+func TestRemoteCommands_AllPrefixLCAllC(t *testing.T) {
+	ctx := context.Background()
+	binBytes := []byte("locale-binary")
+	binSHA := sha256Hex(binBytes)
+
+	newMock := func(uid int) *mockStreamRemote {
+		rm := &mockStreamRemote{}
+		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+			switch {
+			case strings.Contains(cmd, "CAP_SYSTEMD="):
+				return preflightResponse(true, uid, true), nil
+			case strings.Contains(cmd, "sha256sum "):
+				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
+			case strings.Contains(cmd, "systemctl show"):
+				return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
+			default:
+				return remote.CommandResult{Stdout: "ok\n", ExitCode: 0}, nil
+			}
+		}
+		return rm
+	}
+
+	rm := newMock(1000)
+	drv := driver.NewSystemdDriver(rm, rm)
+	sudoRef := driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}
+	rootRef := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}
+
+	if _, err := drv.DeployBinary(ctx, driver.DeployBinaryRequest{
+		WorkloadRef:      sudoRef,
+		TaskID:           "task-lc",
+		DesiredState:     driver.DesiredStateRunning,
+		ArtifactID:       "art-1",
+		ArtifactFilename: "demo",
+		ArtifactSHA256:   binSHA,
+		ArtifactContent:  bytes.NewReader(binBytes),
+		ConfigFiles:      []driver.ConfigFile{{Path: "conf/a.yml", Content: "a: 1\n"}},
+		Env:              map[string]string{"A": "1"},
+	}); err != nil {
+		t.Fatalf("DeployBinary failed: %v", err)
+	}
+	if _, err := drv.DeploySystemdService(ctx, driver.DeploySystemdServiceRequest{
+		WorkloadRef:  sudoRef,
+		TaskID:       "task-lc-svc",
+		DesiredState: driver.DesiredStateStopped,
+		ExecStart:    "/usr/bin/demo",
+	}); err != nil {
+		t.Fatalf("DeploySystemdService failed: %v", err)
+	}
+	if _, err := drv.Start(ctx, driver.ControlRequest{WorkloadRef: sudoRef}); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if _, err := drv.Stop(ctx, driver.ControlRequest{WorkloadRef: sudoRef}); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if _, err := drv.Restart(ctx, driver.ControlRequest{WorkloadRef: sudoRef}); err != nil {
+		t.Fatalf("Restart failed: %v", err)
+	}
+	if _, err := drv.SyncStatus(ctx, driver.SyncStatusRequest{WorkloadRef: rootRef}); err != nil {
+		t.Fatalf("SyncStatus failed: %v", err)
+	}
+	if _, err := drv.ReadLogs(ctx, driver.ReadLogsRequest{WorkloadRef: sudoRef, Lines: 50}); err != nil {
+		t.Fatalf("ReadLogs failed: %v", err)
+	}
+	if err := drv.Remove(ctx, driver.ControlRequest{WorkloadRef: sudoRef}); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+
+	cmds := rm.snapshotCmds()
+	if len(cmds) == 0 {
+		t.Fatalf("expected recorded commands")
+	}
+	for _, c := range cmds {
+		assertHasLCAllC(t, c.Cmd)
+	}
+}
+
+func TestSystemdShow_NoValueFlagAndOutOfOrderKeyValue(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name      string
+		stdout    string
+		wantState string
+	}{
+		{
+			name:      "out-of-order running",
+			stdout:    "SubState=running\nActiveState=active\nLoadState=loaded\n",
+			wantState: driver.ObservedStateRunning,
+		},
+		{
+			name:      "out-of-order stopped with empty SubState",
+			stdout:    "ActiveState=inactive\nSubState=\nLoadState=loaded\n",
+			wantState: driver.ObservedStateStopped,
+		},
+		{
+			name:      "out-of-order not-found",
+			stdout:    "SubState=dead\nActiveState=inactive\nLoadState=not-found\n",
+			wantState: driver.ObservedStateUnknown,
+		},
+		{
+			name:      "out-of-order failed with extra property and blank lines",
+			stdout:    "\nId=stackpier-demo.service\r\nSubState=failed\r\nActiveState=active\r\nLoadState=loaded\r\n",
+			wantState: driver.ObservedStateFailed,
+		},
+		{
+			name:      "out-of-order activating",
+			stdout:    "SubState=start-pre\nLoadState=loaded\nActiveState=activating\n",
+			wantState: driver.ObservedStateDeploying,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rm := &mockStreamRemote{
+				execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+					want := "LC_ALL=C systemctl show -p LoadState -p ActiveState -p SubState -- 'stackpier-demo.service'"
+					if cmd != want {
+						t.Fatalf("SyncStatus cmd = %q, want %q", cmd, want)
+					}
+					if strings.Contains(cmd, "--value") {
+						t.Fatalf("SyncStatus cmd must not pass --value: %s", cmd)
+					}
+					return remote.CommandResult{Stdout: tc.stdout, ExitCode: 0}, nil
+				},
+			}
+			drv := driver.NewSystemdDriver(rm, nil)
+			got, err := drv.SyncStatus(ctx, driver.SyncStatusRequest{
+				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			})
+			if err != nil {
+				t.Fatalf("SyncStatus failed: %v", err)
+			}
+			if got != tc.wantState {
+				t.Fatalf("SyncStatus = %q, want %q", got, tc.wantState)
+			}
+		})
+	}
+}
+
+func TestCreateStageDir_ExclusiveAndNoCleanupOnFailure(t *testing.T) {
+	ctx := context.Background()
+	binBytes := []byte("stage-check-binary")
+	binSHA := sha256Hex(binBytes)
+
+	t.Run("DeployBinary createStageDir uses mkdir -m 0700 without -p and skips cleanup on failure", func(t *testing.T) {
+		rm := &mockStreamRemote{}
+		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+			switch {
+			case strings.Contains(cmd, "CAP_SYSTEMD="):
+				return preflightResponse(true, 1000, true), nil
+			case strings.Contains(cmd, "umask 077"):
+				if strings.Contains(cmd, "mkdir -p") || strings.Contains(cmd, "chmod 0700") {
+					t.Fatalf("createStageDir must use exclusive 'mkdir -m 0700 --' without '-p' or 'chmod': %s", cmd)
+				}
+				if !strings.HasPrefix(cmd, "export LC_ALL=C; umask 077 && mkdir -m 0700 -- '/tmp/stackpier-stage-task-mkfail-") {
+					t.Fatalf("unexpected createStageDir cmd: %s", cmd)
+				}
+				return remote.CommandResult{Stderr: "mkdir: cannot create directory: File exists\n", ExitCode: 1}, nil
+			default:
+				return remote.CommandResult{ExitCode: 0}, nil
+			}
+		}
+
+		drv := driver.NewSystemdDriver(rm, rm)
+		_, err := drv.DeployBinary(ctx, driver.DeployBinaryRequest{
+			WorkloadRef:      driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			TaskID:           "task-mkfail",
+			DesiredState:     driver.DesiredStateRunning,
+			ArtifactID:       "art-1",
+			ArtifactFilename: "demo",
+			ArtifactSHA256:   binSHA,
+			ArtifactContent:  bytes.NewReader(binBytes),
+		})
+		if err == nil {
+			t.Fatalf("expected DeployBinary failure when createStageDir fails")
+		}
+		for _, c := range rm.snapshotCmds() {
+			if strings.Contains(c.Cmd, "rm -rf") {
+				t.Fatalf("must NOT run cleanupStageDir when createStageDir failed: %s", c.Cmd)
+			}
+		}
+	})
+
+	t.Run("DeploySystemdService createStageDir failure skips cleanup", func(t *testing.T) {
+		rm := &mockStreamRemote{}
+		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+			switch {
+			case strings.Contains(cmd, "CAP_SYSTEMD="):
+				return preflightResponse(true, 0, true), nil
+			case strings.Contains(cmd, "umask 077"):
+				if strings.Contains(cmd, "mkdir -p") {
+					t.Fatalf("createStageDir must not use mkdir -p: %s", cmd)
+				}
+				return remote.CommandResult{Stderr: "mkdir: cannot create directory: File exists\n", ExitCode: 1}, nil
+			default:
+				return remote.CommandResult{ExitCode: 0}, nil
+			}
+		}
+
+		drv := driver.NewSystemdDriver(rm, rm)
+		_, err := drv.DeploySystemdService(ctx, driver.DeploySystemdServiceRequest{
+			WorkloadRef:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			TaskID:       "task-svc-mkfail",
+			DesiredState: driver.DesiredStateRunning,
+			ExecStart:    "/usr/bin/demo",
+		})
+		if err == nil {
+			t.Fatalf("expected DeploySystemdService failure when createStageDir fails")
+		}
+		for _, c := range rm.snapshotCmds() {
+			if strings.Contains(c.Cmd, "rm -rf") {
+				t.Fatalf("must NOT run cleanupStageDir when createStageDir failed: %s", c.Cmd)
+			}
+		}
+	})
+}
+
+func TestInstallAndActivateUnit_NoIsActiveTOCTOU(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name         string
+		target       remote.Target
+		uid          int
+		desiredState string
+		wantCmd      string
+	}{
+		{
+			name:         "root running uses enable && restart directly",
+			target:       rootTarget(),
+			uid:          0,
+			desiredState: driver.DesiredStateRunning,
+			wantCmd:      "export LC_ALL=C; systemctl enable -- 'stackpier-demo.service' && systemctl restart -- 'stackpier-demo.service'",
+		},
+		{
+			name:         "sudo running uses sudo -n enable && sudo -n restart directly",
+			target:       sudoTarget(),
+			uid:          1000,
+			desiredState: driver.DesiredStateRunning,
+			wantCmd:      "export LC_ALL=C; sudo -n systemctl enable -- 'stackpier-demo.service' && sudo -n systemctl restart -- 'stackpier-demo.service'",
+		},
+		{
+			name:         "sudo stopped uses sudo -n disable --now",
+			target:       sudoTarget(),
+			uid:          1000,
+			desiredState: driver.DesiredStateStopped,
+			wantCmd:      "LC_ALL=C sudo -n systemctl disable --now -- 'stackpier-demo.service'",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rm := &mockStreamRemote{}
+			rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case strings.Contains(cmd, "CAP_SYSTEMD="):
+					return preflightResponse(true, tc.uid, true), nil
+				case strings.Contains(cmd, "systemctl show"):
+					return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
+				default:
+					return remote.CommandResult{ExitCode: 0}, nil
+				}
+			}
+
+			drv := driver.NewSystemdDriver(rm, rm)
+			_, err := drv.DeploySystemdService(ctx, driver.DeploySystemdServiceRequest{
+				WorkloadRef:  driver.WorkloadRef{Target: tc.target, ManagedRoot: "/opt/stackpier", Slug: "demo"},
+				TaskID:       "task-toctou",
+				DesiredState: tc.desiredState,
+				ExecStart:    "/usr/bin/demo",
+			})
+			if err != nil {
+				t.Fatalf("DeploySystemdService failed: %v", err)
+			}
+
+			var found bool
+			for _, c := range rm.snapshotCmds() {
+				if strings.Contains(c.Cmd, "is-active") {
+					t.Fatalf("must not invoke systemctl is-active (TOCTOU race): %s", c.Cmd)
+				}
+				if strings.Contains(c.Cmd, "enable --now") {
+					t.Fatalf("must not invoke enable --now: %s", c.Cmd)
+				}
+				if c.Cmd == tc.wantCmd {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected activation cmd %q, got %+v", tc.wantCmd, rm.snapshotCmds())
+			}
+		})
+	}
+}
+
+func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
+	ctx := context.Background()
+	const wantDefaultCap = 512 * 1024
+
+	t.Run("StreamExecutor receives 512 KiB byte limit and LC_ALL=C", func(t *testing.T) {
+		rm := &mockStreamRemote{}
+		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+			if strings.Contains(cmd, "CAP_SYSTEMD=") {
+				return preflightResponse(true, 0, true), nil
+			}
+			want := "LC_ALL=C journalctl -u 'stackpier-demo.service' -n 200 --no-pager"
+			if cmd != want {
+				t.Fatalf("journalctl cmd = %q, want %q", cmd, want)
+			}
+			return remote.CommandResult{Stdout: "streamed-log\n", ExitCode: 0}, nil
+		}
+
+		drv := driver.NewSystemdDriver(rm, nil)
+		logs, err := drv.ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		if err != nil || logs != "streamed-log\n" {
+			t.Fatalf("ReadLogs = %q, %v; want streamed-log\\n, nil", logs, err)
+		}
+		var sawJournalStream bool
+		for _, c := range rm.snapshotCmds() {
+			if strings.Contains(c.Cmd, "journalctl") {
+				if !c.Streamed {
+					t.Fatalf("expected ReadLogs to use StreamExecutor when available")
+				}
+				if c.MaxBytes != wantDefaultCap {
+					t.Fatalf("ExecStream maxBytes = %d, want %d", c.MaxBytes, wantDefaultCap)
+				}
+				sawJournalStream = true
+			}
+		}
+		if !sawJournalStream {
+			t.Fatalf("expected journalctl command")
+		}
+	})
+
+	t.Run("Executor fallback truncates oversized output keeping tail 512 KiB", func(t *testing.T) {
+		prefix := strings.Repeat("A", wantDefaultCap+128)
+		tailMarker := "END-OF-JOURNAL-TAIL\n"
+		huge := prefix + tailMarker
+
+		ex := &execOnlyRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 0, true), nil
+				}
+				return remote.CommandResult{Stdout: huge, ExitCode: 0}, nil
+			},
+		}
+		drv := driver.NewSystemdDriver(ex, nil)
+		logs, err := drv.ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		if err != nil {
+			t.Fatalf("ReadLogs failed: %v", err)
+		}
+		if len(logs) != wantDefaultCap {
+			t.Fatalf("len(logs) = %d, want %d", len(logs), wantDefaultCap)
+		}
+		if !strings.HasSuffix(logs, tailMarker) {
+			t.Fatalf("truncated logs lost tail marker")
+		}
+	})
+
+	t.Run("modern journalctl exit 0 permission hint returns 422 REMOTE_PERMISSION_DENIED (Executor and StreamExecutor)", func(t *testing.T) {
+		nonRootNoSudo := remote.Target{
+			ServerID: "srv-noroot",
+			Host:     "10.0.0.30",
+			Port:     22,
+			Username: "ubuntu",
+			UseSudo:  false,
+		}
+		hintStderr := "Hint: You are currently not seeing messages from other users and the system.\n" +
+			"      Users in groups 'adm', 'systemd-journal' can see all messages.\n" +
+			"      Pass -q to turn off this notice.\n"
+
+		// StreamExecutor path: non-root without sudo + hint + "-- No entries --"
+		rm := &mockStreamRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 1000, false), nil
+				}
+				return remote.CommandResult{
+					Stdout:   "-- No entries --\n",
+					Stderr:   hintStderr,
+					ExitCode: 0,
+				}, nil
+			},
+		}
+		drv := driver.NewSystemdDriver(rm, nil)
+		_, err := drv.ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: nonRootNoSudo, ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		appErr := assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+		if d, _ := appErr.Details.(map[string]any); d["required"] != "root_or_passwordless_sudo" {
+			t.Fatalf("details = %#v, want required=root_or_passwordless_sudo", appErr.Details)
+		}
+
+		// Executor fallback path: non-root without sudo + hint + stray user-only message
+		ex := &execOnlyRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 1000, false), nil
+				}
+				return remote.CommandResult{
+					Stdout:   "Dec 01 12:00:00 host user-msg\n",
+					Stderr:   hintStderr,
+					ExitCode: 0,
+				}, nil
+			},
+		}
+		drvExec := driver.NewSystemdDriver(ex, nil)
+		_, err = drvExec.ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: nonRootNoSudo, ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+
+		// Empty stdout + hint even when username is root (e.g. restricted userns)
+		exEmpty := &execOnlyRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 0, true), nil
+				}
+				return remote.CommandResult{
+					Stdout:   "",
+					Stderr:   hintStderr,
+					ExitCode: 0,
+				}, nil
+			},
+		}
+		_, err = driver.NewSystemdDriver(exEmpty, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+	})
+
+	t.Run("unified privilege check skips sudo for UID 0 non-root alias and rejects missing sudo", func(t *testing.T) {
+		uid0Alias := remote.Target{
+			ServerID: "srv-toor",
+			Host:     "10.0.0.40",
+			Port:     22,
+			Username: "toor",
+			UseSudo:  true,
+		}
+		rm := &mockStreamRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 0, true), nil
+				}
+				if strings.Contains(cmd, "sudo -n") {
+					t.Fatalf("UID 0 target must not invoke sudo -n: %s", cmd)
+				}
+				return remote.CommandResult{Stdout: "uid0-logs\n", ExitCode: 0}, nil
+			},
+		}
+		logs, err := driver.NewSystemdDriver(rm, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: uid0Alias, ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		if err != nil || logs != "uid0-logs\n" {
+			t.Fatalf("ReadLogs UID 0 alias = %q, %v; want uid0-logs\\n, nil", logs, err)
+		}
+
+		// Non-root with UseSudo=true but CAP_SUDO=false fails via unified privilege check.
+		rmNoSudo := &mockStreamRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 1000, false), nil
+				}
+				t.Fatalf("must not run journalctl when UseSudo=true and CAP_SUDO=false: %s", cmd)
+				return remote.CommandResult{}, nil
+			},
+		}
+		_, err = driver.NewSystemdDriver(rmNoSudo, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		appErr := assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+		if d, _ := appErr.Details.(map[string]any); d["required"] != "root_or_passwordless_sudo" {
+			t.Fatalf("details = %#v, want required=root_or_passwordless_sudo", appErr.Details)
+		}
+
+		// Missing systemd fails with required=systemd.
+		rmNoSystemd := &mockStreamRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(false, 0, true), nil
+				}
+				t.Fatalf("must not run journalctl when systemd is absent: %s", cmd)
+				return remote.CommandResult{}, nil
+			},
+		}
+		_, err = driver.NewSystemdDriver(rmNoSystemd, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		appErr = assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+		if d, _ := appErr.Details.(map[string]any); d["required"] != "systemd" {
+			t.Fatalf("details = %#v, want required=systemd", appErr.Details)
+		}
+
+		// Non-root without sudo in systemd-journal group succeeds when no permission hint is returned.
+		journalGroupUser := remote.Target{
+			ServerID: "srv-jgroup",
+			Host:     "10.0.0.41",
+			Port:     22,
+			Username: "observer",
+			UseSudo:  false,
+		}
+		rmJournalGroup := &mockStreamRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 1001, false), nil
+				}
+				if strings.Contains(cmd, "sudo -n") {
+					t.Fatalf("non-root UseSudo=false must not invoke sudo -n: %s", cmd)
+				}
+				return remote.CommandResult{Stdout: "Dec 01 12:00:00 host demo[1]: ok\n", ExitCode: 0}, nil
+			},
+		}
+		logs, err = driver.NewSystemdDriver(rmJournalGroup, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: journalGroupUser, ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		if err != nil || logs != "Dec 01 12:00:00 host demo[1]: ok\n" {
+			t.Fatalf("ReadLogs journal-group user = %q, %v; want log line, nil", logs, err)
+		}
+	})
+
+	t.Run("custom MaxBytes, negative MaxBytes rejection, and root app log non-false-positive", func(t *testing.T) {
+		if driver.DefaultLogMaxBytes != wantDefaultCap {
+			t.Fatalf("DefaultLogMaxBytes = %d, want %d", driver.DefaultLogMaxBytes, wantDefaultCap)
+		}
+
+		// Negative MaxBytes rejected with zero remote calls.
+		rmNeg := &mockStreamRemote{}
+		_, err := driver.NewSystemdDriver(rmNeg, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			MaxBytes:    -1,
+		})
+		assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		if rmNeg.totalRemoteCalls() != 0 {
+			t.Fatalf("expected 0 remote calls for negative MaxBytes, got %d", rmNeg.totalRemoteCalls())
+		}
+
+		// Custom MaxBytes forwarded to StreamExecutor and enforced on tail.
+		rmCustom := &mockStreamRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 0, true), nil
+				}
+				return remote.CommandResult{Stdout: "0123456789ABCDEF", ExitCode: 0}, nil
+			},
+		}
+		logs, err := driver.NewSystemdDriver(rmCustom, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			MaxBytes:    6,
+		})
+		if err != nil || logs != "ABCDEF" {
+			t.Fatalf("custom MaxBytes logs = %q, %v; want ABCDEF, nil", logs, err)
+		}
+		for _, c := range rmCustom.snapshotCmds() {
+			if strings.Contains(c.Cmd, "journalctl") && c.MaxBytes != 6 {
+				t.Fatalf("ExecStream maxBytes = %d, want 6", c.MaxBytes)
+			}
+		}
+
+		// Root/sudo real service log mentioning the hint phrase in app output does not false-positive.
+		rmAppMention := &mockStreamRemote{
+			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "CAP_SYSTEMD=") {
+					return preflightResponse(true, 0, true), nil
+				}
+				return remote.CommandResult{
+					Stdout:   "Dec 01 12:00:00 host demo[1]: doc mentions not seeing messages from other users and the system\nDec 01 12:00:01 host demo[1]: service ready\n",
+					ExitCode: 0,
+				}, nil
+			},
+		}
+		logs, err = driver.NewSystemdDriver(rmAppMention, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+		})
+		if err != nil || !strings.Contains(logs, "service ready") {
+			t.Fatalf("root app log mentioning hint phrase should succeed, got %q, %v", logs, err)
+		}
+	})
+}
+
+func TestDeployBinary_StrictStepOrdering(t *testing.T) {
+	ctx := context.Background()
+	binBytes := []byte("ordered-binary")
+	binSHA := sha256Hex(binBytes)
+
+	rm := &mockStreamRemote{}
+	rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+		switch {
+		case strings.Contains(cmd, "CAP_SYSTEMD="):
+			return preflightResponse(true, 0, true), nil
+		case strings.Contains(cmd, "sha256sum "):
+			return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
+		case strings.Contains(cmd, "systemctl show"):
+			return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=active\nSubState=running\n", ExitCode: 0}, nil
+		default:
+			return remote.CommandResult{ExitCode: 0}, nil
+		}
+	}
+
+	drv := driver.NewSystemdDriver(rm, rm)
+	_, err := drv.DeployBinary(ctx, driver.DeployBinaryRequest{
+		WorkloadRef:      driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo-seq"},
+		TaskID:           "task-seq",
+		DesiredState:     driver.DesiredStateRunning,
+		ArtifactID:       "art-1",
+		ArtifactFilename: "demo-seq",
+		ArtifactSHA256:   binSHA,
+		ArtifactContent:  bytes.NewReader(binBytes),
+		ConfigFiles:      []driver.ConfigFile{{Path: "conf/app.toml", Content: "a=1\n"}},
+		Env:              map[string]string{"KEY": "VAL"},
+	})
+	if err != nil {
+		t.Fatalf("DeployBinary failed: %v", err)
+	}
+
+	cmds := rm.snapshotCmds()
+	findIdx := func(name string, pred func(string) bool) int {
+		for i, c := range cmds {
+			if pred(c.Cmd) {
+				return i
+			}
+		}
+		t.Fatalf("missing step %s in cmds: %+v", name, cmds)
+		return -1
+	}
+
+	idxPreflight := findIdx("preflight", func(s string) bool { return strings.Contains(s, "CAP_SYSTEMD=") })
+	idxStageCreate := findIdx("createStageDir", func(s string) bool { return strings.Contains(s, "mkdir -m 0700 -- '/tmp/stackpier-stage-task-seq-") })
+	idxSHA := findIdx("sha256sum", func(s string) bool { return strings.Contains(s, "sha256sum -- ") })
+	idxRelease := findIdx("install release", func(s string) bool {
+		return strings.Contains(s, "install -m 0755") && strings.Contains(s, "/releases/art-1/demo-seq")
+	})
+	idxConfig := findIdx("install config", func(s string) bool {
+		return strings.Contains(s, "install -m 0644") && strings.Contains(s, "/conf/app.toml")
+	})
+	idxEnv := findIdx("install .env", func(s string) bool { return strings.Contains(s, "install -m 0600") && strings.Contains(s, "/.env") })
+	idxSymlink := findIdx("switch current", func(s string) bool { return strings.Contains(s, "ln -sfn") && strings.Contains(s, "/current") })
+	idxUnit := findIdx("install unit", func(s string) bool {
+		return strings.Contains(s, "install -m 0644") && strings.Contains(s, "/etc/systemd/system/stackpier-demo-seq.service")
+	})
+	idxReload := findIdx("daemon-reload", func(s string) bool { return strings.Contains(s, "systemctl daemon-reload") })
+	idxActivate := findIdx("enable && restart", func(s string) bool {
+		return strings.Contains(s, "systemctl enable -- ") && strings.Contains(s, "systemctl restart -- ")
+	})
+	idxShow := findIdx("systemctl show", func(s string) bool { return strings.Contains(s, "systemctl show") })
+	idxCleanup := findIdx("cleanupStageDir", func(s string) bool { return strings.Contains(s, "rm -rf -- '/tmp/stackpier-stage-task-seq-") })
+
+	if !(idxPreflight < idxStageCreate &&
+		idxStageCreate < idxSHA &&
+		idxSHA < idxRelease &&
+		idxRelease < idxSymlink &&
+		idxConfig < idxSymlink &&
+		idxEnv < idxSymlink &&
+		idxSymlink < idxUnit &&
+		idxUnit < idxReload &&
+		idxReload < idxActivate &&
+		idxActivate < idxShow &&
+		idxShow < idxCleanup &&
+		idxCleanup == len(cmds)-1) {
+		t.Fatalf("unexpected deployment step order: preflight=%d stage=%d sha=%d release=%d cfg=%d env=%d symlink=%d unit=%d reload=%d activate=%d show=%d cleanup=%d (total=%d)",
+			idxPreflight, idxStageCreate, idxSHA, idxRelease, idxConfig, idxEnv, idxSymlink, idxUnit, idxReload, idxActivate, idxShow, idxCleanup, len(cmds))
 	}
 }

@@ -29,6 +29,7 @@ const (
 	DefaultLogLines       = 200
 	MinLogLines           = 1
 	MaxLogLines           = 2000
+	DefaultLogMaxBytes    = 512 * 1024
 
 	SystemdUnitDir    = "/etc/systemd/system"
 	ManagedUnitPrefix = "stackpier-"
@@ -637,6 +638,16 @@ func validateLogLines(lines int) (int, error) {
 		return 0, validationError("lines", "out_of_range", fmt.Sprintf("lines must be between %d and %d", MinLogLines, MaxLogLines))
 	}
 	return lines, nil
+}
+
+func validateLogMaxBytes(maxBytes int) (int, error) {
+	if maxBytes == 0 {
+		return DefaultLogMaxBytes, nil
+	}
+	if maxBytes < 0 {
+		return 0, validationError("max_bytes", "out_of_range", "max_bytes must not be negative")
+	}
+	return maxBytes, nil
 }
 
 type unitRenderConfig struct {
