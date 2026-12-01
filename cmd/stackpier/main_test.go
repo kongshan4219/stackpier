@@ -288,6 +288,22 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 		t.Fatalf("verify data.valid = false, want true")
 	}
 
+	// GET /api/v1/servers without token -> 401 UNAUTHORIZED
+	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/servers", "")
+	assertUnauthorizedResponse(t, status, ct, body, firstMasterKey)
+
+	// GET /api/v1/servers with valid Bearer token -> 200 {"data":[],"meta":{"total":0}}
+	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/servers", firstMasterKey)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/servers status = %d, want %d (body=%s)", status, http.StatusOK, string(body))
+	}
+	if ct != wantContentTypeJSON {
+		t.Fatalf("GET /api/v1/servers Content-Type = %q, want %q", ct, wantContentTypeJSON)
+	}
+	if strings.TrimSpace(string(body)) != `{"data":[],"meta":{"total":0}}` {
+		t.Fatalf("GET /api/v1/servers body = %s, want %s", strings.TrimSpace(string(body)), `{"data":[],"meta":{"total":0}}`)
+	}
+
 	// Graceful shutdown on context cancel -> returns nil, DB holds firstMasterKey
 	cancel1()
 	if err := waitRunExit(t, errCh1); err != nil {

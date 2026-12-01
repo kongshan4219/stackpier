@@ -14,6 +14,8 @@ import (
 
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/config"
+	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
+	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
 )
 
@@ -95,7 +97,19 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 	}
 	logger.Info("synced master_key with store", slog.Bool("updated", synced))
 
-	handler := api.NewRouter(cfg.MasterKey, logger, nil)
+	sshClient := remotessh.NewClient()
+	serverRepo := server.NewRepository(db)
+	serverSvc := server.NewService(
+		serverRepo,
+		sshClient,
+		cfg.MonitorDefaultIntervalSec,
+		cfg.ProbeTimeoutSec,
+		logger,
+	)
+
+	handler := api.NewRouter(cfg.MasterKey, logger, func(mux *http.ServeMux) {
+		api.RegisterServerRoutes(mux, serverSvc)
+	})
 
 	listenAddr := cfg.ListenAddr
 	if opts.listenAddrOverride != "" {
