@@ -47,11 +47,24 @@ type connSpec struct {
 type pooledConn struct {
 	spec      connSpec
 	sshClient *gossh.Client
+	done      chan struct{}
 
 	inFlight  int64
 	lastUsed  time.Time
 	closed    bool
 	closeOnce sync.Once
+}
+
+func (p *pooledConn) isDisconnected() bool {
+	if p == nil || p.done == nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *pooledConn) closeClient() {
@@ -175,7 +188,7 @@ func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (re
 	return remote.CommandResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: code}, nil
 }
 
-func (c *Client) withSession(ctx context.Context, target remote.Target, run func(*gossh.Session) error) error {
+func (c *Client) withSession(ctx context.Context, target remote.Target, run func(*gossh.Session, *pooledConn) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -312,9 +325,14 @@ func (c *Client) storeDialedConn(key string, spec connSpec, sshClient *gossh.Cli
 	pc := &pooledConn{
 		spec:      spec,
 		sshClient: sshClient,
+		done:      make(chan struct{}),
 		inFlight:  1,
 		lastUsed:  time.Now(),
 	}
+	go func() {
+		_ = sshClient.Wait()
+		close(pc.done)
+	}()
 
 	var toClose *pooledConn
 	c.mu.Lock()
@@ -574,7 +592,7 @@ func (c *Client) openSession(ctx context.Context, key string, pc *pooledConn) (*
 	}
 }
 
-func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, session *gossh.Session, run func(*gossh.Session) error) error {
+func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, session *gossh.Session, run func(*gossh.Session, *pooledConn) error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
 			return &remote.TimeoutError{
@@ -587,34 +605,34 @@ func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, ses
 
 	runErrCh := make(chan error, 1)
 	go func() {
-		runErrCh <- run(session)
+		runErrCh <- run(session, pc)
 	}()
 
-	var err error
 	select {
-	case err = <-runErrCh:
+	case err := <-runErrCh:
+		if err == nil {
+			return nil
+		}
+		if isTimeoutErr(err) {
+			return &remote.TimeoutError{Message: "ssh session timed out", Err: err}
+		}
+		var connErr *remote.ConnectError
+		if errors.As(err, &connErr) {
+			c.evictAndClose(key, pc)
+		}
+		return err
 	case <-ctx.Done():
 		// Closing the channel itself can block while writing to a stalled peer.
 		graceTimer := time.AfterFunc(sessionCloseGraceTimeout, func() { c.evictAndClose(key, pc) })
 		_ = session.Close()
 		<-runErrCh
 		graceTimer.Stop()
-		err = ctx.Err()
+		ctxErr := ctx.Err()
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			return &remote.TimeoutError{Message: "ssh session timed out", Err: ctxErr}
+		}
+		return ctxErr
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return &remote.TimeoutError{Message: "ssh session timed out", Err: ctx.Err()}
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if isTimeoutError(ctx, err) {
-		return &remote.TimeoutError{Message: "ssh session timed out", Err: err}
-	}
-	var connErr *remote.ConnectError
-	if errors.As(err, &connErr) {
-		c.evictAndClose(key, pc)
-	}
-	return err
 }
 
 // FetchHostKey connects to target, reads and cryptographically verifies the remote
@@ -792,15 +810,19 @@ func watchContextClose(ctx context.Context, conn net.Conn) func() {
 	}
 }
 
-func isTimeoutError(ctx context.Context, err error) bool {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return true
-	}
+func isTimeoutErr(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 	var netErr net.Error
 	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func isTimeoutError(ctx context.Context, err error) bool {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return true
+	}
+	return isTimeoutErr(err)
 }
 
 func isAuthFailure(err error) bool {

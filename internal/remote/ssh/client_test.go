@@ -92,6 +92,7 @@ type testSSHServer struct {
 	handshakeHook   func(stop <-chan struct{})
 	execHandler     func(cmd string) execResponse
 	sftpHandler     func(gossh.Channel)
+	subsystemHook   func(name string, req *gossh.Request, ch gossh.Channel) bool
 	sessionOpenHook func(stop <-chan struct{})
 	activeConns     map[*blackholeConn]struct{}
 	closed          bool
@@ -361,11 +362,17 @@ func (s *testSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Reque
 			var payload struct{ Name string }
 			s.mu.Lock()
 			handler := s.sftpHandler
+			subHook := s.subsystemHook
 			s.mu.Unlock()
-			if gossh.Unmarshal(req.Payload, &payload) == nil && payload.Name == "sftp" && handler != nil {
-				_ = req.Reply(true, nil)
-				handler(ch)
-				return
+			if gossh.Unmarshal(req.Payload, &payload) == nil {
+				if subHook != nil && subHook(payload.Name, req, ch) {
+					return
+				}
+				if payload.Name == "sftp" && handler != nil {
+					_ = req.Reply(true, nil)
+					handler(ch)
+					return
+				}
 			}
 		}
 		if req.Type != "exec" {
