@@ -24,10 +24,11 @@ import (
 )
 
 type execResponse struct {
-	stdout   string
-	stderr   string
-	exitCode uint32
-	delay    time.Duration
+	stdout     string
+	stderr     string
+	exitCode   uint32
+	delay      time.Duration
+	beforeExit func()
 }
 
 type blackholeConn struct {
@@ -90,6 +91,7 @@ type testSSHServer struct {
 	handshakeDelay  time.Duration
 	handshakeHook   func(stop <-chan struct{})
 	execHandler     func(cmd string) execResponse
+	sftpHandler     func(gossh.Channel)
 	sessionOpenHook func(stop <-chan struct{})
 	activeConns     map[*blackholeConn]struct{}
 	closed          bool
@@ -355,6 +357,17 @@ func (s *testSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Reque
 	}()
 
 	for req := range reqs {
+		if req.Type == "subsystem" {
+			var payload struct{ Name string }
+			s.mu.Lock()
+			handler := s.sftpHandler
+			s.mu.Unlock()
+			if gossh.Unmarshal(req.Payload, &payload) == nil && payload.Name == "sftp" && handler != nil {
+				_ = req.Reply(true, nil)
+				handler(ch)
+				return
+			}
+		}
 		if req.Type != "exec" {
 			if req.WantReply {
 				_ = req.Reply(false, nil)
@@ -392,6 +405,9 @@ func (s *testSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Reque
 			_, _ = io.WriteString(ch.Stderr(), resp.stderr)
 		}
 
+		if resp.beforeExit != nil {
+			resp.beforeExit()
+		}
 		exitPayload := gossh.Marshal(struct{ Status uint32 }{Status: resp.exitCode})
 		_, _ = ch.SendRequest("exit-status", false, exitPayload)
 		return

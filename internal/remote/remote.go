@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"fmt"
+	"io"
 )
 
 // Supported SSH authentication modes.
@@ -37,6 +38,20 @@ type CommandResult struct {
 type Executor interface {
 	Exec(ctx context.Context, target Target, cmd string) (CommandResult, error)
 	FetchHostKey(ctx context.Context, target Target) (string, error)
+}
+
+// Uploader streams src to a caller-owned remote staging path. The caller cleans
+// up partial files and supplies a reader whose Read returns promptly on cancellation.
+type Uploader interface {
+	Upload(ctx context.Context, target Target, path string, src io.Reader) error
+}
+
+// StreamExecutor forwards merged stdout/stderr to dst as it arrives and returns
+// the last maxBytes bytes and command exit status. A nonpositive limit selects
+// the configured package default (512 KiB). dst may be nil. Its writes are
+// serialized and must return promptly on cancellation.
+type StreamExecutor interface {
+	ExecStream(ctx context.Context, target Target, cmd string, dst io.Writer, maxBytes int) (tail string, exitCode int, err error)
 }
 
 // HostKeyMismatchError is returned when the remote host key differs from the stored fingerprint.

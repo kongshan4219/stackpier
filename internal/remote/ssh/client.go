@@ -167,23 +167,32 @@ func (c *Client) Close() error {
 // Exec dials or reuses a verified SSH connection to target and executes cmd
 // non-interactively while honoring ctx cancellation and deadline.
 func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+	var stdout, stderr bytes.Buffer
+	code, err := c.execTo(ctx, target, cmd, &stdout, &stderr)
+	if err != nil {
+		return remote.CommandResult{}, err
+	}
+	return remote.CommandResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: code}, nil
+}
+
+func (c *Client) withSession(ctx context.Context, target remote.Target, run func(*gossh.Session) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	addr, err := targetAddress(target)
 	if err != nil {
-		return remote.CommandResult{}, err
+		return err
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
-			return remote.CommandResult{}, &remote.TimeoutError{
+			return &remote.TimeoutError{
 				Message: "ssh operation timed out",
 				Err:     ctxErr,
 			}
 		}
-		return remote.CommandResult{}, ctxErr
+		return ctxErr
 	}
 
 	key := poolSlotKey(target)
@@ -194,7 +203,7 @@ func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (re
 	if currentPC == nil {
 		currentPC, err = c.dialAndPool(ctx, target, addr, key, dialGen)
 		if err != nil {
-			return remote.CommandResult{}, err
+			return err
 		}
 	}
 	defer func() {
@@ -210,23 +219,23 @@ func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (re
 
 		freshPC, dialErr := c.dialAndPool(ctx, target, addr, key, dialGen)
 		if dialErr != nil {
-			return remote.CommandResult{}, dialErr
+			return dialErr
 		}
 		currentPC = freshPC
 		session, err = c.openSession(ctx, key, currentPC)
 	}
 	if err != nil {
 		if isTimeoutError(ctx, err) {
-			return remote.CommandResult{}, &remote.TimeoutError{
+			return &remote.TimeoutError{
 				Message: "ssh session setup timed out",
 				Err:     err,
 			}
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return remote.CommandResult{}, ctx.Err()
+			return ctx.Err()
 		}
 		c.evictAndClose(key, currentPC)
-		return remote.CommandResult{}, &remote.ConnectError{
+		return &remote.ConnectError{
 			Message: "failed to open ssh session",
 			Err:     err,
 		}
@@ -235,7 +244,7 @@ func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (re
 		_ = session.Close()
 	}()
 
-	return c.runSession(ctx, key, currentPC, session, cmd)
+	return c.runSession(ctx, key, currentPC, session, run)
 }
 
 func poolSlotKey(target remote.Target) string {
@@ -565,84 +574,47 @@ func (c *Client) openSession(ctx context.Context, key string, pc *pooledConn) (*
 	}
 }
 
-func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, session *gossh.Session, cmd string) (remote.CommandResult, error) {
+func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, session *gossh.Session, run func(*gossh.Session) error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
-			return remote.CommandResult{}, &remote.TimeoutError{
+			return &remote.TimeoutError{
 				Message: "ssh command timed out",
 				Err:     ctxErr,
 			}
 		}
-		return remote.CommandResult{}, ctxErr
+		return ctxErr
 	}
-
-	var stdoutBuf, stderrBuf bytes.Buffer
-	session.Stdout = &stdoutBuf
-	session.Stderr = &stderrBuf
 
 	runErrCh := make(chan error, 1)
 	go func() {
-		runErrCh <- session.Run(cmd)
+		runErrCh <- run(session)
 	}()
 
 	var err error
 	select {
 	case err = <-runErrCh:
 	case <-ctx.Done():
-		ctxErr := ctx.Err()
+		// Closing the channel itself can block while writing to a stalled peer.
+		graceTimer := time.AfterFunc(sessionCloseGraceTimeout, func() { c.evictAndClose(key, pc) })
 		_ = session.Close()
-
-		graceTimer := time.NewTimer(sessionCloseGraceTimeout)
-		select {
-		case <-runErrCh:
-			graceTimer.Stop()
-		case <-graceTimer.C:
-			c.evictAndClose(key, pc)
-			<-runErrCh
-		}
-
-		if errors.Is(ctxErr, context.DeadlineExceeded) {
-			return remote.CommandResult{}, &remote.TimeoutError{
-				Message: "ssh command timed out",
-				Err:     ctxErr,
-			}
-		}
-		return remote.CommandResult{}, ctxErr
+		<-runErrCh
+		graceTimer.Stop()
+		err = ctx.Err()
 	}
-
-	if err == nil {
-		return remote.CommandResult{
-			Stdout:   stdoutBuf.String(),
-			Stderr:   stderrBuf.String(),
-			ExitCode: 0,
-		}, nil
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &remote.TimeoutError{Message: "ssh session timed out", Err: ctx.Err()}
 	}
-
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if isTimeoutError(ctx, err) {
-		return remote.CommandResult{}, &remote.TimeoutError{
-			Message: "ssh command timed out",
-			Err:     err,
-		}
+		return &remote.TimeoutError{Message: "ssh session timed out", Err: err}
 	}
-
-	var exitErr *gossh.ExitError
-	if errors.As(err, &exitErr) {
-		return remote.CommandResult{
-			Stdout:   stdoutBuf.String(),
-			Stderr:   stderrBuf.String(),
-			ExitCode: exitErr.ExitStatus(),
-		}, nil
+	var connErr *remote.ConnectError
+	if errors.As(err, &connErr) {
+		c.evictAndClose(key, pc)
 	}
-
-	if errors.Is(ctx.Err(), context.Canceled) {
-		return remote.CommandResult{}, ctx.Err()
-	}
-
-	c.evictAndClose(key, pc)
-	return remote.CommandResult{}, &remote.ConnectError{
-		Message: "ssh command execution failed",
-		Err:     err,
-	}
+	return err
 }
 
 // FetchHostKey connects to target, reads and cryptographically verifies the remote
