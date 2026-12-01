@@ -532,10 +532,23 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 	}
 
 	var (
-		mu         sync.Mutex
-		hostSigner = genSigner()
-		wg         sync.WaitGroup
+		mu          sync.Mutex
+		hostSigner  = genSigner()
+		activeConns = make(map[net.Conn]struct{})
+		srvClosed   bool
+		wg          sync.WaitGroup
 	)
+	closeActiveConns := func() {
+		mu.Lock()
+		conns := make([]net.Conn, 0, len(activeConns))
+		for c := range activeConns {
+			conns = append(conns, c)
+		}
+		mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}
 	firstFP := gossh.FingerprintSHA256(hostSigner.PublicKey())
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -561,10 +574,24 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 			if err != nil {
 				return
 			}
+			mu.Lock()
+			if srvClosed {
+				mu.Unlock()
+				_ = conn.Close()
+				return
+			}
+			activeConns[conn] = struct{}{}
+			mu.Unlock()
+
 			wg.Add(1)
 			go func(c net.Conn) {
 				defer wg.Done()
-				defer func() { _ = c.Close() }()
+				defer func() {
+					mu.Lock()
+					delete(activeConns, c)
+					mu.Unlock()
+					_ = c.Close()
+				}()
 
 				mu.Lock()
 				signer := hostSigner
@@ -620,7 +647,11 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 		}
 	}()
 	t.Cleanup(func() {
+		mu.Lock()
+		srvClosed = true
+		mu.Unlock()
 		_ = ln.Close()
+		closeActiveConns()
 		wg.Wait()
 	})
 
@@ -633,7 +664,9 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 
 	var logBuf apiSyncBuffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
-	svc := server.NewService(server.NewRepository(db), remotessh.NewClient(), 30, 5, logger)
+	sshClient := remotessh.NewClient()
+	t.Cleanup(func() { _ = sshClient.Close() })
+	svc := server.NewService(server.NewRepository(db), sshClient, 30, 5, logger)
 	router := api.NewRouter(masterKey, logger, func(mux *http.ServeMux) {
 		api.RegisterServerRoutes(mux, svc)
 	})
@@ -670,12 +703,14 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 		t.Fatalf("second probe status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
 
-	// 4. Rotate SSH server host key -> probe must fail with 409 SSH_HOSTKEY_MISMATCH.
+	// 4. Rotate SSH server host key (closing active connections like sshd restart/reinstall)
+	// -> probe must redial and fail with 409 SSH_HOSTKEY_MISMATCH.
 	rotatedSigner := genSigner()
 	secondFP := gossh.FingerprintSHA256(rotatedSigner.PublicKey())
 	mu.Lock()
 	hostSigner = rotatedSigner
 	mu.Unlock()
+	closeActiveConns()
 
 	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", masterKey, "")
 	details := decodeAPIError(t, rec, http.StatusConflict, apperr.CodeSSHHostKeyMismatch)

@@ -42,9 +42,12 @@ type testSSHServer struct {
 	authorizedPub  gossh.PublicKey
 	handshakeDelay time.Duration
 	execHandler    func(cmd string) execResponse
+	activeConns    map[net.Conn]struct{}
+	closed         bool
 
-	execCount atomic.Int64
-	wg        sync.WaitGroup
+	acceptCount atomic.Int64
+	execCount   atomic.Int64
+	wg          sync.WaitGroup
 }
 
 func generateTestSigner(t *testing.T) (gossh.Signer, ed25519.PrivateKey) {
@@ -89,6 +92,7 @@ func startTestSSHServer(t *testing.T, username, password string, authorizedPub g
 		username:      username,
 		password:      password,
 		authorizedPub: authorizedPub,
+		activeConns:   make(map[net.Conn]struct{}),
 		execHandler: func(cmd string) execResponse {
 			if cmd == "echo hello" {
 				return execResponse{stdout: "hello\n", exitCode: 0}
@@ -101,11 +105,38 @@ func startTestSSHServer(t *testing.T, username, password string, authorizedPub g
 	go srv.acceptLoop()
 
 	t.Cleanup(func() {
+		srv.mu.Lock()
+		srv.closed = true
+		srv.mu.Unlock()
 		_ = ln.Close()
+		srv.CloseAllConns()
 		srv.wg.Wait()
 	})
 
 	return srv
+}
+
+func (s *testSSHServer) AcceptCount() int64 {
+	return s.acceptCount.Load()
+}
+
+func (s *testSSHServer) ActiveConnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.activeConns)
+}
+
+func (s *testSSHServer) CloseAllConns() {
+	s.mu.Lock()
+	conns := make([]net.Conn, 0, len(s.activeConns))
+	for conn := range s.activeConns {
+		conns = append(conns, conn)
+	}
+	s.mu.Unlock()
+
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
 }
 
 func (s *testSSHServer) fingerprint() string {
@@ -120,6 +151,7 @@ func (s *testSSHServer) rotateHostKey() string {
 	s.hostSigner = signer
 	fp := gossh.FingerprintSHA256(signer.PublicKey())
 	s.mu.Unlock()
+	s.CloseAllConns()
 	return fp
 }
 
@@ -142,6 +174,16 @@ func (s *testSSHServer) acceptLoop() {
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		s.activeConns[conn] = struct{}{}
+		s.mu.Unlock()
+
+		s.acceptCount.Add(1)
 		s.wg.Add(1)
 		go s.handleConn(conn)
 	}
@@ -150,6 +192,9 @@ func (s *testSSHServer) acceptLoop() {
 func (s *testSSHServer) handleConn(conn net.Conn) {
 	defer s.wg.Done()
 	defer func() {
+		s.mu.Lock()
+		delete(s.activeConns, conn)
+		s.mu.Unlock()
 		_ = conn.Close()
 	}()
 
@@ -265,6 +310,7 @@ func TestClient_FirstConnectLearnsHostKeyAndSubsequentVerifies(t *testing.T) {
 	oldFP := srv.fingerprint()
 
 	client := remotessh.NewClient()
+	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -343,6 +389,7 @@ func TestClient_FirstConnectAbortsWhenCallbackFails(t *testing.T) {
 
 	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
 	client := remotessh.NewClient()
+	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -396,6 +443,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	srv := startTestSSHServer(t, "deploy", "real-password", clientSigner.PublicKey())
 	fp := srv.fingerprint()
 	client := remotessh.NewClient()
+	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -488,6 +536,7 @@ func TestClient_FetchHostKeyReadsCurrentFingerprint(t *testing.T) {
 	}
 
 	client := remotessh.NewClient()
+	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -519,6 +568,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 		srv.setHandshakeDelay(500 * time.Millisecond)
 
 		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 
@@ -553,6 +603,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 		})
 
 		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 
@@ -581,6 +632,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 		srv.setHandshakeDelay(500 * time.Millisecond)
 
 		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 
@@ -614,6 +666,7 @@ func TestClient_NonZeroExitCodeAndStderr(t *testing.T) {
 	})
 
 	client := remotessh.NewClient()
+	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -654,6 +707,7 @@ func TestClient_ConnectRefusedReturnsConnectError(t *testing.T) {
 	_ = ln.Close()
 
 	client := remotessh.NewClient()
+	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -677,5 +731,435 @@ func assertNoCredentialLeak(t *testing.T, msg string, secrets ...string) {
 		if secret != "" && strings.Contains(msg, secret) {
 			t.Fatalf("error message leaked sensitive material %q: %s", fmt.Sprintf("%.24s...", secret), msg)
 		}
+	}
+}
+
+func waitForActiveConns(t *testing.T, srv *testSSHServer, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if srv.ActiveConnCount() == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("server ActiveConnCount() = %d, want %d within %v", srv.ActiveConnCount(), want, timeout)
+}
+
+func TestClient_ReusesPooledConnectionAcrossExecs(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	wantFP := srv.fingerprint()
+
+	client := remotessh.NewClient()
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	var (
+		learnedCalls int
+		learnedFP    string
+	)
+	target := remote.Target{
+		ServerID: "srv-pool-reuse",
+		Host:     srv.host,
+		Port:     srv.port,
+		Username: "ops",
+		AuthType: remote.AuthTypePassword,
+		Secret:   "s3cr3t-password",
+		OnHostKeyLearned: func(_ context.Context, fp string) error {
+			learnedCalls++
+			learnedFP = fp
+			return nil
+		},
+	}
+
+	// 1. First Exec with empty fingerprint learns host key and populates pool.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+	res, err := client.Exec(ctx1, target, "echo hello")
+	cancel1()
+	if err != nil {
+		t.Fatalf("first Exec failed: %v", err)
+	}
+	if res.Stdout != "hello\n" || res.ExitCode != 0 {
+		t.Fatalf("first Exec result = %+v, want stdout=%q exitCode=0", res, "hello\n")
+	}
+	if learnedCalls != 1 || learnedFP != wantFP {
+		t.Fatalf("learned = (calls=%d, fp=%q), want (1, %q)", learnedCalls, learnedFP, wantFP)
+	}
+	if got := srv.AcceptCount(); got != 1 {
+		t.Fatalf("AcceptCount after first Exec = %d, want 1", got)
+	}
+
+	// 2. Two subsequent Execs with learned fingerprint and short per-call contexts
+	// that are canceled immediately after each call must reuse the same TCP connection.
+	target.HostKeyFingerprint = learnedFP
+	for i := 0; i < 2; i++ {
+		callCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		res, err := client.Exec(callCtx, target, fmt.Sprintf("cmd-%d", i+1))
+		cancel()
+		if err != nil {
+			t.Fatalf("reused Exec #%d failed: %v", i+1, err)
+		}
+		wantOut := fmt.Sprintf("ok:cmd-%d\n", i+1)
+		if res.Stdout != wantOut || res.ExitCode != 0 {
+			t.Fatalf("reused Exec #%d result = %+v, want stdout=%q exitCode=0", i+1, res, wantOut)
+		}
+	}
+
+	if learnedCalls != 1 {
+		t.Fatalf("OnHostKeyLearned calls = %d, want 1", learnedCalls)
+	}
+	if got := srv.AcceptCount(); got != 1 {
+		t.Fatalf("AcceptCount after 3 Execs = %d, want 1 (must reuse pooled connection and not kill it on prior cancel)", got)
+	}
+}
+
+func TestClient_EvictsPoolOnConfigOrFingerprintChange(t *testing.T) {
+	t.Parallel()
+
+	const (
+		goodPass  = "s3cr3t-password"
+		wrongPass = "wrong-secret-password-7733"
+	)
+	srv := startTestSSHServer(t, "ops", goodPass, nil)
+	fp1 := srv.fingerprint()
+
+	client := remotessh.NewClient()
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	baseTarget := remote.Target{
+		ServerID:           "srv-pool-evict",
+		Host:               srv.host,
+		Port:               srv.port,
+		Username:           "ops",
+		AuthType:           remote.AuthTypePassword,
+		Secret:             goodPass,
+		HostKeyFingerprint: fp1,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Warm pooled connection and verify reuse.
+	if _, err := client.Exec(ctx, baseTarget, "echo hello"); err != nil {
+		t.Fatalf("initial Exec failed: %v", err)
+	}
+	if _, err := client.Exec(ctx, baseTarget, "echo hello"); err != nil {
+		t.Fatalf("reused Exec failed: %v", err)
+	}
+	if got := srv.AcceptCount(); got != 1 {
+		t.Fatalf("AcceptCount after warm reuse = %d, want 1", got)
+	}
+
+	// 1. Change password -> must evict old conn, redial (AcceptCount increments), and fail with *remote.AuthError.
+	badPassTarget := baseTarget
+	badPassTarget.Secret = wrongPass
+	_, err := client.Exec(ctx, badPassTarget, "echo hello")
+	var authErr *remote.AuthError
+	if !errors.As(err, &authErr) {
+		t.Fatalf("Exec with changed password error = %T (%v), want *remote.AuthError", err, err)
+	}
+	assertNoCredentialLeak(t, err.Error(), goodPass, wrongPass)
+	if got := srv.AcceptCount(); got != 2 {
+		t.Fatalf("AcceptCount after password change = %d, want 2", got)
+	}
+
+	// Re-establish pooled connection with valid config.
+	if _, err := client.Exec(ctx, baseTarget, "echo hello"); err != nil {
+		t.Fatalf("re-establish Exec after auth failure failed: %v", err)
+	}
+	if got := srv.AcceptCount(); got != 3 {
+		t.Fatalf("AcceptCount after re-establish = %d, want 3", got)
+	}
+
+	// 2. Change expected fingerprint -> must evict old conn, redial, and fail with *remote.HostKeyMismatchError.
+	wrongFPTarget := baseTarget
+	wrongFPTarget.HostKeyFingerprint = "SHA256:0000000000000000000000000000000000000000000"
+	_, err = client.Exec(ctx, wrongFPTarget, "echo hello")
+	var mismatchErr *remote.HostKeyMismatchError
+	if !errors.As(err, &mismatchErr) {
+		t.Fatalf("Exec with changed expected fingerprint error = %T (%v), want *remote.HostKeyMismatchError", err, err)
+	}
+	if mismatchErr.ExpectedFingerprint != wrongFPTarget.HostKeyFingerprint || mismatchErr.ObservedFingerprint != fp1 {
+		t.Fatalf("mismatch details = (%q, %q), want (%q, %q)", mismatchErr.ExpectedFingerprint, mismatchErr.ObservedFingerprint, wrongFPTarget.HostKeyFingerprint, fp1)
+	}
+	if got := srv.AcceptCount(); got != 4 {
+		t.Fatalf("AcceptCount after expected fingerprint change = %d, want 4", got)
+	}
+
+	// Re-establish pooled connection again.
+	if _, err := client.Exec(ctx, baseTarget, "echo hello"); err != nil {
+		t.Fatalf("re-establish Exec after expected fp mismatch failed: %v", err)
+	}
+	if got := srv.AcceptCount(); got != 5 {
+		t.Fatalf("AcceptCount after second re-establish = %d, want 5", got)
+	}
+
+	// 3. Rotate server HostKey -> must evict old conn, redial, and fail with *remote.HostKeyMismatchError.
+	fp2 := srv.rotateHostKey()
+	execBefore := srv.execCount.Load()
+	_, err = client.Exec(ctx, baseTarget, "echo hello")
+	mismatchErr = nil
+	if !errors.As(err, &mismatchErr) {
+		t.Fatalf("Exec after server host key rotation error = %T (%v), want *remote.HostKeyMismatchError", err, err)
+	}
+	if mismatchErr.ExpectedFingerprint != fp1 || mismatchErr.ObservedFingerprint != fp2 {
+		t.Fatalf("rotated mismatch details = (%q, %q), want (%q, %q)", mismatchErr.ExpectedFingerprint, mismatchErr.ObservedFingerprint, fp1, fp2)
+	}
+	if got := srv.AcceptCount(); got != 6 {
+		t.Fatalf("AcceptCount after server host key rotation = %d, want 6", got)
+	}
+	if got := srv.execCount.Load(); got != execBefore {
+		t.Fatalf("server execCount = %d after host key mismatch, want unchanged %d", got, execBefore)
+	}
+}
+
+func TestClient_ReconnectsWhenRemoteClosesPooledConn(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	client := remotessh.NewClient()
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	target := remote.Target{
+		ServerID:           "srv-pool-reconnect",
+		Host:               srv.host,
+		Port:               srv.port,
+		Username:           "ops",
+		AuthType:           remote.AuthTypePassword,
+		Secret:             "s3cr3t-password",
+		HostKeyFingerprint: srv.fingerprint(),
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// First Exec populates pool.
+	res, err := client.Exec(ctx, target, "echo hello")
+	if err != nil {
+		t.Fatalf("first Exec failed: %v", err)
+	}
+	if res.Stdout != "hello\n" {
+		t.Fatalf("first Exec stdout = %q, want %q", res.Stdout, "hello\n")
+	}
+	if got := srv.AcceptCount(); got != 1 {
+		t.Fatalf("AcceptCount after first Exec = %d, want 1", got)
+	}
+
+	// Remote forcibly drops all active TCP connections.
+	srv.CloseAllConns()
+	waitForActiveConns(t, srv, 0, 500*time.Millisecond)
+
+	// Next Exec must automatically evict dead connection and redial.
+	res, err = client.Exec(ctx, target, "echo hello")
+	if err != nil {
+		t.Fatalf("Exec after remote disconnect failed: %v", err)
+	}
+	if res.Stdout != "hello\n" || res.ExitCode != 0 {
+		t.Fatalf("Exec after reconnect result = %+v, want stdout=%q exitCode=0", res, "hello\n")
+	}
+	if got := srv.AcceptCount(); got != 2 {
+		t.Fatalf("AcceptCount after reconnect = %d, want 2", got)
+	}
+
+	// Subsequent Exec reuses the newly established connection.
+	if _, err := client.Exec(ctx, target, "echo hello"); err != nil {
+		t.Fatalf("third Exec failed: %v", err)
+	}
+	if got := srv.AcceptCount(); got != 2 {
+		t.Fatalf("AcceptCount after reusing reconnected conn = %d, want 2", got)
+	}
+}
+
+func TestClient_ReapsIdleConnections(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	client := remotessh.NewClientWithOptions(remotessh.ClientOptions{
+		IdleTTL:      60 * time.Millisecond,
+		ReapInterval: 20 * time.Millisecond,
+	})
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	target := remote.Target{
+		ServerID:           "srv-pool-idle",
+		Host:               srv.host,
+		Port:               srv.port,
+		Username:           "ops",
+		AuthType:           remote.AuthTypePassword,
+		Secret:             "s3cr3t-password",
+		HostKeyFingerprint: srv.fingerprint(),
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. First Exec dials and caches connection.
+	if _, err := client.Exec(ctx, target, "echo hello"); err != nil {
+		t.Fatalf("first Exec failed: %v", err)
+	}
+	if got := srv.AcceptCount(); got != 1 {
+		t.Fatalf("AcceptCount after first Exec = %d, want 1", got)
+	}
+
+	// 2. Wait beyond IdleTTL + 2*ReapInterval -> reaper must close idle connection.
+	time.Sleep(130 * time.Millisecond)
+	waitForActiveConns(t, srv, 0, 500*time.Millisecond)
+
+	// Next Exec must dial a fresh connection.
+	if _, err := client.Exec(ctx, target, "echo hello"); err != nil {
+		t.Fatalf("Exec after idle reap failed: %v", err)
+	}
+	if got := srv.AcceptCount(); got != 2 {
+		t.Fatalf("AcceptCount after idle reap = %d, want 2", got)
+	}
+
+	// 3. Invalidate(serverID) closes connection immediately and is idempotent.
+	client.Invalidate(target.ServerID)
+	client.Invalidate(target.ServerID)
+	waitForActiveConns(t, srv, 0, 500*time.Millisecond)
+
+	// Re-dial after Invalidate.
+	if _, err := client.Exec(ctx, target, "echo hello"); err != nil {
+		t.Fatalf("Exec after Invalidate failed: %v", err)
+	}
+	if got := srv.AcceptCount(); got != 3 {
+		t.Fatalf("AcceptCount after Invalidate redial = %d, want 3", got)
+	}
+
+	// 4. Close() stops reaper, closes all cached connections, and is idempotent.
+	if err := client.Close(); err != nil {
+		t.Fatalf("first Close() failed: %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("second Close() failed: %v", err)
+	}
+	waitForActiveConns(t, srv, 0, 500*time.Millisecond)
+}
+
+func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+
+	hangStarted := make(chan struct{})
+	releaseHang := make(chan struct{})
+	var hangStartedOnce sync.Once
+	var releaseHangOnce sync.Once
+	release := func() {
+		releaseHangOnce.Do(func() {
+			close(releaseHang)
+		})
+	}
+	// Release hanging server handler before startTestSSHServer's wg.Wait cleanup.
+	t.Cleanup(release)
+
+	srv.setExecHandler(func(cmd string) execResponse {
+		if cmd == "hang" {
+			hangStartedOnce.Do(func() {
+				close(hangStarted)
+			})
+			select {
+			case <-releaseHang:
+			case <-time.After(2 * time.Second):
+			}
+			return execResponse{stdout: "never\n", exitCode: 0}
+		}
+		return execResponse{stdout: "fast:" + cmd + "\n", exitCode: 0}
+	})
+
+	client := remotessh.NewClient()
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	target := remote.Target{
+		ServerID:           "srv-pool-concurrent",
+		Host:               srv.host,
+		Port:               srv.port,
+		Username:           "ops",
+		AuthType:           remote.AuthTypePassword,
+		Secret:             "s3cr3t-password",
+		HostKeyFingerprint: srv.fingerprint(),
+	}
+
+	// Pre-warm pooled connection so both concurrent Execs share the same pooled client.
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if _, err := client.Exec(warmCtx, target, "warm"); err != nil {
+		warmCancel()
+		t.Fatalf("warm Exec failed: %v", err)
+	}
+	warmCancel()
+	if got := srv.AcceptCount(); got != 1 {
+		t.Fatalf("AcceptCount after warm Exec = %d, want 1", got)
+	}
+
+	var (
+		wg       sync.WaitGroup
+		slowErr  error
+		slowTook time.Duration
+		fastRes  remote.CommandResult
+		fastErr  error
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		slowCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, slowErr = client.Exec(slowCtx, target, "hang")
+		slowTook = time.Since(start)
+	}()
+
+	// Wait until hanging command is actively executing on the server before running fast command.
+	select {
+	case <-hangStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hanging command to reach server")
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		fastCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		fastRes, fastErr = client.Exec(fastCtx, target, "quick")
+	}()
+
+	wg.Wait()
+
+	if fastErr != nil {
+		t.Fatalf("concurrent fast Exec failed: %v", fastErr)
+	}
+	if fastRes.Stdout != "fast:quick\n" || fastRes.ExitCode != 0 {
+		t.Fatalf("concurrent fast Exec result = %+v, want stdout=%q exitCode=0", fastRes, "fast:quick\n")
+	}
+
+	var timeoutErr *remote.TimeoutError
+	if !errors.As(slowErr, &timeoutErr) {
+		t.Fatalf("hanging Exec error = %T (%v), want *remote.TimeoutError", slowErr, slowErr)
+	}
+	if slowTook >= 600*time.Millisecond {
+		t.Fatalf("hanging Exec took %v, expected prompt timeout abort without waiting for hang", slowTook)
+	}
+
+	// Subsequent Exec after timeout recovery must succeed cleanly without deadlock.
+	afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer afterCancel()
+	afterRes, err := client.Exec(afterCtx, target, "after")
+	if err != nil {
+		t.Fatalf("subsequent Exec after timeout failed: %v", err)
+	}
+	if afterRes.Stdout != "fast:after\n" || afterRes.ExitCode != 0 {
+		t.Fatalf("subsequent Exec result = %+v, want stdout=%q exitCode=0", afterRes, "fast:after\n")
 	}
 }
