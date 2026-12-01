@@ -411,6 +411,34 @@ func (r *Repository) UpdateProbeResultForEndpoint(
 	return r.requireEndpointMatch(ctx, id, sqlRes)
 }
 
+// MarkOnlineForEndpoint marks a server online and updates last_seen_at only if it still
+// points to (expectedHost, expectedPort), preserving existing probe metadata.
+func (r *Repository) MarkOnlineForEndpoint(
+	ctx context.Context,
+	id, expectedHost string,
+	expectedPort int,
+	lastSeenAt, updatedAt string,
+) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE servers
+		SET status = ?,
+			last_error = '',
+			last_seen_at = ?,
+			updated_at = ?
+		WHERE id = ? AND host = ? AND port = ?`,
+		StatusOnline,
+		lastSeenAt,
+		updatedAt,
+		id,
+		expectedHost,
+		expectedPort,
+	)
+	if err != nil {
+		return fmt.Errorf("mark server online for endpoint: %w", err)
+	}
+	return r.requireEndpointMatch(ctx, id, res)
+}
+
 // MarkOfflineForEndpoint marks a server offline only if it still points to (expectedHost, expectedPort).
 func (r *Repository) MarkOfflineForEndpoint(
 	ctx context.Context,
@@ -446,8 +474,11 @@ func (r *Repository) requireEndpointMatch(ctx context.Context, id string, res sq
 		return nil
 	}
 	var exists int
-	if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM servers WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+	if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM servers WHERE id = ?`, id).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("check server existence: %w", err)
 	}
 	return ErrEndpointChanged
 }
