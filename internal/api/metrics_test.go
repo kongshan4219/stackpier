@@ -997,13 +997,51 @@ func TestMetricsRoutes_RealSSHServerEndToEndLifecycle(t *testing.T) {
 	}
 
 	// 7. SEC-01: neither runtime logs nor offline last_error may ever contain master_key, ssh_secret, or ssh_passphrase.
+	// slog.TextHandler escapes multiline strings via strconv.AppendQuote (turning 0x0A into literal `\n`),
+	// so checking only raw clientPrivPEM can yield false negatives; assert against full, quoted/escaped,
+	// header/footer markers, and every non-empty Base64 payload line.
 	logs := logBuf.String()
-	for _, secret := range []string{masterKey, clientPrivPEM, strings.TrimSpace(clientPrivPEM), sshPassphrase} {
+	trimmedPEM := strings.TrimSpace(clientPrivPEM)
+	quotedPEM := strconv.Quote(clientPrivPEM)
+	quotedTrimmedPEM := strconv.Quote(trimmedPEM)
+	forbiddenSecrets := []string{
+		masterKey,
+		sshPassphrase,
+		clientPrivPEM,
+		trimmedPEM,
+		quotedPEM,
+		strings.Trim(quotedPEM, `"`),
+		quotedTrimmedPEM,
+		strings.Trim(quotedTrimmedPEM, `"`),
+		"BEGIN OPENSSH PRIVATE KEY",
+		"END OPENSSH PRIVATE KEY",
+	}
+	var pemHeaderSeen, pemFooterSeen bool
+	pemPayloadLines := 0
+	for _, rawLine := range strings.Split(clientPrivPEM, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		forbiddenSecrets = append(forbiddenSecrets, line)
+		switch {
+		case strings.Contains(line, "BEGIN OPENSSH PRIVATE KEY"):
+			pemHeaderSeen = true
+		case strings.Contains(line, "END OPENSSH PRIVATE KEY"):
+			pemFooterSeen = true
+		default:
+			pemPayloadLines++
+		}
+	}
+	if !pemHeaderSeen || !pemFooterSeen || pemPayloadLines == 0 {
+		t.Fatalf("unexpected clientPrivPEM structure: header=%v footer=%v payloadLines=%d", pemHeaderSeen, pemFooterSeen, pemPayloadLines)
+	}
+	for _, secret := range forbiddenSecrets {
 		if strings.Contains(logs, secret) {
-			t.Fatalf("runtime logs leaked secret %q:\n%s", secret, logs)
+			t.Fatalf("runtime logs leaked secret fragment %q:\n%s", secret, logs)
 		}
 		if strings.Contains(offlineLastError, secret) {
-			t.Fatalf("offline last_error leaked secret %q: %q", secret, offlineLastError)
+			t.Fatalf("offline last_error leaked secret fragment %q: %q", secret, offlineLastError)
 		}
 	}
 }
