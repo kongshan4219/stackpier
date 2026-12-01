@@ -17,6 +17,7 @@ const sqliteConstraintForeignKeyCode = 787
 var (
 	ErrNotFound           = errors.New("server not found")
 	ErrServerHasWorkloads = errors.New("server has associated workloads")
+	ErrEndpointChanged    = errors.New("server endpoint changed concurrently")
 )
 
 // Repository manages SQLite persistence for the servers table.
@@ -191,6 +192,264 @@ func (r *Repository) CountWorkloads(ctx context.Context, serverID string) (int, 
 		return 0, false
 	}
 	return count, true
+}
+
+// UpdateInTx atomically reads a server record, computes its updated values via fn,
+// persists configuration columns (without clobbering concurrent fingerprint/status
+// when endpointChanged is false), and returns the committed record.
+func (r *Repository) UpdateInTx(
+	ctx context.Context,
+	id string,
+	fn func(existing Server) (next Server, endpointChanged bool, err error),
+) (Server, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Server{}, fmt.Errorf("begin server update transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	row := tx.QueryRowContext(ctx, `SELECT `+serverSelectColumns+` FROM servers WHERE id = ?`, id)
+	existing, err := scanServer(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Server{}, ErrNotFound
+	}
+	if err != nil {
+		return Server{}, fmt.Errorf("query server in tx: %w", err)
+	}
+
+	next, endpointChanged, err := fn(existing)
+	if err != nil {
+		return Server{}, err
+	}
+
+	if endpointChanged {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE servers
+			SET name = ?,
+				host = ?,
+				port = ?,
+				username = ?,
+				auth_type = ?,
+				ssh_secret = ?,
+				ssh_passphrase = ?,
+				host_key_fingerprint = '',
+				use_sudo = ?,
+				managed_root = ?,
+				monitor_enabled = ?,
+				monitor_interval_sec = ?,
+				status = ?,
+				last_error = '',
+				updated_at = ?
+			WHERE id = ?`,
+			next.Name,
+			next.Host,
+			next.Port,
+			next.Username,
+			next.AuthType,
+			next.SSHSecret,
+			next.SSHPassphrase,
+			boolToInt(next.UseSudo),
+			next.ManagedRoot,
+			boolToInt(next.MonitorEnabled),
+			next.MonitorIntervalSec,
+			StatusUnknown,
+			next.UpdatedAt,
+			id,
+		)
+		if err != nil {
+			return Server{}, fmt.Errorf("update server with endpoint reset: %w", err)
+		}
+		if err := requireRowAffected(res); err != nil {
+			return Server{}, err
+		}
+	} else {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE servers
+			SET name = ?,
+				host = ?,
+				port = ?,
+				username = ?,
+				auth_type = ?,
+				ssh_secret = ?,
+				ssh_passphrase = ?,
+				use_sudo = ?,
+				managed_root = ?,
+				monitor_enabled = ?,
+				monitor_interval_sec = ?,
+				updated_at = ?
+			WHERE id = ?`,
+			next.Name,
+			next.Host,
+			next.Port,
+			next.Username,
+			next.AuthType,
+			next.SSHSecret,
+			next.SSHPassphrase,
+			boolToInt(next.UseSudo),
+			next.ManagedRoot,
+			boolToInt(next.MonitorEnabled),
+			next.MonitorIntervalSec,
+			next.UpdatedAt,
+			id,
+		)
+		if err != nil {
+			return Server{}, fmt.Errorf("update server config: %w", err)
+		}
+		if err := requireRowAffected(res); err != nil {
+			return Server{}, err
+		}
+	}
+
+	updatedRow := tx.QueryRowContext(ctx, `SELECT `+serverSelectColumns+` FROM servers WHERE id = ?`, id)
+	committed, err := scanServer(updatedRow)
+	if err != nil {
+		return Server{}, fmt.Errorf("reload server in tx: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Server{}, fmt.Errorf("commit server update: %w", err)
+	}
+	return committed, nil
+}
+
+// LearnHostKeyFingerprint persists a newly learned host key fingerprint only if the
+// server still points to (expectedHost, expectedPort) and has no conflicting fingerprint.
+func (r *Repository) LearnHostKeyFingerprint(
+	ctx context.Context,
+	id, expectedHost string,
+	expectedPort int,
+	fingerprint, updatedAt string,
+) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE servers
+		SET host_key_fingerprint = ?,
+			updated_at = ?
+		WHERE id = ?
+		  AND host = ?
+		  AND port = ?
+		  AND (host_key_fingerprint = '' OR host_key_fingerprint = ?)`,
+		fingerprint,
+		updatedAt,
+		id,
+		expectedHost,
+		expectedPort,
+		fingerprint,
+	)
+	if err != nil {
+		return fmt.Errorf("learn server host key fingerprint: %w", err)
+	}
+	return r.requireEndpointMatch(ctx, id, res)
+}
+
+// TrustHostKeyFingerprint overwrites a server's host key fingerprint only if the
+// server still points to (expectedHost, expectedPort).
+func (r *Repository) TrustHostKeyFingerprint(
+	ctx context.Context,
+	id, expectedHost string,
+	expectedPort int,
+	fingerprint, updatedAt string,
+) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE servers
+		SET host_key_fingerprint = ?,
+			updated_at = ?
+		WHERE id = ? AND host = ? AND port = ?`,
+		fingerprint,
+		updatedAt,
+		id,
+		expectedHost,
+		expectedPort,
+	)
+	if err != nil {
+		return fmt.Errorf("trust server host key fingerprint: %w", err)
+	}
+	return r.requireEndpointMatch(ctx, id, res)
+}
+
+// UpdateProbeResultForEndpoint persists probe metadata and marks the server online only
+// if the server still points to (expectedHost, expectedPort).
+func (r *Repository) UpdateProbeResultForEndpoint(
+	ctx context.Context,
+	id, expectedHost string,
+	expectedPort int,
+	res ProbeUpdate,
+) error {
+	capBytes, err := json.Marshal(res.Capabilities)
+	if err != nil {
+		return fmt.Errorf("marshal capabilities: %w", err)
+	}
+
+	sqlRes, err := r.db.ExecContext(ctx, `
+		UPDATE servers
+		SET status = ?,
+			last_error = '',
+			os_info = ?,
+			arch = ?,
+			cpu_cores = ?,
+			memory_total_bytes = ?,
+			capabilities_json = ?,
+			last_seen_at = ?,
+			updated_at = ?
+		WHERE id = ? AND host = ? AND port = ?`,
+		StatusOnline,
+		res.OSInfo,
+		res.Arch,
+		res.CPUCores,
+		res.MemoryTotalBytes,
+		string(capBytes),
+		res.LastSeenAt,
+		res.UpdatedAt,
+		id,
+		expectedHost,
+		expectedPort,
+	)
+	if err != nil {
+		return fmt.Errorf("update server probe result for endpoint: %w", err)
+	}
+	return r.requireEndpointMatch(ctx, id, sqlRes)
+}
+
+// MarkOfflineForEndpoint marks a server offline only if it still points to (expectedHost, expectedPort).
+func (r *Repository) MarkOfflineForEndpoint(
+	ctx context.Context,
+	id, expectedHost string,
+	expectedPort int,
+	lastError, updatedAt string,
+) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE servers
+		SET status = ?,
+			last_error = ?,
+			updated_at = ?
+		WHERE id = ? AND host = ? AND port = ?`,
+		StatusOffline,
+		lastError,
+		updatedAt,
+		id,
+		expectedHost,
+		expectedPort,
+	)
+	if err != nil {
+		return fmt.Errorf("mark server offline for endpoint: %w", err)
+	}
+	return r.requireEndpointMatch(ctx, id, res)
+}
+
+func (r *Repository) requireEndpointMatch(ctx context.Context, id string, res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check rows affected: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	var exists int
+	if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM servers WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return ErrEndpointChanged
 }
 
 // UpdateHostKeyFingerprint persists a learned or confirmed SSH host key fingerprint.

@@ -1,5 +1,12 @@
 package server
 
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"sort"
+)
+
 // Server connection status enum values defined in docs/spec/data-model-spec.md §4.1.
 const (
 	StatusUnknown = "unknown"
@@ -97,4 +104,56 @@ type ProbeUpdate struct {
 	Capabilities     Capabilities
 	LastSeenAt       string
 	UpdatedAt        string
+}
+
+// UnmarshalJSON strictly decodes CreateInput, disallowing unknown fields and explicit JSON null values.
+func (c *CreateInput) UnmarshalJSON(data []byte) error {
+	type alias CreateInput
+	var aux alias
+	if err := decodeStrictNoNull(data, &aux); err != nil {
+		return err
+	}
+	*c = CreateInput(aux)
+	return nil
+}
+
+// UnmarshalJSON strictly decodes PatchInput, disallowing unknown fields and explicit JSON null values.
+func (p *PatchInput) UnmarshalJSON(data []byte) error {
+	type alias PatchInput
+	var aux alias
+	if err := decodeStrictNoNull(data, &aux); err != nil {
+		return err
+	}
+	*p = PatchInput(aux)
+	return nil
+}
+
+func decodeStrictNoNull(data []byte, dst any) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return validationError("", "null_body", "request body must not be null")
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawFields); err != nil {
+		return err
+	}
+
+	keys := make([]string, 0, len(rawFields))
+	for k := range rawFields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if bytes.Equal(bytes.TrimSpace(rawFields[k]), []byte("null")) {
+			return validationError(k, "null_value", fmt.Sprintf("%s must not be null", k))
+		}
+	}
+	return nil
 }

@@ -530,6 +530,8 @@ func TestDecodeJSON(t *testing.T) {
 	}{
 		{name: "empty body", body: ""},
 		{name: "whitespace only body", body: "   \r\n\t "},
+		{name: "top-level null body", body: "null"},
+		{name: "top-level null body with whitespace", body: "  null \n"},
 		{name: "malformed json truncated", body: `{"name":"node-a"`},
 		{name: "malformed json syntax", body: `{invalid}`},
 		{name: "wrong field type", body: `{"name":"node-a","port":"not-an-int"}`},

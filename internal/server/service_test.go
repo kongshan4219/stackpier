@@ -796,3 +796,257 @@ func TestService_TrustHostKey_RequiresConfirmBoolAndUpdatesFingerprint(t *testin
 		t.Fatalf("persisted.HostKeyFingerprint = %q, want %q", persisted.HostKeyFingerprint, "SHA256:rotated")
 	}
 }
+
+func TestService_Probe_CallerCancelDoesNotMarkOnlineServerOffline(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := openTestDB(t)
+	repo := server.NewRepository(db)
+
+	started := make(chan struct{})
+	execMock := &mockExecutor{
+		execFn: func(execCtx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+			close(started)
+			<-execCtx.Done()
+			return remote.CommandResult{}, execCtx.Err()
+		},
+	}
+	svc := server.NewService(repo, execMock, 30, 10, nil)
+
+	srv, err := svc.Create(ctx, server.CreateInput{
+		Name:      "healthy-node",
+		Host:      "192.0.2.150",
+		Username:  "ops",
+		AuthType:  remote.AuthTypePassword,
+		SSHSecret: "pw",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if err := repo.UpdateProbeResult(ctx, srv.ID, server.ProbeUpdate{
+		OSInfo:       "Ubuntu 24.04",
+		Arch:         "x86_64",
+		Capabilities: server.Capabilities{Systemd: true},
+		LastSeenAt:   srv.CreatedAt,
+		UpdatedAt:    srv.CreatedAt,
+	}); err != nil {
+		t.Fatalf("seed online state failed: %v", err)
+	}
+
+	reqCtx, cancel := context.WithCancel(ctx)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := svc.Probe(reqCtx, srv.ID)
+		errCh <- err
+	}()
+
+	<-started
+	cancel()
+
+	probeErr := <-errCh
+	if !errors.Is(probeErr, context.Canceled) {
+		t.Fatalf("Probe after caller cancel err = %v, want context.Canceled", probeErr)
+	}
+
+	after, err := svc.Get(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("Get after canceled probe failed: %v", err)
+	}
+	if after.Status != server.StatusOnline {
+		t.Fatalf("status after caller-canceled probe = %q, want unchanged %q", after.Status, server.StatusOnline)
+	}
+	if after.LastError != "" {
+		t.Fatalf("last_error after caller-canceled probe = %q, want empty", after.LastError)
+	}
+}
+
+func TestService_ConcurrentPatchAndProbeNoCrossEndpointPollution(t *testing.T) {
+	t.Parallel()
+
+	t.Run("in-flight Probe for host A does not pollute host B after Patch changes host", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		db := openTestDB(t)
+		repo := server.NewRepository(db)
+
+		probeStarted := make(chan struct{})
+		releaseProbe := make(chan struct{})
+		var learnErr error
+		execMock := &mockExecutor{
+			execFn: func(cbCtx context.Context, target remote.Target, _ string) (remote.CommandResult, error) {
+				close(probeStarted)
+				<-releaseProbe
+				if target.OnHostKeyLearned != nil {
+					learnErr = target.OnHostKeyLearned(cbCtx, "SHA256:host-a-key")
+					if learnErr != nil {
+						return remote.CommandResult{}, learnErr
+					}
+				}
+				return remote.CommandResult{
+					Stdout: "OS_PRETTY_NAME=HostA Linux\nARCH=x86_64\nCPU_CORES=2\nMEM_TOTAL_BYTES=1024\nCAP_SUDO=true\nCAP_SYSTEMD=true\nCAP_DOCKER_COMPOSE=false\n",
+				}, nil
+			},
+		}
+		svc := server.NewService(repo, execMock, 30, 10, nil)
+
+		srv, err := svc.Create(ctx, server.CreateInput{
+			Name:      "switchable",
+			Host:      "192.0.2.10",
+			Username:  "ops",
+			AuthType:  remote.AuthTypePassword,
+			SSHSecret: "pw",
+		})
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := svc.Probe(ctx, srv.ID)
+			errCh <- err
+		}()
+
+		<-probeStarted
+		// User realizes host IP was wrong and patches host to Host B before Host A probe finishes.
+		if _, err := svc.Patch(ctx, srv.ID, server.PatchInput{Host: strPtr("192.0.2.20")}); err != nil {
+			t.Fatalf("Patch(host) failed: %v", err)
+		}
+		close(releaseProbe)
+
+		probeErr := <-errCh
+		assertAppError(t, probeErr, http.StatusConflict, apperr.CodeConflict)
+		if learnErr == nil {
+			t.Fatal("expected OnHostKeyLearned for stale endpoint host A to fail, got nil")
+		}
+
+		current, err := svc.Get(ctx, srv.ID)
+		if err != nil {
+			t.Fatalf("Get failed: %v", err)
+		}
+		if current.Host != "192.0.2.20" {
+			t.Fatalf("Host = %q, want 192.0.2.20", current.Host)
+		}
+		if current.HostKeyFingerprint != "" {
+			t.Fatalf("Host B polluted with stale Host A fingerprint %q", current.HostKeyFingerprint)
+		}
+		if current.Status != server.StatusUnknown {
+			t.Fatalf("Host B status = %q, want unchanged %q", current.Status, server.StatusUnknown)
+		}
+		if current.OSInfo != "" {
+			t.Fatalf("Host B os_info polluted with %q", current.OSInfo)
+		}
+	})
+
+	t.Run("in-flight Probe completion for host A after Patch does not write online or offline onto host B", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		db := openTestDB(t)
+		repo := server.NewRepository(db)
+
+		probeStarted := make(chan struct{})
+		releaseProbe := make(chan struct{})
+		execMock := &mockExecutor{
+			execFn: func(_ context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+				close(probeStarted)
+				<-releaseProbe
+				return remote.CommandResult{
+					Stdout: "OS_PRETTY_NAME=HostA Linux\nARCH=x86_64\nCPU_CORES=2\nMEM_TOTAL_BYTES=1024\nCAP_SUDO=true\nCAP_SYSTEMD=true\nCAP_DOCKER_COMPOSE=false\n",
+				}, nil
+			},
+		}
+		svc := server.NewService(repo, execMock, 30, 10, nil)
+
+		srv, err := svc.Create(ctx, server.CreateInput{
+			Name:      "switchable-2",
+			Host:      "192.0.2.11",
+			Username:  "ops",
+			AuthType:  remote.AuthTypePassword,
+			SSHSecret: "pw",
+		})
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		if err := repo.UpdateHostKeyFingerprint(ctx, srv.ID, "SHA256:known-a", srv.UpdatedAt); err != nil {
+			t.Fatalf("seed fingerprint failed: %v", err)
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := svc.Probe(ctx, srv.ID)
+			errCh <- err
+		}()
+
+		<-probeStarted
+		if _, err := svc.Patch(ctx, srv.ID, server.PatchInput{Host: strPtr("192.0.2.21")}); err != nil {
+			t.Fatalf("Patch(host) failed: %v", err)
+		}
+		close(releaseProbe)
+
+		probeErr := <-errCh
+		assertAppError(t, probeErr, http.StatusConflict, apperr.CodeConflict)
+
+		current, err := svc.Get(ctx, srv.ID)
+		if err != nil {
+			t.Fatalf("Get failed: %v", err)
+		}
+		if current.Status != server.StatusUnknown || current.OSInfo != "" || current.HostKeyFingerprint != "" {
+			t.Fatalf("Host B polluted by in-flight Host A probe: %+v", current)
+		}
+	})
+
+	t.Run("in-flight TrustHostKey for host A does not write fingerprint onto host B", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		db := openTestDB(t)
+		repo := server.NewRepository(db)
+
+		fetchStarted := make(chan struct{})
+		releaseFetch := make(chan struct{})
+		execMock := &mockExecutor{
+			fetchHostKeyFn: func(_ context.Context, _ remote.Target) (string, error) {
+				close(fetchStarted)
+				<-releaseFetch
+				return "SHA256:host-a-rotated", nil
+			},
+		}
+		svc := server.NewService(repo, execMock, 30, 10, nil)
+
+		srv, err := svc.Create(ctx, server.CreateInput{
+			Name:      "switchable-trust",
+			Host:      "192.0.2.12",
+			Username:  "ops",
+			AuthType:  remote.AuthTypePassword,
+			SSHSecret: "pw",
+		})
+		if err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := svc.TrustHostKey(ctx, srv.ID, true)
+			errCh <- err
+		}()
+
+		<-fetchStarted
+		if _, err := svc.Patch(ctx, srv.ID, server.PatchInput{Port: intPtr(2222)}); err != nil {
+			t.Fatalf("Patch(port) failed: %v", err)
+		}
+		close(releaseFetch)
+
+		trustErr := <-errCh
+		assertAppError(t, trustErr, http.StatusConflict, apperr.CodeConflict)
+
+		current, err := svc.Get(ctx, srv.ID)
+		if err != nil {
+			t.Fatalf("Get failed: %v", err)
+		}
+		if current.Port != 2222 || current.HostKeyFingerprint != "" || current.Status != server.StatusUnknown {
+			t.Fatalf("Host B (port 2222) polluted by in-flight TrustHostKey for port 22: %+v", current)
+		}
+	})
+}

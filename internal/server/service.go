@@ -159,10 +159,90 @@ func (s *Service) List(ctx context.Context) ([]Server, error) {
 	return s.repo.List(ctx)
 }
 
+const dbWriteTimeout = 5 * time.Second
+
 // Patch partially updates a server record. Omitted pointer fields preserve their stored values.
 // Changing host or port automatically clears host_key_fingerprint and resets status to unknown.
 func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, error) {
-	existing, err := s.repo.GetByID(ctx, id)
+	var endpointChanged bool
+	updated, err := s.repo.UpdateInTx(ctx, id, func(existing Server) (Server, bool, error) {
+		next := existing
+		changed := false
+
+		if in.Name != nil {
+			name, err := validateName(*in.Name)
+			if err != nil {
+				return Server{}, false, err
+			}
+			next.Name = name
+		}
+		if in.Host != nil {
+			host, err := validateHost(*in.Host)
+			if err != nil {
+				return Server{}, false, err
+			}
+			if host != existing.Host {
+				changed = true
+			}
+			next.Host = host
+		}
+		if in.Port != nil {
+			if err := validatePort(*in.Port); err != nil {
+				return Server{}, false, err
+			}
+			if *in.Port != existing.Port {
+				changed = true
+			}
+			next.Port = *in.Port
+		}
+		if in.Username != nil {
+			username, err := validateUsername(*in.Username)
+			if err != nil {
+				return Server{}, false, err
+			}
+			next.Username = username
+		}
+		if in.AuthType != nil {
+			if err := validateAuthType(*in.AuthType); err != nil {
+				return Server{}, false, err
+			}
+			next.AuthType = *in.AuthType
+		}
+		if in.SSHSecret != nil {
+			next.SSHSecret = *in.SSHSecret
+		}
+		if in.SSHSecret != nil || in.AuthType != nil {
+			if err := validateSSHSecret(next.AuthType, next.SSHSecret); err != nil {
+				return Server{}, false, err
+			}
+		}
+		if in.SSHPassphrase != nil {
+			next.SSHPassphrase = *in.SSHPassphrase
+		}
+		if in.UseSudo != nil {
+			next.UseSudo = *in.UseSudo
+		}
+		if in.ManagedRoot != nil {
+			managedRoot, err := ValidateManagedRoot(*in.ManagedRoot)
+			if err != nil {
+				return Server{}, false, err
+			}
+			next.ManagedRoot = managedRoot
+		}
+		if in.MonitorEnabled != nil {
+			next.MonitorEnabled = *in.MonitorEnabled
+		}
+		if in.MonitorIntervalSec != nil {
+			if err := validateMonitorIntervalSec(*in.MonitorIntervalSec); err != nil {
+				return Server{}, false, err
+			}
+			next.MonitorIntervalSec = *in.MonitorIntervalSec
+		}
+
+		next.UpdatedAt = clock.FormatRFC3339(clock.Now())
+		endpointChanged = changed
+		return next, changed, nil
+	})
 	if errors.Is(err, ErrNotFound) {
 		return Server{}, notFoundError(id)
 	}
@@ -170,100 +250,13 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 		return Server{}, err
 	}
 
-	next := existing
-	endpointChanged := false
-
-	if in.Name != nil {
-		name, err := validateName(*in.Name)
-		if err != nil {
-			return Server{}, err
-		}
-		next.Name = name
-	}
-	if in.Host != nil {
-		host, err := validateHost(*in.Host)
-		if err != nil {
-			return Server{}, err
-		}
-		if host != existing.Host {
-			endpointChanged = true
-		}
-		next.Host = host
-	}
-	if in.Port != nil {
-		if err := validatePort(*in.Port); err != nil {
-			return Server{}, err
-		}
-		if *in.Port != existing.Port {
-			endpointChanged = true
-		}
-		next.Port = *in.Port
-	}
-	if in.Username != nil {
-		username, err := validateUsername(*in.Username)
-		if err != nil {
-			return Server{}, err
-		}
-		next.Username = username
-	}
-	if in.AuthType != nil {
-		if err := validateAuthType(*in.AuthType); err != nil {
-			return Server{}, err
-		}
-		next.AuthType = *in.AuthType
-	}
-	if in.SSHSecret != nil {
-		next.SSHSecret = *in.SSHSecret
-	}
-	if in.SSHSecret != nil || in.AuthType != nil {
-		if err := validateSSHSecret(next.AuthType, next.SSHSecret); err != nil {
-			return Server{}, err
-		}
-	}
-	if in.SSHPassphrase != nil {
-		next.SSHPassphrase = *in.SSHPassphrase
-	}
-	if in.UseSudo != nil {
-		next.UseSudo = *in.UseSudo
-	}
-	if in.ManagedRoot != nil {
-		managedRoot, err := ValidateManagedRoot(*in.ManagedRoot)
-		if err != nil {
-			return Server{}, err
-		}
-		next.ManagedRoot = managedRoot
-	}
-	if in.MonitorEnabled != nil {
-		next.MonitorEnabled = *in.MonitorEnabled
-	}
-	if in.MonitorIntervalSec != nil {
-		if err := validateMonitorIntervalSec(*in.MonitorIntervalSec); err != nil {
-			return Server{}, err
-		}
-		next.MonitorIntervalSec = *in.MonitorIntervalSec
-	}
-
-	if endpointChanged {
-		next.HostKeyFingerprint = ""
-		next.Status = StatusUnknown
-		next.LastError = ""
-	}
-	next.UpdatedAt = clock.FormatRFC3339(clock.Now())
-
-	if err := s.repo.Update(ctx, next); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Server{}, notFoundError(id)
-		}
-		return Server{}, err
-	}
-
 	s.logger.Info("server updated",
-		slog.String("server_id", next.ID),
-		slog.String("host", next.Host),
-		slog.Int("port", next.Port),
+		slog.String("server_id", updated.ID),
+		slog.String("host", updated.Host),
+		slog.Int("port", updated.Port),
 		slog.Bool("endpoint_changed", endpointChanged),
 	)
-	return next, nil
+	return updated, nil
 }
 
 // Delete removes a server if no workloads reference it.
@@ -314,7 +307,6 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(s.probeTimeoutSec)*time.Second)
 	defer cancel()
 
-	dbCtx := context.WithoutCancel(ctx)
 	target := remote.Target{
 		ServerID:           srv.ID,
 		Host:               srv.Host,
@@ -327,19 +319,41 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 		UseSudo:            srv.UseSudo,
 		OnHostKeyLearned: func(cbCtx context.Context, fingerprint string) error {
 			now := clock.FormatRFC3339(clock.Now())
-			return s.repo.UpdateHostKeyFingerprint(cbCtx, srv.ID, fingerprint, now)
+			return s.repo.LearnHostKeyFingerprint(cbCtx, srv.ID, srv.Host, srv.Port, fingerprint, now)
 		},
 	}
 
 	res, err := s.exec.Exec(probeCtx, target, BuildProbeCommand(srv.UseSudo))
 	if err != nil {
-		appErr, lastErr := s.mapRemoteError(probeCtx, err, srv, "probe")
-		now := clock.FormatRFC3339(clock.Now())
-		if markErr := s.repo.MarkOffline(dbCtx, srv.ID, lastErr, now); markErr != nil {
-			s.logger.Warn("failed to mark server offline after probe failure",
+		if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && !errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+			s.logger.Info("server probe canceled by caller",
 				slog.String("server_id", srv.ID),
-				slog.String("reason", redactSecrets(markErr.Error(), srv.SSHSecret, srv.SSHPassphrase)),
+				slog.String("host", srv.Host),
+				slog.Int("port", srv.Port),
 			)
+			return Server{}, ctx.Err()
+		}
+		if errors.Is(err, ErrEndpointChanged) {
+			return Server{}, endpointChangedError()
+		}
+		if errors.Is(err, ErrNotFound) {
+			return Server{}, notFoundError(id)
+		}
+
+		appErr, lastErr := s.mapRemoteError(probeCtx, err, srv, "probe")
+		dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+		defer dbCancel()
+		now := clock.FormatRFC3339(clock.Now())
+		if markErr := s.repo.MarkOfflineForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, lastErr, now); markErr != nil {
+			if errors.Is(markErr, ErrEndpointChanged) {
+				return Server{}, endpointChangedError()
+			}
+			if !errors.Is(markErr, ErrNotFound) {
+				s.logger.Warn("failed to mark server offline after probe failure",
+					slog.String("server_id", srv.ID),
+					slog.String("reason", redactSecrets(markErr.Error(), srv.SSHSecret, srv.SSHPassphrase)),
+				)
+			}
 		}
 		s.logger.Warn("server probe failed",
 			slog.String("server_id", srv.ID),
@@ -351,10 +365,15 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 		return Server{}, appErr
 	}
 
+	dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+	defer dbCancel()
+
 	if res.ExitCode != 0 {
 		lastErr := fmt.Sprintf("remote probe command exited with code %d", res.ExitCode)
 		now := clock.FormatRFC3339(clock.Now())
-		_ = s.repo.MarkOffline(dbCtx, srv.ID, lastErr, now)
+		if markErr := s.repo.MarkOfflineForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
+			return Server{}, endpointChangedError()
+		}
 		s.logger.Warn("server probe exited non-zero",
 			slog.String("server_id", srv.ID),
 			slog.Int("exit_code", res.ExitCode),
@@ -366,7 +385,9 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 	if err != nil {
 		lastErr := "failed to parse remote probe output"
 		now := clock.FormatRFC3339(clock.Now())
-		_ = s.repo.MarkOffline(dbCtx, srv.ID, lastErr, now)
+		if markErr := s.repo.MarkOfflineForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
+			return Server{}, endpointChangedError()
+		}
 		s.logger.Warn("server probe output parse failed",
 			slog.String("server_id", srv.ID),
 		)
@@ -374,7 +395,7 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 	}
 
 	now := clock.FormatRFC3339(clock.Now())
-	if err := s.repo.UpdateProbeResult(dbCtx, srv.ID, ProbeUpdate{
+	if err := s.repo.UpdateProbeResultForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, ProbeUpdate{
 		OSInfo:           info.OSInfo,
 		Arch:             info.Arch,
 		CPUCores:         info.CPUCores,
@@ -383,10 +404,19 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 		LastSeenAt:       now,
 		UpdatedAt:        now,
 	}); err != nil {
+		if errors.Is(err, ErrEndpointChanged) {
+			return Server{}, endpointChangedError()
+		}
+		if errors.Is(err, ErrNotFound) {
+			return Server{}, notFoundError(id)
+		}
 		return Server{}, err
 	}
 
 	updated, err := s.repo.GetByID(dbCtx, srv.ID)
+	if errors.Is(err, ErrNotFound) {
+		return Server{}, notFoundError(id)
+	}
 	if err != nil {
 		return Server{}, err
 	}
@@ -434,6 +464,9 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 
 	fp, err := s.exec.FetchHostKey(fetchCtx, target)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && !errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+			return Server{}, ctx.Err()
+		}
 		appErr, reason := s.mapRemoteError(fetchCtx, err, srv, "trust-host-key")
 		s.logger.Warn("server trust-host-key failed",
 			slog.String("server_id", srv.ID),
@@ -449,9 +482,13 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 		return Server{}, apperr.New(http.StatusBadGateway, apperr.CodeSSHConnectFailed, "remote server returned an empty host key fingerprint", nil)
 	}
 
-	dbCtx := context.WithoutCancel(ctx)
+	dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+	defer dbCancel()
 	now := clock.FormatRFC3339(clock.Now())
-	if err := s.repo.UpdateHostKeyFingerprint(dbCtx, srv.ID, fp, now); err != nil {
+	if err := s.repo.TrustHostKeyFingerprint(dbCtx, srv.ID, srv.Host, srv.Port, fp, now); err != nil {
+		if errors.Is(err, ErrEndpointChanged) {
+			return Server{}, endpointChangedError()
+		}
 		if errors.Is(err, ErrNotFound) {
 			return Server{}, notFoundError(id)
 		}
@@ -459,6 +496,9 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 	}
 
 	updated, err := s.repo.GetByID(dbCtx, srv.ID)
+	if errors.Is(err, ErrNotFound) {
+		return Server{}, notFoundError(id)
+	}
 	if err != nil {
 		return Server{}, err
 	}
@@ -528,6 +568,15 @@ func redactSecrets(msg string, secrets ...string) string {
 		}
 	}
 	return out
+}
+
+func endpointChangedError() *apperr.AppError {
+	return apperr.New(
+		http.StatusConflict,
+		apperr.CodeConflict,
+		"server host or port changed while remote operation was in flight",
+		map[string]any{"field": "host"},
+	)
 }
 
 func notFoundError(id string) *apperr.AppError {

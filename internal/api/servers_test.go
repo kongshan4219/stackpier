@@ -3,11 +3,18 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,8 +22,10 @@ import (
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/remote"
+	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 type apiMockExecutor struct {
@@ -430,5 +439,281 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 		if strings.Contains(logs, forbidden) {
 			t.Fatalf("captured logs leaked secret %q:\n%s", forbidden, logs)
 		}
+	}
+}
+
+func TestServerRoutes_RejectsNullJSONPayloadsAndFields(t *testing.T) {
+	t.Parallel()
+
+	const masterKey = "null-check-master-key-0123456789abcdef"
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "null-check.db")
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	svc := server.NewService(server.NewRepository(db), &apiMockExecutor{}, 30, 10, nil)
+	router := api.NewRouter(masterKey, nil, func(mux *http.ServeMux) {
+		api.RegisterServerRoutes(mux, svc)
+	})
+
+	// Seed one valid server for PATCH / trust-host-key checks.
+	rec := doJSONRequest(t, router, http.MethodPost, "/api/v1/servers", masterKey, `{
+		"name": "valid",
+		"host": "192.0.2.30",
+		"username": "ops",
+		"auth_type": "password",
+		"ssh_secret": "pw",
+		"ssh_passphrase": "keep-me"
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("seed server status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Data server.Server `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created server: %v", err)
+	}
+	srvID := created.Data.ID
+
+	invalidNullCases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "POST top-level null", method: http.MethodPost, path: "/api/v1/servers", body: `null`},
+		{name: "POST null managed_root", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","managed_root":null}`},
+		{name: "POST null port", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","port":null}`},
+		{name: "POST null monitor_interval_sec", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","monitor_interval_sec":null}`},
+		{name: "POST null use_sudo", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","use_sudo":null}`},
+		{name: "PATCH top-level null", method: http.MethodPatch, path: "/api/v1/servers/" + srvID, body: `null`},
+		{name: "PATCH null ssh_passphrase", method: http.MethodPatch, path: "/api/v1/servers/" + srvID, body: `{"ssh_passphrase":null}`},
+		{name: "PATCH null managed_root", method: http.MethodPatch, path: "/api/v1/servers/" + srvID, body: `{"managed_root":null}`},
+		{name: "PATCH null port", method: http.MethodPatch, path: "/api/v1/servers/" + srvID, body: `{"port":null}`},
+		{name: "trust-host-key top-level null", method: http.MethodPost, path: "/api/v1/servers/" + srvID + "/trust-host-key", body: `null`},
+		{name: "trust-host-key null confirm_change", method: http.MethodPost, path: "/api/v1/servers/" + srvID + "/trust-host-key", body: `{"confirm_change":null}`},
+	}
+
+	for _, tc := range invalidNullCases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doJSONRequest(t, router, tc.method, tc.path, masterKey, tc.body)
+			decodeAPIError(t, resp, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+}
+
+func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
+	t.Parallel()
+
+	const (
+		masterKey = "e2e-ssh-master-key-0123456789abcdef"
+		sshUser   = "ops"
+		sshPass   = "e2e-real-ssh-password-8821"
+	)
+
+	genSigner := func() gossh.Signer {
+		t.Helper()
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generate ed25519 key: %v", err)
+		}
+		signer, err := gossh.NewSignerFromKey(priv)
+		if err != nil {
+			t.Fatalf("new signer: %v", err)
+		}
+		return signer
+	}
+
+	var (
+		mu         sync.Mutex
+		hostSigner = genSigner()
+		wg         sync.WaitGroup
+	)
+	firstFP := gossh.FingerprintSHA256(hostSigner.PublicKey())
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		t.Fatalf("split host port: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		_ = ln.Close()
+		t.Fatalf("atoi port: %v", err)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer func() { _ = c.Close() }()
+
+				mu.Lock()
+				signer := hostSigner
+				mu.Unlock()
+
+				cfg := &gossh.ServerConfig{
+					PasswordCallback: func(meta gossh.ConnMetadata, pass []byte) (*gossh.Permissions, error) {
+						if meta.User() == sshUser && string(pass) == sshPass {
+							return &gossh.Permissions{}, nil
+						}
+						return nil, errors.New("bad password")
+					},
+				}
+				cfg.AddHostKey(signer)
+
+				sshConn, chans, reqs, err := gossh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				defer func() { _ = sshConn.Close() }()
+				go gossh.DiscardRequests(reqs)
+
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(gossh.UnknownChannelType, "unsupported")
+						continue
+					}
+					ch, chReqs, err := newCh.Accept()
+					if err != nil {
+						return
+					}
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						defer func() { _ = ch.Close() }()
+						for req := range chReqs {
+							if req.Type != "exec" {
+								if req.WantReply {
+									_ = req.Reply(false, nil)
+								}
+								continue
+							}
+							if req.WantReply {
+								_ = req.Reply(true, nil)
+							}
+							_, _ = io.WriteString(ch, "OS_PRETTY_NAME=Ubuntu 24.04 LTS\nARCH=x86_64\nCPU_CORES=4\nMEM_TOTAL_BYTES=8589934592\nCAP_SUDO=true\nCAP_SYSTEMD=true\nCAP_DOCKER_COMPOSE=true\n")
+							_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{Status: 0}))
+							return
+						}
+					}()
+				}
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+
+	ctx := context.Background()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "e2e-ssh.db"))
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	var logBuf apiSyncBuffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	svc := server.NewService(server.NewRepository(db), remotessh.NewClient(), 30, 5, logger)
+	router := api.NewRouter(masterKey, logger, func(mux *http.ServeMux) {
+		api.RegisterServerRoutes(mux, svc)
+	})
+
+	// 1. Create server pointing to in-process real SSH server.
+	createBody := fmt.Sprintf(`{"name":"real-ssh","host":%q,"port":%d,"username":%q,"auth_type":"password","ssh_secret":%q}`, host, port, sshUser, sshPass)
+	rec := doJSONRequest(t, router, http.MethodPost, "/api/v1/servers", masterKey, createBody)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /servers status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data server.Server `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal create: %v", err)
+	}
+	srvID := resp.Data.ID
+
+	// 2. First probe auto-trusts & persists firstFP.
+	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", masterKey, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first probe status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal first probe: %v", err)
+	}
+	if resp.Data.HostKeyFingerprint != firstFP || resp.Data.Status != server.StatusOnline {
+		t.Fatalf("first probe = {fp:%q status:%q}, want fp=%q status=online", resp.Data.HostKeyFingerprint, resp.Data.Status, firstFP)
+	}
+
+	// 3. Second probe verifies persisted firstFP and succeeds.
+	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", masterKey, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second probe status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 4. Rotate SSH server host key -> probe must fail with 409 SSH_HOSTKEY_MISMATCH.
+	rotatedSigner := genSigner()
+	secondFP := gossh.FingerprintSHA256(rotatedSigner.PublicKey())
+	mu.Lock()
+	hostSigner = rotatedSigner
+	mu.Unlock()
+
+	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", masterKey, "")
+	details := decodeAPIError(t, rec, http.StatusConflict, apperr.CodeSSHHostKeyMismatch)
+	if details["expected_fingerprint"] != firstFP || details["observed_fingerprint"] != secondFP {
+		t.Fatalf("mismatch details = %#v, want expected=%q observed=%q", details, firstFP, secondFP)
+	}
+
+	// 5. trust-host-key with confirm_change: false -> 400 VALIDATION_ERROR.
+	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/trust-host-key", masterKey, `{"confirm_change":false}`)
+	decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
+
+	// 6. trust-host-key with confirm_change: true -> 200 and updates fingerprint to secondFP.
+	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/trust-host-key", masterKey, `{"confirm_change":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trust-host-key(true) status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal trust-host-key: %v", err)
+	}
+	if resp.Data.HostKeyFingerprint != secondFP {
+		t.Fatalf("trusted fingerprint = %q, want %q", resp.Data.HostKeyFingerprint, secondFP)
+	}
+
+	// 7. Subsequent probe succeeds and restores online status.
+	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", masterKey, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe after trust-host-key status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal recovered probe: %v", err)
+	}
+	if resp.Data.Status != server.StatusOnline || resp.Data.HostKeyFingerprint != secondFP {
+		t.Fatalf("recovered probe = {status:%q fp:%q}, want online & %q", resp.Data.Status, resp.Data.HostKeyFingerprint, secondFP)
+	}
+
+	// SEC-01 check on logs.
+	logs := logBuf.String()
+	if strings.Contains(logs, masterKey) || strings.Contains(logs, sshPass) {
+		t.Fatalf("e2e logs leaked secret:\n%s", logs)
 	}
 }

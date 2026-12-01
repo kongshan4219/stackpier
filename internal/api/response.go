@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -125,9 +126,9 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 
 	limitedBody := http.MaxBytesReader(w, r.Body, MaxJSONBodyBytes)
 	dec := json.NewDecoder(limitedBody)
-	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(dst); err != nil {
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
 		return mapDecodeError(err)
 	}
 
@@ -143,6 +144,21 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 			"request body must contain a single JSON value",
 			map[string]any{"reason": "trailing_data"},
 		)
+	}
+
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return apperr.New(
+			http.StatusBadRequest,
+			apperr.CodeValidationError,
+			"request body must not be null",
+			map[string]any{"reason": "null_body"},
+		)
+	}
+
+	objDec := json.NewDecoder(bytes.NewReader(raw))
+	objDec.DisallowUnknownFields()
+	if err := objDec.Decode(dst); err != nil {
+		return mapDecodeError(err)
 	}
 
 	return nil
