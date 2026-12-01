@@ -114,10 +114,11 @@ func LoadOrCreate(path string) (Config, bool, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return Config{}, false, fmt.Errorf("stat config file: %w", err)
 		}
-		if err := createDefaultConfig(absPath); err != nil {
+		err = createDefaultConfig(absPath)
+		if err != nil && !errors.Is(err, os.ErrExist) {
 			return Config{}, false, err
 		}
-		created = true
+		created = err == nil
 	} else if info.IsDir() {
 		return Config{}, false, fmt.Errorf("config path %q is a directory", absPath)
 	}
@@ -193,12 +194,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("create temp config file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	defer os.Remove(tmpPath)
 
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
@@ -214,11 +210,10 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.Chmod(tmpPath, perm); err != nil {
 		return fmt.Errorf("chmod temp config file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename temp config file: %w", err)
+	if err := os.Link(tmpPath, path); err != nil {
+		return fmt.Errorf("publish default config: %w", err)
 	}
 
-	cleanup = false
 	return nil
 }
 

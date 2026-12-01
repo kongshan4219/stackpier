@@ -15,6 +15,51 @@ import (
 
 var lowerHex64Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func TestConcurrentFirstLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	type result struct {
+		cfg     config.Config
+		created bool
+		err     error
+	}
+	const clients = 32
+	results := make(chan result, clients)
+	start := make(chan struct{})
+	for range clients {
+		go func() { <-start; c, created, err := config.LoadOrCreate(path); results <- result{c, created, err} }()
+	}
+	close(start)
+	var keys []string
+	creators := 0
+	for range clients {
+		r := <-results
+		if r.err != nil {
+			t.Error(r.err)
+		}
+		keys = append(keys, r.cfg.MasterKey)
+		if r.created {
+			creators++
+		}
+	}
+	winner, _, err := config.LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys {
+		if key != winner.MasterKey {
+			t.Error("caller received superseded key")
+			break
+		}
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("config directory contains %d entries, err=%v", len(entries), err)
+	}
+	if creators != 1 {
+		t.Fatalf("creators=%d", creators)
+	}
+}
+
 func TestDefaultPath_NextToExecutable(t *testing.T) {
 	t.Parallel()
 

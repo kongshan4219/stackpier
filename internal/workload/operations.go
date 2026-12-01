@@ -111,7 +111,7 @@ func (o *Operations) Recover(ctx context.Context) error {
 }
 
 func (o *Operations) reference(ctx context.Context, w Workload) (driver.WorkloadRef, []string, bool, error) {
-	secrets, err := o.historicalSecrets(ctx, w.ID)
+	secrets, err := o.historicalSecrets(ctx, w)
 	if err != nil {
 		return driver.WorkloadRef{}, nil, false, err
 	}
@@ -199,13 +199,18 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 
 func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef) (string, error) {
 	w := s.Workload
+	beforeMutation := func() error {
+		_, err := o.workloads.db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID)
+		return err
+	}
 	if w.Type == TypeSystemdService {
 		spec, err := DecodeSystemdServiceSpec(w.Spec)
 		if err != nil {
 			return "", err
 		}
 		r, err := o.driver.DeploySystemdService(ctx, driver.DeploySystemdServiceRequest{
-			WorkloadRef: ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
+			BeforeMutation: beforeMutation,
+			WorkloadRef:    ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
 			ExecStart: spec.ExecStart, WorkingDir: spec.WorkingDir, RunUser: spec.RunUser,
 			RestartPolicy: spec.RestartPolicy, ExtraUnitOptions: spec.ExtraUnitOptions, Env: w.Env, Output: e.Output,
 		})
@@ -226,7 +231,8 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 		files = append(files, driver.ConfigFile{Path: cf.Path, Content: cf.Content, Mode: cf.Mode})
 	}
 	r, err := o.driver.DeployBinary(ctx, driver.DeployBinaryRequest{
-		WorkloadRef: ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
+		BeforeMutation: beforeMutation,
+		WorkloadRef:    ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
 		ArtifactID: a.ID, ArtifactFilename: a.Filename, ArtifactSHA256: a.SHA256, ArtifactContent: f,
 		Args: spec.Args, WorkingDir: spec.WorkingDir, RunUser: spec.RunUser, RestartPolicy: spec.RestartPolicy,
 		ConfigFiles: files, Env: w.Env, Output: e.Output,
@@ -292,7 +298,7 @@ func (o *Operations) Logs(ctx context.Context, id string, lines int) (string, er
 	defer cancel()
 	logs, err := o.driver.ReadLogs(probe, driver.ReadLogsRequest{WorkloadRef: ref, Lines: lines})
 	// A deploy can be admitted while journalctl is reading. Include its snapshot too.
-	latest, historyErr := o.historicalSecrets(ctx, id)
+	latest, historyErr := o.historicalSecrets(ctx, w)
 	if historyErr != nil {
 		return "", historyErr
 	}

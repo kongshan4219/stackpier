@@ -116,6 +116,13 @@ func (m *systemdHost) Exec(ctx context.Context, target remote.Target, cmd string
 			return remote.CommandResult{ExitCode: 4, Stdout: "Id=" + unit + "\nFragmentPath=\nLoadState=not-found"}, nil
 		}
 		out = "Id=" + unit + "\nFragmentPath=/etc/systemd/system/" + unit + "\nLoadState=loaded"
+		if strings.Contains(cmd, "-p ActiveState") {
+			if m.stopped {
+				out += "\nActiveState=inactive\nSubState=dead"
+			} else {
+				out += "\nActiveState=active\nSubState=running"
+			}
+		}
 	case strings.Contains(cmd, "systemctl show"):
 		out = "LoadState=loaded\nActiveState=active\nSubState=running"
 		if m.stopped {
@@ -442,6 +449,81 @@ func TestSystemdHTTP(t *testing.T) {
 	}
 }
 
+func TestPartialDeploymentAndRecreatedJournal(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			e, host, r := setupSystemd(t)
+			s := e.createServer(t, "partial", "localhost")
+			create := func(serverID, token string) string {
+				return decodeWorkloadData(t, doJSONRequest(t, e.handler, "POST", workloadsURL, workloadAPIKey, fmt.Sprintf(`{"server_id":%q,"slug":"again","name":"again","type":"systemd_service","spec":{"exec_start":"/bin/true"},"env":{"TOKEN":%q}}`, serverID, token)), 201).ID
+			}
+			old := create(s.ID, "journal-fixture-old")
+			action := func(action, status string) {
+				t.Helper()
+				job, err := r.Operations.Enqueue(t.Context(), old, action, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					v, err := r.Tasks.Get(t.Context(), job.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if v.Status == status {
+						return
+					}
+					if v.Status == "failed" || v.Status == "succeeded" || time.Now().After(deadline) {
+						t.Fatalf("%s status=%s", action, v.Status)
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+			fail := func(cmd string) { host.mu.Lock(); host.fail = cmd; host.mu.Unlock() }
+			fail("daemon-reload")
+			action("deploy", "failed")
+			fail("disable --now")
+			action("remove", "failed")
+			fail("")
+			w, err := r.Workloads.Get(t.Context(), old)
+			if err != nil || w.DeployedRevision != 0 {
+				t.Fatalf("revision=%d err=%v", w.DeployedRevision, err)
+			}
+			patch := func(port int) int {
+				return doJSONRequest(t, e.handler, "PATCH", "/api/v1/servers/"+s.ID, workloadAPIKey, fmt.Sprintf(`{"port":%d}`, port)).Code
+			}
+			if code := patch(2222); code != 409 {
+				t.Errorf("partial deploy destination patch=%d", code)
+			}
+			url := workloadsURL + "/" + old
+			if force {
+				if code := doJSONRequest(t, e.handler, "DELETE", url+"?force_local=true", workloadAPIKey, "").Code; code != 200 {
+					t.Fatal(code)
+				}
+			} else {
+				if code := doJSONRequest(t, e.handler, "DELETE", url, workloadAPIKey, "").Code; code != 409 {
+					t.Fatalf("direct delete=%d", code)
+				}
+				action("remove", "succeeded")
+			}
+			if code := patch(2222); code != 200 {
+				t.Fatal(code)
+			}
+			host.mu.Lock()
+			host.echo = "journal-fixture-old"
+			host.mu.Unlock()
+			other := e.createServer(t, "other", "example.org")
+			for _, sid := range []string{s.ID, other.ID} {
+				id := create(sid, "new-token")
+				logs, err := r.Operations.Logs(t.Context(), id, 10)
+				if err != nil || strings.Contains(logs, "journal-fixture-old") != (sid != s.ID) {
+					t.Errorf("wrong journal redaction for server %s err=%v", sid, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSystemdRefreshOnCompletion(t *testing.T) {
 	e, host, runtime := setupSystemd(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -454,6 +536,9 @@ func TestSystemdRefreshOnCompletion(t *testing.T) {
 		return workloadsURL + "/" + decodeWorkloadData(t, r, 201).ID
 	}
 	witness := create("witness")
+	host.mu.Lock()
+	host.installed[s.ID+"/stackpier-witness.service"] = true
+	host.mu.Unlock()
 	subject := create("subject")
 	r := doJSONRequest(t, e.handler, "POST", subject+"/actions/deploy", workloadAPIKey, "")
 	if r.Code != 202 {
@@ -595,6 +680,10 @@ func TestEnvironmentHistoryAfterRestart(t *testing.T) {
 	host.fail = "daemon-reload"
 	host.mu.Unlock()
 	runAction(first, "deploy", "failed")
+	current, err := first.Workloads.Get(ctx, w.ID)
+	if err != nil || current.DeployedRevision != 1 || current.ConfigRevision != 2 || !current.HasPendingChanges {
+		t.Fatalf("failed redeploy: deployed=%d config=%d pending=%t err=%v", current.DeployedRevision, current.ConfigRevision, current.HasPendingChanges, err)
+	}
 	rotate("current-value")
 	var count int
 	if err := e.db.QueryRow(`SELECT count(*) FROM workload_env_history WHERE workload_id=? AND instr(sealed_values,'-value')=0`, w.ID).Scan(&count); err != nil || count != 2 {
@@ -678,6 +767,7 @@ func TestConcurrentSync(t *testing.T) {
 	w := decodeWorkloadData(t, doJSONRequest(t, e.handler, "POST", workloadsURL, workloadAPIKey, fmt.Sprintf(`{"server_id":%q,"slug":"svc","name":"svc","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, s.ID)), 201)
 	entered, release := make(chan struct{}), make(chan struct{})
 	host.mu.Lock()
+	host.installed[s.ID+"/stackpier-svc.service"] = true
 	host.beforeShow = func(ctx context.Context) (remote.CommandResult, error) {
 		close(entered)
 		select {
@@ -685,7 +775,7 @@ func TestConcurrentSync(t *testing.T) {
 		case <-ctx.Done():
 			return remote.CommandResult{}, ctx.Err()
 		}
-		return remote.CommandResult{Stdout: "LoadState=loaded\nActiveState=inactive\nSubState=dead"}, nil
+		return remote.CommandResult{Stdout: "Id=stackpier-svc.service\nFragmentPath=/etc/systemd/system/stackpier-svc.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead"}, nil
 	}
 	host.mu.Unlock()
 	done := make(chan error, 1)

@@ -482,7 +482,7 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 
 // Delete removes a workload record synchronously inside a transaction when allowed:
 // - If an active task exists (via ActiveTaskCheck), returns 409 WORKLOAD_BUSY.
-// - If deployed_revision > 0 and !forceLocal, returns 409 WORKLOAD_REMOTE_ACTIVE.
+// - If remote deployment may have modified the destination and !forceLocal, returns 409 WORKLOAD_REMOTE_ACTIVE.
 // - Otherwise deletes the workload row (cascading workload_artifact_refs).
 func (s *Service) Delete(ctx context.Context, id string, forceLocal bool) error {
 	if ctx == nil {
@@ -501,7 +501,8 @@ func (s *Service) Delete(ctx context.Context, id string, forceLocal bool) error 
 	}()
 
 	var deployedRevision int
-	err = tx.QueryRowContext(ctx, `SELECT deployed_revision FROM workloads WHERE id = ?`, id).Scan(&deployedRevision)
+	var remoteTouched bool
+	err = tx.QueryRowContext(ctx, `SELECT deployed_revision,remote_touched FROM workloads WHERE id = ?`, id).Scan(&deployedRevision, &remoteTouched)
 	if errors.Is(err, sql.ErrNoRows) {
 		return resourceNotFound("workload", id)
 	}
@@ -527,7 +528,7 @@ func (s *Service) Delete(ctx context.Context, id string, forceLocal bool) error 
 		}
 	}
 
-	if deployedRevision > 0 && !forceLocal {
+	if (deployedRevision > 0 || remoteTouched) && !forceLocal {
 		return apperr.New(
 			http.StatusConflict,
 			apperr.CodeWorkloadRemoteActive,

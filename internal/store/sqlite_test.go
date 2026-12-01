@@ -76,13 +76,13 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 
 	assertSQLitePragmas(t, ctx, db)
 
-	// Verify schema_migrations contains embedded migrations through 007_workload_observations.sql with +08:00 applied_at.
+	// Verify schema_migrations contains embedded migrations through 008_workload_remote_ownership.sql with +08:00 applied_at.
 	var migrationCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations failed: %v", err)
 	}
-	if migrationCount != 7 {
-		t.Fatalf("schema_migrations count = %d, want 7", migrationCount)
+	if migrationCount != 8 {
+		t.Fatalf("schema_migrations count = %d, want 8", migrationCount)
 	}
 
 	var appliedAt string
@@ -290,8 +290,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
 		t.Fatalf("count schema_migrations after reopen failed: %v", err)
 	}
-	if reopenedMigrationCount != 7 {
-		t.Fatalf("schema_migrations count after reopen = %d, want 7", reopenedMigrationCount)
+	if reopenedMigrationCount != 8 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 8", reopenedMigrationCount)
 	}
 
 	var reopenedAppliedAt string

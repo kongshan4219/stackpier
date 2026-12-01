@@ -43,7 +43,8 @@ type WorkloadRef struct {
 // DeployBinaryRequest contains inputs for deploying a binary workload.
 type DeployBinaryRequest struct {
 	WorkloadRef
-	TaskID string
+	BeforeMutation func() error
+	TaskID         string
 	// Description is a single-line systemd [Unit] Description= value.
 	// Control characters, newlines, and trailing line-continuation backslashes ('\') are forbidden;
 	// pass a single-line summary or leave empty to use the default StackPier description.
@@ -65,7 +66,8 @@ type DeployBinaryRequest struct {
 // DeploySystemdServiceRequest contains inputs for deploying a systemd_service workload.
 type DeploySystemdServiceRequest struct {
 	WorkloadRef
-	TaskID string
+	BeforeMutation func() error
+	TaskID         string
 	// Description is a single-line systemd [Unit] Description= value.
 	// Control characters, newlines, and trailing line-continuation backslashes ('\') are forbidden;
 	// pass a single-line summary or leave empty to use the default StackPier description.
@@ -228,6 +230,11 @@ func (d *SystemdDriver) DeployBinary(ctx context.Context, req DeployBinaryReques
 	if err := d.checkManaged(ctx, req.Target, needSudo, ns, true, files, true); err != nil {
 		return DeployResult{}, err
 	}
+	if req.BeforeMutation != nil {
+		if err := req.BeforeMutation(); err != nil {
+			return DeployResult{}, err
+		}
+	}
 	stageDir, err := d.newStageDir(taskID)
 	if err != nil {
 		return DeployResult{}, err
@@ -385,6 +392,11 @@ func (d *SystemdDriver) DeploySystemdService(ctx context.Context, req DeploySyst
 	if err := d.checkManaged(ctx, req.Target, needSudo, ns, true, []string{path.Join(ns.WorkloadDir, ".env")}, true); err != nil {
 		return DeployResult{}, err
 	}
+	if req.BeforeMutation != nil {
+		if err := req.BeforeMutation(); err != nil {
+			return DeployResult{}, err
+		}
+	}
 	stageDir, err := d.newStageDir(taskID)
 	if err != nil {
 		return DeployResult{}, err
@@ -468,7 +480,15 @@ func (d *SystemdDriver) SyncStatus(ctx context.Context, req SyncStatusRequest) (
 	if err := d.requireExec(); err != nil {
 		return "", err
 	}
-	return d.queryUnitState(ctx, req.Target, ns.UnitName)
+	cmd := cLocaleCmd("systemctl show --all -p Id -p FragmentPath -p LoadState -p ActiveState -p SubState -- " + ShellQuote(ns.UnitName))
+	res, err := d.exec.Exec(ctx, req.Target, cmd)
+	if err != nil {
+		return "", mapRemoteError(err)
+	}
+	if err := validateManagedUnit(res, ns, true); err != nil {
+		return "", err
+	}
+	return ParseSystemdShow(res.Stdout), nil
 }
 
 // ReadLogs fetches recent journalctl logs for the managed systemd service unit

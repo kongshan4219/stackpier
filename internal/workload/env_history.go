@@ -116,12 +116,13 @@ func (o *Operations) rememberEnv(ctx context.Context, tx *sql.Tx, id string, rev
 		return err
 	}
 	sealed := o.history.Seal(nil, nil, raw, historyAAD(id, revision))
-	_, err = tx.ExecContext(ctx, `INSERT INTO workload_env_history(workload_id,revision,sealed_values) VALUES(?,?,?) ON CONFLICT DO NOTHING`, id, revision, sealed)
+	_, err = tx.ExecContext(ctx, `INSERT INTO workload_env_history(server_id,slug,workload_id,revision,sealed_values)
+ SELECT server_id,slug,id,?,? FROM workloads WHERE id=? ON CONFLICT DO NOTHING`, revision, sealed, id)
 	return err
 }
 
-func (o *Operations) historicalSecrets(ctx context.Context, id string) ([]string, error) {
-	rows, err := o.workloads.db.QueryContext(ctx, `SELECT revision,sealed_values FROM workload_env_history WHERE workload_id=?`, id)
+func (o *Operations) historicalSecrets(ctx context.Context, w Workload) ([]string, error) {
+	rows, err := o.workloads.db.QueryContext(ctx, `SELECT workload_id,revision,sealed_values FROM workload_env_history WHERE server_id=? AND slug=?`, w.ServerID, w.Slug)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +131,8 @@ func (o *Operations) historicalSecrets(ctx context.Context, id string) ([]string
 	for rows.Next() {
 		var revision int
 		var sealed []byte
-		if err := rows.Scan(&revision, &sealed); err != nil {
+		var id string
+		if err := rows.Scan(&id, &revision, &sealed); err != nil {
 			return nil, err
 		}
 		raw, err := o.history.Open(nil, nil, sealed, historyAAD(id, revision))

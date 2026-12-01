@@ -60,7 +60,7 @@ func (m *mockStreamRemote) Exec(ctx context.Context, target remote.Target, cmd s
 	m.cmds = append(m.cmds, recordedCmd{Target: target, Cmd: cmd, Streamed: false, CtxErr: ctx.Err()})
 	fn := m.execFn
 	m.mu.Unlock()
-	if !m.customCheck && strings.Contains(cmd, "systemctl show --all -p Id") {
+	if !m.customCheck && strings.Contains(cmd, "check_file") && strings.Contains(cmd, "systemctl show --all -p Id") {
 		return managedIdentity(cmd), nil
 	}
 	if fn != nil {
@@ -1292,6 +1292,30 @@ func TestStartStopRestart(t *testing.T) {
 	})
 }
 
+func TestSyncStatusIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, fragment, load string
+		code                     int
+		reject                   bool
+	}{
+		{"alias", "other.service", "/etc/systemd/system/stackpier-demo.service", "loaded", 0, true},
+		{"fragment", "stackpier-demo.service", "/usr/lib/systemd/system/other.service", "loaded", 0, true},
+		{"missing", "stackpier-demo.service", "", "not-found", 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rm := &mockStreamRemote{customCheck: true, execFn: func(context.Context, remote.Target, string) (remote.CommandResult, error) {
+				return remote.CommandResult{ExitCode: tc.code, Stdout: fmt.Sprintf("Id=%s\nFragmentPath=%s\nLoadState=%s\nActiveState=active", tc.id, tc.fragment, tc.load)}, nil
+			}}
+			state, err := driver.NewSystemdDriver(rm, nil).SyncStatus(t.Context(), driver.SyncStatusRequest{WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}})
+			if tc.reject {
+				assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+			} else if err != nil || state != driver.ObservedStateUnknown {
+				t.Fatalf("state=%q err=%v", state, err)
+			}
+		})
+	}
+}
+
 func TestSyncStatusAndStateMapping(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -1314,22 +1338,7 @@ func TestSyncStatusAndStateMapping(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rm := &mockStreamRemote{
-				execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-					want := "LC_ALL=C systemctl show -p LoadState -p ActiveState -p SubState -- 'stackpier-demo.service'"
-					if cmd != want {
-						t.Fatalf("unexpected SyncStatus cmd: %q, want %q", cmd, want)
-					}
-					return remote.CommandResult{Stdout: tc.stdout, ExitCode: 0}, nil
-				},
-			}
-			drv := driver.NewSystemdDriver(rm, nil)
-			got, err := drv.SyncStatus(ctx, driver.SyncStatusRequest{
-				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
-			})
-			if err != nil {
-				t.Fatalf("SyncStatus failed: %v", err)
-			}
+			got := driver.ParseSystemdShow(tc.stdout)
 			if got != tc.wantState {
 				t.Fatalf("SyncStatus = %q, want %q", got, tc.wantState)
 			}
@@ -1785,6 +1794,8 @@ func TestRemoteCommands_AllPrefixLCAllC(t *testing.T) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
 				return preflightResponse(true, uid, true), nil
+			case strings.Contains(cmd, "-p FragmentPath"):
+				return remote.CommandResult{Stdout: "Id=stackpier-demo.service\nFragmentPath=/etc/systemd/system/stackpier-demo.service\nLoadState=loaded\nActiveState=active"}, nil
 			case strings.Contains(cmd, "sha256sum "):
 				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 			case strings.Contains(cmd, "systemctl show"):
@@ -1888,14 +1899,18 @@ func TestSystemdShow_NoValueFlagAndOutOfOrderKeyValue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rm := &mockStreamRemote{
 				execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-					want := "LC_ALL=C systemctl show -p LoadState -p ActiveState -p SubState -- 'stackpier-demo.service'"
+					want := "LC_ALL=C systemctl show --all -p Id -p FragmentPath -p LoadState -p ActiveState -p SubState -- 'stackpier-demo.service'"
 					if cmd != want {
 						t.Fatalf("SyncStatus cmd = %q, want %q", cmd, want)
 					}
 					if strings.Contains(cmd, "--value") {
 						t.Fatalf("SyncStatus cmd must not pass --value: %s", cmd)
 					}
-					return remote.CommandResult{Stdout: tc.stdout, ExitCode: 0}, nil
+					fragment := "/etc/systemd/system/stackpier-demo.service"
+					if strings.Contains(tc.stdout, "LoadState=not-found") {
+						fragment = ""
+					}
+					return remote.CommandResult{Stdout: "Id=stackpier-demo.service\nFragmentPath=" + fragment + "\n" + tc.stdout}, nil
 				},
 			}
 			drv := driver.NewSystemdDriver(rm, nil)

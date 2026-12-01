@@ -52,7 +52,14 @@ func (d *SystemdDriver) checkManaged(ctx context.Context, target remote.Target, 
 	if err != nil {
 		return mapRemoteError(err)
 	}
+	return validateManagedUnit(res, ns, allowAbsent)
+}
+
+func validateManagedUnit(res remote.CommandResult, ns Namespace, allowAbsent bool) error {
 	if res.ExitCode != 0 && res.ExitCode != 4 {
+		if isSystemdMissingOutput(res.Stderr + "\n" + res.Stdout) {
+			return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
+		}
 		return commandFailedError("check managed namespace", res.ExitCode, res.Stderr)
 	}
 	props := map[string]string{}

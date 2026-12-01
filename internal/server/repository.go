@@ -229,7 +229,7 @@ func (r *Repository) UpdateInTx(
 	if existing.Host != next.Host || existing.Port != next.Port || existing.ManagedRoot != next.ManagedRoot {
 		var bound bool
 		err := tx.QueryRowContext(ctx, `
- SELECT EXISTS(SELECT 1 FROM workloads WHERE server_id=? AND deployed_revision>0)
+ SELECT EXISTS(SELECT 1 FROM workloads WHERE server_id=? AND (deployed_revision>0 OR remote_touched=1))
      OR EXISTS(SELECT 1 FROM tasks WHERE server_id=? AND status IN ('pending','running'))`, id, id).Scan(&bound)
 		if err != nil {
 			return Server{}, fmt.Errorf("check deployment destination: %w", err)
