@@ -75,13 +75,13 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 
 	assertSQLitePragmas(t, ctx, db)
 
-	// Verify schema_migrations contains exactly 001_init.sql with +08:00 applied_at.
+	// Verify schema_migrations contains embedded migrations (001_init.sql and 002_servers.sql) with +08:00 applied_at.
 	var migrationCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations failed: %v", err)
 	}
-	if migrationCount != 1 {
-		t.Fatalf("schema_migrations count = %d, want 1", migrationCount)
+	if migrationCount != 2 {
+		t.Fatalf("schema_migrations count = %d, want 2", migrationCount)
 	}
 
 	var appliedAt string
@@ -92,9 +92,19 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	).Scan(&appliedAt); err != nil {
 		t.Fatalf("query 001_init.sql migration record failed: %v", err)
 	}
-	assertShanghaiRFC3339(t, "schema_migrations.applied_at", appliedAt)
+	assertShanghaiRFC3339(t, "schema_migrations.applied_at (001_init.sql)", appliedAt)
 
-	// Verify 001_init.sql only creates system_settings (no future milestone tables).
+	var appliedAt002 string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"002_servers.sql",
+	).Scan(&appliedAt002); err != nil {
+		t.Fatalf("query 002_servers.sql migration record failed: %v", err)
+	}
+	assertShanghaiRFC3339(t, "schema_migrations.applied_at (002_servers.sql)", appliedAt002)
+
+	// Verify embedded migrations create schema_migrations, servers, and system_settings.
 	rows, err := db.QueryContext(
 		ctx,
 		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
@@ -117,8 +127,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	wantTables := []string{"schema_migrations", "system_settings"}
-	if len(tables) != len(wantTables) || tables[0] != wantTables[0] || tables[1] != wantTables[1] {
+	wantTables := []string{"schema_migrations", "servers", "system_settings"}
+	if len(tables) != len(wantTables) || tables[0] != wantTables[0] || tables[1] != wantTables[1] || tables[2] != wantTables[2] {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
 	}
 
@@ -239,8 +249,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
 		t.Fatalf("count schema_migrations after reopen failed: %v", err)
 	}
-	if reopenedMigrationCount != 1 {
-		t.Fatalf("schema_migrations count after reopen = %d, want 1", reopenedMigrationCount)
+	if reopenedMigrationCount != 2 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 2", reopenedMigrationCount)
 	}
 
 	var reopenedAppliedAt string
@@ -253,6 +263,18 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	if reopenedAppliedAt != appliedAt {
 		t.Fatalf("applied_at after reopen = %q, want original %q", reopenedAppliedAt, appliedAt)
+	}
+
+	var reopenedAppliedAt002 string
+	if err := reopened.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"002_servers.sql",
+	).Scan(&reopenedAppliedAt002); err != nil {
+		t.Fatalf("query 002_servers.sql applied_at after reopen failed: %v", err)
+	}
+	if reopenedAppliedAt002 != appliedAt002 {
+		t.Fatalf("002_servers.sql applied_at after reopen = %q, want original %q", reopenedAppliedAt002, appliedAt002)
 	}
 
 	gotVal, err = store.GetSetting(ctx, reopened, store.SettingKeyMasterKey)
