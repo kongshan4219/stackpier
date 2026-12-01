@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,10 +16,18 @@ import (
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
+// ConnectionInvalidator evicts cached persistent remote connections for a server
+// after connection-affecting configuration changes, host key trust updates, or deletion.
+type ConnectionInvalidator interface {
+	Invalidate(serverID string)
+}
+
 // Service orchestrates server inventory CRUD, validation, probing, and host key trust.
 type Service struct {
 	repo                      *Repository
 	exec                      remote.Executor
+	invMu                     sync.RWMutex
+	invalidator               ConnectionInvalidator
 	defaultMonitorIntervalSec int
 	probeTimeoutSec           int
 	logger                    *slog.Logger
@@ -47,6 +56,29 @@ func NewService(
 		defaultMonitorIntervalSec: defaultMonitorIntervalSec,
 		probeTimeoutSec:           probeTimeoutSec,
 		logger:                    logger,
+	}
+}
+
+// SetConnectionInvalidator attaches an optional connection invalidator notified after
+// connection-affecting server mutations, host key trust updates, or server deletion.
+func (s *Service) SetConnectionInvalidator(inv ConnectionInvalidator) {
+	if s == nil {
+		return
+	}
+	s.invMu.Lock()
+	s.invalidator = inv
+	s.invMu.Unlock()
+}
+
+func (s *Service) invalidateConnection(serverID string) {
+	if s == nil {
+		return
+	}
+	s.invMu.RLock()
+	inv := s.invalidator
+	s.invMu.RUnlock()
+	if inv != nil {
+		inv.Invalidate(serverID)
 	}
 }
 
@@ -164,10 +196,14 @@ const dbWriteTimeout = 5 * time.Second
 // Patch partially updates a server record. Omitted pointer fields preserve their stored values.
 // Changing host or port automatically clears host_key_fingerprint and resets status to unknown.
 func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, error) {
-	var endpointChanged bool
+	var (
+		endpointChanged   bool
+		connectionChanged bool
+	)
 	updated, err := s.repo.UpdateInTx(ctx, id, func(existing Server) (Server, bool, error) {
 		next := existing
 		changed := false
+		connChanged := false
 
 		if in.Name != nil {
 			name, err := validateName(*in.Name)
@@ -183,6 +219,7 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 			}
 			if host != existing.Host {
 				changed = true
+				connChanged = true
 			}
 			next.Host = host
 		}
@@ -192,6 +229,7 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 			}
 			if *in.Port != existing.Port {
 				changed = true
+				connChanged = true
 			}
 			next.Port = *in.Port
 		}
@@ -200,15 +238,24 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 			if err != nil {
 				return Server{}, false, err
 			}
+			if username != existing.Username {
+				connChanged = true
+			}
 			next.Username = username
 		}
 		if in.AuthType != nil {
 			if err := validateAuthType(*in.AuthType); err != nil {
 				return Server{}, false, err
 			}
+			if *in.AuthType != existing.AuthType {
+				connChanged = true
+			}
 			next.AuthType = *in.AuthType
 		}
 		if in.SSHSecret != nil {
+			if *in.SSHSecret != existing.SSHSecret {
+				connChanged = true
+			}
 			next.SSHSecret = *in.SSHSecret
 		}
 		if in.SSHSecret != nil || in.AuthType != nil {
@@ -217,6 +264,9 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 			}
 		}
 		if in.SSHPassphrase != nil {
+			if *in.SSHPassphrase != existing.SSHPassphrase {
+				connChanged = true
+			}
 			next.SSHPassphrase = *in.SSHPassphrase
 		}
 		if in.UseSudo != nil {
@@ -241,6 +291,7 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 
 		next.UpdatedAt = clock.FormatRFC3339(clock.Now())
 		endpointChanged = changed
+		connectionChanged = connChanged
 		return next, changed, nil
 	})
 	if errors.Is(err, ErrNotFound) {
@@ -248,6 +299,10 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 	}
 	if err != nil {
 		return Server{}, err
+	}
+
+	if connectionChanged {
+		s.invalidateConnection(updated.ID)
 	}
 
 	s.logger.Info("server updated",
@@ -281,6 +336,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return err
 	}
 
+	s.invalidateConnection(id)
 	s.logger.Info("server deleted", slog.String("server_id", id))
 	return nil
 }
@@ -494,6 +550,8 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 		}
 		return Server{}, err
 	}
+
+	s.invalidateConnection(srv.ID)
 
 	updated, err := s.repo.GetByID(dbCtx, srv.ID)
 	if errors.Is(err, ErrNotFound) {

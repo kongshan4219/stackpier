@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1049,4 +1050,200 @@ func TestService_ConcurrentPatchAndProbeNoCrossEndpointPollution(t *testing.T) {
 			t.Fatalf("Host B (port 2222) polluted by in-flight TrustHostKey for port 22: %+v", current)
 		}
 	})
+}
+
+type recordingInvalidator struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *recordingInvalidator) Invalidate(serverID string) {
+	r.mu.Lock()
+	r.calls = append(r.calls, serverID)
+	r.mu.Unlock()
+}
+
+func (r *recordingInvalidator) take() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := append([]string(nil), r.calls...)
+	r.calls = nil
+	return out
+}
+
+func TestService_ConnectionInvalidator_PreciseTriggerSemantics(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := openTestDB(t)
+	repo := server.NewRepository(db)
+
+	var fetchErr error
+	fetchFP := "SHA256:trusted-new-fingerprint"
+	execMock := &mockExecutor{
+		fetchHostKeyFn: func(_ context.Context, _ remote.Target) (string, error) {
+			if fetchErr != nil {
+				return "", fetchErr
+			}
+			return fetchFP, nil
+		},
+	}
+
+	svc := server.NewService(repo, execMock, 30, 10, nil)
+	inv := &recordingInvalidator{}
+	svc.SetConnectionInvalidator(inv)
+
+	srv, err := svc.Create(ctx, server.CreateInput{
+		Name:               "conn-inv-node",
+		Host:               "192.0.2.30",
+		Port:               intPtr(22),
+		Username:           "ops",
+		AuthType:           remote.AuthTypePrivateKey,
+		SSHSecret:          "private-key-v1",
+		SSHPassphrase:      "passphrase-v1",
+		UseSudo:            boolPtr(false),
+		ManagedRoot:        strPtr("/opt/stackpier"),
+		MonitorEnabled:     boolPtr(true),
+		MonitorIntervalSec: intPtr(30),
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if calls := inv.take(); len(calls) != 0 {
+		t.Fatalf("Create should not invalidate connections, got %v", calls)
+	}
+
+	// 1. Non-connection field patches must NOT trigger Invalidate.
+	if _, err := svc.Patch(ctx, srv.ID, server.PatchInput{
+		Name:               strPtr("conn-inv-renamed"),
+		MonitorEnabled:     boolPtr(false),
+		MonitorIntervalSec: intPtr(60),
+		UseSudo:            boolPtr(true),
+		ManagedRoot:        strPtr("/srv/stackpier"),
+	}); err != nil {
+		t.Fatalf("Patch(non-connection fields) failed: %v", err)
+	}
+	if calls := inv.take(); len(calls) != 0 {
+		t.Fatalf("Patch(non-connection fields) must not invalidate, got %v", calls)
+	}
+
+	// 2. Patch passing identical values for connection fields (including trimmed host/username) must NOT trigger Invalidate.
+	if _, err := svc.Patch(ctx, srv.ID, server.PatchInput{
+		Host:          strPtr(" 192.0.2.30 "),
+		Port:          intPtr(22),
+		Username:      strPtr(" ops "),
+		AuthType:      strPtr(remote.AuthTypePrivateKey),
+		SSHSecret:     strPtr("private-key-v1"),
+		SSHPassphrase: strPtr("passphrase-v1"),
+	}); err != nil {
+		t.Fatalf("Patch(identical connection fields) failed: %v", err)
+	}
+	if calls := inv.take(); len(calls) != 0 {
+		t.Fatalf("Patch(identical connection fields) must not invalidate, got %v", calls)
+	}
+
+	// 3. Failed Patch (validation error / not found) must NOT trigger Invalidate.
+	if _, err := svc.Patch(ctx, srv.ID, server.PatchInput{
+		Host: strPtr("192.0.2.31"),
+		Port: intPtr(70000),
+	}); err == nil {
+		t.Fatal("expected validation error for invalid port")
+	}
+	if _, err := svc.Patch(ctx, "missing-id", server.PatchInput{Host: strPtr("192.0.2.31")}); err == nil {
+		t.Fatal("expected not found error for missing server")
+	}
+	if calls := inv.take(); len(calls) != 0 {
+		t.Fatalf("failed Patch must not invalidate, got %v", calls)
+	}
+
+	// 4. Each actual connection field change MUST trigger Invalidate(srv.ID) exactly once.
+	connPatches := []struct {
+		name string
+		in   server.PatchInput
+	}{
+		{name: "host", in: server.PatchInput{Host: strPtr("192.0.2.31")}},
+		{name: "port", in: server.PatchInput{Port: intPtr(2222)}},
+		{name: "username", in: server.PatchInput{Username: strPtr("deploy")}},
+		{name: "ssh_secret", in: server.PatchInput{SSHSecret: strPtr("private-key-v2")}},
+		{name: "ssh_passphrase", in: server.PatchInput{SSHPassphrase: strPtr("passphrase-v2")}},
+		{name: "auth_type", in: server.PatchInput{AuthType: strPtr(remote.AuthTypePassword)}},
+	}
+	for _, tc := range connPatches {
+		if _, err := svc.Patch(ctx, srv.ID, tc.in); err != nil {
+			t.Fatalf("Patch(%s) failed: %v", tc.name, err)
+		}
+		calls := inv.take()
+		if len(calls) != 1 || calls[0] != srv.ID {
+			t.Fatalf("Patch(%s) invalidate calls = %v, want [%s]", tc.name, calls, srv.ID)
+		}
+	}
+
+	// 5. TrustHostKey: rejected/failed calls must NOT invalidate; successful call MUST invalidate once.
+	if _, err := svc.TrustHostKey(ctx, srv.ID, false); err == nil {
+		t.Fatal("expected validation error when confirm_change=false")
+	}
+	fetchErr = &remote.ConnectError{Message: "dial failed"}
+	if _, err := svc.TrustHostKey(ctx, srv.ID, true); err == nil {
+		t.Fatal("expected connect error when FetchHostKey fails")
+	}
+	if calls := inv.take(); len(calls) != 0 {
+		t.Fatalf("failed TrustHostKey must not invalidate, got %v", calls)
+	}
+
+	fetchErr = nil
+	if _, err := svc.TrustHostKey(ctx, srv.ID, true); err != nil {
+		t.Fatalf("TrustHostKey(true) failed: %v", err)
+	}
+	if calls := inv.take(); len(calls) != 1 || calls[0] != srv.ID {
+		t.Fatalf("TrustHostKey(true) invalidate calls = %v, want [%s]", calls, srv.ID)
+	}
+
+	// 6. Delete: blocked or not-found delete must NOT invalidate; successful delete MUST invalidate once.
+	if err := svc.Delete(ctx, "missing-id"); err == nil {
+		t.Fatal("expected not found on Delete(missing-id)")
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE test_workloads (
+			id        TEXT PRIMARY KEY,
+			server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE RESTRICT
+		);
+		INSERT INTO test_workloads (id, server_id) VALUES ('w-inv-1', ?);
+	`, srv.ID); err != nil {
+		t.Fatalf("insert blocking workload: %v", err)
+	}
+	if err := svc.Delete(ctx, srv.ID); err == nil {
+		t.Fatal("expected SERVER_HAS_WORKLOADS error on Delete")
+	}
+	if calls := inv.take(); len(calls) != 0 {
+		t.Fatalf("failed/blocked Delete must not invalidate, got %v", calls)
+	}
+
+	if _, err := db.ExecContext(ctx, `DELETE FROM test_workloads WHERE id = 'w-inv-1'`); err != nil {
+		t.Fatalf("cleanup blocking workload: %v", err)
+	}
+	if err := svc.Delete(ctx, srv.ID); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if calls := inv.take(); len(calls) != 1 || calls[0] != srv.ID {
+		t.Fatalf("Delete invalidate calls = %v, want [%s]", calls, srv.ID)
+	}
+
+	// 7. Clearing invalidator to nil remains safe.
+	svc.SetConnectionInvalidator(nil)
+	srv2, err := svc.Create(ctx, server.CreateInput{
+		Name:      "no-inv",
+		Host:      "192.0.2.32",
+		Username:  "ops",
+		AuthType:  remote.AuthTypePassword,
+		SSHSecret: "pw",
+	})
+	if err != nil {
+		t.Fatalf("Create srv2 failed: %v", err)
+	}
+	if _, err := svc.Patch(ctx, srv2.ID, server.PatchInput{Host: strPtr("192.0.2.33")}); err != nil {
+		t.Fatalf("Patch srv2 without invalidator failed: %v", err)
+	}
+	if err := svc.Delete(ctx, srv2.ID); err != nil {
+		t.Fatalf("Delete srv2 without invalidator failed: %v", err)
+	}
 }

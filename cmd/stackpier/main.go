@@ -14,6 +14,7 @@ import (
 
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/config"
+	"github.com/kongshan4219/stackpier/internal/monitor"
 	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
@@ -98,6 +99,18 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 	logger.Info("synced master_key with store", slog.Bool("updated", synced))
 
 	sshClient := remotessh.NewClient()
+	sshClosed := false
+	closeSSH := func() error {
+		if sshClosed {
+			return nil
+		}
+		sshClosed = true
+		return sshClient.Close()
+	}
+	defer func() {
+		_ = closeSSH()
+	}()
+
 	serverRepo := server.NewRepository(db)
 	serverSvc := server.NewService(
 		serverRepo,
@@ -106,9 +119,23 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		cfg.ProbeTimeoutSec,
 		logger,
 	)
+	serverSvc.SetConnectionInvalidator(sshClient)
+
+	monitorRepo := monitor.NewRepository(db)
+	monitorSvc := monitor.NewService(
+		monitorRepo,
+		serverRepo,
+		sshClient,
+		monitor.Options{
+			SampleTimeout: time.Duration(cfg.ProbeTimeoutSec) * time.Second,
+			RetentionDays: cfg.MonitorRetentionDays,
+			Logger:        logger,
+		},
+	)
 
 	handler := api.NewRouter(cfg.MasterKey, logger, func(mux *http.ServeMux) {
 		api.RegisterServerRoutes(mux, serverSvc)
+		api.RegisterMetricsRoutes(mux, monitorSvc)
 	})
 
 	listenAddr := cfg.ListenAddr
@@ -120,6 +147,23 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
 	}
 	boundAddr := ln.Addr().String()
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	monitorDone := make(chan struct{})
+	monitorStopped := false
+	stopMonitor := func() {
+		if monitorStopped {
+			return
+		}
+		monitorStopped = true
+		bgCancel()
+		<-monitorDone
+	}
+	go func() {
+		defer close(monitorDone)
+		monitorSvc.Run(bgCtx)
+	}()
+	defer stopMonitor()
 
 	srv := &http.Server{
 		Handler:           handler,
@@ -146,12 +190,16 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		if err != nil {
 			runErr = fmt.Errorf("http server stopped unexpectedly: %w", err)
 		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+			_ = srv.Close()
+		}
+		cancel()
 	case <-ctx.Done():
 		logger.Info("shutdown signal received, stopping http server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		defer cancel()
-
 		shutdownErr := srv.Shutdown(shutdownCtx)
+		cancel()
 		if shutdownErr != nil {
 			_ = srv.Close()
 		}
@@ -160,6 +208,17 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 			runErr = fmt.Errorf("shutdown http server: %w", shutdownErr)
 		} else if serveErr != nil {
 			runErr = fmt.Errorf("http server serve error: %w", serveErr)
+		}
+	}
+
+	logger.Info("stopping background monitor scheduler")
+	stopMonitor()
+
+	if err := closeSSH(); err != nil {
+		if runErr == nil {
+			runErr = fmt.Errorf("close ssh client: %w", err)
+		} else {
+			logger.Error("failed to close ssh client during shutdown", slog.Any("error", err))
 		}
 	}
 

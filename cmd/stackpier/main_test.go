@@ -90,10 +90,22 @@ func waitRunExit(t *testing.T, errCh <-chan error) error {
 
 func doHTTPRequest(t *testing.T, client *http.Client, method, url, bearerToken string) (int, string, []byte) {
 	t.Helper()
+	return doHTTPJSONRequest(t, client, method, url, bearerToken, "")
+}
 
-	req, err := http.NewRequest(method, url, nil)
+func doHTTPJSONRequest(t *testing.T, client *http.Client, method, url, bearerToken, jsonBody string) (int, string, []byte) {
+	t.Helper()
+
+	var bodyReader io.Reader
+	if jsonBody != "" {
+		bodyReader = strings.NewReader(jsonBody)
+	}
+	req, err := http.NewRequest(method, url, bodyReader)
 	if err != nil {
 		t.Fatalf("http.NewRequest(%s, %q): %v", method, url, err)
+	}
+	if jsonBody != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
@@ -304,12 +316,78 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 		t.Fatalf("GET /api/v1/servers body = %s, want %s", strings.TrimSpace(string(body)), `{"data":[],"meta":{"total":0}}`)
 	}
 
-	// Graceful shutdown on context cancel -> returns nil, DB holds firstMasterKey
+	// GET /api/v1/servers/nonexistent/metrics/latest without token -> 401 UNAUTHORIZED
+	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/servers/nonexistent/metrics/latest", "")
+	assertUnauthorizedResponse(t, status, ct, body, firstMasterKey)
+
+	// GET /api/v1/servers/nonexistent/metrics/latest with valid token -> 404 NOT_FOUND (from monitor service)
+	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/servers/nonexistent/metrics/latest", firstMasterKey)
+	if status != http.StatusNotFound {
+		t.Fatalf("GET /metrics/latest (nonexistent) status = %d, want 404 (body=%s)", status, string(body))
+	}
+	if ct != wantContentTypeJSON {
+		t.Fatalf("GET /metrics/latest (nonexistent) Content-Type = %q, want %q", ct, wantContentTypeJSON)
+	}
+	var notFoundResp struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &notFoundResp); err != nil {
+		t.Fatalf("unmarshal 404 metrics response: %v (body=%s)", err, string(body))
+	}
+	if notFoundResp.Error.Code != "NOT_FOUND" || notFoundResp.Error.Details["resource"] != "server" || notFoundResp.Error.Details["id"] != "nonexistent" {
+		t.Fatalf("GET /metrics/latest (nonexistent) error = %+v, want NOT_FOUND with resource=server id=nonexistent", notFoundResp.Error)
+	}
+
+	// Create server with monitor_enabled: false (avoid external dialing) and query /metrics/latest -> 200 {"data":null}
+	const smokeSSHSecret = "smoke-ssh-secret-never-log-9182"
+	createServerBody := `{"name":"smoke-node","host":"192.0.2.99","port":22,"username":"ops","auth_type":"password","ssh_secret":"` + smokeSSHSecret + `","monitor_enabled":false}`
+	status, ct, body = doHTTPJSONRequest(t, client, http.MethodPost, baseURL1+"/api/v1/servers", firstMasterKey, createServerBody)
+	if status != http.StatusCreated {
+		t.Fatalf("POST /api/v1/servers status = %d, want 201 (body=%s)", status, string(body))
+	}
+	if ct != wantContentTypeJSON {
+		t.Fatalf("POST /api/v1/servers Content-Type = %q, want %q", ct, wantContentTypeJSON)
+	}
+	var createdSrvResp struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &createdSrvResp); err != nil || createdSrvResp.Data.ID == "" {
+		t.Fatalf("unmarshal POST /api/v1/servers: err=%v body=%s", err, string(body))
+	}
+
+	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/servers/"+createdSrvResp.Data.ID+"/metrics/latest", firstMasterKey)
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics/latest (no samples) status = %d, want 200 (body=%s)", status, string(body))
+	}
+	if ct != wantContentTypeJSON {
+		t.Fatalf("GET /metrics/latest (no samples) Content-Type = %q, want %q", ct, wantContentTypeJSON)
+	}
+	if strings.TrimSpace(string(body)) != `{"data":null}` {
+		t.Fatalf("GET /metrics/latest (no samples) body = %s, want {\"data\":null}", strings.TrimSpace(string(body)))
+	}
+
+	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/servers/"+createdSrvResp.Data.ID+"/metrics", firstMasterKey)
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics (no samples) status = %d, want 200 (body=%s)", status, string(body))
+	}
+	if ct != wantContentTypeJSON {
+		t.Fatalf("GET /metrics (no samples) Content-Type = %q, want %q", ct, wantContentTypeJSON)
+	}
+	if strings.TrimSpace(string(body)) != `{"data":[],"meta":{"total":0}}` {
+		t.Fatalf("GET /metrics (no samples) body = %s, want {\"data\":[],\"meta\":{\"total\":0}}", strings.TrimSpace(string(body)))
+	}
+
+	// Graceful shutdown on context cancel -> HTTP, monitor scheduler, SSH pool, and SQLite all close cleanly without error
 	cancel1()
 	if err := waitRunExit(t, errCh1); err != nil {
 		t.Fatalf("first run graceful shutdown returned error: %v", err)
 	}
-	assertNoSecrets(t, "first run full logs", logBuf1.String(), firstMasterKey, wrongToken)
+	assertNoSecrets(t, "first run full logs", logBuf1.String(), firstMasterKey, wrongToken, smokeSSHSecret)
 
 	if gotDBKey := readSyncedMasterKey(t, dbPath); gotDBKey != firstMasterKey {
 		t.Fatalf("SQLite system_settings.master_key = %q, want %q", gotDBKey, firstMasterKey)
