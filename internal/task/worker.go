@@ -384,8 +384,13 @@ func (s *Service) executeClaimedTask(runCtx context.Context, claimed claimedTask
 			slog.String("task_id", claimed.task.ID),
 			slog.String("status", status),
 			slog.String("error_code", errorCode),
-			slog.Any("error", err),
+			slog.String("error", RedactString(err.Error(), secrets...)),
 		)
+		return
+	}
+	select {
+	case s.completed <- struct{}{}:
+	default:
 	}
 }
 

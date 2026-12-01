@@ -363,21 +363,7 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(s.probeTimeoutSec)*time.Second)
 	defer cancel()
 
-	target := remote.Target{
-		ServerID:           srv.ID,
-		Host:               srv.Host,
-		Port:               srv.Port,
-		Username:           srv.Username,
-		AuthType:           srv.AuthType,
-		Secret:             srv.SSHSecret,
-		Passphrase:         srv.SSHPassphrase,
-		HostKeyFingerprint: srv.HostKeyFingerprint,
-		UseSudo:            srv.UseSudo,
-		OnHostKeyLearned: func(cbCtx context.Context, fingerprint string) error {
-			now := clock.FormatRFC3339(clock.Now())
-			return s.repo.LearnHostKeyFingerprint(cbCtx, srv.ID, srv.Host, srv.Port, fingerprint, now)
-		},
-	}
+	target := s.repo.RemoteTarget(srv)
 
 	res, err := s.exec.Exec(probeCtx, target, BuildProbeCommand(srv.UseSudo))
 	if err != nil {
@@ -626,6 +612,18 @@ func redactSecrets(msg string, secrets ...string) string {
 		}
 	}
 	return out
+}
+
+// RemoteTarget binds first-use trust to the endpoint that was actually dialed.
+func (r *Repository) RemoteTarget(s Server) remote.Target {
+	return remote.Target{
+		ServerID: s.ID, Host: s.Host, Port: s.Port, Username: s.Username,
+		AuthType: s.AuthType, Secret: s.SSHSecret, Passphrase: s.SSHPassphrase,
+		HostKeyFingerprint: s.HostKeyFingerprint, UseSudo: s.UseSudo,
+		OnHostKeyLearned: func(ctx context.Context, fp string) error {
+			return r.LearnHostKeyFingerprint(ctx, s.ID, s.Host, s.Port, fp, clock.FormatRFC3339(clock.Now()))
+		},
+	}
 }
 
 func endpointChangedError() *apperr.AppError {

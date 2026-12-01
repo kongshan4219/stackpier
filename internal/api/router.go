@@ -6,6 +6,7 @@ import (
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/auth"
+	"github.com/kongshan4219/stackpier/internal/systemd"
 )
 
 const endpointNotFoundMessage = "endpoint not found"
@@ -24,6 +25,13 @@ func NewRouter(masterKey string, logger *slog.Logger, register func(mux *http.Se
 		register(mux)
 	}
 	return auth.Middleware(masterKey, logger)(wrapMuxWithJSONNotFound(mux))
+}
+
+func RegisterSystemdRoutes(mux *http.ServeMux, r *systemd.Runtime) {
+	RegisterArtifactRoutes(mux, r.Artifacts)
+	RegisterWorkloadRoutes(mux, r.Workloads)
+	RegisterTaskRoutes(mux, r.Tasks)
+	registerOperations(mux, r.Operations)
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

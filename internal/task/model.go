@@ -60,6 +60,7 @@ func IsValidStatus(status string) bool {
 // config_revision, artifact_id, purge_volumes) and must never hold sensitive
 // environment values or SSH credentials.
 type Task struct {
+	TaskID       string          `json:"task_id,omitempty"` // Acceptance response alias for polling.
 	ID           string          `json:"id"`
 	ServerID     string          `json:"server_id"`
 	WorkloadID   *string         `json:"workload_id"`
@@ -72,6 +73,15 @@ type Task struct {
 	StartedAt    *string         `json:"started_at"`
 	FinishedAt   *string         `json:"finished_at"`
 	CreatedAt    string          `json:"created_at"`
+}
+
+// MarshalJSON preserves the original payload alias alongside the protocol spelling.
+func (t Task) MarshalJSON() ([]byte, error) {
+	type legacy Task
+	return json.Marshal(struct {
+		legacy
+		PayloadJSON json.RawMessage `json:"payload_json"`
+	}{legacy(t), t.Payload})
 }
 
 // ListFilter narrows and paginates task listing queries.

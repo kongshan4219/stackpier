@@ -71,6 +71,16 @@ type Workload struct {
 	UpdatedAt         string            `json:"updated_at"`
 }
 
+// MarshalJSON exposes the protocol fields alongside the original API aliases.
+func (w Workload) MarshalJSON() ([]byte, error) {
+	type legacy Workload
+	return json.Marshal(struct {
+		legacy
+		SpecJSON json.RawMessage   `json:"spec_json"`
+		EnvJSON  map[string]string `json:"env_json"`
+	}{legacy(w), w.Spec, w.Env})
+}
+
 // ConfigFile describes a configuration file rendered relative to <workload_dir>.
 type ConfigFile struct {
 	Path    string `json:"path"`
@@ -154,6 +164,8 @@ func DecodeSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec, error) {
 }
 
 type rawCreateInput struct {
+	SpecJSON     json.RawMessage `json:"spec_json"`
+	EnvJSON      json.RawMessage `json:"env_json"`
 	ServerID     string          `json:"server_id"`
 	Slug         string          `json:"slug"`
 	Name         string          `json:"name"`
@@ -165,6 +177,8 @@ type rawCreateInput struct {
 }
 
 type rawPatchInput struct {
+	SpecJSON     *json.RawMessage `json:"spec_json"`
+	EnvJSON      json.RawMessage  `json:"env_json"`
 	Name         *string          `json:"name"`
 	Description  *string          `json:"description"`
 	Spec         *json.RawMessage `json:"spec"`
@@ -178,6 +192,12 @@ func (c *CreateInput) UnmarshalJSON(data []byte) error {
 	rawFields, err := decodeStrictObjectNoNull(data, "", &raw)
 	if err != nil {
 		return err
+	}
+	if err := normalizeWorkloadAliases(rawFields); err != nil {
+		return err
+	}
+	if raw.SpecJSON != nil {
+		raw.Spec = raw.SpecJSON
 	}
 	var env map[string]string
 	if rawEnv, ok := rawFields["env"]; ok {
@@ -206,6 +226,12 @@ func (p *PatchInput) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := normalizeWorkloadAliases(rawFields); err != nil {
+		return err
+	}
+	if raw.SpecJSON != nil {
+		raw.Spec = raw.SpecJSON
+	}
 	var envPtr *map[string]string
 	if rawEnv, ok := rawFields["env"]; ok {
 		envMap, err := decodeStrictStringMapJSON(rawEnv, "env")
@@ -220,6 +246,18 @@ func (p *PatchInput) UnmarshalJSON(data []byte) error {
 		Spec:         raw.Spec,
 		Env:          envPtr,
 		DesiredState: raw.DesiredState,
+	}
+	return nil
+}
+
+func normalizeWorkloadAliases(fields map[string]json.RawMessage) error {
+	for _, key := range []string{"spec", "env"} {
+		if value, ok := fields[key+"_json"]; ok {
+			if _, dup := fields[key]; dup {
+				return validationError(key, "conflicting_fields", key+" and "+key+"_json cannot be supplied together")
+			}
+			fields[key] = value
+		}
 	}
 	return nil
 }

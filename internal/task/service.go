@@ -39,6 +39,10 @@ const taskSelectColumns = `
 // Option configures a task Service.
 type Option func(*Service)
 
+// WithCompletionSignal notifies a scheduler after terminal persistence. A buffered
+// channel coalesces notifications while a full refresh is already in progress.
+func WithCompletionSignal(ch chan<- struct{}) Option { return func(s *Service) { s.completed = ch } }
+
 // WithMaxConcurrency sets the maximum number of tasks executed concurrently.
 // Non-positive values keep the default (config.DefaultTaskMaxConcurrency).
 func WithMaxConcurrency(n int) Option {
@@ -91,6 +95,7 @@ func WithPollInterval(d time.Duration) Option {
 // Service manages asynchronous task admission, querying, recovery, and worker execution.
 type Service struct {
 	db             *sql.DB
+	completed      chan<- struct{}
 	maxConcurrency int
 	outputMaxBytes int
 	flushInterval  time.Duration

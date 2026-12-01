@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -598,12 +599,21 @@ func (s *Service) ReferencedWorkloadIDsTx(ctx context.Context, tx *sql.Tx, artif
 
 // ArtifactReferenceCheck returns an artifact.ReferenceCheck preventing deletion of any
 // artifact referenced by a workload's desired configuration.
-func (s *Service) ArtifactReferenceCheck() artifact.ReferenceCheck {
+func (s *Service) ArtifactReferenceCheck(additional ...func(context.Context, *sql.Tx, string) ([]string, error)) artifact.ReferenceCheck {
 	return func(ctx context.Context, tx *sql.Tx, artifactID string) error {
 		ids, err := s.ReferencedWorkloadIDsTx(ctx, tx, artifactID)
 		if err != nil {
 			return err
 		}
+		for _, lookup := range additional {
+			more, err := lookup(ctx, tx, artifactID)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, more...)
+		}
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
 		if len(ids) > 0 {
 			return apperr.New(
 				http.StatusConflict,

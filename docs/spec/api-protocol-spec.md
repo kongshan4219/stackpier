@@ -153,6 +153,8 @@
 | `POST /api/v1/workloads/{id}/sync` | 同步刷新单个工作负载的远端 `observed_state`（所属服务器离线时置为 `server_offline`） | `200` |
 | `GET /api/v1/workloads/{id}/logs?lines=200` | 读取目标机近期日志（默认 `200` 行，单次上限 `2000` 行） | `200` |
 
+`spec_json` 和 `env_json` 均为 JSON 对象。创建与更新请求也接受旧字段 `spec` 和 `env`。同一请求同时提供一对新旧字段时返回 `400 VALIDATION_ERROR`。工作负载响应同时提供两种字段名，值相同。
+
 ### 4.6 异步任务（里程碑 `M3`）
 
 | 方法与路径 | 说明 | 成功状态码 |
@@ -161,6 +163,8 @@
 | `GET /api/v1/tasks/{id}` | 查询单个任务状态、时间戳、输出日志与错误码（`remove` 成功后 `workload_id` 为空，但任务记录与 `payload_json` 目标快照保留可查） | `200` |
 
 ---
+
+任务对象同时返回 `payload_json` 和兼容字段 `payload`。动作受理响应中的 `data.task_id` 与 `data.id` 相同，均可用于查询任务。
 
 ## 5. 待评审事项
 

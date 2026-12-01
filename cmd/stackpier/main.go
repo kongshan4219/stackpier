@@ -18,6 +18,7 @@ import (
 	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
+	"github.com/kongshan4219/stackpier/internal/systemd"
 )
 
 const (
@@ -133,9 +134,20 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		},
 	)
 
+	workloads := systemd.New(db, cfg, serverRepo, sshClient, logger)
+	if err := workloads.Start(ctx); err != nil {
+		return fmt.Errorf("initialize workloads: %w", err)
+	}
+	stopTasks := func() error {
+		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		return workloads.Tasks.Stop(stopCtx)
+	}
+	defer stopTasks()
 	handler := api.NewRouter(cfg.MasterKey, logger, func(mux *http.ServeMux) {
 		api.RegisterServerRoutes(mux, serverSvc)
 		api.RegisterMetricsRoutes(mux, monitorSvc)
+		api.RegisterSystemdRoutes(mux, workloads)
 	})
 
 	listenAddr := cfg.ListenAddr
@@ -149,6 +161,8 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 	boundAddr := ln.Addr().String()
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	refreshDone := make(chan struct{})
+	go func() { defer close(refreshDone); workloads.RunRefresh(bgCtx) }()
 	monitorDone := make(chan struct{})
 	monitorStopped := false
 	stopMonitor := func() {
@@ -158,6 +172,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		monitorStopped = true
 		bgCancel()
 		<-monitorDone
+		<-refreshDone
 	}
 	go func() {
 		defer close(monitorDone)
@@ -187,6 +202,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 	var runErr error
 	select {
 	case err := <-serveErrCh:
+		workloads.Tasks.Pause()
 		if err != nil {
 			runErr = fmt.Errorf("http server stopped unexpectedly: %w", err)
 		}
@@ -196,6 +212,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		}
 		cancel()
 	case <-ctx.Done():
+		workloads.Tasks.Pause()
 		logger.Info("shutdown signal received, stopping http server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		shutdownErr := srv.Shutdown(shutdownCtx)
@@ -213,6 +230,9 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 
 	logger.Info("stopping background monitor scheduler")
 	stopMonitor()
+	if err := stopTasks(); err != nil && runErr == nil {
+		runErr = fmt.Errorf("stop workload workers: %w", err)
+	}
 
 	if err := closeSSH(); err != nil {
 		if runErr == nil {
