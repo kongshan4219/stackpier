@@ -3,8 +3,11 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/kongshan4219/stackpier/internal/apperr"
@@ -287,6 +290,244 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 
 	s.logger.Info("server deleted", slog.String("server_id", id))
 	return nil
+}
+
+// Probe synchronously verifies SSH connectivity, learns host key on first connect,
+// collects host hardware/OS metadata and capabilities within probeTimeoutSec, and
+// updates the server record's status accordingly.
+func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.exec == nil {
+		return Server{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "remote executor is not configured", nil)
+	}
+
+	srv, err := s.repo.GetByID(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return Server{}, notFoundError(id)
+	}
+	if err != nil {
+		return Server{}, err
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(s.probeTimeoutSec)*time.Second)
+	defer cancel()
+
+	dbCtx := context.WithoutCancel(ctx)
+	target := remote.Target{
+		ServerID:           srv.ID,
+		Host:               srv.Host,
+		Port:               srv.Port,
+		Username:           srv.Username,
+		AuthType:           srv.AuthType,
+		Secret:             srv.SSHSecret,
+		Passphrase:         srv.SSHPassphrase,
+		HostKeyFingerprint: srv.HostKeyFingerprint,
+		UseSudo:            srv.UseSudo,
+		OnHostKeyLearned: func(cbCtx context.Context, fingerprint string) error {
+			now := clock.FormatRFC3339(clock.Now())
+			return s.repo.UpdateHostKeyFingerprint(cbCtx, srv.ID, fingerprint, now)
+		},
+	}
+
+	res, err := s.exec.Exec(probeCtx, target, BuildProbeCommand(srv.UseSudo))
+	if err != nil {
+		appErr, lastErr := s.mapRemoteError(probeCtx, err, srv, "probe")
+		now := clock.FormatRFC3339(clock.Now())
+		if markErr := s.repo.MarkOffline(dbCtx, srv.ID, lastErr, now); markErr != nil {
+			s.logger.Warn("failed to mark server offline after probe failure",
+				slog.String("server_id", srv.ID),
+				slog.String("reason", redactSecrets(markErr.Error(), srv.SSHSecret, srv.SSHPassphrase)),
+			)
+		}
+		s.logger.Warn("server probe failed",
+			slog.String("server_id", srv.ID),
+			slog.String("host", srv.Host),
+			slog.Int("port", srv.Port),
+			slog.String("error_code", appErr.Code),
+			slog.String("reason", lastErr),
+		)
+		return Server{}, appErr
+	}
+
+	if res.ExitCode != 0 {
+		lastErr := fmt.Sprintf("remote probe command exited with code %d", res.ExitCode)
+		now := clock.FormatRFC3339(clock.Now())
+		_ = s.repo.MarkOffline(dbCtx, srv.ID, lastErr, now)
+		s.logger.Warn("server probe exited non-zero",
+			slog.String("server_id", srv.ID),
+			slog.Int("exit_code", res.ExitCode),
+		)
+		return Server{}, apperr.New(http.StatusBadGateway, apperr.CodeSSHConnectFailed, lastErr, nil)
+	}
+
+	info, err := ParseProbeOutput(res.Stdout)
+	if err != nil {
+		lastErr := "failed to parse remote probe output"
+		now := clock.FormatRFC3339(clock.Now())
+		_ = s.repo.MarkOffline(dbCtx, srv.ID, lastErr, now)
+		s.logger.Warn("server probe output parse failed",
+			slog.String("server_id", srv.ID),
+		)
+		return Server{}, apperr.New(http.StatusBadGateway, apperr.CodeSSHConnectFailed, lastErr, nil)
+	}
+
+	now := clock.FormatRFC3339(clock.Now())
+	if err := s.repo.UpdateProbeResult(dbCtx, srv.ID, ProbeUpdate{
+		OSInfo:           info.OSInfo,
+		Arch:             info.Arch,
+		CPUCores:         info.CPUCores,
+		MemoryTotalBytes: info.MemoryTotalBytes,
+		Capabilities:     info.Capabilities,
+		LastSeenAt:       now,
+		UpdatedAt:        now,
+	}); err != nil {
+		return Server{}, err
+	}
+
+	updated, err := s.repo.GetByID(dbCtx, srv.ID)
+	if err != nil {
+		return Server{}, err
+	}
+
+	s.logger.Info("server probe succeeded",
+		slog.String("server_id", updated.ID),
+		slog.String("host", updated.Host),
+		slog.Int("port", updated.Port),
+		slog.String("os_info", updated.OSInfo),
+		slog.String("arch", updated.Arch),
+	)
+	return updated, nil
+}
+
+// TrustHostKey requires explicit confirmChange == true, reconnects to fetch the remote
+// SSH host public key fingerprint, and overwrites the stored fingerprint in SQLite.
+func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange bool) (Server, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !confirmChange {
+		return Server{}, validationError("confirm_change", "must_be_true", "confirm_change must be true to trust a new host key")
+	}
+	if s.exec == nil {
+		return Server{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "remote executor is not configured", nil)
+	}
+
+	srv, err := s.repo.GetByID(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return Server{}, notFoundError(id)
+	}
+	if err != nil {
+		return Server{}, err
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, time.Duration(s.probeTimeoutSec)*time.Second)
+	defer cancel()
+
+	target := remote.Target{
+		ServerID: srv.ID,
+		Host:     srv.Host,
+		Port:     srv.Port,
+		Username: srv.Username,
+	}
+
+	fp, err := s.exec.FetchHostKey(fetchCtx, target)
+	if err != nil {
+		appErr, reason := s.mapRemoteError(fetchCtx, err, srv, "trust-host-key")
+		s.logger.Warn("server trust-host-key failed",
+			slog.String("server_id", srv.ID),
+			slog.String("host", srv.Host),
+			slog.Int("port", srv.Port),
+			slog.String("error_code", appErr.Code),
+			slog.String("reason", reason),
+		)
+		return Server{}, appErr
+	}
+	fp = strings.TrimSpace(fp)
+	if fp == "" {
+		return Server{}, apperr.New(http.StatusBadGateway, apperr.CodeSSHConnectFailed, "remote server returned an empty host key fingerprint", nil)
+	}
+
+	dbCtx := context.WithoutCancel(ctx)
+	now := clock.FormatRFC3339(clock.Now())
+	if err := s.repo.UpdateHostKeyFingerprint(dbCtx, srv.ID, fp, now); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Server{}, notFoundError(id)
+		}
+		return Server{}, err
+	}
+
+	updated, err := s.repo.GetByID(dbCtx, srv.ID)
+	if err != nil {
+		return Server{}, err
+	}
+
+	s.logger.Info("server host key fingerprint updated",
+		slog.String("server_id", updated.ID),
+		slog.String("host", updated.Host),
+		slog.Int("port", updated.Port),
+		slog.String("fingerprint", updated.HostKeyFingerprint),
+	)
+	return updated, nil
+}
+
+func (s *Service) mapRemoteError(opCtx context.Context, err error, srv Server, operation string) (*apperr.AppError, string) {
+	var mismatchErr *remote.HostKeyMismatchError
+	if errors.As(err, &mismatchErr) {
+		msg := "ssh host key fingerprint does not match stored fingerprint"
+		return apperr.New(
+			http.StatusConflict,
+			apperr.CodeSSHHostKeyMismatch,
+			msg,
+			map[string]any{
+				"expected_fingerprint": mismatchErr.ExpectedFingerprint,
+				"observed_fingerprint": mismatchErr.ObservedFingerprint,
+			},
+		), msg
+	}
+
+	var timeoutErr *remote.TimeoutError
+	if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(opCtx.Err(), context.DeadlineExceeded) {
+		msg := fmt.Sprintf("ssh %s timed out after %ds", operation, s.probeTimeoutSec)
+		return apperr.New(
+			http.StatusGatewayTimeout,
+			apperr.CodeSSHTimeout,
+			msg,
+			map[string]any{"timeout_sec": s.probeTimeoutSec},
+		), msg
+	}
+
+	var authErr *remote.AuthError
+	if errors.As(err, &authErr) {
+		msg := "ssh authentication failed"
+		return apperr.New(http.StatusBadGateway, apperr.CodeSSHAuthFailed, msg, nil), msg
+	}
+
+	var connectErr *remote.ConnectError
+	if errors.As(err, &connectErr) {
+		msg := "failed to connect to remote ssh server"
+		return apperr.New(http.StatusBadGateway, apperr.CodeSSHConnectFailed, msg, nil), msg
+	}
+
+	var appErr *apperr.AppError
+	if errors.As(err, &appErr) {
+		sanitized := redactSecrets(appErr.Message, srv.SSHSecret, srv.SSHPassphrase)
+		return apperr.New(appErr.Status, appErr.Code, sanitized, appErr.Details), sanitized
+	}
+
+	msg := fmt.Sprintf("ssh %s failed due to internal error", operation)
+	return apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, msg, nil), msg
+}
+
+func redactSecrets(msg string, secrets ...string) string {
+	out := msg
+	for _, secret := range secrets {
+		if secret != "" {
+			out = strings.ReplaceAll(out, secret, "[REDACTED]")
+		}
+	}
+	return out
 }
 
 func notFoundError(id string) *apperr.AppError {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -455,5 +456,343 @@ func TestService_DeleteBlockedWhenWorkloadsExist(t *testing.T) {
 	// Server must still exist after blocked deletion.
 	if _, err := svc.Get(ctx, srv.ID); err != nil {
 		t.Fatalf("server should remain after blocked delete: %v", err)
+	}
+}
+
+type mockExecutor struct {
+	execFn         func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error)
+	fetchHostKeyFn func(ctx context.Context, target remote.Target) (string, error)
+	execCalls      atomic.Int64
+	fetchCalls     atomic.Int64
+}
+
+func (m *mockExecutor) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+	m.execCalls.Add(1)
+	if m.execFn != nil {
+		return m.execFn(ctx, target, cmd)
+	}
+	return remote.CommandResult{}, nil
+}
+
+func (m *mockExecutor) FetchHostKey(ctx context.Context, target remote.Target) (string, error) {
+	m.fetchCalls.Add(1)
+	if m.fetchHostKeyFn != nil {
+		return m.fetchHostKeyFn(ctx, target)
+	}
+	return "", nil
+}
+
+func TestBuildProbeCommandAndParseProbeOutput(t *testing.T) {
+	t.Parallel()
+
+	cmdNoSudo := server.BuildProbeCommand(false)
+	cmdWithSudo := server.BuildProbeCommand(true)
+	for _, key := range []string{
+		"OS_PRETTY_NAME=",
+		"ARCH=",
+		"CPU_CORES=",
+		"MEM_TOTAL_BYTES=",
+		"CAP_SUDO=",
+		"CAP_SYSTEMD=",
+		"CAP_DOCKER_COMPOSE=",
+	} {
+		if !strings.Contains(cmdNoSudo, key) {
+			t.Fatalf("BuildProbeCommand(false) missing key %q", key)
+		}
+		if !strings.Contains(cmdWithSudo, key) {
+			t.Fatalf("BuildProbeCommand(true) missing key %q", key)
+		}
+	}
+	if !strings.Contains(cmdWithSudo, "sudo -n docker compose version") {
+		t.Fatalf("BuildProbeCommand(true) missing sudo docker compose fallback: %s", cmdWithSudo)
+	}
+
+	raw := strings.Join([]string{
+		"Welcome to Ubuntu MOTD noise line",
+		"OS_PRETTY_NAME=Ubuntu 24.04.1 LTS",
+		"ARCH=x86_64",
+		"CPU_CORES=8",
+		"MEM_TOTAL_BYTES=17179869184",
+		"CAP_SUDO=true",
+		"CAP_SYSTEMD=true",
+		"CAP_DOCKER_COMPOSE=false",
+	}, "\r\n")
+
+	info, err := server.ParseProbeOutput(raw)
+	if err != nil {
+		t.Fatalf("ParseProbeOutput failed: %v", err)
+	}
+	if info.OSInfo != "Ubuntu 24.04.1 LTS" || info.Arch != "x86_64" || info.CPUCores != 8 || info.MemoryTotalBytes != 17179869184 {
+		t.Fatalf("parsed host info = %+v", info)
+	}
+	if !info.Capabilities.Sudo || !info.Capabilities.Systemd || info.Capabilities.DockerCompose {
+		t.Fatalf("parsed capabilities = %+v, want sudo=true systemd=true docker_compose=false", info.Capabilities)
+	}
+
+	if _, err := server.ParseProbeOutput("totally unrelated output\n"); err == nil {
+		t.Fatal("ParseProbeOutput on output without probe keys = nil, want error")
+	}
+}
+
+func TestService_Probe_FullAndPartialCapabilities(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	execMock := &mockExecutor{}
+	svc := server.NewService(server.NewRepository(db), execMock, 30, 10, nil)
+
+	srv, err := svc.Create(ctx, server.CreateInput{
+		Name:      "node-cap",
+		Host:      "192.0.2.100",
+		Username:  "ops",
+		AuthType:  remote.AuthTypePassword,
+		SSHSecret: "probe-secret-111",
+		UseSudo:   boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	// 1. First probe with empty fingerprint -> OnHostKeyLearned persists fingerprint, full capabilities returned.
+	execMock.execFn = func(cbCtx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+		if target.HostKeyFingerprint != "" {
+			t.Fatalf("expected empty initial HostKeyFingerprint, got %q", target.HostKeyFingerprint)
+		}
+		if target.OnHostKeyLearned == nil {
+			t.Fatal("expected non-nil OnHostKeyLearned callback")
+		}
+		if err := target.OnHostKeyLearned(cbCtx, "SHA256:first"); err != nil {
+			return remote.CommandResult{}, err
+		}
+		return remote.CommandResult{
+			Stdout: "OS_PRETTY_NAME=Debian GNU/Linux 12 (bookworm)\n" +
+				"ARCH=aarch64\n" +
+				"CPU_CORES=4\n" +
+				"MEM_TOTAL_BYTES=4294967296\n" +
+				"CAP_SUDO=true\n" +
+				"CAP_SYSTEMD=true\n" +
+				"CAP_DOCKER_COMPOSE=true\n",
+			ExitCode: 0,
+		}, nil
+	}
+
+	probed, err := svc.Probe(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("first Probe failed: %v", err)
+	}
+	if probed.Status != server.StatusOnline {
+		t.Fatalf("Status = %q, want %q", probed.Status, server.StatusOnline)
+	}
+	if probed.HostKeyFingerprint != "SHA256:first" {
+		t.Fatalf("HostKeyFingerprint = %q, want %q", probed.HostKeyFingerprint, "SHA256:first")
+	}
+	if probed.OSInfo != "Debian GNU/Linux 12 (bookworm)" || probed.Arch != "aarch64" || probed.CPUCores != 4 || probed.MemoryTotalBytes != 4294967296 {
+		t.Fatalf("unexpected probed host info: %+v", probed)
+	}
+	if !probed.Capabilities.Sudo || !probed.Capabilities.Systemd || !probed.Capabilities.DockerCompose {
+		t.Fatalf("unexpected full capabilities: %+v", probed.Capabilities)
+	}
+	if probed.LastSeenAt == nil {
+		t.Fatal("LastSeenAt = nil, want +08:00 timestamp")
+	}
+	assertShanghaiTimestamp(t, "probed.LastSeenAt", *probed.LastSeenAt)
+
+	// 2. Partial capabilities (missing sudo and docker_compose) -> still succeeds with accurate flags.
+	execMock.execFn = func(_ context.Context, target remote.Target, _ string) (remote.CommandResult, error) {
+		if target.HostKeyFingerprint != "SHA256:first" {
+			t.Fatalf("second probe HostKeyFingerprint = %q, want %q", target.HostKeyFingerprint, "SHA256:first")
+		}
+		return remote.CommandResult{
+			Stdout: "OS_PRETTY_NAME=Ubuntu 22.04 LTS\n" +
+				"ARCH=x86_64\n" +
+				"CPU_CORES=2\n" +
+				"MEM_TOTAL_BYTES=2147483648\n" +
+				"CAP_SUDO=false\n" +
+				"CAP_SYSTEMD=true\n" +
+				"CAP_DOCKER_COMPOSE=false\n",
+			ExitCode: 0,
+		}, nil
+	}
+
+	partial, err := svc.Probe(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("partial capabilities Probe failed: %v", err)
+	}
+	if partial.Status != server.StatusOnline {
+		t.Fatalf("Status = %q, want %q", partial.Status, server.StatusOnline)
+	}
+	if partial.Capabilities.Sudo || !partial.Capabilities.Systemd || partial.Capabilities.DockerCompose {
+		t.Fatalf("partial capabilities = %+v, want sudo=false systemd=true docker_compose=false", partial.Capabilities)
+	}
+}
+
+func TestService_Probe_TimeoutAndMismatchAndAuthError(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := openTestDB(t)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	execMock := &mockExecutor{}
+	repo := server.NewRepository(db)
+	// Configure short 1s probe timeout to also verify hard context timeout enforcement.
+	svc := server.NewService(repo, execMock, 30, 1, logger)
+
+	const (
+		secretVal     = "probe-very-secret-password-8842"
+		passphraseVal = "probe-very-secret-passphrase-3319"
+	)
+
+	srv, err := svc.Create(ctx, server.CreateInput{
+		Name:          "node-err",
+		Host:          "192.0.2.101",
+		Username:      "ops",
+		AuthType:      remote.AuthTypePrivateKey,
+		SSHSecret:     secretVal,
+		SSHPassphrase: passphraseVal,
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if err := repo.UpdateHostKeyFingerprint(ctx, srv.ID, "SHA256:old", srv.UpdatedAt); err != nil {
+		t.Fatalf("seed fingerprint failed: %v", err)
+	}
+
+	// 1. Timeout error -> 504 SSH_TIMEOUT, status=offline, last_error non-empty.
+	execMock.execFn = func(execCtx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+		if _, hasDeadline := execCtx.Deadline(); !hasDeadline {
+			t.Fatal("Probe must pass a context with hard deadline to Executor.Exec")
+		}
+		return remote.CommandResult{}, &remote.TimeoutError{Message: "timed out"}
+	}
+	_, err = svc.Probe(ctx, srv.ID)
+	timeoutAppErr := assertAppError(t, err, http.StatusGatewayTimeout, apperr.CodeSSHTimeout)
+	if details, ok := timeoutAppErr.Details.(map[string]any); !ok || details["timeout_sec"] != 1 {
+		t.Fatalf("SSH_TIMEOUT details = %#v, want timeout_sec=1", timeoutAppErr.Details)
+	}
+	afterTimeout, err := svc.Get(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("Get after timeout failed: %v", err)
+	}
+	if afterTimeout.Status != server.StatusOffline || strings.TrimSpace(afterTimeout.LastError) == "" {
+		t.Fatalf("after timeout server = {status:%q last_error:%q}, want offline with non-empty last_error", afterTimeout.Status, afterTimeout.LastError)
+	}
+
+	// 2. HostKeyMismatchError -> 409 SSH_HOSTKEY_MISMATCH with dual fingerprints; stored fingerprint untouched.
+	execMock.execFn = func(_ context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+		return remote.CommandResult{}, &remote.HostKeyMismatchError{
+			ExpectedFingerprint: "SHA256:old",
+			ObservedFingerprint: "SHA256:new",
+		}
+	}
+	_, err = svc.Probe(ctx, srv.ID)
+	mismatchAppErr := assertAppError(t, err, http.StatusConflict, apperr.CodeSSHHostKeyMismatch)
+	details, ok := mismatchAppErr.Details.(map[string]any)
+	if !ok || details["expected_fingerprint"] != "SHA256:old" || details["observed_fingerprint"] != "SHA256:new" {
+		t.Fatalf("SSH_HOSTKEY_MISMATCH details = %#v, want expected=SHA256:old observed=SHA256:new", mismatchAppErr.Details)
+	}
+	afterMismatch, err := svc.Get(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("Get after mismatch failed: %v", err)
+	}
+	if afterMismatch.HostKeyFingerprint != "SHA256:old" {
+		t.Fatalf("HostKeyFingerprint after mismatch = %q, want unchanged %q", afterMismatch.HostKeyFingerprint, "SHA256:old")
+	}
+
+	// 3. AuthError -> 502 SSH_AUTH_FAILED; last_error and logs never contain ssh_secret or ssh_passphrase.
+	execMock.execFn = func(_ context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+		return remote.CommandResult{}, &remote.AuthError{
+			Message: "ssh authentication failed (unexpected echo: " + secretVal + " " + passphraseVal + ")",
+		}
+	}
+	_, err = svc.Probe(ctx, srv.ID)
+	authAppErr := assertAppError(t, err, http.StatusBadGateway, apperr.CodeSSHAuthFailed)
+	if strings.Contains(authAppErr.Error(), secretVal) || strings.Contains(authAppErr.Error(), passphraseVal) {
+		t.Fatalf("AuthError response leaked secret: %s", authAppErr.Error())
+	}
+	afterAuth, err := svc.Get(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("Get after auth failure failed: %v", err)
+	}
+	if afterAuth.Status != server.StatusOffline || strings.TrimSpace(afterAuth.LastError) == "" {
+		t.Fatalf("after auth failure status=%q last_error=%q", afterAuth.Status, afterAuth.LastError)
+	}
+	if strings.Contains(afterAuth.LastError, secretVal) || strings.Contains(afterAuth.LastError, passphraseVal) {
+		t.Fatalf("last_error leaked credentials: %q", afterAuth.LastError)
+	}
+	if strings.Contains(logBuf.String(), secretVal) || strings.Contains(logBuf.String(), passphraseVal) {
+		t.Fatalf("service logs leaked credentials:\n%s", logBuf.String())
+	}
+
+	// 4. Blocking executor honors hard probe timeout context and returns 504 SSH_TIMEOUT.
+	execMock.execFn = func(execCtx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+		<-execCtx.Done()
+		return remote.CommandResult{}, execCtx.Err()
+	}
+	_, err = svc.Probe(ctx, srv.ID)
+	assertAppError(t, err, http.StatusGatewayTimeout, apperr.CodeSSHTimeout)
+}
+
+func TestService_TrustHostKey_RequiresConfirmBoolAndUpdatesFingerprint(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := openTestDB(t)
+	execMock := &mockExecutor{
+		fetchHostKeyFn: func(_ context.Context, _ remote.Target) (string, error) {
+			return "SHA256:rotated", nil
+		},
+	}
+	repo := server.NewRepository(db)
+	svc := server.NewService(repo, execMock, 30, 10, nil)
+
+	srv, err := svc.Create(ctx, server.CreateInput{
+		Name:      "node-trust",
+		Host:      "192.0.2.102",
+		Username:  "ops",
+		AuthType:  remote.AuthTypePassword,
+		SSHSecret: "trust-secret",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if err := repo.UpdateHostKeyFingerprint(ctx, srv.ID, "SHA256:initial", srv.UpdatedAt); err != nil {
+		t.Fatalf("seed fingerprint failed: %v", err)
+	}
+
+	// confirm_change == false -> 400 VALIDATION_ERROR, FetchHostKey never called, fingerprint unchanged.
+	_, err = svc.TrustHostKey(ctx, srv.ID, false)
+	assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+	if got := execMock.fetchCalls.Load(); got != 0 {
+		t.Fatalf("FetchHostKey calls = %d, want 0 when confirmChange is false", got)
+	}
+	unchanged, err := svc.Get(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if unchanged.HostKeyFingerprint != "SHA256:initial" {
+		t.Fatalf("HostKeyFingerprint = %q, want unchanged %q", unchanged.HostKeyFingerprint, "SHA256:initial")
+	}
+
+	// confirm_change == true -> FetchHostKey called once and DB updated to SHA256:rotated.
+	updated, err := svc.TrustHostKey(ctx, srv.ID, true)
+	if err != nil {
+		t.Fatalf("TrustHostKey(true) failed: %v", err)
+	}
+	if got := execMock.fetchCalls.Load(); got != 1 {
+		t.Fatalf("FetchHostKey calls = %d, want 1", got)
+	}
+	if updated.HostKeyFingerprint != "SHA256:rotated" {
+		t.Fatalf("updated.HostKeyFingerprint = %q, want %q", updated.HostKeyFingerprint, "SHA256:rotated")
+	}
+	persisted, err := svc.Get(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("Get after TrustHostKey failed: %v", err)
+	}
+	if persisted.HostKeyFingerprint != "SHA256:rotated" {
+		t.Fatalf("persisted.HostKeyFingerprint = %q, want %q", persisted.HostKeyFingerprint, "SHA256:rotated")
 	}
 }
