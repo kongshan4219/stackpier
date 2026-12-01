@@ -10,10 +10,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/apperr"
@@ -67,6 +69,17 @@ type artifactRecord struct {
 	ID, Name, Version, Filename, SHA256 string
 	Size                                int64  `json:"size_bytes"`
 	Path                                string `json:"storage_path"`
+	CreatedAt                           string `json:"created_at"`
+}
+
+func assertArtifactShanghaiRFC3339(t *testing.T, ts string) {
+	t.Helper()
+	if !strings.HasSuffix(ts, "+08:00") {
+		t.Fatalf("created_at = %q, want +08:00 suffix", ts)
+	}
+	if _, err := time.Parse(time.RFC3339, ts); err != nil {
+		t.Fatalf("created_at = %q is not valid RFC3339: %v", ts, err)
+	}
 }
 
 func createdArtifact(t *testing.T, rec *httptest.ResponseRecorder) artifactRecord {
@@ -96,6 +109,8 @@ func TestArtifactSharedFile(t *testing.T) {
 	if a.ID == "" || a.ID == b.ID || a.Name != "my app" || a.Version != "v1" || a.Filename != "app" || a.Size != int64(len(data)) || a.SHA256 != digest || a.Path != "artifacts/"+digest || b.Path != a.Path {
 		t.Fatalf("unexpected records %+v %+v", a, b)
 	}
+	assertArtifactShanghaiRFC3339(t, a.CreatedAt)
+	assertArtifactShanghaiRFC3339(t, b.CreatedAt)
 	artifactFiles(t, dir, 1)
 	for i, r := range []artifactRecord{a, b} {
 		url := artifactsURL + "/" + r.ID
@@ -177,4 +192,226 @@ func TestArtifactConcurrentUploadDelete(t *testing.T) {
 			t.Fatal(rec.Body)
 		}
 	}
+}
+
+func assertNoArtifactFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(dir, "artifacts"))
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("artifacts dir entries = %v, err = %v; want empty", entries, err)
+	}
+}
+
+func TestArtifactRegisterNilSafe(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	svc := artifact.NewService(db, dir, 1024)
+
+	api.RegisterArtifactRoutes(nil, nil)
+	api.RegisterArtifactRoutes(http.NewServeMux(), nil)
+	api.RegisterArtifactRoutes(nil, svc)
+}
+
+func TestArtifactEmptyListAndDeleteNotFound(t *testing.T) {
+	h, _ := artifactRouter(t)
+
+	listRec := doJSONRequest(t, h, "GET", artifactsURL, "key", "")
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s, want 200", artifactsURL, listRec.Code, listRec.Body)
+	}
+	// Verify JSON encodes [] (never null) and meta.total = 0.
+	if !strings.Contains(listRec.Body.String(), `"data":[]`) {
+		t.Fatalf("empty list response = %s, want \"data\":[]", listRec.Body.String())
+	}
+	var listResp struct {
+		Data []artifactRecord `json:"data"`
+		Meta struct {
+			Total int `json:"total"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal empty list failed: %v", err)
+	}
+	if listResp.Data == nil || len(listResp.Data) != 0 || listResp.Meta.Total != 0 {
+		t.Fatalf("empty list = %+v, want empty slice and meta.total=0", listResp)
+	}
+
+	// DELETE nonexistent ID returns 404 NOT_FOUND with resource and id details.
+	const missingID = "nonexistent-artifact-id"
+	delDetails := decodeAPIError(t, doJSONRequest(t, h, "DELETE", artifactsURL+"/"+missingID, "key", ""), http.StatusNotFound, apperr.CodeNotFound)
+	if delDetails["resource"] != "artifact" || delDetails["id"] != missingID {
+		t.Fatalf("DELETE missing details = %#v, want resource=artifact id=%s", delDetails, missingID)
+	}
+}
+
+func TestArtifactValidationErrors(t *testing.T) {
+	h, dir := artifactRouter(t)
+
+	checkValidation := func(t *testing.T, rec *httptest.ResponseRecorder, wantField string) {
+		t.Helper()
+		details := decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
+		if details["field"] != wantField {
+			t.Fatalf("details.field = %v, want %q (all: %#v)", details["field"], wantField, details)
+		}
+		reason, _ := details["reason"].(string)
+		if strings.TrimSpace(reason) == "" {
+			t.Fatalf("details.reason missing or empty in %#v", details)
+		}
+	}
+
+	t.Run("non-multipart request", func(t *testing.T) {
+		rec := doJSONRequest(t, h, "POST", artifactsURL, "key", `{"name":"app","version":"v1"}`)
+		checkValidation(t, rec, "multipart")
+	})
+
+	postRawMultipart := func(t *testing.T, body string, boundary string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("POST", artifactsURL, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer key")
+		req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	postCustomMultipart := func(t *testing.T, build func(w *multipart.Writer)) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		build(w)
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", artifactsURL, &buf)
+		req.Header.Set("Authorization", "Bearer key")
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("missing file field", func(t *testing.T) {
+		rec := postCustomMultipart(t, func(w *multipart.Writer) {
+			_ = w.WriteField("name", "app")
+			_ = w.WriteField("version", "v1")
+		})
+		checkValidation(t, rec, "file")
+	})
+
+	t.Run("missing name field after file cleans temp file", func(t *testing.T) {
+		rec := postCustomMultipart(t, func(w *multipart.Writer) {
+			p, _ := w.CreateFormFile("file", "app.bin")
+			_, _ = p.Write([]byte("staged-before-missing-name"))
+			_ = w.WriteField("version", "v1")
+		})
+		checkValidation(t, rec, "name")
+		assertNoArtifactFiles(t, dir)
+	})
+
+	t.Run("missing version field after file cleans temp file", func(t *testing.T) {
+		rec := postCustomMultipart(t, func(w *multipart.Writer) {
+			p, _ := w.CreateFormFile("file", "app.bin")
+			_, _ = p.Write([]byte("staged-before-missing-version"))
+			_ = w.WriteField("name", "app")
+		})
+		checkValidation(t, rec, "version")
+		assertNoArtifactFiles(t, dir)
+	})
+
+	t.Run("invalid field after file cleans temp file", func(t *testing.T) {
+		rec := postCustomMultipart(t, func(w *multipart.Writer) {
+			p, _ := w.CreateFormFile("file", "app.bin")
+			_, _ = p.Write([]byte("staged-before-bad-field"))
+			_ = w.WriteField("name", "   ")
+			_ = w.WriteField("version", "v1")
+		})
+		checkValidation(t, rec, "name")
+		assertNoArtifactFiles(t, dir)
+	})
+
+	t.Run("control char in name after file cleans temp file", func(t *testing.T) {
+		rec := postCustomMultipart(t, func(w *multipart.Writer) {
+			p, _ := w.CreateFormFile("file", "app.bin")
+			_, _ = p.Write([]byte("staged-before-control-name"))
+			_ = w.WriteField("name", "app\nname")
+			_ = w.WriteField("version", "v1")
+		})
+		checkValidation(t, rec, "name")
+		assertNoArtifactFiles(t, dir)
+	})
+
+	t.Run("unknown field after file cleans temp file", func(t *testing.T) {
+		rec := postCustomMultipart(t, func(w *multipart.Writer) {
+			p, _ := w.CreateFormFile("file", "app.bin")
+			_, _ = p.Write([]byte("staged-before-unknown-field"))
+			_ = w.WriteField("name", "app")
+			_ = w.WriteField("extra", "unexpected")
+			_ = w.WriteField("version", "v1")
+		})
+		checkValidation(t, rec, "extra")
+		assertNoArtifactFiles(t, dir)
+	})
+
+	invalidFilenames := []struct {
+		label       string
+		disposition string
+	}{
+		{"dot", `form-data; name="file"; filename="."`},
+		{"dotdot", `form-data; name="file"; filename=".."`},
+		{"nested dotdot", `form-data; name="file"; filename="folder/.."`},
+		{"nested dot", `form-data; name="file"; filename="folder/."`},
+		{"slash only", `form-data; name="file"; filename="/"`},
+		{"trailing slash", `form-data; name="file"; filename="folder/"`},
+		{"pure whitespace", `form-data; name="file"; filename="   "`},
+		{"nested pure whitespace", `form-data; name="file"; filename="folder/   "`},
+		{"padded dotdot", `form-data; name="file"; filename=" .. "`},
+		{"nul byte rfc2231", `form-data; name="file"; filename*=UTF-8''app%00.bin`},
+		{"crlf rfc2231", `form-data; name="file"; filename*=UTF-8''app%0D%0A.bin`},
+		{"lf rfc2231", `form-data; name="file"; filename*=UTF-8''app%0A.bin`},
+		{"tab rfc2231", `form-data; name="file"; filename*=UTF-8''app%09.bin`},
+		{"c0 control rfc2231", `form-data; name="file"; filename*=UTF-8''app%01.bin`},
+		{"del rfc2231", `form-data; name="file"; filename*=UTF-8''app%7F.bin`},
+	}
+
+	for _, tc := range invalidFilenames {
+		t.Run("invalid filename/"+tc.label, func(t *testing.T) {
+			rec := postCustomMultipart(t, func(w *multipart.Writer) {
+				hdr := make(textproto.MIMEHeader)
+				hdr.Set("Content-Disposition", tc.disposition)
+				hdr.Set("Content-Type", "application/octet-stream")
+				p, err := w.CreatePart(hdr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = p.Write([]byte("payload"))
+				_ = w.WriteField("name", "app")
+				_ = w.WriteField("version", "v1")
+			})
+			checkValidation(t, rec, "file")
+			assertNoArtifactFiles(t, dir)
+		})
+	}
+
+	t.Run("raw control byte in filename", func(t *testing.T) {
+		const b = "testboundary123"
+		raw := "--" + b + "\r\n" +
+			"Content-Disposition: form-data; name=\"file\"; filename=\"app\x01.bin\"\r\n" +
+			"Content-Type: application/octet-stream\r\n\r\n" +
+			"payload\r\n" +
+			"--" + b + "\r\n" +
+			"Content-Disposition: form-data; name=\"name\"\r\n\r\napp\r\n" +
+			"--" + b + "\r\n" +
+			"Content-Disposition: form-data; name=\"version\"\r\n\r\nv1\r\n" +
+			"--" + b + "--\r\n"
+		rec := postRawMultipart(t, raw, b)
+		checkValidation(t, rec, "multipart")
+		assertNoArtifactFiles(t, dir)
+	})
 }

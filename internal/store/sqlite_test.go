@@ -115,6 +115,16 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	assertShanghaiRFC3339(t, "schema_migrations.applied_at (003_metric_samples.sql)", appliedAt003)
 
+	var appliedAt004 string
+	if err := db.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"004_artifacts.sql",
+	).Scan(&appliedAt004); err != nil {
+		t.Fatalf("query 004_artifacts.sql migration record failed: %v", err)
+	}
+	assertShanghaiRFC3339(t, "schema_migrations.applied_at (004_artifacts.sql)", appliedAt004)
+
 	// Verify the complete set of migrated tables.
 	rows, err := db.QueryContext(
 		ctx,
@@ -138,7 +148,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	wantTables := []string{"artifacts", "metric_samples", "schema_migrations", "servers", "system_settings"}
+	wantTables := []string{"artifact_pending_deletes", "artifacts", "metric_samples", "schema_migrations", "servers", "system_settings"}
 	if !slices.Equal(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
 	}
@@ -298,6 +308,18 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	if reopenedAppliedAt003 != appliedAt003 {
 		t.Fatalf("003_metric_samples.sql applied_at after reopen = %q, want original %q", reopenedAppliedAt003, appliedAt003)
+	}
+
+	var reopenedAppliedAt004 string
+	if err := reopened.QueryRowContext(
+		ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		"004_artifacts.sql",
+	).Scan(&reopenedAppliedAt004); err != nil {
+		t.Fatalf("query 004_artifacts.sql applied_at after reopen failed: %v", err)
+	}
+	if reopenedAppliedAt004 != appliedAt004 {
+		t.Fatalf("004_artifacts.sql applied_at after reopen = %q, want original %q", reopenedAppliedAt004, appliedAt004)
 	}
 
 	gotVal, err = store.GetSetting(ctx, reopened, store.SettingKeyMasterKey)
