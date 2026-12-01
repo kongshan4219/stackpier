@@ -76,13 +76,13 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 
 	assertSQLitePragmas(t, ctx, db)
 
-	// Verify schema_migrations contains embedded migrations (001_init.sql, 002_servers.sql, 003_metric_samples.sql) with +08:00 applied_at.
+	// Verify schema_migrations contains embedded migrations through 004_artifacts.sql with +08:00 applied_at.
 	var migrationCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations failed: %v", err)
 	}
-	if migrationCount != 3 {
-		t.Fatalf("schema_migrations count = %d, want 3", migrationCount)
+	if migrationCount != 4 {
+		t.Fatalf("schema_migrations count = %d, want 4", migrationCount)
 	}
 
 	var appliedAt string
@@ -115,7 +115,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	assertShanghaiRFC3339(t, "schema_migrations.applied_at (003_metric_samples.sql)", appliedAt003)
 
-	// Verify embedded migrations create metric_samples, schema_migrations, servers, and system_settings.
+	// Verify the complete set of migrated tables.
 	rows, err := db.QueryContext(
 		ctx,
 		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
@@ -138,7 +138,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	wantTables := []string{"metric_samples", "schema_migrations", "servers", "system_settings"}
+	wantTables := []string{"artifacts", "metric_samples", "schema_migrations", "servers", "system_settings"}
 	if !slices.Equal(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
 	}
@@ -260,8 +260,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
 		t.Fatalf("count schema_migrations after reopen failed: %v", err)
 	}
-	if reopenedMigrationCount != 3 {
-		t.Fatalf("schema_migrations count after reopen = %d, want 3", reopenedMigrationCount)
+	if reopenedMigrationCount != 4 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 4", reopenedMigrationCount)
 	}
 
 	var reopenedAppliedAt string
