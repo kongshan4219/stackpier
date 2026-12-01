@@ -471,8 +471,12 @@ func TestService_AT09_ConcurrentDeploySnapshotAndArtifactProtection(t *testing.T
 		if err := json.Unmarshal(exec.InputJSON, &snap); err != nil {
 			return task.ExecutionResult{}, fmt.Errorf("decode snapshot: %w", err)
 		}
+		var secrets []string
 		for _, v := range snap.Env {
-			exec.AddSecrets(v)
+			secrets = append(secrets, v)
+		}
+		if err := exec.AddSecrets(secrets...); err != nil {
+			return task.ExecutionResult{}, err
 		}
 		_, _ = fmt.Fprintf(exec.Output, "deploying rev=%d artifact=%s env_secret=%s\n", snap.ConfigRevision, snap.ArtifactID, snap.Env["DB_PASSWORD"])
 
@@ -736,7 +740,11 @@ func TestService_DeployFailurePreservesDeployedRevisionAndReleasesArtifact(t *te
 	runner := task.RunnerFunc(func(ctx context.Context, exec *task.Execution) (task.ExecutionResult, error) {
 		exec.AddSecrets(deploySecret)
 		close(failStarted)
-		<-failRelease
+		select {
+		case <-failRelease:
+		case <-ctx.Done():
+			return task.ExecutionResult{}, ctx.Err()
+		}
 		_, _ = fmt.Fprintf(exec.Output, "attempting remote install with %s\n", deploySecret)
 		return task.ExecutionResult{
 				OnCompleteTx: func(ctx context.Context, tx *sql.Tx) error {
@@ -1017,15 +1025,6 @@ func TestOutputBuffer_CrossChunkRedactionAndTailTruncation(t *testing.T) {
 		t.Fatalf("after completing split secret got %q, want %q", got, "hello [REDACTED]!")
 	}
 
-	// Verify AddSecrets retroactively scrubs already-buffered tail output.
-	retroBuf := task.NewOutputBuffer(4096)
-	_, _ = retroBuf.Write([]byte("before late-secret-value after"))
-	retroBuf.AddSecrets("late-secret-value")
-	retroBuf.Flush()
-	if got := retroBuf.String(); got != "before [REDACTED] after" {
-		t.Fatalf("retroactive AddSecrets got %q, want %q", got, "before [REDACTED] after")
-	}
-
 	// Verify bounded tail truncation: pre-redacted tail keeps <= maxBytes and never produces raw secret remnants.
 	const maxBytes = 128
 	const secretVal = "ULTRA_SECRET_TOKEN_0123456789"
@@ -1221,6 +1220,14 @@ func TestService_GracefulStop(t *testing.T) {
 		art := env.uploadArtifact(t, "svc", "v1", "svc", "bin")
 		w1 := env.createBinaryWorkload(t, srv.ID, "stop-1", "Stop 1", art.ID, nil, nil)
 		w2 := env.createBinaryWorkload(t, srv.ID, "stop-2", "Stop 2", art.ID, nil, nil)
+		claimContext := make(chan context.Context, 1)
+		env.taskSvc.SetClaimGate(func(ctx context.Context) error {
+			select {
+			case claimContext <- ctx:
+			default:
+			}
+			return ctx.Err()
+		})
 
 		if err := env.taskSvc.Start(ctx); err != nil {
 			t.Fatalf("Start failed: %v", err)
@@ -1253,8 +1260,13 @@ func TestService_GracefulStop(t *testing.T) {
 			stopErrCh <- env.taskSvc.Stop(stopCtx)
 		}()
 
-		// Give Stop a moment to enter stopping state before releasing t1.
-		time.Sleep(30 * time.Millisecond)
+		// The captured claim context is canceled as soon as Stop halts claiming.
+		claimCtx := <-claimContext
+		select {
+		case <-claimCtx.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("Stop did not cancel claiming")
+		}
 		close(release)
 
 		select {

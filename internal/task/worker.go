@@ -18,6 +18,14 @@ import (
 
 const completionTxTimeout = 5 * time.Second
 
+var errPoolStopped = errors.New("task worker pool stopped")
+
+type workerPool struct {
+	stopClaim context.CancelFunc
+	stopRun   context.CancelCauseFunc
+	done      chan struct{}
+}
+
 type claimedTask struct {
 	task       Task
 	workloadID string
@@ -38,22 +46,14 @@ func (s *Service) Start(ctx context.Context) error {
 	s.lifeMu.Lock()
 	defer s.lifeMu.Unlock()
 
-	if s.started {
+	if s.pool != nil {
 		return nil
 	}
 
 	claimCtx, claimCancel := context.WithCancel(ctx)
-	runCtx, runCancel := context.WithCancel(ctx)
-
-	s.claimMu.Lock()
-	s.stopping = false
-	s.claimMu.Unlock()
-
-	doneCh := make(chan struct{})
-	s.started = true
-	s.claimCancel = claimCancel
-	s.runCancel = runCancel
-	s.doneCh = doneCh
+	runCtx, runCancel := context.WithCancelCause(ctx)
+	pool := &workerPool{claimCancel, runCancel, make(chan struct{})}
+	s.pool = pool
 
 	var wg sync.WaitGroup
 	workers := s.maxConcurrency
@@ -71,16 +71,11 @@ func (s *Service) Start(ctx context.Context) error {
 	go func() {
 		wg.Wait()
 		claimCancel()
-		runCancel()
+		runCancel(nil)
 		s.lifeMu.Lock()
-		if s.doneCh == doneCh {
-			s.started = false
-			s.claimCancel = nil
-			s.runCancel = nil
-			s.doneCh = nil
-		}
+		s.pool = nil
+		close(pool.done)
 		s.lifeMu.Unlock()
-		close(doneCh)
 	}()
 
 	s.notifyPending()
@@ -100,33 +95,19 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 
 	s.lifeMu.Lock()
-	if !s.started {
-		s.lifeMu.Unlock()
+	pool := s.pool
+	s.lifeMu.Unlock()
+	if pool == nil {
 		return nil
 	}
-	claimCancel := s.claimCancel
-	runCancel := s.runCancel
-	doneCh := s.doneCh
-	s.lifeMu.Unlock()
-
-	// Synchronize stopping flag under claimMu so once Stop proceeds, no worker
-	// can claim another pending task from SQLite.
-	s.claimMu.Lock()
-	s.stopping = true
-	s.claimMu.Unlock()
-
-	if claimCancel != nil {
-		claimCancel()
-	}
+	pool.stopClaim()
 
 	select {
-	case <-doneCh:
+	case <-pool.done:
 		return nil
 	case <-ctx.Done():
-		if runCancel != nil {
-			runCancel()
-		}
-		<-doneCh
+		pool.stopRun(errPoolStopped)
+		<-pool.done
 		return ctx.Err()
 	}
 }
@@ -163,7 +144,8 @@ func (s *Service) Resume() {
 }
 
 // SetClaimGate registers an optional hook invoked right before a worker attempts
-// to claim a pending task. Returning a non-nil error skips claiming on that cycle.
+// to claim a pending task. A blocking gate must observe ctx.Done(). A gate error
+// delays the next attempt by the poll interval unless claiming is canceled.
 func (s *Service) SetClaimGate(fn func(ctx context.Context) error) {
 	if s == nil {
 		return
@@ -188,10 +170,9 @@ func (s *Service) waitIfPaused(ctx context.Context) bool {
 		s.claimMu.Lock()
 		paused := s.paused
 		ch := s.resumeCh
-		stopping := s.stopping
 		s.claimMu.Unlock()
 
-		if stopping || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return false
 		}
 		if !paused || ch == nil {
@@ -224,8 +205,10 @@ func (s *Service) workerLoop(workerIdx int, claimCtx, runCtx context.Context) {
 
 		if gate := s.getClaimGate(); gate != nil {
 			if err := gate(claimCtx); err != nil {
-				if claimCtx.Err() != nil {
+				select {
+				case <-claimCtx.Done():
 					return
+				case <-time.After(s.pollInterval):
 				}
 				continue
 			}
@@ -265,14 +248,19 @@ func (s *Service) workerLoop(workerIdx int, claimCtx, runCtx context.Context) {
 }
 
 func (s *Service) tryClaimNextTask(ctx context.Context) (claimedTask, bool, error) {
+	// Acquire the scarce SQLite connection before serializing with Pause.
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return claimedTask{}, false, err
+	}
+	defer conn.Close()
 	s.claimMu.Lock()
 	defer s.claimMu.Unlock()
-
-	if s.paused || s.stopping || ctx.Err() != nil {
+	if s.paused || ctx.Err() != nil {
 		return claimedTask{}, false, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return claimedTask{}, false, fmt.Errorf("begin claim task tx: %w", err)
 	}
@@ -376,7 +364,10 @@ func (s *Service) executeClaimedTask(runCtx context.Context, claimed claimedTask
 	close(stopFlush)
 	<-flushDone
 
-	outBuf.Flush()
+	if err := outBuf.Flush(); err != nil {
+		runErr = err
+		result = ExecutionResult{}
+	}
 	finalOutput := outBuf.String()
 	secrets := outBuf.Secrets()
 
@@ -395,15 +386,7 @@ func (s *Service) executeClaimedTask(runCtx context.Context, claimed claimedTask
 			slog.String("error_code", errorCode),
 			slog.Any("error", err),
 		)
-		return
 	}
-
-	s.logger.Info("task completed",
-		slog.String("task_id", claimed.task.ID),
-		slog.String("action", claimed.task.Action),
-		slog.String("status", status),
-		slog.String("error_code", errorCode),
-	)
 }
 
 func (s *Service) outputFlushLoop(runCtx context.Context, taskID string, outBuf *OutputBuffer, stopCh <-chan struct{}) {
@@ -476,13 +459,8 @@ func (s *Service) classifyTaskError(runCtx context.Context, err error, secrets [
 		return code, RedactString(msg, secrets...)
 	}
 
-	if errors.Is(err, context.Canceled) && runCtx.Err() != nil {
-		s.claimMu.Lock()
-		stopping := s.stopping
-		s.claimMu.Unlock()
-		if stopping {
-			return apperr.CodeTaskInterrupted, interruptedShutdownMessage
-		}
+	if errors.Is(err, context.Canceled) && errors.Is(context.Cause(runCtx), errPoolStopped) {
+		return apperr.CodeTaskInterrupted, interruptedShutdownMessage
 	}
 
 	return apperr.CodeInternalError, RedactString(err.Error(), secrets...)
@@ -494,26 +472,42 @@ func (s *Service) completeTask(
 	secrets []string,
 ) error {
 	dbCtx, cancel := context.WithTimeout(context.Background(), completionTxTimeout)
-	defer cancel()
-
-	if err := s.runCompleteTx(dbCtx, taskID, status, output, errorCode, errorMessage, onComplete); err != nil {
-		if onComplete == nil {
-			return err
-		}
-		// Fallback transaction without onComplete so task never remains stuck in
-		// running and task_executions never leaks an artifact reference.
-		fallbackCode := errorCode
-		fallbackMsg := errorMessage
-		if status == StatusSucceeded || fallbackCode == "" {
-			fallbackCode, fallbackMsg = s.classifyTaskError(context.Background(), err, secrets)
-		}
-		s.logger.Warn("task OnCompleteTx failed; recording fallback failed state",
-			slog.String("task_id", taskID),
-			slog.String("error_code", fallbackCode),
-		)
-		return s.runCompleteTx(dbCtx, taskID, StatusFailed, output, fallbackCode, fallbackMsg, nil)
+	err := s.runCompleteTx(dbCtx, taskID, status, output, errorCode, errorMessage, onComplete)
+	cancel()
+	if err == nil {
+		s.logger.Info("task completed", "task_id", taskID, "status", status, "error_code", errorCode)
+		return nil
 	}
-	return nil
+	if onComplete != nil {
+		if status == StatusSucceeded || errorCode == "" {
+			errorCode, errorMessage = s.classifyTaskError(context.Background(), err, secrets)
+		}
+		status = StatusFailed
+	}
+	// Never replay callback side effects. Retry only terminal persistence and cleanup.
+	retryCtx, cancelRetry := context.WithTimeout(context.Background(), completionTxTimeout)
+	defer cancelRetry()
+	for {
+		err = s.runCompleteTx(retryCtx, taskID, status, output, errorCode, errorMessage, nil)
+		if err == nil {
+			s.logger.Info("task completed after retry", "task_id", taskID, "status", status, "error_code", errorCode)
+			return nil
+		}
+		select {
+		case <-retryCtx.Done():
+			return err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func invokeCompletion(ctx context.Context, tx *sql.Tx, callback OnCompleteFunc) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("task completion callback panicked")
+		}
+	}()
+	return callback(ctx, tx)
 }
 
 func (s *Service) runCompleteTx(
@@ -530,7 +524,7 @@ func (s *Service) runCompleteTx(
 	}()
 
 	if onComplete != nil {
-		if err := onComplete(ctx, tx); err != nil {
+		if err := invokeCompletion(ctx, tx, onComplete); err != nil {
 			return err
 		}
 	}

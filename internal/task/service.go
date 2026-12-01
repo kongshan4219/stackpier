@@ -101,16 +101,12 @@ type Service struct {
 	runner   Runner
 
 	// Lifecycle coordination for Start/Stop.
-	lifeMu      sync.Mutex
-	started     bool
-	claimCancel context.CancelFunc
-	runCancel   context.CancelFunc
-	doneCh      chan struct{}
-	wakeCh      chan struct{}
+	lifeMu sync.Mutex
+	pool   *workerPool
+	wakeCh chan struct{}
 
 	// Claim serialization and deterministic test controls (Pause/Resume/ClaimGate).
 	claimMu   sync.Mutex
-	stopping  bool
 	paused    bool
 	resumeCh  chan struct{}
 	claimGate func(ctx context.Context) error

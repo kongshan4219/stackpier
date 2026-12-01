@@ -127,16 +127,17 @@ type Execution struct {
 	InputJSON  json.RawMessage
 	Output     io.Writer
 
-	addSecrets func(secrets ...string)
+	addSecrets func(secrets ...string) error
 }
 
-// AddSecrets registers sensitive values (environment secrets, SSH credentials, passphrases)
-// that must be redacted from both streaming Output and final ErrorMessage.
-func (e *Execution) AddSecrets(secrets ...string) {
+// AddSecrets registers all sensitive values in one call before the first output byte.
+// Streaming snapshots may already be public after Write. A late or repeated call
+// fails the execution and disables further output, even if the runner ignores the error.
+func (e *Execution) AddSecrets(secrets ...string) error {
 	if e == nil || e.addSecrets == nil {
-		return
+		return errSecretRegistration
 	}
-	e.addSecrets(secrets...)
+	return e.addSecrets(secrets...)
 }
 
 // Runner executes a claimed asynchronous task.

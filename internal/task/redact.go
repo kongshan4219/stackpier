@@ -2,7 +2,7 @@ package task
 
 import (
 	"bytes"
-	"sort"
+	"errors"
 	"strings"
 	"sync"
 
@@ -12,204 +12,194 @@ import (
 const redactWriteChunkSize = 32 * 1024
 
 var redactedPlaceholderBytes = []byte(RedactedPlaceholder)
+var errSecretRegistration = errors.New("task secrets must be registered once before writing output")
 
-// RedactString replaces all occurrences of any non-empty secret in s with
-// RedactedPlaceholder using left-to-right longest-first matching so overlapping
-// or prefix-nested secrets leave no plaintext suffix fragments.
+// matcher examines every possible start, including starts inside an earlier match.
+// covered counts bytes still inside the current union of overlapping matches.
+type matcher struct {
+	byStart [256][][]byte
+	covered int
+}
+
+func (m *matcher) register(secrets []string) []string {
+	var unique []string
+	seen := make(map[string]bool, len(secrets))
+	for _, s := range secrets {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			unique = append(unique, s)
+			m.byStart[s[0]] = append(m.byStart[s[0]], []byte(s))
+		}
+	}
+	return unique
+}
+
+// scan returns the consumed prefix. A partial candidate stays pending until more input or EOF.
+func (m *matcher) scan(p []byte, eof bool, write func([]byte)) int {
+	pos, plain := 0, 0
+	for pos < len(p) {
+		rem := p[pos:]
+		longest := 0
+		partial := false
+		for _, secret := range m.byStart[rem[0]] {
+			if bytes.HasPrefix(rem, secret) {
+				longest = max(longest, len(secret))
+			} else if !eof && bytes.HasPrefix(secret, rem) {
+				partial = true
+				break
+			}
+		}
+		if partial {
+			break
+		}
+		if longest > 0 || m.covered > 0 {
+			if plain < pos {
+				write(p[plain:pos])
+			}
+			if m.covered == 0 {
+				write(redactedPlaceholderBytes)
+			}
+			m.covered = max(m.covered, longest) - 1
+			plain = pos + 1
+		}
+		pos++
+	}
+	if plain < pos {
+		write(p[plain:pos])
+	}
+	return pos
+}
+
+// RedactString replaces each union of overlapping secret matches with one placeholder.
 func RedactString(s string, secrets ...string) string {
 	if s == "" || len(secrets) == 0 {
 		return s
 	}
-	sorted := normalizeSecrets(secrets)
-	if len(sorted) == 0 {
-		return s
-	}
-
-	var firstByte [256]bool
-	for _, sec := range sorted {
-		firstByte[sec[0]] = true
-	}
-
-	var b strings.Builder
-	b.Grow(len(s))
-
-	raw := []byte(s)
-	n := len(raw)
-	i := 0
-	for i < n {
-		if !firstByte[raw[i]] {
-			start := i
-			i++
-			for i < n && !firstByte[raw[i]] {
-				i++
-			}
-			b.Write(raw[start:i])
-			continue
-		}
-
-		matched := false
-		for _, sec := range sorted {
-			if len(sec) <= n-i && bytes.HasPrefix(raw[i:], sec) {
-				b.WriteString(RedactedPlaceholder)
-				i += len(sec)
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			b.WriteByte(raw[i])
-			i++
-		}
-	}
-	return b.String()
+	var m matcher
+	m.register(secrets)
+	var out strings.Builder
+	m.scan([]byte(s), true, func(p []byte) { out.Write(p) })
+	return out.String()
 }
 
-// OutputBuffer is a concurrency-safe io.Writer that performs exact cross-chunk
-// streaming secret redaction before storing bytes in a bounded tail ring buffer
-// of at most maxBytes bytes.
+// OutputBuffer stores a bounded redacted tail. Register all secrets together before writing.
 type OutputBuffer struct {
-	mu        sync.Mutex
-	maxBytes  int
-	secretSet map[string]struct{}
-	secrets   [][]byte
-	firstByte [256]bool
-	pending   []byte
-	tail      tailRing
-	version   uint64
+	mu              sync.Mutex
+	matcher         matcher
+	secrets         []string
+	sealed, closed  bool
+	registrationErr error
+	pending         []byte
+	tail            tailRing
+	version         uint64
 }
 
-// NewOutputBuffer constructs an OutputBuffer bounded to maxBytes (falling back to
-// config.DefaultTaskOutputMaxBytes when maxBytes <= 0) with optional initial secrets.
 func NewOutputBuffer(maxBytes int, secrets ...string) *OutputBuffer {
 	if maxBytes <= 0 {
 		maxBytes = config.DefaultTaskOutputMaxBytes
 	}
-	b := &OutputBuffer{
-		maxBytes:  maxBytes,
-		secretSet: make(map[string]struct{}),
-		tail:      newTailRing(maxBytes),
-	}
+	b := &OutputBuffer{tail: tailRing{maxBytes: maxBytes}}
 	if len(secrets) > 0 {
 		b.AddSecrets(secrets...)
 	}
 	return b
 }
 
-// AddSecrets registers additional sensitive values. Existing buffered tail output is
-// immediately scrubbed as well so late-registered secrets cannot remain in memory.
-func (b *OutputBuffer) AddSecrets(secrets ...string) {
-	if b == nil || len(secrets) == 0 {
-		return
+// AddSecrets registers the full set once, before the first nonempty Write or Flush.
+// Constructor secrets count as registration. A violation disables subsequent writes.
+func (b *OutputBuffer) AddSecrets(secrets ...string) error {
+	if b == nil {
+		return errSecretRegistration
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	added := false
-	for _, s := range secrets {
-		if s == "" {
-			continue
-		}
-		if _, exists := b.secretSet[s]; !exists {
-			b.secretSet[s] = struct{}{}
-			added = true
-		}
+	if b.sealed || b.closed {
+		b.registrationErr = errSecretRegistration
+		return b.registrationErr
 	}
-	if !added {
-		return
-	}
-
-	b.rebuildSecretsLocked()
-
-	// Retroactively scrub any bytes already committed to the tail buffer.
-	if b.tail.size > 0 {
-		wasTruncated := b.tail.truncated
-		current := b.tail.rawString()
-		scrubbed := redactWithSorted(current, b.secrets, &b.firstByte)
-		if scrubbed != current {
-			b.tail.reset([]byte(scrubbed))
-			b.tail.truncated = b.tail.truncated || wasTruncated
-			b.version++
-		}
-	}
-	if len(b.pending) > 0 {
-		b.processPendingLocked(false)
-	}
+	b.sealed = true
+	b.secrets = b.matcher.register(secrets)
+	return nil
 }
 
-// Secrets returns a snapshot copy of all registered non-empty secrets.
+// Secrets returns a copy of the registered nonempty secrets.
 func (b *OutputBuffer) Secrets() []string {
 	if b == nil {
 		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	out := make([]string, len(b.secrets))
-	for i, sec := range b.secrets {
-		out[i] = string(sec)
-	}
-	return out
+	return append([]string(nil), b.secrets...)
 }
 
-// Write redacts p across arbitrary chunk boundaries and appends the redacted stream
-// to the bounded tail buffer. It always consumes all bytes of p and returns len(p), nil.
 func (b *OutputBuffer) Write(p []byte) (int, error) {
-	if b == nil || len(p) == 0 {
+	if b == nil {
 		return len(p), nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
+	if b.registrationErr != nil {
+		return 0, b.registrationErr
+	}
+	if b.closed {
+		return 0, errors.New("task output is closed")
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	b.sealed = true
 	if len(b.secrets) == 0 {
 		b.tail.write(p)
 		b.version++
 		return len(p), nil
 	}
-
-	for offset := 0; offset < len(p); offset += redactWriteChunkSize {
-		end := offset + redactWriteChunkSize
-		if end > len(p) {
-			end = len(p)
+	n := len(p)
+	for len(p) > 0 {
+		size := min(redactWriteChunkSize, len(p))
+		b.pending = append(b.pending, p[:size]...)
+		p = p[size:]
+		used := b.matcher.scan(b.pending, false, b.tail.write)
+		remaining := copy(b.pending, b.pending[used:])
+		b.pending = b.pending[:remaining]
+		if used > 0 {
+			b.version++
 		}
-		b.pending = append(b.pending, p[offset:end]...)
-		b.processPendingLocked(false)
 	}
-	return len(p), nil
+	return n, nil
 }
 
-// Flush commits all remaining pending bytes at end-of-stream, applying final
-// longest-first redaction before writing to the bounded tail buffer.
-func (b *OutputBuffer) Flush() {
+// Flush closes the stream and commits the remaining redacted bytes.
+func (b *OutputBuffer) Flush() error {
 	if b == nil {
-		return
+		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	if len(b.pending) == 0 {
-		return
+	b.closed = true
+	if len(b.pending) > 0 {
+		if b.registrationErr == nil {
+			b.matcher.scan(b.pending, true, b.tail.write)
+		}
+		b.pending = nil
+		b.version++
 	}
-	b.processPendingLocked(true)
+	return b.registrationErr
 }
 
-// Snapshot returns the currently committed redacted tail without flushing tentative
-// secret prefixes held in pending. Guaranteed len(result) <= maxBytes.
+// Snapshot returns complete UTF-8 sequences from the committed tail within its byte budget.
 func (b *OutputBuffer) Snapshot() string {
 	if b == nil {
 		return ""
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.tail.utf8String()
+	out := make([]byte, b.tail.size)
+	b.tail.copyOut(out)
+	return strings.ToValidUTF8(string(out), "")
 }
 
-// String returns the currently committed redacted tail (call Flush first at EOF).
-func (b *OutputBuffer) String() string {
-	return b.Snapshot()
-}
+func (b *OutputBuffer) String() string { return b.Snapshot() }
 
-// Version returns a monotonically increasing revision counter incremented whenever
-// committed tail bytes change.
 func (b *OutputBuffer) Version() uint64 {
 	if b == nil {
 		return 0
@@ -219,174 +209,12 @@ func (b *OutputBuffer) Version() uint64 {
 	return b.version
 }
 
-func (b *OutputBuffer) rebuildSecretsLocked() {
-	list := make([]string, 0, len(b.secretSet))
-	for s := range b.secretSet {
-		list = append(list, s)
-	}
-	b.secrets = normalizeSecrets(list)
-	b.firstByte = [256]bool{}
-	for _, sec := range b.secrets {
-		b.firstByte[sec[0]] = true
-	}
-}
-
-func (b *OutputBuffer) processPendingLocked(eof bool) {
-	if len(b.pending) == 0 {
-		return
-	}
-	if len(b.secrets) == 0 {
-		b.tail.write(b.pending)
-		b.pending = b.pending[:0]
-		b.version++
-		return
-	}
-
-	pos := 0
-	n := len(b.pending)
-	wrote := false
-
-	for pos < n {
-		// Fast path: emit contiguous bytes that cannot begin any secret.
-		if !b.firstByte[b.pending[pos]] {
-			start := pos
-			pos++
-			for pos < n && !b.firstByte[b.pending[pos]] {
-				pos++
-			}
-			b.tail.write(b.pending[start:pos])
-			wrote = true
-			continue
-		}
-
-		rem := b.pending[pos:]
-		// If more chunks may arrive and rem is a strict prefix of any secret,
-		// wait so a longer secret spanning chunks cannot be split or missed.
-		if !eof && hasStrictPrefixSecret(rem, b.secrets) {
-			break
-		}
-
-		// Commit longest matching secret at pos (secrets are ordered longest-first).
-		matchedLen := 0
-		for _, sec := range b.secrets {
-			if len(sec) <= len(rem) && bytes.HasPrefix(rem, sec) {
-				matchedLen = len(sec)
-				break
-			}
-		}
-		if matchedLen > 0 {
-			b.tail.write(redactedPlaceholderBytes)
-			pos += matchedLen
-			wrote = true
-		} else {
-			b.tail.write(rem[:1])
-			pos++
-			wrote = true
-		}
-	}
-
-	if pos > 0 {
-		remaining := n - pos
-		if remaining > 0 {
-			copy(b.pending[:remaining], b.pending[pos:])
-		}
-		b.pending = b.pending[:remaining]
-	}
-	if wrote {
-		b.version++
-	}
-}
-
-func hasStrictPrefixSecret(rem []byte, secrets [][]byte) bool {
-	remLen := len(rem)
-	for _, sec := range secrets {
-		// secrets is sorted by descending length; once len(sec) <= remLen,
-		// no subsequent secret can be strictly longer than rem.
-		if len(sec) <= remLen {
-			return false
-		}
-		if bytes.HasPrefix(sec, rem) {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeSecrets(secrets []string) [][]byte {
-	seen := make(map[string]struct{}, len(secrets))
-	unique := make([]string, 0, len(secrets))
-	for _, s := range secrets {
-		if s == "" {
-			continue
-		}
-		if _, ok := seen[s]; ok {
-			continue
-		}
-		seen[s] = struct{}{}
-		unique = append(unique, s)
-	}
-	sort.Slice(unique, func(i, j int) bool {
-		if len(unique[i]) != len(unique[j]) {
-			return len(unique[i]) > len(unique[j])
-		}
-		return unique[i] < unique[j]
-	})
-	out := make([][]byte, len(unique))
-	for i, s := range unique {
-		out[i] = []byte(s)
-	}
-	return out
-}
-
-func redactWithSorted(s string, sorted [][]byte, firstByte *[256]bool) string {
-	if s == "" || len(sorted) == 0 {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	raw := []byte(s)
-	n := len(raw)
-	i := 0
-	for i < n {
-		if !firstByte[raw[i]] {
-			start := i
-			i++
-			for i < n && !firstByte[raw[i]] {
-				i++
-			}
-			b.Write(raw[start:i])
-			continue
-		}
-		matched := false
-		for _, sec := range sorted {
-			if len(sec) <= n-i && bytes.HasPrefix(raw[i:], sec) {
-				b.WriteString(RedactedPlaceholder)
-				i += len(sec)
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			b.WriteByte(raw[i])
-			i++
-		}
-	}
-	return b.String()
-}
-
 // tailRing retains only the last maxBytes bytes written in O(maxBytes) memory.
 type tailRing struct {
-	buf       []byte
-	start     int
-	size      int
-	maxBytes  int
-	truncated bool
-}
-
-func newTailRing(maxBytes int) tailRing {
-	return tailRing{
-		maxBytes: maxBytes,
-	}
+	buf      []byte
+	start    int
+	size     int
+	maxBytes int
 }
 
 func (r *tailRing) write(p []byte) {
@@ -396,9 +224,6 @@ func (r *tailRing) write(p []byte) {
 	if len(p) >= r.maxBytes {
 		if len(r.buf) < r.maxBytes {
 			r.buf = make([]byte, r.maxBytes)
-		}
-		if r.size > 0 || len(p) > r.maxBytes {
-			r.truncated = true
 		}
 		copy(r.buf, p[len(p)-r.maxBytes:])
 		r.start = 0
@@ -425,7 +250,6 @@ func (r *tailRing) write(p []byte) {
 	writePos := (r.start + r.size) % r.maxBytes
 	overflow := (r.size + len(p)) - r.maxBytes
 	if overflow > 0 {
-		r.truncated = true
 		r.start = (r.start + overflow) % r.maxBytes
 		r.size = r.maxBytes
 	} else {
@@ -439,14 +263,6 @@ func (r *tailRing) write(p []byte) {
 		copy(r.buf[writePos:], p[:first])
 		copy(r.buf[0:], p[first:])
 	}
-}
-
-func (r *tailRing) reset(p []byte) {
-	r.start = 0
-	r.size = 0
-	r.buf = r.buf[:0]
-	r.truncated = false
-	r.write(p)
 }
 
 func (r *tailRing) copyOut(dst []byte) {
@@ -464,31 +280,4 @@ func (r *tailRing) copyOut(dst []byte) {
 	}
 	copy(dst, r.buf[r.start:])
 	copy(dst[first:], r.buf[:r.size-first])
-}
-
-func (r *tailRing) rawString() string {
-	if r.size == 0 {
-		return ""
-	}
-	out := make([]byte, r.size)
-	r.copyOut(out)
-	return string(out)
-}
-
-func (r *tailRing) utf8String() string {
-	if r.size == 0 {
-		return ""
-	}
-	out := make([]byte, r.size)
-	r.copyOut(out)
-	if r.truncated {
-		// Advance past at most 3 leading UTF-8 continuation bytes (10xxxxxx)
-		// if truncation split a multibyte UTF-8 sequence.
-		skip := 0
-		for skip < len(out) && skip < 3 && (out[skip]&0xC0) == 0x80 {
-			skip++
-		}
-		out = out[skip:]
-	}
-	return string(out)
 }
