@@ -1,6 +1,8 @@
 package monitor
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"net/http"
@@ -12,7 +14,13 @@ import (
 	"github.com/kongshan4219/stackpier/internal/clock"
 )
 
-const defaultHistoryWindow = time.Hour
+const (
+	defaultHistoryWindow = time.Hour
+	minRFC3339Year       = 0
+	maxRFC3339Year       = 9999
+)
+
+var errTimestampYearOutOfRange = errors.New("timestamp year out of RFC 3339 4-digit range (0000-9999)")
 
 // HistoryQuery holds parsed and normalized query parameters for historical metric lookup.
 // From and To are always normalized to Asia/Shanghai (+08:00) while preserving exact
@@ -70,6 +78,9 @@ func ParseHistoryParams(fromRaw, toRaw, stepRaw string, now time.Time) (HistoryQ
 	if fromTrimmed != "" {
 		from, err = parseRFC3339NanoShanghai(fromTrimmed)
 		if err != nil {
+			if errors.Is(err, errTimestampYearOutOfRange) {
+				return HistoryQuery{}, validationError("from", "out_of_range", "from must have a 4-digit RFC 3339 year (0000-9999) in Asia/Shanghai (+08:00)")
+			}
 			return HistoryQuery{}, validationError("from", "invalid_format", "from must be a valid RFC 3339 timestamp")
 		}
 		hasFrom = true
@@ -78,6 +89,9 @@ func ParseHistoryParams(fromRaw, toRaw, stepRaw string, now time.Time) (HistoryQ
 	if toTrimmed != "" {
 		to, err = parseRFC3339NanoShanghai(toTrimmed)
 		if err != nil {
+			if errors.Is(err, errTimestampYearOutOfRange) {
+				return HistoryQuery{}, validationError("to", "out_of_range", "to must have a 4-digit RFC 3339 year (0000-9999) in Asia/Shanghai (+08:00)")
+			}
 			return HistoryQuery{}, validationError("to", "invalid_format", "to must be a valid RFC 3339 timestamp")
 		}
 		hasTo = true
@@ -86,8 +100,24 @@ func ParseHistoryParams(fromRaw, toRaw, stepRaw string, now time.Time) (HistoryQ
 	if !hasTo {
 		to = now
 	}
+	if err := validateRFC3339Year(floorToSecond(to)); err != nil {
+		return HistoryQuery{}, validationError("to", "out_of_range", "to must have a 4-digit RFC 3339 year (0000-9999) in Asia/Shanghai (+08:00)")
+	}
 	if !hasFrom {
 		from = to.Add(-defaultHistoryWindow)
+		if err := validateRFC3339Year(from); err != nil {
+			if hasTo {
+				return HistoryQuery{}, validationError("to", "out_of_range", "default query window from to-1h exceeds 4-digit RFC 3339 year (0000-9999) in Asia/Shanghai (+08:00)")
+			}
+			return HistoryQuery{}, validationError("from", "out_of_range", "from must have a 4-digit RFC 3339 year (0000-9999) in Asia/Shanghai (+08:00)")
+		}
+	}
+	if err := validateRFC3339Year(ceilToSecond(from)); err != nil {
+		field := "from"
+		if !hasFrom && hasTo {
+			field = "to"
+		}
+		return HistoryQuery{}, validationError(field, "out_of_range", field+" must have a 4-digit RFC 3339 year (0000-9999) in Asia/Shanghai (+08:00)")
 	}
 
 	if from.After(to) {
@@ -239,12 +269,24 @@ func Downsample(samples []MetricSample, step time.Duration) []MetricSample {
 	return result
 }
 
+func validateRFC3339Year(t time.Time) error {
+	y := t.Year()
+	if y < minRFC3339Year || y > maxRFC3339Year {
+		return fmt.Errorf("%w: got year %d", errTimestampYearOutOfRange, y)
+	}
+	return nil
+}
+
 func parseRFC3339NanoShanghai(raw string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
 	if err != nil {
 		return time.Time{}, err
 	}
-	return t.In(clock.Location()), nil
+	shanghai := t.In(clock.Location())
+	if err := validateRFC3339Year(shanghai); err != nil {
+		return time.Time{}, err
+	}
+	return shanghai, nil
 }
 
 func ceilToSecond(t time.Time) time.Time {

@@ -454,6 +454,24 @@ func TestMetricsRoutes_AuthNotFoundEmptyLatestAndHistoryQuery(t *testing.T) {
 			params:    url.Values{"step": {"500ms"}},
 			wantField: "step",
 		},
+		{
+			name:      "to extreme year overflows 4-digit RFC 3339 in +08:00",
+			params:    url.Values{"to": {"9999-12-31T23:59:59Z"}},
+			wantField: "to",
+		},
+		{
+			name: "from extreme sub-second overflows 4-digit RFC 3339 after ceil",
+			params: url.Values{
+				"from": {"9999-12-31T23:59:59.5+08:00"},
+				"to":   {"9999-12-31T23:59:59.9+08:00"},
+			},
+			wantField: "from",
+		},
+		{
+			name:      "from year 0000 underflows 4-digit RFC 3339 in +08:00",
+			params:    url.Values{"from": {"0000-01-01T00:00:00+09:00"}},
+			wantField: "from",
+		},
 	}
 	for _, tc := range invalidQueries {
 		rec = doJSONRequest(t, router, http.MethodGet, "/api/v1/servers/"+srvID+"/metrics?"+tc.params.Encode(), masterKey, "")

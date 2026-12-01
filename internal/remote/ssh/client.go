@@ -71,12 +71,13 @@ type Client struct {
 	idleTTL      time.Duration
 	reapInterval time.Duration
 
-	mu        sync.Mutex
-	pool      map[string]*pooledConn
-	closed    bool
-	stopCh    chan struct{}
-	reapDone  chan struct{}
-	closeOnce sync.Once
+	mu            sync.Mutex
+	pool          map[string]*pooledConn
+	invalidateGen uint64
+	closed        bool
+	stopCh        chan struct{}
+	reapDone      chan struct{}
+	closeOnce     sync.Once
 }
 
 // NewClient constructs a pure-Go SSH executor with default pool options.
@@ -118,6 +119,7 @@ func (c *Client) Invalidate(serverID string) {
 	}
 
 	c.mu.Lock()
+	c.invalidateGen++
 	pc, ok := c.pool[key]
 	if ok {
 		delete(c.pool, key)
@@ -188,9 +190,9 @@ func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (re
 	expectedFP := strings.TrimSpace(target.HostKeyFingerprint)
 	wantSpec := buildConnSpec(target, expectedFP)
 
-	currentPC, reused := c.tryAcquirePooled(key, expectedFP, wantSpec)
+	currentPC, reused, dialGen := c.tryAcquirePooled(key, expectedFP, wantSpec)
 	if currentPC == nil {
-		currentPC, err = c.dialAndPool(ctx, target, addr, key)
+		currentPC, err = c.dialAndPool(ctx, target, addr, key, dialGen)
 		if err != nil {
 			return remote.CommandResult{}, err
 		}
@@ -206,7 +208,7 @@ func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (re
 		c.releaseConn(currentPC)
 		currentPC = nil
 
-		freshPC, dialErr := c.dialAndPool(ctx, target, addr, key)
+		freshPC, dialErr := c.dialAndPool(ctx, target, addr, key, dialGen)
 		if dialErr != nil {
 			return remote.CommandResult{}, dialErr
 		}
@@ -255,16 +257,17 @@ func buildConnSpec(target remote.Target, verifiedFingerprint string) connSpec {
 	}
 }
 
-func (c *Client) tryAcquirePooled(key, expectedFP string, wantSpec connSpec) (*pooledConn, bool) {
+func (c *Client) tryAcquirePooled(key, expectedFP string, wantSpec connSpec) (*pooledConn, bool, uint64) {
 	var toClose *pooledConn
 
 	c.mu.Lock()
+	gen := c.invalidateGen
 	existing := c.pool[key]
 	if expectedFP != "" && !c.closed && existing != nil && !existing.closed && existing.spec == wantSpec {
 		existing.inFlight++
 		existing.lastUsed = time.Now()
 		c.mu.Unlock()
-		return existing, true
+		return existing, true, gen
 	}
 	// First-trust mode (empty expectedFP) or changed connection spec must evict
 	// any stale entry and never bypass OnHostKeyLearned / fresh verification.
@@ -278,10 +281,10 @@ func (c *Client) tryAcquirePooled(key, expectedFP string, wantSpec connSpec) (*p
 	if toClose != nil {
 		toClose.closeClient()
 	}
-	return nil, false
+	return nil, false, gen
 }
 
-func (c *Client) dialAndPool(ctx context.Context, target remote.Target, addr, key string) (*pooledConn, error) {
+func (c *Client) dialAndPool(ctx context.Context, target remote.Target, addr, key string, dialGen uint64) (*pooledConn, error) {
 	authMethods, err := buildAuthMethods(target)
 	if err != nil {
 		return nil, err
@@ -293,10 +296,10 @@ func (c *Client) dialAndPool(ctx context.Context, target remote.Target, addr, ke
 	}
 
 	spec := buildConnSpec(target, observedFP)
-	return c.storeDialedConn(key, spec, sshClient), nil
+	return c.storeDialedConn(key, spec, sshClient, dialGen), nil
 }
 
-func (c *Client) storeDialedConn(key string, spec connSpec, sshClient *gossh.Client) *pooledConn {
+func (c *Client) storeDialedConn(key string, spec connSpec, sshClient *gossh.Client, dialGen uint64) *pooledConn {
 	pc := &pooledConn{
 		spec:      spec,
 		sshClient: sshClient,
@@ -306,7 +309,7 @@ func (c *Client) storeDialedConn(key string, spec connSpec, sshClient *gossh.Cli
 
 	var toClose *pooledConn
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.invalidateGen != dialGen {
 		pc.closed = true
 	} else {
 		if c.pool == nil {

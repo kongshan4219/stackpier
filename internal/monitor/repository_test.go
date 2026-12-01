@@ -599,6 +599,88 @@ func TestParseHistoryParamsAndDownsample(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects extreme years overflowing 4-digit RFC 3339 after Shanghai normalization or second rounding", func(t *testing.T) {
+		t.Parallel()
+
+		extremeCases := []struct {
+			name       string
+			fromRaw    string
+			toRaw      string
+			wantField  string
+			wantReason string
+		}{
+			{
+				name:       "to 9999-12-31T23:59:59Z overflows to year 10000 in +08:00",
+				fromRaw:    "",
+				toRaw:      "9999-12-31T23:59:59Z",
+				wantField:  "to",
+				wantReason: "out_of_range",
+			},
+			{
+				name:       "from 9999-12-31T23:59:59.5+08:00 overflows to year 10000 after ceilToSecond",
+				fromRaw:    "9999-12-31T23:59:59.5+08:00",
+				toRaw:      "9999-12-31T23:59:59.9+08:00",
+				wantField:  "from",
+				wantReason: "out_of_range",
+			},
+			{
+				name:       "from 0000-01-01T00:00:00+09:00 underflows to year -1 in +08:00",
+				fromRaw:    "0000-01-01T00:00:00+09:00",
+				toRaw:      "2026-12-01T12:00:00+08:00",
+				wantField:  "from",
+				wantReason: "out_of_range",
+			},
+			{
+				name:       "default to-1h window underflows year 0000",
+				fromRaw:    "",
+				toRaw:      "0000-01-01T00:30:00+08:00",
+				wantField:  "to",
+				wantReason: "out_of_range",
+			},
+		}
+
+		for _, tc := range extremeCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := monitor.ParseHistoryParams(tc.fromRaw, tc.toRaw, "", now)
+				if err == nil {
+					t.Fatalf("ParseHistoryParams(%q, %q, \"\") succeeded, want 400 VALIDATION_ERROR", tc.fromRaw, tc.toRaw)
+				}
+				var appErr *apperr.AppError
+				if !errors.As(err, &appErr) {
+					t.Fatalf("err = %T (%v), want *apperr.AppError", err, err)
+				}
+				if appErr.Status != http.StatusBadRequest {
+					t.Errorf("appErr.Status = %d, want %d", appErr.Status, http.StatusBadRequest)
+				}
+				if appErr.Code != apperr.CodeValidationError {
+					t.Errorf("appErr.Code = %q, want %q", appErr.Code, apperr.CodeValidationError)
+				}
+				details, ok := appErr.Details.(map[string]any)
+				if !ok {
+					t.Fatalf("appErr.Details = %T (%#v), want map[string]any", appErr.Details, appErr.Details)
+				}
+				if details["field"] != tc.wantField {
+					t.Errorf("appErr.Details[field] = %#v, want %q", details["field"], tc.wantField)
+				}
+				if details["reason"] != tc.wantReason {
+					t.Errorf("appErr.Details[reason] = %#v, want %q", details["reason"], tc.wantReason)
+				}
+			})
+		}
+
+		// Valid max 4-digit Shanghai boundary (9999-12-31T15:59:59Z -> 9999-12-31T23:59:59+08:00) remains accepted.
+		qMax, err := monitor.ParseHistoryParams("9999-12-31T15:59:59Z", "9999-12-31T15:59:59Z", "", now)
+		if err != nil {
+			t.Fatalf("ParseHistoryParams valid 9999 boundary failed: %v", err)
+		}
+		gotFrom, gotTo, ok := qMax.SQLiteBounds()
+		if !ok || gotFrom != "9999-12-31T23:59:59+08:00" || gotTo != "9999-12-31T23:59:59+08:00" {
+			t.Fatalf("SQLiteBounds() for valid 9999 boundary = (%q, %q, %v), want (9999-12-31T23:59:59+08:00, ..., true)", gotFrom, gotTo, ok)
+		}
+	})
+
 	t.Run("Downsample step=0 returns raw samples with non-nil Disks", func(t *testing.T) {
 		t.Parallel()
 
@@ -825,4 +907,63 @@ func TestParseHistoryParamsAndDownsample(t *testing.T) {
 			t.Fatalf("Downsample(unordered)[0].Disks = %+v, want %+v", gotUnordered[0].Disks, diskBucket1Last)
 		}
 	})
+}
+
+func TestRepository_RejectsNonFourDigitRFC3339Years(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, srvRepo, repo := openMonitorTestDB(t)
+	seedTestServer(t, ctx, srvRepo, "srv-year-bounds")
+
+	if _, err := repo.InsertSample(ctx, monitor.MetricSample{
+		ServerID:    "srv-year-bounds",
+		CollectedAt: "2026-12-01T10:00:00+08:00",
+		CPUPercent:  10.0,
+	}); err != nil {
+		t.Fatalf("seed valid sample failed: %v", err)
+	}
+
+	for _, ts := range []string{
+		"9999-12-31T23:59:59Z",
+		"0000-01-01T00:00:00+09:00",
+	} {
+		if _, err := repo.InsertSample(ctx, monitor.MetricSample{
+			ServerID:    "srv-year-bounds",
+			CollectedAt: ts,
+		}); err == nil {
+			t.Errorf("InsertSample(%q) succeeded, want error for non-4-digit Shanghai year", ts)
+		}
+	}
+
+	listCases := []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"to overflows year 9999", "2026-12-01T00:00:00+08:00", "9999-12-31T23:59:59Z"},
+		{"from overflows year 9999 after ceilToSecond", "9999-12-31T23:59:59.5+08:00", "9999-12-31T23:59:59.9+08:00"},
+		{"from underflows year 0000", "0000-01-01T00:00:00+09:00", "2026-12-01T23:59:59+08:00"},
+	}
+	for _, tc := range listCases {
+		if _, err := repo.ListRange(ctx, "srv-year-bounds", tc.from, tc.to); err == nil {
+			t.Errorf("ListRange(%s: %q..%q) succeeded, want error for non-4-digit Shanghai year", tc.name, tc.from, tc.to)
+		}
+	}
+
+	for _, cutoff := range []string{
+		"9999-12-31T23:59:59Z",
+		"9999-12-31T23:59:59.5+08:00",
+		"0000-01-01T00:00:00+09:00",
+	} {
+		if _, err := repo.DeleteBefore(ctx, cutoff); err == nil {
+			t.Errorf("DeleteBefore(%q) succeeded, want error for non-4-digit Shanghai year", cutoff)
+		}
+	}
+
+	// Ensure seeded sample was unaffected by rejected operations.
+	got, err := repo.GetLatest(ctx, "srv-year-bounds")
+	if err != nil || got == nil || got.CollectedAt != "2026-12-01T10:00:00+08:00" {
+		t.Fatalf("seeded sample after rejected year-bound calls = (%+v, %v), want intact sample", got, err)
+	}
 }

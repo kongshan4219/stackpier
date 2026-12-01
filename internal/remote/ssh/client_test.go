@@ -88,6 +88,7 @@ type testSSHServer struct {
 	username        string
 	authorizedPub   gossh.PublicKey
 	handshakeDelay  time.Duration
+	handshakeHook   func(stop <-chan struct{})
 	execHandler     func(cmd string) execResponse
 	sessionOpenHook func(stop <-chan struct{})
 	activeConns     map[*blackholeConn]struct{}
@@ -233,6 +234,12 @@ func (s *testSSHServer) setHandshakeDelay(d time.Duration) {
 	s.mu.Unlock()
 }
 
+func (s *testSSHServer) setHandshakeHook(fn func(stop <-chan struct{})) {
+	s.mu.Lock()
+	s.handshakeHook = fn
+	s.mu.Unlock()
+}
+
 func (s *testSSHServer) setExecHandler(fn func(cmd string) execResponse) {
 	s.mu.Lock()
 	s.execHandler = fn
@@ -273,12 +280,16 @@ func (s *testSSHServer) handleConn(conn *blackholeConn) {
 
 	s.mu.Lock()
 	delay := s.handshakeDelay
+	handshakeHook := s.handshakeHook
 	hostSigner := s.hostSigner
 	wantUser := s.username
 	wantPass := s.password
 	wantPub := s.authorizedPub
 	s.mu.Unlock()
 
+	if handshakeHook != nil {
+		handshakeHook(conn.closeCh)
+	}
 	if delay > 0 {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
@@ -1822,5 +1833,254 @@ func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
 		srv.CloseAllConns()
 		waitForActiveConns(t, srv, 0, 500*time.Millisecond)
 		assertNoGoroutineMatching(t, allClientAndMuxGoroutines, 500*time.Millisecond)
+	})
+}
+
+func TestClient_InvalidateConcurrentWithInFlightDial(t *testing.T) {
+	t.Parallel()
+
+	t.Run("DELETE invalidates in-flight dial so late dial does not repopulate pool or leak TCP conn", func(t *testing.T) {
+		t.Parallel()
+
+		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+
+		handshakeEntered := make(chan struct{})
+		releaseHandshake := make(chan struct{})
+		var enteredOnce sync.Once
+		var releaseOnce sync.Once
+		release := func() {
+			releaseOnce.Do(func() {
+				close(releaseHandshake)
+			})
+		}
+		t.Cleanup(release)
+
+		srv.setHandshakeHook(func(stop <-chan struct{}) {
+			enteredOnce.Do(func() {
+				close(handshakeEntered)
+			})
+			select {
+			case <-releaseHandshake:
+			case <-stop:
+			}
+		})
+
+		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
+
+		target := remote.Target{
+			ServerID:           "srv-delete-inflight-dial",
+			Host:               srv.host,
+			Port:               srv.port,
+			Username:           "ops",
+			AuthType:           remote.AuthTypePassword,
+			Secret:             "s3cr3t-password",
+			HostKeyFingerprint: srv.fingerprint(),
+		}
+
+		var (
+			oldRes remote.CommandResult
+			oldErr error
+			wg     sync.WaitGroup
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			oldRes, oldErr = client.Exec(ctx, target, "old-probe")
+		}()
+
+		select {
+		case <-handshakeEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for in-flight dial to enter SSH handshake")
+		}
+
+		// Simulate DELETE triggering Invalidate while the pool slot is still empty.
+		client.Invalidate(target.ServerID)
+
+		// Let the stale dial complete handshake and Exec.
+		release()
+		wg.Wait()
+
+		if oldErr != nil {
+			t.Fatalf("in-flight old Exec failed unexpectedly: %v", oldErr)
+		}
+		if oldRes.Stdout != "ok:old-probe\n" || oldRes.ExitCode != 0 {
+			t.Fatalf("in-flight old Exec result = %+v, want stdout=%q exitCode=0", oldRes, "ok:old-probe\n")
+		}
+
+		// Stale dial must NOT have been inserted into the pool; releaseConn must close it immediately.
+		waitForActiveConns(t, srv, 0, 500*time.Millisecond)
+
+		// A subsequent Exec must dial a fresh connection (proving the pool slot stayed empty).
+		srv.setHandshakeHook(nil)
+		afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer afterCancel()
+		afterRes, err := client.Exec(afterCtx, target, "after-delete")
+		if err != nil {
+			t.Fatalf("subsequent Exec failed: %v", err)
+		}
+		if afterRes.Stdout != "ok:after-delete\n" || afterRes.ExitCode != 0 {
+			t.Fatalf("subsequent Exec result = %+v, want stdout=%q exitCode=0", afterRes, "ok:after-delete\n")
+		}
+		if got := srv.AcceptCount(); got != 2 {
+			t.Fatalf("AcceptCount = %d, want 2 (invalidated late dial must not populate pool)", got)
+		}
+	})
+
+	t.Run("PATCH or TrustHostKey invalidates and active new conn is not evicted by late old dial", func(t *testing.T) {
+		t.Parallel()
+
+		srvOld := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+		srvNew := startTestSSHServer(t, "ops", "s3cr3t-password-new", nil)
+
+		oldHandshakeEntered := make(chan struct{})
+		releaseOldHandshake := make(chan struct{})
+		var oldEnteredOnce sync.Once
+		var releaseOldOnce sync.Once
+		releaseOld := func() {
+			releaseOldOnce.Do(func() {
+				close(releaseOldHandshake)
+			})
+		}
+		t.Cleanup(releaseOld)
+
+		srvOld.setHandshakeHook(func(stop <-chan struct{}) {
+			oldEnteredOnce.Do(func() {
+				close(oldHandshakeEntered)
+			})
+			select {
+			case <-releaseOldHandshake:
+			case <-stop:
+			}
+		})
+
+		newExecStarted := make(chan struct{})
+		releaseNewExec := make(chan struct{})
+		var newStartedOnce sync.Once
+		var releaseNewOnce sync.Once
+		releaseNew := func() {
+			releaseNewOnce.Do(func() {
+				close(releaseNewExec)
+			})
+		}
+		t.Cleanup(releaseNew)
+
+		srvNew.setExecHandler(func(cmd string) execResponse {
+			if cmd == "new-inflight" {
+				newStartedOnce.Do(func() {
+					close(newExecStarted)
+				})
+				<-releaseNewExec
+				return execResponse{stdout: "new-ok\n", exitCode: 0}
+			}
+			return execResponse{stdout: "ok:" + cmd + "\n", exitCode: 0}
+		})
+
+		client := remotessh.NewClient()
+		t.Cleanup(func() { _ = client.Close() })
+
+		const serverID = "srv-patch-inflight-dial"
+		oldTarget := remote.Target{
+			ServerID:           serverID,
+			Host:               srvOld.host,
+			Port:               srvOld.port,
+			Username:           "ops",
+			AuthType:           remote.AuthTypePassword,
+			Secret:             "s3cr3t-password",
+			HostKeyFingerprint: srvOld.fingerprint(),
+		}
+		newTarget := remote.Target{
+			ServerID:           serverID,
+			Host:               srvNew.host,
+			Port:               srvNew.port,
+			Username:           "ops",
+			AuthType:           remote.AuthTypePassword,
+			Secret:             "s3cr3t-password-new",
+			HostKeyFingerprint: srvNew.fingerprint(),
+		}
+
+		// 1. Start old background probe and pause it inside dialAndPool handshake.
+		var (
+			oldRes remote.CommandResult
+			oldErr error
+			oldWG  sync.WaitGroup
+		)
+		oldWG.Add(1)
+		go func() {
+			defer oldWG.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			oldRes, oldErr = client.Exec(ctx, oldTarget, "old-probe")
+		}()
+
+		select {
+		case <-oldHandshakeEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for old dialAndPool to enter handshake")
+		}
+
+		// 2. Simulate PATCH / TrustHostKey invalidation followed immediately by POST /probe on new config.
+		client.Invalidate(serverID)
+
+		var (
+			newRes remote.CommandResult
+			newErr error
+			newWG  sync.WaitGroup
+		)
+		newWG.Add(1)
+		go func() {
+			defer newWG.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			newRes, newErr = client.Exec(ctx, newTarget, "new-inflight")
+		}()
+
+		select {
+		case <-newExecStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for new config Exec to establish pooled conn and start session")
+		}
+
+		// 3. Now let the stale old dial finish and enter storeDialedConn while new session is active.
+		releaseOld()
+		oldWG.Wait()
+		if oldErr != nil {
+			t.Fatalf("stale old Exec failed unexpectedly: %v", oldErr)
+		}
+		if oldRes.Stdout != "ok:old-probe\n" || oldRes.ExitCode != 0 {
+			t.Fatalf("stale old Exec result = %+v, want stdout=%q exitCode=0", oldRes, "ok:old-probe\n")
+		}
+
+		// 4. Complete the active new session; it must NOT have been closed/interrupted by the late old dial.
+		releaseNew()
+		newWG.Wait()
+		if newErr != nil {
+			t.Fatalf("new config Exec was interrupted by late old dial: %v", newErr)
+		}
+		if newRes.Stdout != "new-ok\n" || newRes.ExitCode != 0 {
+			t.Fatalf("new config Exec result = %+v, want stdout=%q exitCode=0", newRes, "new-ok\n")
+		}
+
+		// 5. Stale old conn must be closed immediately, while new conn remains pooled and reusable.
+		waitForActiveConns(t, srvOld, 0, 500*time.Millisecond)
+		if got := srvNew.ActiveConnCount(); got != 1 {
+			t.Fatalf("srvNew.ActiveConnCount() = %d, want 1", got)
+		}
+
+		afterCtx, afterCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer afterCancel()
+		afterRes, err := client.Exec(afterCtx, newTarget, "after-patch")
+		if err != nil {
+			t.Fatalf("subsequent newTarget Exec failed: %v", err)
+		}
+		if afterRes.Stdout != "ok:after-patch\n" || afterRes.ExitCode != 0 {
+			t.Fatalf("subsequent newTarget Exec result = %+v, want stdout=%q exitCode=0", afterRes, "ok:after-patch\n")
+		}
+		if got := srvNew.AcceptCount(); got != 1 {
+			t.Fatalf("srvNew.AcceptCount() = %d, want 1 (new pooled conn must remain intact)", got)
+		}
 	})
 }

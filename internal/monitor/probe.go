@@ -394,8 +394,11 @@ func parseDF(lines []string) (disks []DiskMount, rootUsed, rootTotal int64) {
 		usedBytes, errUsed := strconv.ParseInt(cols[3], 10, 64)
 		availBytes, errAvail := strconv.ParseInt(cols[4], 10, 64)
 		if errTotal != nil || errUsed != nil || errAvail != nil ||
-			totalBytes < 0 || usedBytes < 0 || availBytes < 0 {
+			totalBytes < 0 || usedBytes < 0 {
 			continue
+		}
+		if availBytes < 0 {
+			availBytes = 0
 		}
 
 		var usedPercent float64

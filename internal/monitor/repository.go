@@ -42,7 +42,11 @@ func (r *Repository) InsertSample(ctx context.Context, sample MetricSample) (int
 	if err != nil {
 		return 0, fmt.Errorf("invalid collected_at %q: %w", sample.CollectedAt, err)
 	}
-	collectedAt := clock.FormatRFC3339(collectedAtTime)
+	collectedAtFloor := floorToSecond(collectedAtTime)
+	if err := validateRFC3339Year(collectedAtFloor); err != nil {
+		return 0, fmt.Errorf("invalid collected_at %q: %w", sample.CollectedAt, err)
+	}
+	collectedAt := clock.FormatRFC3339(collectedAtFloor)
 
 	disks := sample.Disks
 	if disks == nil {
@@ -141,7 +145,13 @@ func (r *Repository) ListRange(ctx context.Context, serverID, fromRFC3339, toRFC
 	}
 
 	fromCeil := ceilToSecond(fromTime)
+	if err := validateRFC3339Year(fromCeil); err != nil {
+		return nil, fmt.Errorf("invalid from timestamp %q: %w", fromRFC3339, err)
+	}
 	toFloor := floorToSecond(toTime)
+	if err := validateRFC3339Year(toFloor); err != nil {
+		return nil, fmt.Errorf("invalid to timestamp %q: %w", toRFC3339, err)
+	}
 	if fromCeil.After(toFloor) {
 		return make([]MetricSample, 0), nil
 	}
@@ -196,6 +206,9 @@ func (r *Repository) DeleteBefore(ctx context.Context, cutoffRFC3339 string) (in
 	// For strict inequality against second-precision collected_at, a cutoff with
 	// sub-second nanoseconds deletes samples at that whole second as well.
 	cutoffCeil := ceilToSecond(cutoffTime)
+	if err := validateRFC3339Year(cutoffCeil); err != nil {
+		return 0, fmt.Errorf("invalid cutoff timestamp %q: %w", cutoffRFC3339, err)
+	}
 
 	res, err := r.db.ExecContext(
 		ctx,

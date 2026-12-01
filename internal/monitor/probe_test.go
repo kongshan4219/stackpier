@@ -695,6 +695,37 @@ func TestParseMetricOutput_DFEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("retains ext4 root mount with negative Available bytes clamped to zero", func(t *testing.T) {
+		t.Parallel()
+		stdout := basePrefix + "\n===SP_DF===\n" + strings.Join([]string{
+			"Filesystem Type 1-blocks Used Available Capacity Mounted on",
+			"/dev/sda1  ext4 50000000000 48500000000 -52428800 100% /",
+			"/dev/sdb1  ext4 100000000000 97000000000 -104857600 100% /data",
+		}, "\n")
+
+		got, err := monitor.ParseMetricOutput(stdout)
+		if err != nil {
+			t.Fatalf("ParseMetricOutput failed: %v", err)
+		}
+		if got.DiskTotalBytes != 50000000000 || got.DiskUsedBytes != 48500000000 {
+			t.Errorf("root disk = (used=%d, total=%d), want (48500000000, 50000000000)", got.DiskUsedBytes, got.DiskTotalBytes)
+		}
+		if len(got.Disks) != 2 {
+			t.Fatalf("len(Disks) = %d, want 2; got=%+v", len(got.Disks), got.Disks)
+		}
+		root := got.Disks[0]
+		if root.Device != "/dev/sda1" || root.MountPoint != "/" || root.FSType != "ext4" ||
+			root.TotalBytes != 50000000000 || root.UsedBytes != 48500000000 ||
+			root.AvailBytes != 0 || root.UsedPercent != 97.0 {
+			t.Errorf("root DiskMount = %+v, want device=/dev/sda1 mount=/ fs=ext4 total=50000000000 used=48500000000 avail=0 pct=97.0", root)
+		}
+		data := got.Disks[1]
+		if data.MountPoint != "/data" || data.TotalBytes != 100000000000 ||
+			data.UsedBytes != 97000000000 || data.AvailBytes != 0 || data.UsedPercent != 97.0 {
+			t.Errorf("data DiskMount = %+v, want mount=/data total=100000000000 used=97000000000 avail=0 pct=97.0", data)
+		}
+	})
+
 	t.Run("empty or absent df section yields non-nil empty Disks slice", func(t *testing.T) {
 		t.Parallel()
 		for _, stdout := range []string{basePrefix + "\n===SP_DF===\n", basePrefix} {
