@@ -106,8 +106,13 @@ func TestStagingLostAcknowledgementOwnership(t *testing.T) {
 func TestOfflineComposeCandidateReplay(t *testing.T) {
 	for _, published := range []bool{false, true} {
 		name := map[bool]string{false: "first", true: "update"}[published]
-		t.Run(name, func(t *testing.T) { testOfflineComposeCandidateReplay(t, published, false) })
-		t.Run("extends/"+name, func(t *testing.T) { testOfflineComposeCandidateReplay(t, published, true) })
+		for _, p := range []string{"relative", "managed-absolute"} {
+			for _, base := range []string{"literal", "interpolated"} {
+				t.Run(p+"/"+base+"/"+name, func(t *testing.T) {
+					testOfflineComposeCandidateReplay(t, published, base == "interpolated", p == "managed-absolute")
+				})
+			}
+		}
 	}
 }
 
@@ -121,7 +126,7 @@ func (localUpload) Upload(_ context.Context, _ remote.Target, file string, r io.
 	return os.WriteFile(file, data, 0600)
 }
 
-func testOfflineComposeCandidateReplay(t *testing.T, published, interpolatedBase bool) {
+func testOfflineComposeCandidateReplay(t *testing.T, published, interpolatedBase, absolute bool) {
 	bin := os.Getenv("STACKPIER_TEST_COMPOSE")
 	if bin == "" {
 		t.Skip("requires standalone Compose v2")
@@ -134,7 +139,13 @@ func testOfflineComposeCandidateReplay(t *testing.T, published, interpolatedBase
 	if err := os.Mkdir(filepath.Join(dir, "stage"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	local := func(p string) string { return filepath.ToSlash(filepath.Join(dir, p)) }
+	envFile := ".env"
+	if absolute {
+		envFile = local("published/.env")
+	}
 	values := map[string]string{
+		"BASE_SERVICE": "base", "TENANT_ENV_FILE": envFile, "ORDER": "candidate", "BASE_ONLY": "from-base-env",
 		"HOME": "tenant", "LC_ALL": "tenant-locale", "DOCKER_CONFIG": "tenant-config",
 		"DOCKER_HOST": "unix:///tenant.sock", "DOCKER_CONTEXT": "tenant-context",
 		"VOL": "./tenant-data", "COMPOSE_PROFILES": "chosen", "SECRET": `argv-sentinel-a'\"\\$LC_ALL`,
@@ -148,28 +159,42 @@ if [ "$1" = --host ]; then shift 2; fi
 if [ "$1" = --config ]; then shift 2; fi
 [ "$1" = compose ] || exit 2
 shift
+# Reject anything but the offline config forms this fixture exercises.
+check_config() {
+ while [ "$#" -ge 2 ]; do
+  case "$1" in -f|-p|--project-directory|--profile|--env-file) shift 2;; *) break;; esac
+ done
+ [ "$1" = config ] || return 1
+ shift
+ for arg do
+  case "$arg" in --format|json|--environment|--no-interpolate|--no-normalize|--no-path-resolution|--no-consistency) ;; *) return 1;; esac
+ done
+}
+check_config "$@" || exit 2
 exec "$COMPOSE_TEST_BIN" "$@"`, "stage/env": env, "stage/compose.yaml": `services:
-  base: {image: example}
+  base: {image: example, env_file: "` + envFile + `"}
   web:
-    extends: {service: "${BASE_SERVICE:-base}"}
+    extends: {service: "${BASE_SERVICE:?missing base}"}
+    labels: {literal-path: "` + envFile + `"}
     secrets: [token]
     configs: [settings]
-    env_file: .env
     volumes: ["${VOL}:/data"]
     environment: ["VALUE=${SECRET}", "LOCALE=${LC_ALL}", "CLIENT=${HOME}", "CFG=${DOCKER_CONFIG}", "HOST=${DOCKER_HOST}", "CTX=${DOCKER_CONTEXT}"]
-  chosen: {image: example, profiles: [chosen], env_file: ["${TENANT_ENV_FILE:-.env}", {path: .extra.env, required: false}]}
+  reset: {extends: {service: "${BASE_SERVICE:?missing base}"}, env_file: !reset []}
+  replaced: {extends: {service: "${BASE_SERVICE:?missing base}"}, env_file: !override [.extra.env]}
+  chosen: {image: example, profiles: [chosen], env_file: ["${TENANT_ENV_FILE:-.env}", {path: .extra.env, format: raw}, {path: .missing.env, required: false}]}
   omitted: {image: example, profiles: [other]}
 secrets: {token: {environment: DOCKER_HOST}}
 configs: {settings: {environment: HOME}}
 `}
 	if !interpolatedBase {
-		files["stage/compose.yaml"] = strings.Replace(files["stage/compose.yaml"], "${BASE_SERVICE:-base}", "base", 1)
+		files["stage/compose.yaml"] = strings.ReplaceAll(files["stage/compose.yaml"], "${BASE_SERVICE:?missing base}", "base")
 	}
+	if err := os.Mkdir(local("published"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	files["published/.extra.env"] = "EXTRA=$HOME\nORDER=last\n"
 	if published {
-		if err := os.Mkdir(filepath.Join(dir, "published"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		files["published/.extra.env"] = "EXTRA=from-project\n"
 		files["published/.env"] = "SECRET='previous'\n"
 		files["published/compose.yaml"] = `services: {app: {image: example, configs: [settings]}}
 configs: {settings: {environment: SECRET}}`
@@ -179,7 +204,6 @@ configs: {settings: {environment: SECRET}}`
 			t.Fatal(err)
 		}
 	}
-	local := func(p string) string { return filepath.ToSlash(filepath.Join(dir, p)) }
 	ns := ComposeNamespace{WorkloadDir: local("published"), ComposePath: local("stage/compose.yaml"), EnvPath: local("stage/env"), ProjectName: "stackpier-replay"}
 	model := local("stage/resolved.json")
 	priv := dockerPrivilege{engine: ComposeEngine{Endpoint: "unix:///run/user/1000/docker.sock"}}
@@ -217,6 +241,7 @@ configs: {settings: {environment: SECRET}}`
 			Services map[string]struct {
 				Image       string
 				Environment map[string]string
+				Labels      map[string]string
 				Volumes     []struct{ Source string }
 			}
 		}
@@ -247,14 +272,36 @@ configs: {settings: {environment: SECRET}}`
 		if web.Image != "example" {
 			t.Fatal("web did not inherit the base image")
 		}
-		if len(cfg.Services) != 3 {
+		phase := "candidate"
+		if strings.Contains(cmdText, "--profile") {
+			phase = "replay"
+		}
+		if web.Environment["BASE_ONLY"] != "from-base-env" {
+			t.Errorf("%s: inheriting service lost base-only value", phase)
+		}
+		for _, child := range []string{"reset", "replaced"} {
+			svc := cfg.Services[child]
+			if svc.Image != "example" {
+				t.Errorf("%s: %s did not inherit the base image", phase, child)
+			}
+			if _, leaked := svc.Environment["BASE_ONLY"]; leaked {
+				t.Errorf("%s: %s inherited the base env_file", phase, child)
+			}
+		}
+		if cfg.Services["replaced"].Environment["ORDER"] != "last" {
+			t.Errorf("%s: !override lost .extra.env", phase)
+		}
+		if len(cfg.Services) != 5 {
 			t.Fatal("unexpected selected services")
 		}
 		if got := cfg.Services["chosen"].Environment["SECRET"]; got != strings.ReplaceAll(values["SECRET"], "$", "$$") {
 			t.Fatal("selected profile did not read candidate env_file through interpolated path")
 		}
-		if published && cfg.Services["chosen"].Environment["EXTRA"] != "from-project" {
-			t.Fatal("selected profile lost the project's second env_file")
+		if cfg.Services["chosen"].Environment["EXTRA"] != "$$HOME" || cfg.Services["chosen"].Environment["ORDER"] != "last" {
+			t.Fatal("second env_file lost its raw format or precedence")
+		}
+		if web.Labels["literal-path"] != envFile {
+			t.Fatal("managed path was rewritten outside env_file")
 		}
 		if len(web.Volumes) != 1 || filepath.ToSlash(web.Volumes[0].Source) != local("published/tenant-data") {
 			t.Fatal("bind source not resolved relative to published project")
@@ -264,6 +311,25 @@ configs: {settings: {environment: SECRET}}`
 			if web.Environment[k] != v {
 				t.Errorf("incorrect round trip for %s", k)
 			}
+		}
+	}
+	// Reject a separate candidate before checking the published files and replaying them.
+	if published {
+		bad := ns
+		bad.ComposePath, bad.configOverride = local("rejected/compose.yaml"), ""
+		if err := os.Mkdir(local("rejected"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		body := strings.Replace(files["stage/compose.yaml"], "format: raw", "format: unknown-format", 1)
+		if err := os.WriteFile(bad.ComposePath, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		bad, err = d.candidateConfigInput(t.Context(), remote.Target{}, priv, bad)
+		if err == nil {
+			_, err = d.effectiveConfig(t.Context(), remote.Target{}, priv, bad, "")
+		}
+		if err == nil {
+			t.Fatal("invalid candidate accepted")
 		}
 	}
 	for _, name := range []string{"stage/compose.yaml", "stage/env", "published/compose.yaml", "published/.env"} {
@@ -287,6 +353,7 @@ configs: {settings: {environment: SECRET}}`
 			t.Fatal("control replay lost published config value")
 		}
 		// The Docker client has a DOCKER_HOST, but the published workload doesn't.
+		ns.ComposePath = local("stage/missing-source.yaml")
 		if err := os.WriteFile(ns.ComposePath, []byte(strings.Replace(files["published/compose.yaml"], "environment: SECRET", "environment: DOCKER_HOST", 1)), 0600); err != nil {
 			t.Fatal(err)
 		}
