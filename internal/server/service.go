@@ -31,6 +31,9 @@ type Service struct {
 	exec                      remote.Executor
 	offlineMu                 sync.Mutex
 	pendingOffline            map[string]offlineObservation
+	activeProbes              int
+	probesDrained             chan struct{} // non-nil once admission is closed
+	offlineDrainErr           error
 	invMu                     sync.RWMutex
 	invalidator               ConnectionInvalidator
 	defaultMonitorIntervalSec int
@@ -350,6 +353,19 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 // collects host hardware/OS metadata and capabilities within the probe deadline, and
 // updates the server record's status accordingly.
 func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
+	s.offlineMu.Lock()
+	if s.probesDrained != nil {
+		s.offlineMu.Unlock()
+		return Server{}, errors.New("probe service is shut down")
+	}
+	s.activeProbes++
+	s.offlineMu.Unlock()
+	defer func() {
+		s.offlineMu.Lock()
+		s.activeProbes-- // probe() has already enqueued any deferred write
+		s.notifyDrainedLocked()
+		s.offlineMu.Unlock()
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -500,6 +516,37 @@ type offlineObservation struct {
 	deadline             time.Time
 }
 
+// StopProbes closes admission without blocking other shutdown stages. Probes
+// already admitted can still enqueue their observations before leaving.
+func (s *Service) StopProbes() {
+	s.offlineMu.Lock()
+	defer s.offlineMu.Unlock()
+	if s.probesDrained == nil {
+		s.probesDrained = make(chan struct{})
+		s.notifyDrainedLocked()
+	}
+}
+
+// Called on first seal, producer departure, or worker exit. Once sealed and
+// idle, neither a producer nor a worker can appear again.
+func (s *Service) notifyDrainedLocked() {
+	if s.probesDrained != nil && s.activeProbes == 0 && s.pendingOffline == nil {
+		close(s.probesDrained)
+	}
+}
+
+// Shutdown waits for admitted probes and their deferred writes. A timeout
+// leaves admission closed and does not prevent another caller from waiting.
+func (s *Service) Shutdown(ctx context.Context) error {
+	s.StopProbes()
+	select {
+	case <-s.probesDrained:
+		return s.offlineDrainErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Coalesce by server. One short-lived worker drains pending writes without extending
 // a caller's deadline. The SQLite predicate also covers monitor successes and ABA edits.
 func (s *Service) queueOffline(obs offlineObservation) {
@@ -521,6 +568,7 @@ func (s *Service) flushOffline() {
 		s.offlineMu.Lock()
 		if len(s.pendingOffline) == 0 {
 			s.pendingOffline = nil
+			s.notifyDrainedLocked()
 			s.offlineMu.Unlock()
 			return
 		}
@@ -534,7 +582,12 @@ func (s *Service) flushOffline() {
 		ctx, cancel := context.WithDeadline(context.Background(), obs.deadline)
 		err := s.repo.markProbeOffline(ctx, obs)
 		cancel()
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrEndpointChanged) {
+			s.offlineMu.Lock()
+			if s.probesDrained != nil && s.offlineDrainErr == nil {
+				s.offlineDrainErr = err
+			}
+			s.offlineMu.Unlock()
 			s.logger.Warn("failed to persist expired probe", slog.String("server_id", obs.id))
 		}
 	}

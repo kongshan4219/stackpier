@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/kongshan4219/stackpier/internal/store"
 )
 
@@ -446,6 +448,214 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 
 	if gotDBKey := readSyncedMasterKey(t, dbPath); gotDBKey != rotatedMasterKey {
 		t.Fatalf("SQLite system_settings.master_key after rotation = %q, want %q", gotDBKey, rotatedMasterKey)
+	}
+}
+
+func TestM41ProbeDrain(t *testing.T) {
+	for _, cause := range []string{"signal", "listener failure"} {
+		t.Run(cause, func(t *testing.T) {
+			t.Parallel()
+			testBlockedProbeShutdown(t, cause == "listener failure")
+		})
+	}
+}
+
+type holdProbeHandler struct {
+	slog.Handler
+	entered, release chan struct{}
+}
+
+func (h holdProbeHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == "server probe failed" {
+		close(h.entered)
+		<-h.release // the admitted producer has not enqueued its write yet
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func TestM41ProbeDrainTimeoutKeepsStore(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"listen_addr":"127.0.0.1:0","master_key":"fixture","probe_timeout_sec":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // no SSH banner
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var logs syncBuffer
+	h := holdProbeHandler{slog.NewTextHandler(&logs, nil), make(chan struct{}), make(chan struct{})}
+	release := sync.OnceFunc(func() { close(h.release) })
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	addr, exited := startRunForTest(t, ctx, runOptions{configPath: cfgPath}, slog.New(h))
+	dbPath := filepath.Join(dir, "data", "stackpier.db")
+	db, err := store.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,monitor_enabled,created_at,updated_at) VALUES('s','fixture','127.0.0.1',?,'ops','password','fixture',0,'now','now')`, ln.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	// Exclude a synchronous offline write before the probe deadline.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE servers SET name=name WHERE id='s'`); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/api/v1/servers/s/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer fixture")
+	client := &http.Client{}
+	defer client.CloseIdleConnections()
+	go func() {
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-h.entered:
+	case <-time.After(4 * time.Second):
+		t.Fatal("probe did not reach enqueue gate")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-exited:
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "drain probe writes") || strings.Contains(logs.String(), "stopped gracefully") {
+			t.Fatalf("run timeout: %v\n%s", err, logs.String())
+		}
+	case <-time.After(2*shutdownTimeout + 4*time.Second):
+		t.Fatal("run blocked on an admitted probe beyond both shutdown budgets")
+	}
+	locks := []*flock.Flock{flock.New(filepath.Join(dir, "data", ".stackpier.lock")), flock.New(dbPath + ".lock")}
+	for _, lock := range locks {
+		defer lock.Unlock()
+		if ok, err := lock.TryLock(); err != nil || ok {
+			t.Errorf("storage ownership released before producer exit: locked=%v err=%v", ok, err)
+		}
+	}
+	release()
+	// Reacquisition synchronizes with final cleanup; it is not a delay to guess
+	// whether the writer has managed to reach the DB.
+	wait, cancelWait := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancelWait()
+	// The finalizer releases locks in reverse order; wait for the outer lock first.
+	for _, lock := range locks {
+		if ok, err := lock.TryLockContext(wait, 10*time.Millisecond); err != nil || !ok {
+			t.Fatalf("storage not released after probe exit: %v", err)
+		}
+	}
+	reopened, err := store.Open(wait, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var status, reason string
+	if err := reopened.QueryRowContext(wait, `SELECT status,last_error FROM servers WHERE id='s'`).Scan(&status, &reason); err != nil || status != "offline" || !strings.Contains(reason, "timed out") {
+		t.Fatalf("late write after run timeout = %q %q, err=%v", status, reason, err)
+	}
+}
+
+// Force the write budget to expire after shutdown begins but before the final
+// drain call. A failed write must not disappear merely because another shutdown
+// stage was still running when the worker finished.
+type slowShutdownHandler struct {
+	slog.Handler
+	writeFailed chan struct{}
+}
+
+func (h slowShutdownHandler) Handle(ctx context.Context, r slog.Record) error {
+	switch r.Message {
+	case "stopping background monitor scheduler":
+		select {
+		case <-h.writeFailed:
+		case <-time.After(7 * time.Second):
+		}
+	case "failed to persist expired probe":
+		close(h.writeFailed)
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func testBlockedProbeShutdown(t *testing.T, failListener bool) {
+	t.Helper()
+	// A loopback listener that never sends an SSH banner forces a real HTTP 504
+	// without contacting a host. A second SQLite handle holds the writer lock
+	// across shutdown, so the accepted observation cannot be persisted.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"listen_addr":"127.0.0.1:0","master_key":"fixture","probe_timeout_sec":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var logs syncBuffer
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var httpLn net.Listener
+	opts := runOptions{configPath: cfgPath, listen: func(network, address string) (net.Listener, error) {
+		ln, err := net.Listen(network, address)
+		httpLn = ln
+		return ln, err
+	}}
+	var handler slog.Handler = slog.NewTextHandler(&logs, nil)
+	if !failListener {
+		handler = slowShutdownHandler{handler, make(chan struct{})}
+	}
+	addr, exited := startRunForTest(t, ctx, opts, slog.New(handler))
+	db, err := store.Open(ctx, filepath.Join(dir, "data", "stackpier.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,monitor_enabled,created_at,updated_at) VALUES('s','fixture','127.0.0.1',?,'ops','password','fixture',0,'now','now')`, ln.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE servers SET name=name WHERE id='s'`); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	defer client.CloseIdleConnections()
+	status, _, body := doHTTPRequest(t, client, "POST", "http://"+addr+"/api/v1/servers/s/probe", "fixture")
+	if status != http.StatusGatewayTimeout || !strings.Contains(string(body), "SSH_TIMEOUT") {
+		t.Fatalf("probe = %d %s", status, body)
+	}
+	if failListener {
+		if err := httpLn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		cancel()
+	}
+	err = waitRunExit(t, exited)
+	if failListener && !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("lost Serve error: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "drain probe writes") || strings.Contains(logs.String(), "stopped gracefully") {
+		t.Fatalf("shutdown with blocked probe write: err=%v logs=%s", err, logs.String())
 	}
 }
 

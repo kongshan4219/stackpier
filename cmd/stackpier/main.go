@@ -33,6 +33,7 @@ type runOptions struct {
 	configPath         string
 	listenAddrOverride string
 	onListen           func(addr string)
+	listen             func(network, address string) (net.Listener, error)
 }
 
 func main() {
@@ -53,7 +54,26 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
+// runResources has a single owner. Release dependencies in reverse acquisition
+// order, including on partial startup: SSH, then SQLite, then the storage locks.
+type runResource struct {
+	name  string
+	close func() error
+}
+
+type runResources []runResource
+
+func (rs runResources) close() error {
+	var result error
+	for i := len(rs) - 1; i >= 0; i-- {
+		if err := rs[i].close(); err != nil {
+			result = errors.Join(result, fmt.Errorf("close %s: %w", rs[i].name, err))
+		}
+	}
+	return result
+}
+
+func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -88,6 +108,15 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	var owned runResources
+	defer func() {
+		if err := owned.close(); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+		if runErr == nil {
+			logger.Info("stackpier stopped gracefully")
+		}
+	}()
 	// Keep both locks until workers, SSH and the database have closed. The OS
 	// releases ownership on process exit. Never unlink a potentially shared inode.
 	for _, name := range []string{filepath.Join(cfg.DataDir, ".stackpier.lock"), dbPath + ".lock"} {
@@ -99,24 +128,14 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		if !ok {
 			return fmt.Errorf("storage in use: %s", name)
 		}
-		defer lock.Unlock()
+		owned = append(owned, runResource{"storage lock " + name, lock.Unlock})
 	}
 
 	db, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
-	dbClosed := false
-	closeDB := func() error {
-		if dbClosed {
-			return nil
-		}
-		dbClosed = true
-		return db.Close()
-	}
-	defer func() {
-		_ = closeDB()
-	}()
+	owned = append(owned, runResource{"store", db.Close})
 
 	synced, err := store.SyncMasterKey(ctx, db, cfg.MasterKey)
 	if err != nil {
@@ -125,17 +144,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 	logger.Info("synced master_key with store", slog.Bool("updated", synced))
 
 	sshClient := remotessh.NewClient()
-	sshClosed := false
-	closeSSH := func() error {
-		if sshClosed {
-			return nil
-		}
-		sshClosed = true
-		return sshClient.Close()
-	}
-	defer func() {
-		_ = closeSSH()
-	}()
+	owned = append(owned, runResource{"ssh client", sshClient.Close})
 
 	serverRepo := server.NewRepository(db)
 	serverSvc := server.NewService(
@@ -179,7 +188,11 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 	if opts.listenAddrOverride != "" {
 		listenAddr = opts.listenAddrOverride
 	}
-	ln, err := net.Listen("tcp", listenAddr)
+	listen := opts.listen
+	if listen == nil {
+		listen = net.Listen
+	}
+	ln, err := listen("tcp", listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
 	}
@@ -224,20 +237,24 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		opts.onListen(boundAddr)
 	}
 
-	var runErr error
+	stopAdmission := func() {
+		serverSvc.StopProbes()
+		workloads.Tasks.Pause()
+	}
 	select {
 	case err := <-serveErrCh:
-		workloads.Tasks.Pause()
+		stopAdmission()
 		if err != nil {
 			runErr = fmt.Errorf("http server stopped unexpectedly: %w", err)
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
 			_ = srv.Close()
+			runErr = errors.Join(runErr, fmt.Errorf("shutdown http server: %w", shutdownErr))
 		}
 		cancel()
 	case <-ctx.Done():
-		workloads.Tasks.Pause()
+		stopAdmission()
 		logger.Info("shutdown signal received, stopping http server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		shutdownErr := srv.Shutdown(shutdownCtx)
@@ -259,24 +276,25 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) error {
 		runErr = fmt.Errorf("stop workload workers: %w", err)
 	}
 
-	if err := closeSSH(); err != nil {
-		if runErr == nil {
-			runErr = fmt.Errorf("close ssh client: %w", err)
-		} else {
-			logger.Error("failed to close ssh client during shutdown", slog.Any("error", err))
+	// Even after a forced HTTP close, wait for admitted probes and their
+	// deferred writes before releasing SSH and the database.
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), shutdownTimeout)
+	if err := serverSvc.Shutdown(drainCtx); err != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("drain probe writes: %w", err))
+		if drainCtx.Err() != nil {
+			// A wait timeout is not a join. Return the failure within budget,
+			// but keep ownership until even a late producer's writer exits.
+			go func(rs runResources) {
+				if err := serverSvc.Shutdown(context.Background()); err != nil {
+					logger.Error("probe drain failed after shutdown timeout", slog.Any("error", err))
+				}
+				if err := rs.close(); err != nil {
+					logger.Error("resource cleanup failed after shutdown timeout", slog.Any("error", err))
+				}
+			}(owned)
+			owned = nil
 		}
 	}
-
-	if err := closeDB(); err != nil {
-		if runErr == nil {
-			runErr = fmt.Errorf("close store: %w", err)
-		} else {
-			logger.Error("failed to close store during shutdown", slog.Any("error", err))
-		}
-	}
-
-	if runErr == nil {
-		logger.Info("stackpier stopped gracefully")
-	}
+	cancelDrain()
 	return runErr
 }

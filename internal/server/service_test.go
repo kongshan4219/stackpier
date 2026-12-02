@@ -775,6 +775,138 @@ func TestService_Probe_DeadlineWithOccupiedDB(t *testing.T) {
 	}
 }
 
+func TestM41ProbeDrain(t *testing.T) {
+	t.Run("admitted producer has not enqueued yet", func(t *testing.T) {
+		t.Parallel()
+		entered, release := make(chan struct{}), make(chan struct{})
+		svc := server.NewService(server.NewRepository(openTestDB(t)), &mockExecutor{execFn: func(ctx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+			close(entered)
+			<-release
+			<-ctx.Done()
+			return remote.CommandResult{}, ctx.Err()
+		}}, 30, 1, nil)
+		srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "127.0.0.1", Username: "ops", AuthType: "password", SSHSecret: "fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		probed := make(chan error, 1)
+		go func() { _, err := svc.Probe(t.Context(), srv.ID); probed <- err }()
+		select {
+		case <-entered:
+		case err := <-probed:
+			t.Fatalf("probe never entered executor: %v", err)
+		}
+		short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		err = svc.Shutdown(short)
+		close(release)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("shutdown with admitted producer = %v, want deadline exceeded", err)
+		}
+		assertAppError(t, <-probed, 504, apperr.CodeSSHTimeout)
+		budget, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(budget); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.Get(budget, srv.ID)
+		if err != nil || got.Status != server.StatusOffline {
+			t.Fatalf("late enqueue lost: status=%s err=%v", got.Status, err)
+		}
+	})
+	for _, newerSuccess := range []bool{false, true} {
+		name := "persist offline"
+		if newerSuccess {
+			name = "preserve newer success"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "drain.db")
+			db, err := store.Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			entered := make(chan struct{})
+			exec := &mockExecutor{execFn: func(ctx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+				close(entered)
+				<-ctx.Done()
+				return remote.CommandResult{}, ctx.Err()
+			}}
+			repo := server.NewRepository(db)
+			svc := server.NewService(repo, exec, 30, 1, nil)
+			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "127.0.0.1", Username: "ops", AuthType: "password", SSHSecret: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			probed := make(chan error, 1)
+			go func() { _, err := svc.Probe(ctx, srv.ID); probed <- err }()
+			select {
+			case <-entered:
+			case err := <-probed:
+				t.Fatalf("probe never entered executor: %v", err)
+			}
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			select {
+			case err := <-probed:
+				assertAppError(t, err, 504, apperr.CodeSSHTimeout)
+			case <-time.After(2 * time.Second):
+				t.Fatal("1s probe blocked on deferred write")
+			}
+
+			short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			if err := svc.Shutdown(short); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("shutdown with held connection = %v, want deadline exceeded", err)
+			}
+			if newerSuccess {
+				// Publish through the reserved connection before the queued UPDATE can run.
+				if _, err := conn.ExecContext(ctx, `UPDATE servers SET status='online', last_error='', last_seen_at=? WHERE id=?`, "2026-06-01T00:00:00+08:00", srv.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+			budget, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			for range 2 {
+				if err := svc.Shutdown(budget); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec.execFn = nil
+			if _, err := svc.Probe(ctx, srv.ID); err == nil || exec.execCalls.Load() != 1 {
+				t.Fatalf("admitted a probe after shutdown: err=%v calls=%d", err, exec.execCalls.Load())
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := store.Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			got, err := server.NewRepository(reopened).GetByID(ctx, srv.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if newerSuccess {
+				if got.Status != server.StatusOnline || got.LastError != "" {
+					t.Fatalf("new success overwritten: %s %q", got.Status, got.LastError)
+				}
+			} else if got.Status != server.StatusOffline || !strings.Contains(got.LastError, "timed out") {
+				t.Fatalf("lost offline observation: %s %q", got.Status, got.LastError)
+			}
+		})
+	}
+}
+
 func TestService_Probe_TimeoutAndMismatchAndAuthError(t *testing.T) {
 	t.Parallel()
 
