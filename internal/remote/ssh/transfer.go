@@ -190,6 +190,10 @@ func commandExitStatus(err error) (int, error) {
 }
 
 func (c *Client) ExecStream(ctx context.Context, target remote.Target, cmd string, dst io.Writer, maxBytes int) (string, int, error) {
+	return c.ExecStreamSplit(ctx, target, cmd, dst, dst, maxBytes)
+}
+
+func (c *Client) ExecStreamSplit(ctx context.Context, target remote.Target, cmd string, stdout, stderr io.Writer, maxBytes int) (string, int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -198,7 +202,7 @@ func (c *Client) ExecStream(ctx context.Context, target remote.Target, cmd strin
 	if maxBytes <= 0 {
 		maxBytes = config.DefaultTaskOutputMaxBytes
 	}
-	stream := streamCommand{out: streamOutput{dst: dst, limit: maxBytes, cancel: cancel}}
+	stream := streamCommand{dst: [2]io.Writer{stdout, stderr}, out: streamOutput{limit: maxBytes, cancel: cancel}}
 	err := c.withSession(ctx, target, callerOwnedIO, func(session *gossh.Session, _ *pooledConn) error {
 		stdout, err := session.StdoutPipe()
 		if err != nil {
@@ -217,6 +221,7 @@ func (c *Client) ExecStream(ctx context.Context, target remote.Target, cmd strin
 }
 
 type streamCommand struct {
+	dst                [2]io.Writer
 	out                streamOutput
 	code               int
 	exitedBeforeCancel bool
@@ -229,7 +234,7 @@ func (s *streamCommand) run(ctx context.Context, stdout, stderr io.Reader, wait 
 	// Wait tracks channel closure independently of buffered writes to dst.
 	for i, pipe := range [...]io.Reader{stdout, stderr} {
 		s.copies.Go(func() {
-			_, s.copyErrs[i] = io.Copy(&s.out, pipe)
+			_, s.copyErrs[i] = io.Copy(streamPipe{&s.out, s.dst[i]}, pipe)
 			s.copyCtxErrs[i] = ctx.Err()
 		})
 	}
@@ -270,7 +275,6 @@ func (s *streamCommand) result(err error) (string, int, error) {
 // the caller and keep a circular buffer of their combined output in that order.
 type streamOutput struct {
 	mu     sync.Mutex
-	dst    io.Writer
 	limit  int
 	cancel context.CancelFunc
 	err    error
@@ -278,7 +282,12 @@ type streamOutput struct {
 	start  int
 }
 
-func (o *streamOutput) Write(p []byte) (int, error) {
+type streamPipe struct {
+	*streamOutput
+	dst io.Writer
+}
+
+func (o streamPipe) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.err != nil {

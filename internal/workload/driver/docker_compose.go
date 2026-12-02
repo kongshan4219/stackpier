@@ -112,7 +112,7 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	if err != nil {
 		return DeployResult{}, err
 	}
-	defer d.cleanupStageDir(ctx, req.Target, stageDir, req.Output)
+	defer d.cleanupComposeStage(ctx, req.Target, stageDir, req.Output)
 
 	writeOutputLine(req.Output, "[deploy] validating candidate configuration")
 	stageCompose := path.Join(stageDir, "compose.yaml")
@@ -140,7 +140,7 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 			return DeployResult{}, validationError("spec.compose_yaml", "image_required", "Compose services with build must specify a prebuilt image")
 		}
 	}
-	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stageDir, req.Output); err != nil {
+	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stageDir, nil); err != nil {
 		return DeployResult{}, err
 	}
 	if err := d.runAction(ctx, req.Target, managedMkdir(priv.fileSudo, ns.WorkloadDir), "create workload directory", req.Output); err != nil {
@@ -256,13 +256,13 @@ func (d *DockerComposeDriver) control(ctx context.Context, req ControlRequest, s
 	if err != nil {
 		return "", err
 	}
-	defer d.cleanupStageDir(ctx, req.Target, stage, req.Output)
+	defer d.cleanupComposeStage(ctx, req.Target, stage, req.Output)
 	modelPath := path.Join(stage, "resolved.json")
 	cfg, err := d.effectiveConfig(ctx, req.Target, priv, ns, modelPath)
 	if err != nil {
 		return "", err
 	}
-	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stage, req.Output); err != nil {
+	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stage, nil); err != nil {
 		return "", err
 	}
 	cmd := cfg.model.command(priv, ns, subcmd)
@@ -400,7 +400,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		if err != nil {
 			return err
 		}
-		defer d.cleanupStageDir(ctx, req.Target, stage, req.Output)
+		defer d.cleanupComposeStage(ctx, req.Target, stage, req.Output)
 		modelPath := path.Join(stage, "resolved.json")
 		cfg, err := d.effectiveConfig(ctx, req.Target, priv, ns, modelPath)
 		if err != nil {
@@ -412,7 +412,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	}
 
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] tearing down compose project %s", ns.ProjectName))
-	downOut, downCode, err := d.execStreaming(ctx, req.Target, downCmd, nil)
+	downOut, downCode, err := d.execComposeCommand(ctx, req.Target, downCmd, "docker compose down", req.Output)
 	if err != nil {
 		return mapRemoteError(err)
 	}
@@ -436,7 +436,6 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
 		return err
 	}
-	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing workload directory %s", ns.WorkloadDir))
 	rmDirCmd := cLocaleCmd(sudoPrefix(priv.fileSudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(ns.WorkloadDir)))
 	if err := d.runAction(ctx, req.Target, rmDirCmd, "remove workload directory", req.Output); err != nil {
 		return err
@@ -1129,7 +1128,8 @@ func (d *DockerComposeDriver) publishCompose(ctx context.Context, req DeployComp
 }
 
 func (d *DockerComposeDriver) runAction(ctx context.Context, target remote.Target, cmd, stepName string, output io.Writer) error {
-	combined, exitCode, err := d.execStreaming(ctx, target, cmd, output)
+	writeOutputLine(output, "[compose] "+stepName)
+	combined, exitCode, err := d.execComposeCommand(ctx, target, cmd, stepName, nil)
 	if err != nil {
 		return mapRemoteError(err)
 	}
@@ -1142,8 +1142,8 @@ func (d *DockerComposeDriver) runAction(ctx context.Context, target remote.Targe
 	return nil
 }
 
-func (d *DockerComposeDriver) runComposeAction(ctx context.Context, target remote.Target, cmd, stepName string, _ io.Writer) error {
-	combined, exitCode, err := d.execStreaming(ctx, target, cmd, nil)
+func (d *DockerComposeDriver) runComposeAction(ctx context.Context, target remote.Target, cmd, stepName string, output io.Writer) error {
+	combined, exitCode, err := d.execComposeCommand(ctx, target, cmd, stepName, output)
 	if err != nil {
 		return mapRemoteError(err)
 	}
@@ -1175,7 +1175,11 @@ func (d *DockerComposeDriver) openComposeStage(ctx context.Context, target remot
 	if err != nil {
 		return "", err
 	}
-	return stage, d.createStageDir(ctx, target, stage, out)
+	const step = "create staging directory"
+	writeOutputLine(out, "[compose] "+step)
+	return stage, d.createStageDirUsing(ctx, target, stage, out, func(cmd string) (string, int, error) {
+		return d.execComposeCommand(ctx, target, cmd, step, nil)
+	})
 }
 
 func composeConfigCmd(priv dockerPrivilege, ns ComposeNamespace, modelPath string) string {

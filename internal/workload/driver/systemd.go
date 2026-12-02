@@ -909,6 +909,14 @@ func (d *remoteDriver) newStageDir(taskID string) (string, error) {
 }
 
 func (d *remoteDriver) createStageDir(ctx context.Context, target remote.Target, stageDir string, output io.Writer) error {
+	return d.createStageDirUsing(ctx, target, stageDir, output, func(cmd string) (string, int, error) {
+		return d.execStreaming(ctx, target, cmd, output)
+	})
+}
+
+// run selects the command output policy. Collision checks and ownership-guarded
+// cleanup on lost acknowledgement are the same for every workload type.
+func (d *remoteDriver) createStageDirUsing(ctx context.Context, target remote.Target, stageDir string, output io.Writer, run func(string) (string, int, error)) error {
 	if !isSafeStageDir(stageDir) {
 		return validationError("stage_dir", "invalid_stage_dir", "invalid staging directory path")
 	}
@@ -918,7 +926,7 @@ func (d *remoteDriver) createStageDir(ctx context.Context, target remote.Target,
 	}
 	marker := ShellQuote(path.Join(stageDir, ".owner-"+token))
 	cmd := cLocaleCompoundCmd(fmt.Sprintf("umask 077 && mkdir -m 0700 -- %s && : > %s", ShellQuote(stageDir), marker))
-	text, code, err := d.execStreaming(ctx, target, cmd, output)
+	text, code, err := run(cmd)
 	if err != nil {
 		// A lost acknowledgement can also hide EEXIST. Only our marker proves creation.
 		guard := fmt.Sprintf(`[ ! -L %s ] && [ "$(stat -c %%u:%%a -- %s)" = "$(id -u):700" ] && [ -f %s ] && `, ShellQuote(stageDir), ShellQuote(stageDir), marker)

@@ -54,6 +54,15 @@ type StreamExecutor interface {
 	ExecStream(ctx context.Context, target Target, cmd string, dst io.Writer, maxBytes int) (tail string, exitCode int, err error)
 }
 
+// SplitStreamExecutor optionally preserves pipe identity for record-oriented consumers.
+// Writes to stdout and stderr are serialized with each other and finish before
+// return. Either destination may be nil. The private tail and exit semantics
+// are identical to StreamExecutor, including the combined delivery order.
+// A merged stream cannot be adapted to this interface by guessing boundaries.
+type SplitStreamExecutor interface {
+	ExecStreamSplit(ctx context.Context, target Target, cmd string, stdout, stderr io.Writer, maxBytes int) (tail string, exitCode int, err error)
+}
+
 // HostKeyMismatchError is returned when the remote host key differs from the stored fingerprint.
 type HostKeyMismatchError struct {
 	ExpectedFingerprint string
