@@ -134,6 +134,12 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	if err != nil {
 		return DeployResult{}, err
 	}
+	// Validate the resolved services so interpolation and inherited images work.
+	for _, svc := range cfg.Services {
+		if svc.Build != nil && strings.TrimSpace(svc.Image) == "" {
+			return DeployResult{}, validationError("spec.compose_yaml", "image_required", "Compose services with build must specify a prebuilt image")
+		}
+	}
 	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stageDir, req.Output); err != nil {
 		return DeployResult{}, err
 	}
@@ -167,12 +173,12 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 
 	writeOutputLine(req.Output, fmt.Sprintf("[deploy] applying desired state (%s)", desiredState))
 	if desiredState == DesiredStateRunning {
-		upCmd := cfg.model.command(priv, ns, "up -d --remove-orphans")
+		upCmd := cfg.model.command(priv, ns, "up -d --remove-orphans --no-build")
 		if err := d.runComposeAction(ctx, req.Target, upCmd, "docker compose up", req.Output); err != nil {
 			return DeployResult{}, err
 		}
 	} else {
-		createCmd := cfg.model.command(priv, ns, "up --no-start --remove-orphans")
+		createCmd := cfg.model.command(priv, ns, "up --no-start --remove-orphans --no-build")
 		if err := d.runComposeAction(ctx, req.Target, createCmd, "docker compose up --no-start", req.Output); err != nil {
 			return DeployResult{}, err
 		}
@@ -377,6 +383,9 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	if req.ComposeEngine.ID == "" {
 		return d.confirmDraftEmpty(ctx, req.Target, priv, ns)
 	}
+	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
+		return err
+	}
 	downSubcmd := "down"
 	if req.PurgeVolumes {
 		downSubcmd = "down -v"
@@ -424,7 +433,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, req.PurgeVolumes); err != nil {
 		return err
 	}
-	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns); err != nil {
+	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
 		return err
 	}
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing workload directory %s", ns.WorkloadDir))
@@ -843,20 +852,6 @@ if [ "$uid" = 0 ]; then echo CAP_SUDO=true
 		return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "target server requires docker socket permission or passwordless sudo")
 	}
 	return dockerPrivilege{}, dockerUnavailableError("docker_daemon_unavailable", "docker daemon is not running or unreachable on target server")
-}
-
-// rm -rf traverses mount points, including same-filesystem bind mounts. Linux
-// mountinfo field 5 gives the namespace-visible path. The canonical prefix is ASCII.
-func (d *DockerComposeDriver) checkWorkloadMounts(ctx context.Context, target remote.Target, sudo bool, ns ComposeNamespace) error {
-	cmd := cLocaleCmd(sudoPrefix(sudo) + "awk -v dir=" + ShellQuote(ns.WorkloadDir) + ` '$5 == dir || index($5, dir "/") == 1 {exit 1}' /proc/self/mountinfo`)
-	res, err := d.exec.Exec(ctx, target, cmd)
-	if err != nil {
-		return mapRemoteError(err)
-	}
-	if res.ExitCode != 0 {
-		return validationError("workload_dir", "unsafe_mount", "cannot confirm workload directory is free of host mounts")
-	}
-	return nil
 }
 
 func (d *DockerComposeDriver) checkComposePaths(

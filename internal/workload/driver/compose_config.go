@@ -166,6 +166,8 @@ type composeConfig struct {
 	Configs  map[string]composeResource `json:"configs"`
 	model    composeModel
 	Services map[string]struct {
+		Image   string          `json:"image"`
+		Build   *struct{}       `json:"build"`
 		Volumes []composeVolume `json:"volumes"`
 		Scale   *int            `json:"scale"`
 		Deploy  struct {
@@ -311,7 +313,7 @@ func (d *DockerComposeDriver) checkBindSources(ctx context.Context, target remot
 	if paths.Len() == 0 {
 		return nil
 	}
-	if err := d.checkWorkloadMounts(ctx, target, priv.fileSudo, ns); err != nil {
+	if err := d.checkWorkloadMounts(ctx, target, priv.fileSudo, ns.WorkloadDir); err != nil {
 		return err
 	}
 	if err := d.requireExecAndUploader(); err != nil {

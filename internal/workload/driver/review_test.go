@@ -2,12 +2,62 @@ package driver_test
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
+
+func TestRemoveMountProbeFailure(t *testing.T) {
+	for _, kind := range []string{"service", "timer", "compose", "compose without yaml"} {
+		for _, phase := range []string{"before teardown", "after teardown"} {
+			t.Run(kind+"/"+phase, func(t *testing.T) {
+				tornDown, removed := false, false
+				rm := &mockStreamRemote{customCheck: true, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					switch {
+					case strings.Contains(cmd, "CAP_SYSTEMD="):
+						return preflightResponse(true, 0, true), nil
+					case isDockerProbeCmd(cmd):
+						return formatDockerProbeOutput(dockerProbeSpec{uid: 0, directCompose: true, directInfoOK: true}), nil
+					case isComposePathCheckCmd(cmd):
+						if kind == "compose without yaml" {
+							return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false"}, nil
+						}
+						return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true"}, nil
+					case strings.Contains(cmd, "systemctl show --all -p Id"):
+						return managedTimerIdentity(cmd), nil
+					case strings.Contains(cmd, "/proc/self/mountinfo"):
+						if phase == "before teardown" || tornDown {
+							return remote.CommandResult{}, &remote.TimeoutError{Message: "mount probe timed out"}
+						}
+					case strings.Contains(cmd, "daemon-reload"), strings.Contains(cmd, " down"):
+						tornDown = true
+					case strings.Contains(cmd, "rm -rf -- '/opt/stackpier/workloads/demo'"):
+						removed = true
+					}
+					return remote.CommandResult{}, nil
+				}}
+				req := driver.ControlRequest{WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}}
+				var err error
+				switch kind {
+				case "service":
+					err = driver.NewSystemdDriver(rm, nil).Remove(t.Context(), req)
+				case "timer":
+					err = driver.NewSystemdDriver(rm, nil).RemoveTimer(t.Context(), req)
+				default:
+					err = driver.NewDockerComposeDriver(rm, nil).Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: req})
+				}
+				assertAppErr(t, err, http.StatusGatewayTimeout, apperr.CodeSSHTimeout)
+				if removed || phase == "before teardown" && rm.streamCalls != 0 {
+					t.Fatalf("unsafe remove: removed=%t action calls=%d", removed, rm.streamCalls)
+				}
+			})
+		}
+	}
+}
 
 func TestReviewGuards(t *testing.T) {
 	ctx := context.Background()

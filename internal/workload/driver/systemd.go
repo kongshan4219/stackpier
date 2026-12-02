@@ -592,6 +592,10 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 
+	if err := d.checkWorkloadMounts(ctx, req.Target, needSudo, ns.WorkloadDir); err != nil {
+		return err
+	}
+
 	// Step 1: disable --now (tolerate already-absent unit, never swallow permission/transport errors).
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] disabling %s", ns.UnitName))
 	disableCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl disable --now -- %s", ShellQuote(ns.UnitName)))
@@ -623,7 +627,10 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 
-	// Step 4: remove the validated workload directory.
+	// Step 4: recheck for mounts after teardown before recursive removal.
+	if err := d.checkWorkloadMounts(ctx, req.Target, needSudo, ns.WorkloadDir); err != nil {
+		return err
+	}
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing workload directory %s", ns.WorkloadDir))
 	rmDirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(ns.WorkloadDir)))
 	if err := d.runAction(ctx, req.Target, rmDirCmd, "remove workload directory", req.Output); err != nil {

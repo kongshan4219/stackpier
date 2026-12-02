@@ -82,7 +82,7 @@ func (f *runtimeFakeRemote) Exec(_ context.Context, _ remote.Target, cmd string)
 	case strings.Contains(cmd, "COMPOSE_FILE_EXISTS="):
 		return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n"}, nil
 	case strings.Contains(cmd, "config --format json"):
-		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
+		return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"}}}`}, nil
 	case strings.Contains(cmd, "ps -a --format json"):
 		return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","Status":"Up","ExitCode":0}]`}, nil
 	case strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, "stackpier-rt-timer.timer"):

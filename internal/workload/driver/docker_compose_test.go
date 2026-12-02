@@ -604,7 +604,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					if strings.Contains(c.Cmd, "sudo -n install -m 0600") && strings.Contains(c.Cmd, ".env") {
 						sawSudoInstallEnv = true
 					}
-					if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, "up -d --remove-orphans") {
+					if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, "up -d --remove-orphans --no-build") {
 						sawSudoComposeUp = true
 					}
 				}
@@ -914,7 +914,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 			{
 				name:       "sudo not allowed to execute during up returns 422 REMOTE_PERMISSION_DENIED",
 				action:     "up",
-				stderr:     "Sorry, user deploy is not allowed to execute '/usr/bin/docker compose -p stackpier-demo -f /opt/stackpier/workloads/demo/compose.yaml --env-file /opt/stackpier/workloads/demo/.env up -d --remove-orphans' as root on srv-2.",
+				stderr:     "Sorry, user deploy is not allowed to execute '/usr/bin/docker compose -p stackpier-demo -f /opt/stackpier/workloads/demo/compose.yaml --env-file /opt/stackpier/workloads/demo/.env up -d --remove-orphans --no-build' as root on srv-2.",
 				wantStatus: http.StatusUnprocessableEntity,
 				wantCode:   apperr.CodeRemotePermissionDenied,
 			},
@@ -1177,7 +1177,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					}
 					sawSudoInstallEnvRoot = true
 				}
-				if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, "up -d --remove-orphans") {
+				if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, "up -d --remove-orphans --no-build") {
 					sawSudoComposeUp = true
 				}
 			}
@@ -1354,7 +1354,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 			if strings.Contains(c.Cmd, "docker compose") && strings.Contains(c.Cmd, " pull") {
 				t.Fatalf("unexpected pull when PullBeforeUp=false: %s", c.Cmd)
 			}
-			if strings.Contains(c.Cmd, "docker compose") && strings.Contains(c.Cmd, "up -d --remove-orphans") {
+			if strings.Contains(c.Cmd, "docker compose") && strings.Contains(c.Cmd, "up -d --remove-orphans --no-build") {
 				if !strings.Contains(c.Cmd, wantPrefix) {
 					t.Fatalf("up command missing canonical compose flags %q: %s", wantPrefix, c.Cmd)
 				}
@@ -1388,7 +1388,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 					switch {
 					case strings.Contains(cmd, " pull"):
 						order = append(order, "pull")
-					case strings.Contains(cmd, " up -d --remove-orphans"):
+					case strings.Contains(cmd, " up -d --remove-orphans --no-build"):
 						order = append(order, "up")
 					case strings.Contains(cmd, " ps -a --format json"):
 						order = append(order, "ps")
@@ -1419,7 +1419,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 		}
 	})
 
-	t.Run("deploy with desired_state=stopped executes up --no-start --remove-orphans then stop then ps -a", func(t *testing.T) {
+	t.Run("deploy with desired_state=stopped executes up --no-start --remove-orphans --no-build then stop then ps -a", func(t *testing.T) {
 		var order []string
 		wantPrefix := composeBlogModelPrefix
 		rm := &mockStreamRemote{
@@ -1433,7 +1433,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 				}
 				if strings.Contains(cmd, "docker compose") {
 					switch {
-					case strings.Contains(cmd, " up --no-start --remove-orphans"):
+					case strings.Contains(cmd, " up --no-start --remove-orphans --no-build"):
 						if !strings.Contains(cmd, wantPrefix) {
 							t.Errorf("up --no-start missing canonical flags: %s", cmd)
 						}
@@ -1786,10 +1786,14 @@ func TestDockerComposeRemove(t *testing.T) {
 		directInfoOK:  true,
 	})
 
-	t.Run("PurgeVolumes=false executes down WITHOUT -v and removes workload_dir", func(t *testing.T) {
+	t.Run("PurgeVolumes=false removes a legacy build-only project without -v", func(t *testing.T) {
 		rm := &mockStreamRemote{
-			customCheck: true,
+			customComposeConfig: true,
+			customCheck:         true,
 			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, " config --format json") {
+					return remote.CommandResult{Stdout: `{"services":{"web":{"build":{"context":"/legacy"}}}}`}, nil
+				}
 				if isDockerProbeCmd(cmd) {
 					return probeRoot, nil
 				}
@@ -2249,7 +2253,7 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 				if isComposePathCheckCmd(cmd) {
 					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
 				}
-				if strings.Contains(cmd, "up -d --remove-orphans") {
+				if strings.Contains(cmd, "up -d --remove-orphans --no-build") {
 					cancel()
 					return remote.CommandResult{}, context.Canceled
 				}

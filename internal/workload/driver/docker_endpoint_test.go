@@ -79,7 +79,7 @@ esac
 printf '%s|%s|%s|%s\n' "$CLIENT" "$host" "$config" "$op" >> calls
 case "$op" in
  info) [ "$CLIENT" = sudo ] || [ "$DENY_DIRECT" != yes ] || exit 1; echo fixture;;
- config) printf '%s\n' '{"services":{"web":{}}}';;
+ config) printf '%s\n' '{"services":{"web":{"image":"example"}}}';;
 esac`,
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {

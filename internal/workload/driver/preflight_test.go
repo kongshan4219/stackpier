@@ -59,6 +59,52 @@ check_file "$PWD/managed/workloads/demo/config/file"
 	})
 }
 
+func TestWorkloadMountInfo(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX sh")
+	}
+	const root = "24 1 8:2 / / rw - ext4 /dev/root rw\n"
+	const dir = "/opt/stackpier/workloads/demo"
+	for _, tc := range []struct {
+		name, table string
+		safe        bool
+	}{
+		{"sibling with common prefix", root + "25 24 8:2 /source " + dir + "-other rw - ext4 /dev/root rw\n", true},
+		{"directory itself", root + "25 24 8:2 /source " + dir + " rw - ext4 /dev/root rw\n", false},
+		{"nested bind on same device", root + "25 24 8:2 /source " + dir + `/a\040b/data rw - ext4 /dev/root rw` + "\n", false},
+		{"empty", "", false},
+		{"truncated record", root + "25 24\n", false},
+		{"missing file", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := t.TempDir()
+			if tc.name != "missing file" {
+				if err := os.WriteFile(filepath.Join(fixture, "mountinfo"), []byte(tc.table), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stub := &stubPreflightExec{fn: func(command string) (remote.CommandResult, error) {
+				if !strings.HasSuffix(command, " /proc/self/mountinfo") {
+					t.Fatalf("unexpected mount probe: %s", command)
+				}
+				cmd := exec.Command(sh, "-c", strings.TrimSuffix(command, "/proc/self/mountinfo")+"mountinfo")
+				cmd.Dir = fixture
+				out, err := cmd.Output()
+				if exit, ok := err.(*exec.ExitError); ok {
+					return remote.CommandResult{ExitCode: exit.ExitCode()}, nil
+				}
+				return remote.CommandResult{Stdout: string(out)}, err
+			}}
+			d := newRemoteDriver(stub, nil)
+			err := d.checkWorkloadMounts(t.Context(), remote.Target{}, false, dir)
+			if (err == nil) != tc.safe {
+				t.Fatalf("safe=%t, got %v", tc.safe, err)
+			}
+		})
+	}
+}
+
 func TestComposePublishedFileTrust(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {

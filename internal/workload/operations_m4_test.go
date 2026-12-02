@@ -166,7 +166,7 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 	}
 
 	if strings.Contains(cmd, " config --format json") {
-		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
+		return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"}}}`}, nil
 	}
 	// 5. Docker compose commands
 	if strings.Contains(cmd, "docker compose") {
@@ -189,14 +189,10 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 			}
 		case strings.Contains(cmd, " logs --tail "):
 			return remote.CommandResult{Stdout: f.composeLogs[proj]}, nil
-		case strings.Contains(cmd, " up -d"):
-			f.composeFiles[proj] = true
-			f.composeEnvFiles[proj] = true
+		case strings.Contains(cmd, " up -d --remove-orphans --no-build"):
 			f.composeState[proj] = workload.ObservedStateRunning
 			return remote.CommandResult{Stdout: "compose up ok\n"}, nil
-		case strings.Contains(cmd, " up --no-start"):
-			f.composeFiles[proj] = true
-			f.composeEnvFiles[proj] = true
+		case strings.Contains(cmd, " up --no-start --remove-orphans --no-build"):
 			f.composeState[proj] = workload.ObservedStateStopped
 			return remote.CommandResult{Stdout: "compose create ok\n"}, nil
 		case strings.Contains(cmd, " pull"):
@@ -212,8 +208,6 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 			return remote.CommandResult{Stdout: "compose restart ok\n"}, nil
 		case strings.Contains(cmd, " down"):
 			delete(f.composeState, proj)
-			delete(f.composeFiles, proj)
-			delete(f.composeEnvFiles, proj)
 			return remote.CommandResult{Stdout: "compose down ok\n"}, nil
 		}
 	}
@@ -254,6 +248,13 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 			proj := extractComposeProjectFromPath(cmd)
 			f.composeEnvFiles[proj] = true
 		}
+		return remote.CommandResult{}, nil
+	}
+
+	if strings.Contains(cmd, "rm -rf --") && strings.Contains(cmd, "/workloads/") {
+		proj := extractComposeProjectFromPath(cmd)
+		delete(f.composeFiles, proj)
+		delete(f.composeEnvFiles, proj)
 		return remote.CommandResult{}, nil
 	}
 
@@ -855,7 +856,7 @@ func TestOperationsM4_DockerComposeLifecycleAndFailureSync(t *testing.T) {
 		if strings.Contains(c, "-p 'stackpier-webapp'") && strings.Contains(c, " pull") {
 			sawPull = true
 		}
-		if strings.Contains(c, "-p 'stackpier-webapp'") && strings.Contains(c, " up -d --remove-orphans") {
+		if strings.Contains(c, "-p 'stackpier-webapp'") && strings.Contains(c, " up -d --remove-orphans --no-build") {
 			sawUp = true
 		}
 	}

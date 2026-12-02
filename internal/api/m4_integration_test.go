@@ -488,7 +488,7 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 
 	// 9. Docker Compose operations.
 	if strings.Contains(cmd, " config --format json") {
-		return remote.CommandResult{Stdout: `{"services":{"app":{}}}`}, nil
+		return remote.CommandResult{Stdout: `{"services":{"app":{"image":"example"}}}`}, nil
 	}
 	if strings.Contains(cmd, "docker compose") {
 		proj := extractComposeProject(cmd)
@@ -498,10 +498,10 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 			return remote.CommandResult{Stdout: renderComposePSJSON(proj, h.composeState[projKey]), ExitCode: 0}, nil
 		case strings.Contains(cmd, "logs --tail"):
 			return remote.CommandResult{Stdout: h.composeLogs[projKey], ExitCode: 0}, nil
-		case strings.Contains(cmd, "up --no-start"):
+		case strings.Contains(cmd, "up --no-start --remove-orphans --no-build"):
 			h.composeState[projKey] = "stopped"
 			return remote.CommandResult{Stdout: "created " + proj + "\n", ExitCode: 0}, nil
-		case strings.Contains(cmd, " up -d"):
+		case strings.Contains(cmd, " up -d --remove-orphans --no-build"):
 			h.composeState[projKey] = "running"
 			return remote.CommandResult{Stdout: "started " + proj + "\n", ExitCode: 0}, nil
 		case strings.Contains(cmd, " pull"):
@@ -514,8 +514,6 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 			return remote.CommandResult{Stdout: "running " + proj + "\n", ExitCode: 0}, nil
 		case strings.Contains(cmd, " down"):
 			delete(h.composeState, projKey)
-			delete(h.composeFiles, projKey)
-			delete(h.composeEnvFiles, projKey)
 			return remote.CommandResult{Stdout: "removed " + proj + "\n", ExitCode: 0}, nil
 		default:
 			return remote.CommandResult{ExitCode: 0}, nil
@@ -629,7 +627,13 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 			}
 			key := target.ServerID + "/" + m[2]
 			if !h.installedUnits[key] {
-				return remote.CommandResult{ExitCode: 4, Stderr: "unit not found: " + m[2]}, nil
+				switch m[1] {
+				case "disable --now":
+					return remote.CommandResult{ExitCode: 1, Stderr: "Failed to disable unit: Unit file " + m[2] + " does not exist."}, nil
+				case "stop":
+					return remote.CommandResult{ExitCode: 5, Stderr: "Failed to stop " + m[2] + ": Unit " + m[2] + " not loaded."}, nil
+				}
+				return remote.CommandResult{ExitCode: 4, Stderr: "Unit " + m[2] + " could not be found."}, nil
 			}
 			states := h.serviceState
 			if strings.HasSuffix(m[2], ".timer") {
@@ -1111,7 +1115,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 			if !strings.Contains(cmd, "-p 'stackpier-web'") {
 				t.Fatalf("compose command missing managed project -p 'stackpier-web': %s", cmd)
 			}
-			if strings.Contains(cmd, "up -d --remove-orphans") {
+			if strings.Contains(cmd, "up -d --remove-orphans --no-build") {
 				sawSudoUp = true
 			}
 			if strings.Contains(cmd, "ps -a --format json") {
@@ -1391,7 +1395,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		"spec_json": {"compose_yaml": "services:\n  app:\n    image: alpine:3.20\n"}
 	}`, srv.ID))
 	_, createdBeforeFail, cleanedBeforeFail := env.host.stageStats()
-	env.host.setFailure("up -d --remove-orphans", "compose up failed "+m4TestSSHSecret)
+	env.host.setFailure("up -d --remove-orphans --no-build", "compose up failed "+m4TestSSHSecret)
 	failStageTask := env.enqueueAction(t, wFailStage.ID, task.ActionDeploy, "")
 	failStageDone, _ := env.waitTask(t, failStageTask.ID, task.StatusFailed)
 	env.host.setFailure("", "")
@@ -1896,6 +1900,69 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 		t.Fatalf("timer staging dirs leaked: active=%d created=%d cleaned=%d", active, created, cleaned)
 	}
 	assertNoSecrets(t, "timer runtime logs", env.logs.String(), m4TestMasterKey, m4TestSSHSecret, m4TestSSHPassphrase, timerEnvV1, timerEnvV2, cronEnvSecret)
+}
+
+func TestMountedWorkloadRemoveRetry(t *testing.T) {
+	e := setupM4APIEnv(t)
+	s := e.createServer(t, "remove-host", "192.0.2.7", "root", false)
+	e.probeServerOK(t, s.ID)
+	art := e.uploadArtifact(t, "fixture binary")
+	for _, tc := range []struct{ kind, spec string }{
+		{"binary", fmt.Sprintf(`{"artifact_id":%q}`, art.ID)},
+		{"systemd_service", `{"exec_start":"/bin/true"}`},
+		{"systemd_timer", `{"exec_start":"/bin/true","schedule_type":"on_calendar","schedule":"hourly"}`},
+		{"docker_compose", `{"compose_yaml":"services: {app: {image: example}}"}`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			slug := strings.ReplaceAll(tc.kind, "_", "-")
+			w := e.createWorkload(t, fmt.Sprintf(`{"server_id":%q,"slug":%q,"name":%q,"type":%q,"spec_json":%s}`, s.ID, slug, slug, tc.kind, tc.spec))
+			e.waitTask(t, e.enqueueAction(t, w.ID, task.ActionDeploy, "").ID, task.StatusSucceeded)
+			e.host.clearCommands()
+			e.host.setFailure("/proc/self/mountinfo", "mount detected")
+			t.Cleanup(func() { e.host.setFailure("", "") })
+			failed, _ := e.waitTask(t, e.enqueueAction(t, w.ID, task.ActionRemove, "").ID, task.StatusFailed)
+			if failed.ErrorCode != apperr.CodeValidationError || e.getWorkload(t, w.ID).DeployedRevision != 1 {
+				t.Fatalf("expected mount validation failure with deployed revision retained, got %q", failed.ErrorCode)
+			}
+			for _, cmd := range e.host.commandsFor(s.ID) {
+				for _, mutation := range []string{"systemctl disable", "systemctl stop", "daemon-reload", "rm -", "mkdir ", " down"} {
+					if strings.Contains(cmd, mutation) {
+						t.Fatalf("remove issued %q before confirming mount safety", mutation)
+					}
+				}
+			}
+			// The next attempt starts clear. Make a mount appear during teardown.
+			e.host.setFailure("", "")
+			step := "systemctl daemon-reload"
+			if tc.kind == "docker_compose" {
+				step = " down --remove-orphans"
+			}
+			entered, release := e.host.setBlockGate(step)
+			defer release()
+			retry := e.enqueueAction(t, w.ID, task.ActionRemove, "")
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("remove did not reach teardown")
+			}
+			e.host.setFailure("/proc/self/mountinfo", "mount detected after teardown")
+			release()
+			failed, _ = e.waitTask(t, retry.ID, task.StatusFailed)
+			if failed.ErrorCode != apperr.CodeValidationError || e.getWorkload(t, w.ID).DeployedRevision != 1 {
+				t.Fatalf("recheck failed to preserve workload: %q", failed.ErrorCode)
+			}
+			if _, ok := e.host.installedFile(s.ID, "/opt/stackpier/workloads/"+slug+"/.env"); !ok {
+				t.Fatal("failed remove discarded the deployed environment")
+			}
+			e.host.setFailure("", "")
+			e.host.clearCommands()
+			e.waitTask(t, e.enqueueAction(t, w.ID, task.ActionRemove, "").ID, task.StatusSucceeded)
+			if tc.kind == "docker_compose" && !strings.Contains(strings.Join(e.host.commandsFor(s.ID), "\n"), " down --remove-orphans") {
+				t.Fatal("retry lost the existing Compose configuration")
+			}
+			decodeAPIError(t, doJSONRequest(t, e.handler, http.MethodGet, workloadsURL+"/"+w.ID, m4TestMasterKey, ""), http.StatusNotFound, apperr.CodeNotFound)
+		})
+	}
 }
 
 func TestUnboundComposeOwnership(t *testing.T) {

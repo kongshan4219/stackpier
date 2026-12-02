@@ -65,6 +65,22 @@ check_file() {
 }
 `
 
+// mountinfo field 5 is the mount point, including same-device bind mounts.
+// Validated workload directories contain only unescaped ASCII path characters.
+func (d *remoteDriver) checkWorkloadMounts(ctx context.Context, target remote.Target, sudo bool, workloadDir string) error {
+	const check = ` 'NF < 10 || $5 !~ /^\// || $0 !~ / - / {exit 1}
+$5 == dir || index($5, dir "/") == 1 {exit 1}
+END {if (!NR) exit 1}' /proc/self/mountinfo`
+	res, err := d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(sudo)+"awk -v dir="+ShellQuote(workloadDir)+check))
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	if res.ExitCode != 0 {
+		return validationError("workload_dir", "unsafe_mount", "cannot confirm workload directory is free of host mounts")
+	}
+	return nil
+}
+
 // Inspect the filesystem and systemd manager in one read-only round trip.
 // Deploy also checks every install destination before creating the staging area.
 func (d *SystemdDriver) checkManaged(ctx context.Context, target remote.Target, sudo bool, ns Namespace, workload bool, files []string, allowAbsent bool) error {

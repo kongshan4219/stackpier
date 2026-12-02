@@ -1440,6 +1440,9 @@ func TestRemoveTimer(t *testing.T) {
 				case isTimerPreflightCheckCmd(cmd):
 					steps = append(steps, "checkManagedTimer")
 					return managedTimerIdentity(cmd), nil
+				case strings.Contains(cmd, "/proc/self/mountinfo"):
+					steps = append(steps, "mount-check")
+					return remote.CommandResult{}, nil
 				case strings.Contains(cmd, "systemctl disable --now -- 'stackpier-demo.timer'"):
 					steps = append(steps, "disable-timer")
 					return remote.CommandResult{}, nil
@@ -1466,7 +1469,7 @@ func TestRemoveTimer(t *testing.T) {
 			t.Fatalf("RemoveTimer failed: %v", err)
 		}
 
-		wantSteps := []string{"preflight", "checkManagedTimer", "disable-timer", "stop-service", "rm-units", "daemon-reload", "rm-dir"}
+		wantSteps := []string{"preflight", "checkManagedTimer", "mount-check", "disable-timer", "stop-service", "rm-units", "daemon-reload", "mount-check", "rm-dir"}
 		if strings.Join(steps, ",") != strings.Join(wantSteps, ",") {
 			t.Fatalf("RemoveTimer steps = %v, want %v", steps, wantSteps)
 		}

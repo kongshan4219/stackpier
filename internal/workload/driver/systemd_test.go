@@ -62,7 +62,7 @@ func (m *mockStreamRemote) Exec(ctx context.Context, target remote.Target, cmd s
 	fn := m.execFn
 	m.mu.Unlock()
 	if !m.customComposeConfig && strings.Contains(cmd, " config --format json") {
-		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
+		return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"}}}`}, nil
 	}
 	if !m.customCheck && strings.Contains(cmd, "check_file") && strings.Contains(cmd, "systemctl show --all -p Id") {
 		return managedIdentity(cmd), nil
@@ -153,7 +153,7 @@ func (e *execOnlyRemote) Exec(ctx context.Context, target remote.Target, cmd str
 	fn := e.execFn
 	e.mu.Unlock()
 	if strings.Contains(cmd, " config --format json") {
-		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
+		return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"}}}`}, nil
 	}
 	if strings.Contains(cmd, "systemctl show --all -p Id") {
 		return managedIdentity(cmd), nil
@@ -1483,18 +1483,24 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 			t.Fatalf("Remove failed: %v", err)
 		}
 
+		const mountCheck = "LC_ALL=C sudo -n awk -v dir='/opt/stackpier/workloads/demo' "
 		wantSeq := []string{
+			mountCheck,
 			"LC_ALL=C sudo -n systemctl disable --now -- 'stackpier-demo.service'",
 			"LC_ALL=C sudo -n rm -f -- '/etc/systemd/system/stackpier-demo.service'",
 			"LC_ALL=C sudo -n systemctl daemon-reload",
+			mountCheck,
 			"LC_ALL=C sudo -n rm -rf -- '/opt/stackpier/workloads/demo'",
 		}
 		cmds := rm.snapshotCmds()
 		// Privilege and namespace checks precede all mutations.
 		if len(cmds) != 2+len(wantSeq) {
-			t.Fatalf("got %d commands (%+v), want %d", len(cmds), cmds, 2+len(wantSeq))
+			t.Fatalf("got %d commands, want %d", len(cmds), 2+len(wantSeq))
 		}
 		for i, want := range wantSeq {
+			if want == mountCheck && strings.HasPrefix(cmds[i+2].Cmd, mountCheck) && strings.HasSuffix(cmds[i+2].Cmd, " /proc/self/mountinfo") {
+				continue
+			}
 			if cmds[i+2].Cmd != want {
 				t.Fatalf("step %d cmd = %q, want %q", i, cmds[i+2].Cmd, want)
 			}
@@ -1520,8 +1526,8 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Remove with absent unit should succeed, got: %v", err)
 		}
-		if len(rm.snapshotCmds()) != 6 {
-			t.Fatalf("expected all 6 commands (2 preflight + 4 remove steps), got %d", len(rm.snapshotCmds()))
+		if cmds := rm.snapshotCmds(); cmds[len(cmds)-1].Cmd != "LC_ALL=C rm -rf -- '/opt/stackpier/workloads/demo'" {
+			t.Fatal("did not finish removing the workload directory after an absent unit")
 		}
 	})
 
@@ -1533,6 +1539,8 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 				return preflightResponse(true, 1000, true), nil
 			case strings.Contains(cmd, "systemctl disable --now"):
 				return remote.CommandResult{Stderr: "sudo: a password is required\n", ExitCode: 1}, nil
+			case strings.Contains(cmd, "/proc/self/mountinfo"):
+				return remote.CommandResult{}, nil
 			default:
 				t.Fatalf("must not continue remove after permission error: %s", cmd)
 				return remote.CommandResult{}, nil
@@ -1576,6 +1584,8 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "systemctl disable --now"):
 				return remote.CommandResult{}, &remote.ConnectError{Message: "connection reset"}
+			case strings.Contains(cmd, "/proc/self/mountinfo"):
+				return remote.CommandResult{}, nil
 			default:
 				t.Fatalf("must not continue remove after disconnect: %s", cmd)
 				return remote.CommandResult{}, nil
@@ -1614,6 +1624,10 @@ func TestShellQuoteAndRenderEnvFile(t *testing.T) {
 
 func assertHasLCAllC(t *testing.T, cmd string) {
 	t.Helper()
+	// Boolean operators in the quoted awk program belong to awk, not the shell.
+	if strings.HasPrefix(cmd, "LC_ALL=C awk ") || strings.HasPrefix(cmd, "LC_ALL=C sudo -n awk ") {
+		return
+	}
 	isCompound := strings.Contains(cmd, "&&") || strings.Contains(cmd, "||") || strings.Contains(cmd, ";")
 	if isCompound && !strings.HasPrefix(cmd, "LC_ALL=C sh -c ") {
 		if !strings.HasPrefix(cmd, "export LC_ALL=C; ") {
