@@ -354,7 +354,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		return mapRemoteError(err)
 	}
 	if downCode != 0 {
-		if isPermissionDeniedOutput(downOut) {
+		if isDockerPermissionDeniedOutput(downOut) {
 			return permissionDeniedError("docker_or_passwordless_sudo", "remote permission denied during docker compose down")
 		}
 		if isDockerUnavailableOutput(downOut) {
@@ -575,7 +575,7 @@ fi
 	}
 	if res.ExitCode != 0 {
 		combined := res.Stdout + "\n" + res.Stderr
-		if isPermissionDeniedOutput(combined) {
+		if isHostPermissionDeniedOutput(combined) {
 			return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "remote permission denied while probing docker compose")
 		}
 		return dockerPrivilege{}, commandFailedError("docker preflight check", res.ExitCode, combined)
@@ -673,12 +673,12 @@ fi
 			}, nil
 		}
 		if !sudoCompose {
-			if isPermissionDeniedOutput(sudoComposeErr) {
+			if isDockerPermissionDeniedOutput(sudoComposeErr) {
 				return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "passwordless sudo is not permitted to run docker compose")
 			}
 			return dockerPrivilege{}, dockerUnavailableError("docker_compose_missing", "docker compose v2 is not installed on target server")
 		}
-		if isPermissionDeniedOutput(sudoInfoErr) {
+		if isDockerPermissionDeniedOutput(sudoInfoErr) {
 			return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "passwordless sudo is not permitted to access docker daemon")
 		}
 		return dockerPrivilege{}, dockerUnavailableError("docker_daemon_unavailable", "docker daemon is not running or unreachable on target server")
@@ -686,7 +686,7 @@ fi
 
 	// Direct access failed and either use_sudo is false or passwordless sudo is unavailable.
 	if !directCompose {
-		if isPermissionDeniedOutput(directComposeErr) {
+		if isDockerPermissionDeniedOutput(directComposeErr) {
 			return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "remote permission denied while checking docker compose")
 		}
 		if hasDockerBinKey && !dockerBin {
@@ -696,7 +696,7 @@ fi
 	}
 
 	// docker compose v2 binary exists, but `docker info` failed.
-	if isPermissionDeniedOutput(directInfoErr) {
+	if isDockerPermissionDeniedOutput(directInfoErr) {
 		return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "target server requires docker socket permission or passwordless sudo")
 	}
 	if isDockerDaemonUnavailableOutput(directInfoErr) {
@@ -717,8 +717,8 @@ func (d *DockerComposeDriver) checkComposePaths(
 	needWrite bool,
 	forRemove bool,
 ) (dockerPrivilege, composePathInfo, error) {
-	if priv.isRoot || priv.fileSudo {
-		info, err := d.checkComposePathsStrict(ctx, target, priv.fileSudo, ns, checkTmp)
+	if priv.isRoot || priv.fileSudo || priv.dockerSudo {
+		info, err := d.checkComposePathsStrict(ctx, target, priv.fileSudo || priv.dockerSudo, ns, checkTmp)
 		return priv, info, err
 	}
 
@@ -751,7 +751,7 @@ func (d *DockerComposeDriver) checkComposePaths(
 		}
 	}
 	if !needWrite || forRemove {
-		script.WriteString("if [ -e " + ShellQuote(ns.EnvPath) + " ] && [ ! -r " + ShellQuote(ns.EnvPath) + " ]; then\n")
+		script.WriteString("if [ -f " + ShellQuote(ns.ComposePath) + " ] && [ -e " + ShellQuote(ns.EnvPath) + " ] && [ ! -r " + ShellQuote(ns.EnvPath) + " ]; then\n")
 		script.WriteString(" printf 'ENV_READABLE=false\\n'\n")
 		script.WriteString("fi\n")
 	}
@@ -765,7 +765,7 @@ func (d *DockerComposeDriver) checkComposePaths(
 	}
 	if res.ExitCode != 0 {
 		combined := res.Stderr + "\n" + res.Stdout
-		if isPermissionDeniedOutput(combined) {
+		if isHostPermissionDeniedOutput(combined) {
 			if target.UseSudo && priv.hasSudo && priv.sudoDockerOK {
 				priv.fileSudo = true
 				priv.dockerSudo = true
@@ -805,9 +805,12 @@ func (d *DockerComposeDriver) checkComposePaths(
 		}
 	}
 
-	if (!needWrite || forRemove) && !envReadable {
+	escalated := false
+	needReadEnv := (!needWrite || forRemove) && info.composeFileExists
+	if needReadEnv && !envReadable {
 		if target.UseSudo && priv.hasSudo && priv.sudoDockerOK {
 			priv.dockerSudo = true
+			escalated = true
 		} else {
 			return priv, composePathInfo{}, permissionDeniedError("root_or_passwordless_sudo", "managed compose .env file is not readable by current user")
 		}
@@ -818,12 +821,16 @@ func (d *DockerComposeDriver) checkComposePaths(
 			return priv, composePathInfo{}, permissionDeniedError("root_or_passwordless_sudo", "managed compose directory requires root or passwordless sudo privileges")
 		}
 		priv.fileSudo = true
+		escalated = true
 		if traverseNeedsSudo {
 			if !priv.sudoDockerOK {
 				return priv, composePathInfo{}, permissionDeniedError("docker_or_passwordless_sudo", "managed compose directory is not traversable without sudo docker compose access")
 			}
 			priv.dockerSudo = true
 		}
+	}
+
+	if escalated {
 		strictInfo, strictErr := d.checkComposePathsStrict(ctx, target, true, ns, checkTmp)
 		return priv, strictInfo, strictErr
 	}
@@ -856,7 +863,7 @@ func (d *DockerComposeDriver) checkComposePathsStrict(
 	}
 	if res.ExitCode != 0 {
 		combined := res.Stderr + "\n" + res.Stdout
-		if isPermissionDeniedOutput(combined) {
+		if isHostPermissionDeniedOutput(combined) {
 			return composePathInfo{}, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed compose paths")
 		}
 		return composePathInfo{}, commandFailedError("check managed compose paths", res.ExitCode, res.Stderr)
@@ -972,7 +979,7 @@ func (d *DockerComposeDriver) runAction(ctx context.Context, target remote.Targe
 		return mapRemoteError(err)
 	}
 	if exitCode != 0 {
-		if isPermissionDeniedOutput(combined) {
+		if isHostPermissionDeniedOutput(combined) {
 			return permissionDeniedError("root_or_passwordless_sudo", fmt.Sprintf("remote permission denied during %s", stepName))
 		}
 		return commandFailedError(stepName, exitCode, combined)
@@ -1086,13 +1093,86 @@ func dockerUnavailableError(reason, message string) *apperr.AppError {
 }
 
 func classifyComposeError(stepName string, exitCode int, output string) *apperr.AppError {
-	if isPermissionDeniedOutput(output) {
+	if isDockerPermissionDeniedOutput(output) {
 		return permissionDeniedError("docker_or_passwordless_sudo", fmt.Sprintf("remote permission denied during %s", stepName))
 	}
 	if isDockerUnavailableOutput(output) {
 		return dockerUnavailableError("docker_unavailable", "docker compose v2 or docker daemon is unavailable on target server")
 	}
 	return commandFailedError(stepName, exitCode, output)
+}
+
+func isSudoPermissionDeniedOutput(output string) bool {
+	lower := strings.ToLower(output)
+	for _, needle := range []string{
+		"a password is required",
+		"no tty present",
+		"not in the sudoers file",
+		"not allowed to execute",
+		"may not run sudo",
+		"interactive authentication required",
+		"sudo: command not found",
+		"sudo: not found",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHostPermissionDeniedOutput(output string) bool {
+	return isSudoPermissionDeniedOutput(output) || isPermissionDeniedOutput(output)
+}
+
+func isDockerPermissionDeniedOutput(output string) bool {
+	if isSudoPermissionDeniedOutput(output) {
+		return true
+	}
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(rawLine, "\r")))
+		if line == "" {
+			continue
+		}
+		// Daemon/registry/container errors mean Docker CLI already reached the daemon
+		// and reflect image pull or container runtime failures rather than host permissions.
+		if strings.Contains(line, "error response from daemon:") ||
+			strings.Contains(line, "pull access denied") ||
+			strings.Contains(line, "requested access to the resource is denied") {
+			continue
+		}
+		if strings.Contains(line, "permission denied while trying to connect to the docker daemon socket") {
+			return true
+		}
+		if (strings.Contains(line, "docker.sock") || strings.Contains(line, "docker daemon socket")) &&
+			(strings.Contains(line, "permission denied") || strings.Contains(line, "operation not permitted") || strings.Contains(line, "access denied")) {
+			return true
+		}
+		hasPerm := strings.Contains(line, "permission denied") || strings.Contains(line, "operation not permitted")
+		if !hasPerm {
+			continue
+		}
+		if strings.Contains(line, "cannot connect to the docker daemon") ||
+			strings.Contains(line, "error during connect") ||
+			(strings.Contains(line, "dial unix") && strings.Contains(line, "connect: permission denied")) ||
+			strings.Contains(line, "docker: permission denied") ||
+			strings.Contains(line, "docker-compose: permission denied") ||
+			strings.Contains(line, "cli-plugins/docker-compose") ||
+			strings.Contains(line, "/.docker") ||
+			strings.Contains(line, "/etc/docker/") ||
+			strings.Contains(line, "compose.yaml") ||
+			strings.Contains(line, "compose.yml") ||
+			strings.Contains(line, "docker-compose.yml") ||
+			strings.Contains(line, "docker-compose.yaml") ||
+			strings.Contains(line, "/.env:") ||
+			strings.Contains(line, "/.env ") ||
+			strings.Contains(line, "/.env'") ||
+			strings.Contains(line, "/.env\"") ||
+			strings.HasSuffix(line, "/.env") {
+			return true
+		}
+	}
+	return false
 }
 
 func isDockerDaemonUnavailableOutput(output string) bool {

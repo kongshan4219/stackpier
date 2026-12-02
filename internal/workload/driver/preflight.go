@@ -49,7 +49,7 @@ check_dir() {
   owner=${meta%%:*}
   mode=${meta#*:}
   { [ "$owner" = 0 ] || [ "$owner" = "$CUR_UID" ]; } && [ $((0$mode & 022)) -eq 0 ] || exit 1
-  if [ ! -x "$1" ]; then
+  if ! test -x "$1"; then
    if [ "$owner" = 0 ] && [ "$CUR_UID" != 0 ]; then
     printf 'NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true\n'
     exit 0

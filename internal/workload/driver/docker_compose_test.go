@@ -575,9 +575,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					Env:          map[string]string{"DB_PASS": "$SECRET"},
 				})
 				if failUp {
-					if err == nil {
-						t.Fatal("expected error when docker compose up fails")
-					}
+					assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)
 				} else if err != nil {
 					t.Fatalf("Deploy failed: %v", err)
 				}
@@ -759,6 +757,43 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				wantStatus: http.StatusUnprocessableEntity,
 				wantCode:   apperr.CodeRemotePermissionDenied,
 			},
+			{
+				name:   "non-root sudo -n true works but sudoers says not allowed to execute docker compose",
+				target: sudoTarget(),
+				probe: dockerProbeSpec{
+					uid:            1000,
+					capSudo:        true,
+					dockerBin:      true,
+					directCompose:  true,
+					directInfoOK:   false,
+					directInfoErr:  "permission denied while trying to connect to the Docker daemon socket",
+					sudoChecked:    true,
+					sudoCompose:    false,
+					sudoComposeErr: "Sorry, user deploy is not allowed to execute '/usr/bin/docker compose version' as root on srv-2.",
+					sudoInfoOK:     false,
+					sudoInfoErr:    "Sorry, user deploy is not allowed to execute '/usr/bin/docker info' as root on srv-2.",
+				},
+				wantStatus: http.StatusUnprocessableEntity,
+				wantCode:   apperr.CodeRemotePermissionDenied,
+			},
+			{
+				name:   "non-root sudo -n true and compose version work but sudoers says not allowed to execute docker info",
+				target: sudoTarget(),
+				probe: dockerProbeSpec{
+					uid:           1000,
+					capSudo:       true,
+					dockerBin:     true,
+					directCompose: true,
+					directInfoOK:  false,
+					directInfoErr: "permission denied while trying to connect to the Docker daemon socket",
+					sudoChecked:   true,
+					sudoCompose:   true,
+					sudoInfoOK:    false,
+					sudoInfoErr:   "Sorry, user deploy is not allowed to execute '/usr/bin/docker info' as root on srv-2.",
+				},
+				wantStatus: http.StatusUnprocessableEntity,
+				wantCode:   apperr.CodeRemotePermissionDenied,
+			},
 		}
 
 		for _, tc := range cases {
@@ -822,6 +857,388 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 		if rm.uploadCalls != 0 || rm.streamCalls != 0 {
 			t.Fatalf("expected 0 uploads and 0 stream actions, got uploads=%d stream=%d", rm.uploadCalls, rm.streamCalls)
 		}
+	})
+
+	t.Run("compose action error classification separates daemon/registry/container errors from host docker/sudo permissions", func(t *testing.T) {
+		rootProbe := formatDockerProbeOutput(dockerProbeSpec{
+			uid:           0,
+			capSudo:       true,
+			dockerBin:     true,
+			directCompose: true,
+			directInfoOK:  true,
+		})
+		cases := []struct {
+			name       string
+			action     string // "pull", "up", "down"
+			stderr     string
+			wantStatus int
+			wantCode   string
+		}{
+			{
+				name:       "pull access denied returns 500 INTERNAL_ERROR",
+				action:     "pull",
+				stderr:     "Error response from daemon: pull access denied for private/image, repository does not exist or may require 'docker login': denied: requested access to the resource is denied",
+				wantStatus: http.StatusInternalServerError,
+				wantCode:   apperr.CodeInternalError,
+			},
+			{
+				name:       "container bind mount permission denied returns 500 INTERNAL_ERROR",
+				action:     "up",
+				stderr:     "Error response from daemon: error while creating mount source path '/data/app': mkdir /data/app: permission denied",
+				wantStatus: http.StatusInternalServerError,
+				wantCode:   apperr.CodeInternalError,
+			},
+			{
+				name:       "container OCI exec permission denied returns 500 INTERNAL_ERROR",
+				action:     "up",
+				stderr:     `Error response from daemon: failed to create task for container: OCI runtime create failed: exec: "/app/start.sh": permission denied: unknown`,
+				wantStatus: http.StatusInternalServerError,
+				wantCode:   apperr.CodeInternalError,
+			},
+			{
+				name:       "compose down daemon operation not permitted returns 500 INTERNAL_ERROR",
+				action:     "down",
+				stderr:     "Error response from daemon: cannot remove container stackpier-demo-web-1: operation not permitted",
+				wantStatus: http.StatusInternalServerError,
+				wantCode:   apperr.CodeInternalError,
+			},
+			{
+				name:       "sudo not allowed to execute during up returns 422 REMOTE_PERMISSION_DENIED",
+				action:     "up",
+				stderr:     "Sorry, user deploy is not allowed to execute '/usr/bin/docker compose -p stackpier-demo -f /opt/stackpier/workloads/demo/compose.yaml --env-file /opt/stackpier/workloads/demo/.env up -d --remove-orphans' as root on srv-2.",
+				wantStatus: http.StatusUnprocessableEntity,
+				wantCode:   apperr.CodeRemotePermissionDenied,
+			},
+			{
+				name:       "docker socket permission denied during up returns 422 REMOTE_PERMISSION_DENIED",
+				action:     "up",
+				stderr:     `Got permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: dial unix /var/run/docker.sock: connect: permission denied`,
+				wantStatus: http.StatusUnprocessableEntity,
+				wantCode:   apperr.CodeRemotePermissionDenied,
+			},
+			{
+				name:       "compose .env permission denied during up returns 422 REMOTE_PERMISSION_DENIED",
+				action:     "up",
+				stderr:     "failed to read /opt/stackpier/workloads/demo/.env: open /opt/stackpier/workloads/demo/.env: permission denied",
+				wantStatus: http.StatusUnprocessableEntity,
+				wantCode:   apperr.CodeRemotePermissionDenied,
+			},
+			{
+				name:       "docker config.json permission denied during pull returns 422 REMOTE_PERMISSION_DENIED",
+				action:     "pull",
+				stderr:     "open /home/deploy/.docker/config.json: permission denied",
+				wantStatus: http.StatusUnprocessableEntity,
+				wantCode:   apperr.CodeRemotePermissionDenied,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rm := &mockStreamRemote{
+					customCheck: true,
+					execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+						if isDockerProbeCmd(cmd) {
+							return rootProbe, nil
+						}
+						if isComposePathCheckCmd(cmd) {
+							return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n"}, nil
+						}
+						if tc.action == "pull" && strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " pull") {
+							return remote.CommandResult{ExitCode: 1, Stderr: tc.stderr}, nil
+						}
+						if tc.action == "up" && strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " up -d") {
+							return remote.CommandResult{ExitCode: 1, Stderr: tc.stderr}, nil
+						}
+						if tc.action == "down" && strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " down") {
+							return remote.CommandResult{ExitCode: 1, Stderr: tc.stderr}, nil
+						}
+						return remote.CommandResult{ExitCode: 0}, nil
+					},
+				}
+				drv := driver.NewDockerComposeDriver(rm, nil)
+				ref := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}
+				var err error
+				if tc.action == "down" {
+					err = drv.Remove(ctx, driver.RemoveComposeRequest{
+						ControlRequest: driver.ControlRequest{WorkloadRef: ref},
+					})
+				} else {
+					_, err = drv.Deploy(ctx, driver.DeployComposeRequest{
+						WorkloadRef:  ref,
+						TaskID:       "tsk-errcls",
+						DesiredState: driver.DesiredStateRunning,
+						ComposeYAML:  sampleYAML,
+						PullBeforeUp: tc.action == "pull",
+					})
+				}
+				assertAppErr(t, err, tc.wantStatus, tc.wantCode)
+			})
+		}
+	})
+
+	t.Run("ENV_READABLE=false escalation during Start enforces checkComposePathsStrict", func(t *testing.T) {
+		directDockerWithSudo := formatDockerProbeOutput(dockerProbeSpec{
+			uid:           1000,
+			capSudo:       true,
+			dockerBin:     true,
+			directCompose: true,
+			directInfoOK:  true,
+			sudoChecked:   true,
+			sudoCompose:   true,
+			sudoInfoOK:    true,
+		})
+
+		t.Run("strict check passes and escalates Start to sudo -n docker compose", func(t *testing.T) {
+			pathChecksSeen := 0
+			rm := &mockStreamRemote{
+				customCheck: true,
+				execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					if isDockerProbeCmd(cmd) {
+						return directDockerWithSudo, nil
+					}
+					if isComposePathCheckCmd(cmd) {
+						pathChecksSeen++
+						if pathChecksSeen == 1 {
+							return remote.CommandResult{
+								Stdout: "ENV_READABLE=false\nCOMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n",
+							}, nil
+						}
+						if !strings.Contains(cmd, "sudo -n sh -c") {
+							t.Errorf("second strict path check must run under sudo -n: %s", cmd)
+						}
+						return remote.CommandResult{
+							Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n",
+						}, nil
+					}
+					if strings.Contains(cmd, "ps -a --format json") {
+						return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+					}
+					return remote.CommandResult{ExitCode: 0}, nil
+				},
+			}
+			drv := driver.NewDockerComposeDriver(rm, nil)
+			state, err := drv.Start(ctx, driver.ControlRequest{
+				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			})
+			if err != nil {
+				t.Fatalf("Start failed: %v", err)
+			}
+			if state != driver.ObservedStateRunning {
+				t.Fatalf("state = %q, want running", state)
+			}
+			if pathChecksSeen != 2 {
+				t.Fatalf("expected 2 path checks (user + strict sudo recheck), got %d", pathChecksSeen)
+			}
+			var sawSudoStart, sawSudoPS bool
+			for _, c := range rm.snapshotCmds() {
+				if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.HasSuffix(c.Cmd, " start") {
+					sawSudoStart = true
+				}
+				if strings.Contains(c.Cmd, "sudo -n docker compose -p 'stackpier-blog' ps -a --format json") {
+					sawSudoPS = true
+				}
+			}
+			if !sawSudoStart || !sawSudoPS {
+				t.Fatalf("expected sudo start (%v) and sudo ps (%v)", sawSudoStart, sawSudoPS)
+			}
+		})
+
+		t.Run("strict check rejects non-root dir before running sudo -n docker compose", func(t *testing.T) {
+			pathChecksSeen := 0
+			rm := &mockStreamRemote{
+				customCheck: true,
+				execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					if isDockerProbeCmd(cmd) {
+						return directDockerWithSudo, nil
+					}
+					if isComposePathCheckCmd(cmd) {
+						pathChecksSeen++
+						if pathChecksSeen == 1 {
+							return remote.CommandResult{
+								Stdout: "ENV_READABLE=false\nCOMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n",
+							}, nil
+						}
+						// Simulate strict root-only pathChecks failing on non-root-owned directory.
+						return remote.CommandResult{ExitCode: 1}, nil
+					}
+					t.Fatalf("must not execute command after strict path check fails: %s", cmd)
+					return remote.CommandResult{}, nil
+				},
+			}
+			drv := driver.NewDockerComposeDriver(rm, nil)
+			_, err := drv.Start(ctx, driver.ControlRequest{
+				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/home/deploy/stackpier", Slug: "blog"},
+			})
+			assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)
+			if pathChecksSeen != 2 {
+				t.Fatalf("expected 2 path checks (user + strict sudo recheck), got %d", pathChecksSeen)
+			}
+		})
+
+		t.Run("ENV_READABLE=false with use_sudo=false returns 422 REMOTE_PERMISSION_DENIED", func(t *testing.T) {
+			rm := &mockStreamRemote{
+				customCheck: true,
+				execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					if isDockerProbeCmd(cmd) {
+						return formatDockerProbeOutput(dockerProbeSpec{
+							uid:           1000,
+							capSudo:       false,
+							dockerBin:     true,
+							directCompose: true,
+							directInfoOK:  true,
+						}), nil
+					}
+					if isComposePathCheckCmd(cmd) {
+						return remote.CommandResult{
+							Stdout: "ENV_READABLE=false\nCOMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n",
+						}, nil
+					}
+					t.Fatalf("unexpected docker compose command when .env unreadable: %s", cmd)
+					return remote.CommandResult{}, nil
+				},
+			}
+			drv := driver.NewDockerComposeDriver(rm, nil)
+			_, err := drv.Start(ctx, driver.ControlRequest{
+				WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			})
+			assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+		})
+	})
+
+	t.Run("TRAVERSE_NEEDS_SUDO=true handling for use_sudo=true and use_sudo=false", func(t *testing.T) {
+		t.Run("use_sudo=true with sudoDockerOK escalates both fileSudo and dockerSudo with strict recheck", func(t *testing.T) {
+			pathChecksSeen := 0
+			rm := &mockStreamRemote{
+				customCheck: true,
+				execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					if isDockerProbeCmd(cmd) {
+						return formatDockerProbeOutput(dockerProbeSpec{
+							uid:           1000,
+							capSudo:       true,
+							dockerBin:     true,
+							directCompose: true,
+							directInfoOK:  true,
+							sudoChecked:   true,
+							sudoCompose:   true,
+							sudoInfoOK:    true,
+						}), nil
+					}
+					if isComposePathCheckCmd(cmd) {
+						pathChecksSeen++
+						if pathChecksSeen == 1 {
+							return remote.CommandResult{
+								Stdout: "NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true\n",
+							}, nil
+						}
+						if !strings.Contains(cmd, "sudo -n sh -c") {
+							t.Errorf("second strict path check must run under sudo -n: %s", cmd)
+						}
+						return remote.CommandResult{
+							Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n",
+						}, nil
+					}
+					if strings.Contains(cmd, "ps -a --format json") {
+						return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+					}
+					return remote.CommandResult{ExitCode: 0}, nil
+				},
+			}
+			drv := driver.NewDockerComposeDriver(rm, nil)
+			res, err := drv.Deploy(ctx, driver.DeployComposeRequest{
+				WorkloadRef:  driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
+				TaskID:       "tsk-traverse",
+				DesiredState: driver.DesiredStateRunning,
+				ComposeYAML:  sampleYAML,
+				Env:          map[string]string{"KEY": "val"},
+			})
+			if err != nil {
+				t.Fatalf("Deploy failed: %v", err)
+			}
+			if res.ObservedState != driver.ObservedStateRunning {
+				t.Fatalf("ObservedState = %q, want running", res.ObservedState)
+			}
+			if pathChecksSeen != 2 {
+				t.Fatalf("expected 2 path checks, got %d", pathChecksSeen)
+			}
+			var sawSudoInstallEnvRoot, sawSudoComposeUp bool
+			for _, c := range rm.snapshotCmds() {
+				if strings.Contains(c.Cmd, "sudo -n install -m 0600") && strings.Contains(c.Cmd, ".env") {
+					if strings.Contains(c.Cmd, "-o 1000") {
+						t.Fatalf("when dockerSudo=true, .env should remain root-owned without -o 1000: %s", c.Cmd)
+					}
+					sawSudoInstallEnvRoot = true
+				}
+				if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.Contains(c.Cmd, "up -d --remove-orphans") {
+					sawSudoComposeUp = true
+				}
+			}
+			if !sawSudoInstallEnvRoot || !sawSudoComposeUp {
+				t.Fatalf("expected sudo env install (%v) and sudo compose up (%v)", sawSudoInstallEnvRoot, sawSudoComposeUp)
+			}
+		})
+
+		t.Run("use_sudo=true without sudoDockerOK returns 422 REMOTE_PERMISSION_DENIED", func(t *testing.T) {
+			rm := &mockStreamRemote{
+				customCheck: true,
+				execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					if isDockerProbeCmd(cmd) {
+						return formatDockerProbeOutput(dockerProbeSpec{
+							uid:            1000,
+							capSudo:        true,
+							dockerBin:      true,
+							directCompose:  true,
+							directInfoOK:   true,
+							sudoChecked:    true,
+							sudoCompose:    false,
+							sudoComposeErr: "Sorry, user deploy is not allowed to execute '/usr/bin/docker compose version' as root",
+							sudoInfoOK:     false,
+						}), nil
+					}
+					if isComposePathCheckCmd(cmd) {
+						return remote.CommandResult{
+							Stdout: "NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true\n",
+						}, nil
+					}
+					t.Fatalf("unexpected remote command after traverse permission error: %s", cmd)
+					return remote.CommandResult{}, nil
+				},
+			}
+			drv := driver.NewDockerComposeDriver(rm, nil)
+			_, err := drv.Start(ctx, driver.ControlRequest{
+				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
+			})
+			assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+		})
+
+		t.Run("use_sudo=false returns 422 REMOTE_PERMISSION_DENIED", func(t *testing.T) {
+			rm := &mockStreamRemote{
+				customCheck: true,
+				execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					if isDockerProbeCmd(cmd) {
+						return formatDockerProbeOutput(dockerProbeSpec{
+							uid:           1000,
+							capSudo:       false,
+							dockerBin:     true,
+							directCompose: true,
+							directInfoOK:  true,
+						}), nil
+					}
+					if isComposePathCheckCmd(cmd) {
+						return remote.CommandResult{
+							Stdout: "NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true\n",
+						}, nil
+					}
+					t.Fatalf("unexpected remote command after traverse permission error: %s", cmd)
+					return remote.CommandResult{}, nil
+				},
+			}
+			drv := driver.NewDockerComposeDriver(rm, nil)
+			_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
+				WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
+				ComposeYAML: sampleYAML,
+			})
+			assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+		})
 	})
 }
 
@@ -1632,6 +2049,116 @@ func TestDockerComposeRemove(t *testing.T) {
 		}
 		if !sawSudoDown || !sawSudoRm {
 			t.Fatalf("expected sudo down (%v) and sudo rm -rf (%v)", sawSudoDown, sawSudoRm)
+		}
+	})
+
+	t.Run("remove with missing compose.yaml ignores unreadable leftover .env without requiring sudo", func(t *testing.T) {
+		var pathCheckCmd string
+		rm := &mockStreamRemote{
+			customCheck: true,
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				if isDockerProbeCmd(cmd) {
+					return formatDockerProbeOutput(dockerProbeSpec{
+						uid:           1000,
+						capSudo:       false,
+						dockerBin:     true,
+						directCompose: true,
+						directInfoOK:  true,
+					}), nil
+				}
+				if isComposePathCheckCmd(cmd) {
+					pathCheckCmd = cmd
+					return remote.CommandResult{
+						Stdout: "ENV_READABLE=false\nCOMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=true\n",
+					}, nil
+				}
+				return remote.CommandResult{ExitCode: 0}, nil
+			},
+		}
+		drv := driver.NewDockerComposeDriver(rm, nil)
+		err := drv.Remove(ctx, driver.RemoveComposeRequest{
+			ControlRequest: driver.ControlRequest{
+				WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/home/deploy/stackpier", Slug: "blog"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Remove with missing compose.yaml and unreadable .env failed: %v", err)
+		}
+		wantGuard := `if [ -f '\''/home/deploy/stackpier/workloads/blog/compose.yaml'\'' ] && [ -e '\''/home/deploy/stackpier/workloads/blog/.env'\'' ] && [ ! -r '\''/home/deploy/stackpier/workloads/blog/.env'\'' ]; then`
+		if !strings.Contains(pathCheckCmd, wantGuard) {
+			t.Fatalf("path check script should guard ENV_READABLE check on compose.yaml existence:\n%s", pathCheckCmd)
+		}
+		var sawDown, sawRmDir bool
+		for _, c := range rm.snapshotCmds() {
+			if strings.Contains(c.Cmd, "sudo -n") {
+				t.Fatalf("unexpected sudo -n when compose.yaml is absent: %s", c.Cmd)
+			}
+			if c.Cmd == "LC_ALL=C docker compose -p 'stackpier-blog' down" {
+				sawDown = true
+			}
+			if c.Cmd == "LC_ALL=C rm -rf -- '/home/deploy/stackpier/workloads/blog'" {
+				sawRmDir = true
+			}
+		}
+		if !sawDown || !sawRmDir {
+			t.Fatalf("expected project-only down (%v) and rm -rf (%v)", sawDown, sawRmDir)
+		}
+	})
+
+	t.Run("remove with compose.yaml present and ENV_READABLE=false enforces checkComposePathsStrict before sudo down", func(t *testing.T) {
+		pathChecksSeen := 0
+		rm := &mockStreamRemote{
+			customCheck: true,
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				if isDockerProbeCmd(cmd) {
+					return formatDockerProbeOutput(dockerProbeSpec{
+						uid:           1000,
+						capSudo:       true,
+						dockerBin:     true,
+						directCompose: true,
+						directInfoOK:  true,
+						sudoChecked:   true,
+						sudoCompose:   true,
+						sudoInfoOK:    true,
+					}), nil
+				}
+				if isComposePathCheckCmd(cmd) {
+					pathChecksSeen++
+					if pathChecksSeen == 1 {
+						return remote.CommandResult{
+							Stdout: "ENV_READABLE=false\nCOMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n",
+						}, nil
+					}
+					if !strings.Contains(cmd, "sudo -n sh -c") {
+						t.Errorf("second strict path check must use sudo -n: %s", cmd)
+					}
+					return remote.CommandResult{
+						Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n",
+					}, nil
+				}
+				return remote.CommandResult{ExitCode: 0}, nil
+			},
+		}
+		drv := driver.NewDockerComposeDriver(rm, nil)
+		err := drv.Remove(ctx, driver.RemoveComposeRequest{
+			ControlRequest: driver.ControlRequest{
+				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Remove failed: %v", err)
+		}
+		if pathChecksSeen != 2 {
+			t.Fatalf("expected 2 path checks (user + strict sudo recheck), got %d", pathChecksSeen)
+		}
+		var sawSudoDown bool
+		for _, c := range rm.snapshotCmds() {
+			if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.HasSuffix(c.Cmd, " down") {
+				sawSudoDown = true
+			}
+		}
+		if !sawSudoDown {
+			t.Fatal("expected sudo -n docker compose down when compose.yaml exists and .env is unreadable")
 		}
 	})
 }

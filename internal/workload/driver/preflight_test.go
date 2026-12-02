@@ -273,4 +273,83 @@ check_file "$PWD/managed/workloads/demo/compose.yaml"
 		}
 		check("1000:755", false)
 	})
+
+	t.Run("non-traversable ancestor reports TRAVERSE_NEEDS_SUDO only for safe root-owned dir under non-root user", func(t *testing.T) {
+		dir2 := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir2, "managed", "workloads", "demo"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		const runLocked = `
+CUR_UID=$TEST_UID
+stat() {
+ case "$4" in
+  "$PWD/managed") printf '%s\n' "$META" ;;
+  *) printf '%s\n' 0:755 ;;
+ esac
+}
+test() {
+ if command test "$1" = "-x" && command test "$2" = "$PWD/managed"; then
+  return 1
+ fi
+ command test "$@"
+}
+check_file "$PWD/managed/workloads/demo/compose.yaml"
+`
+		cases := []struct {
+			name         string
+			uid          string
+			meta         string
+			wantErr      bool
+			wantTraverse bool
+		}{
+			{
+				name:         "root-owned 0700 under non-root user emits TRAVERSE_NEEDS_SUDO=true",
+				uid:          "1000",
+				meta:         "0:700",
+				wantErr:      false,
+				wantTraverse: true,
+			},
+			{
+				name:         "current-user-owned 0600 exits non-zero",
+				uid:          "1000",
+				meta:         "1000:600",
+				wantErr:      true,
+				wantTraverse: false,
+			},
+			{
+				name:         "root-owned 0700 under root user exits non-zero",
+				uid:          "0",
+				meta:         "0:700",
+				wantErr:      true,
+				wantTraverse: false,
+			},
+			{
+				name:         "root-owned group-writable 0720 exits non-zero before traverse escalation",
+				uid:          "1000",
+				meta:         "0:720",
+				wantErr:      true,
+				wantTraverse: false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := exec.Command(sh, "-c", composeUserPathChecks+runLocked)
+				cmd.Dir = dir2
+				cmd.Env = append(os.Environ(), "TEST_UID="+tc.uid, "META="+tc.meta)
+				out, err := cmd.CombinedOutput()
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("uid=%s meta=%s: err=%v, wantErr=%v, output=%q", tc.uid, tc.meta, err, tc.wantErr, string(out))
+				}
+				gotOut := strings.ReplaceAll(string(out), "\r\n", "\n")
+				if tc.wantTraverse {
+					want := "NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true\n"
+					if gotOut != want {
+						t.Fatalf("output = %q, want %q", gotOut, want)
+					}
+				} else if strings.Contains(gotOut, "TRAVERSE_NEEDS_SUDO") {
+					t.Fatalf("unexpected TRAVERSE_NEEDS_SUDO output: %q", gotOut)
+				}
+			})
+		}
+	})
 }
