@@ -155,7 +155,7 @@
 
 四类工作负载都支持 `deploy`、`start`、`stop` 和 `remove`。`restart` 仅适用于常驻类，`trigger` 仅适用于 `systemd_timer`。尚未成功部署的工作负载只能受理 `deploy` 或 `remove`。动作名和请求体合法后，若同一工作负载已有活跃任务，返回 `409 WORKLOAD_BUSY`。通过互斥检查后，对该负载不适用的动作或参数在入队前返回 `400 VALIDATION_ERROR`。只有 `remove` 接受 `purge_volumes` 参数，且只有 `docker_compose` 允许取 `true`。Compose 卸载任务的 `payload_json` 始终记录该值，默认 `false`。
 
-非法五段 Cron 在创建或修改配置时返回 `400 VALIDATION_ERROR`。需要目标机判断的原生 `OnCalendar` 在部署时校验。动作已受理后，客户端通过任务终态 `failed` 和 `error_code = VALIDATION_ERROR` 取得校验失败的结果。
+五段 Cron 的字段之间仅允许 ASCII 空格（U+0020）；以 Tab（U+0009）分隔等非法五段 Cron 在创建或 PATCH 时返回 `400 VALIDATION_ERROR`。需要目标机判断的原生 `OnCalendar` 在部署时校验。动作已受理后，客户端通过任务终态 `failed` 和 `error_code = VALIDATION_ERROR` 取得校验失败的结果。
 
 `spec_json` 和 `env_json` 均为 JSON 对象。创建与更新请求也接受旧字段 `spec` 和 `env`。同一请求同时提供一对新旧字段时返回 `400 VALIDATION_ERROR`。工作负载响应同时提供两种字段名，值相同。
 

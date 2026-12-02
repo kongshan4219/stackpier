@@ -52,7 +52,7 @@
 
 ### 3.1 阻断级缺陷（任意里程碑出现即判定不通过）
 
-- 受管命名空间越界：任意代码路径可修改、停用或删除非 `<managed_root>/workloads/<slug>/` 或非 `stackpier-` 前缀资源；
+- 受管命名空间越界：任意代码路径可修改、停用或删除受管目录范围外的文件、非 `stackpier-` 前缀的单元或项目，或接管不能证明归属的既有卷、清理 external 卷（卷归属不以名称前缀判定）；
 - 凭据泄露：`master_key`、`ssh_secret`、`ssh_passphrase` 或 `env_json` 原文进入运行日志、任务输出或未授权响应（鉴权通过后的查询 API 按已确认策略允许明文回显）；
 - 鉴权旁路：除 `GET /api/v1/health` 外的任意 `/api/v1/*` 端点在缺少或错误 Bearer Token 时返回非 `401`；
 - 构建违约：引入 CGO 强依赖或调用宿主机 `ssh`/`rsync` 命令行；
@@ -67,6 +67,7 @@
 | `M2` | 7×24 监控切片 | `M1` 回归 + `AT-06`, `AT-07` | 覆盖多挂载点解析、离线标记与 7 天样本清理 |
 | `M3` | 成品、任务与 `systemd` 切片 | `M2` 回归 + `AT-08`, `AT-09`, `AT-10`, `AT-14`, `AR-03`, `AR-04`, `SEC-03`, `SEC-04` | 覆盖 `binary`/`systemd_service` 全生命周期、并发互斥与重启恢复 |
 | `M4` | Docker、定时任务与后端总验收 | `M3` 回归 + `AT-11`, `AT-12`, `AT-13` + 后端全链路回归 | 全部 P0 条目绿灯，至少在 1 台真实测试 Linux 主机完成监控与四类 Workload 实机联调并记录证据，且 `docs/` 正式文档与实现核对一致后方可进入 `M5` |
+| `M4.1` | M4 后端修复与复验 | M4 全部 P0；重点复跑 `AT-01`, `AT-04`, `AT-09`, `AT-11`–`AT-14`, `AR-04`, `AR-05`, `SEC-01`, `SEC-03`, `SEC-04` | 本地隔离回归、竞态检查、独立审查及另行授权的 Linux 隔离资源复验均通过后，方可放行 M4、进入 `M5`；M4 历史记录不代替本轮证据 |
 
 M4 的 Linux 实机环境、各类负载的观测结果与清理对照见 [M4 后端实机验收记录](m4-linux-verification.md)。
 
@@ -88,8 +89,8 @@ M4 的 Linux 实机环境、各类负载的观测结果与清理对照见 [M4 �
 | `AT-08` | `M3` | `ART-01`, `ART-02` | 上传合法二进制成品、上传超上限文件、删除被引用成品与未引用成品 | 合法上传按 `<data_dir>/artifacts/<sha256>` 落盘并返回准确 `sha256` 与 `size_bytes`；超上限返回 `413 PAYLOAD_TOO_LARGE` 且不留临时文件；被引用删除返回 `409 ARTIFACT_IN_USE`，无引用删除清理元数据与无共享磁盘文件 |
 | `AT-09` | `M3` | `WKL-01`, `WKL-06` | 创建 `binary` 工作负载 → `deploy` → `PATCH` 改参数（验证不自动部署）→ 再次 `deploy` → `stop`/`start`/`restart` → 查 `logs` → 尝试直接 `DELETE`（被拒）→ `actions/remove` | 远端生成 `releases/<id>/<fn>`、`current` 软链、`.env`（`0600`）与 `stackpier-<slug>.service`；改配置递增 `config_revision` 但不改 `deployed_revision`；`remove` 清理单元与目录后再删库记录 |
 | `AT-10` | `M3` | `WKL-02` | 创建 `systemd_service` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → `actions/remove` | 生成受管 `stackpier-<slug>.service` 与 `.env`，无需成品上传；启停、日志与卸载均作用于受管单元并正确更新状态 |
-| `AT-11` | `M4` | `WKL-03` | 创建 `docker_compose` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → 分别以默认和 `purge_volumes: true` 执行 `remove` | 远端落盘 `compose.yaml` 与 `.env`，Compose 项目动作均指定 `-p stackpier-<slug>`；无 Docker 权限且开 `use_sudo` 时使用 `sudo -n`；默认卸载不带 `-v`，显式传参才带 `-v` |
-| `AT-12` | `M4` | `WKL-04` | 创建 `systemd_timer` 工作负载（非法规则 vs 合法原生 `OnCalendar` vs 合法 5 段 Cron）→ `deploy` → `stop`/`start` 开关 → `trigger` 手动触发 → 查 `logs` → `remove` | 非法规则在部署前校验失败返回 `VALIDATION_ERROR`；原生 `OnCalendar` 与标准 5 段 Cron 均正确转换并经 `systemd-analyze calendar` 校验落地 `stackpier-<slug>.service` + `.timer`；启停控制 `.timer` 状态（`enabled`/`disabled`）；`trigger` 触发 `.service` 执行；日志来自 `journalctl` |
+| `AT-11` | `M4` | `WKL-03` | 创建 `docker_compose` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → 分别以默认和 `purge_volumes: true` 执行 `remove` | 远端落盘 `compose.yaml` 与 `.env`，Compose 项目动作均指定 `-p stackpier-<slug>`；无 Docker 权限且开 `use_sudo` 时使用 `sudo -n`；默认卸载保卷；显式清卷只删除能证明归属的当前和历史受管卷，external 卷不清理，归属不明时拒绝风险操作并保留记录 |
+| `AT-12` | `M4` | `WKL-04` | 创建 `systemd_timer` 工作负载（非法规则 vs 合法原生 `OnCalendar` vs 合法 5 段 Cron）→ `deploy` → `stop`/`start` 开关 → `trigger` 手动触发 → 查 `logs` → `remove` | 五段 Cron 在创建、PATCH 与直接转换时均接受空格分隔，Tab 分隔返回 `VALIDATION_ERROR`；原生 `OnCalendar` 与标准 5 段 Cron 均正确转换并经 `systemd-analyze calendar` 校验落地 `stackpier-<slug>.service` + `.timer`；启停控制 `.timer` 状态（`enabled`/`disabled`）；`trigger` 触发 `.service` 执行；日志来自 `journalctl` |
 | `AT-13` | `M4` | `WKL-05` | 在线服务器触发批量/单工作负载 `sync`；随后将服务器置为 `offline` 再查询/同步工作负载 | 在线同步更新 `observed_state` 与 `last_synced_at`；服务器处于 `offline` 时明确标识为 `server_offline`，不使用上次同步结果 |
 | `AT-14` | `M3` | `TSK-01` | 发起部署/启停/卸载等变更动作并轮询 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}` | 接口立即返回 `202` 与 `task_id`；任务状态沿 `pending` → `running` → `succeeded`/`failed` 演进，完整记录时间戳、输出日志与失败错误码；`remove` 完成后 `tasks.workload_id` 置空但任务记录与 `payload_json` 快照保留可查 |
 

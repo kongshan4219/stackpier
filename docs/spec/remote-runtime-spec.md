@@ -110,7 +110,8 @@
 - **控制、日志与卸载**：
   - `start` / `stop` / `restart`：`docker compose -p stackpier-<slug> start|stop|restart`
   - 日志：`docker compose -p stackpier-<slug> logs --tail <lines> --no-color`
-  - 卸载（`remove`）：在绑定的 Engine 上执行 `down`，默认保留卷，只有显式 `purge_volumes: true` 才加 `-v`。按项目标签确认容器和网络已清零，清卷时也检查卷。正式 YAML 缺失时仍按项目名尝试卸载。无法确认清理结果时，任务失败并保留记录。确认后复检目录挂载点，再移除工作负载目录。
+  - 卷归属：保留自定义卷名。首次部署、更新及显式清卷均须在所选且绑定一致的 Engine 上核对实际卷。卷不存在时可按模型创建；既有非 external 卷不得仅凭名称、前缀或单个项目标签接管。不能证明属于该工作负载时，在可能修改或删除该卷的动作前拒绝。external 卷不纳管、永不清理。
+  - 卸载（`remove`）：在绑定的 Engine 上执行 `down`，默认保留卷，只有显式 `purge_volumes: true` 才清理经重新取证的当前及已退出配置的受管卷。按项目标签确认容器和网络已清零，清卷时也检查卷。正式 YAML 缺失时仍按项目名尝试卸载。无法确认清理结果时，任务失败并保留记录。确认后复检目录挂载点，再移除工作负载目录。
 
 ### 3.4 `systemd_timer`（本机定时任务）
 
@@ -122,7 +123,7 @@
   - `persistent`（布尔，默认 `true`）
   - `working_dir`（默认 `<workload_dir>`）
   - `run_user`（可选）
-- **Cron 转换**：创建或修改配置时校验五段表达式。月份和星期支持英文缩写，`0` 和 `7` 都表示周日。数值区间可表示为 `..`，星期区间展开为星期名称列表，如 `1-5` 对应 `Mon,Tue,Wed,Thu,Fri`。日期与星期都以明确取值开头时取并集，例如 `17 3 13 * mon` 生成 `*-*-13 03:17:00` 和 `Mon *-*-* 03:17:00` 两行。任一字段以 `*` 开头时取交集，例如 `0 0 */2 * 1` 只在同时为奇数日和周一的午夜触发。
+- **Cron 转换**：创建、PATCH 与直接转换均只接受 ASCII 空格（U+0020）分隔五个字段；以 ASCII Tab（U+0009）分隔返回 `VALIDATION_ERROR`。该限制不改变原生 `OnCalendar` 的校验。月份和星期支持英文缩写，`0` 和 `7` 都表示周日。数值区间可表示为 `..`，星期区间展开为星期名称列表，如 `1-5` 对应 `Mon,Tue,Wed,Thu,Fri`。日期与星期都以明确取值开头时取并集，例如 `17 3 13 * mon` 生成 `*-*-13 03:17:00` 和 `Mon *-*-* 03:17:00` 两行。任一字段以 `*` 开头时取交集，例如 `0 0 */2 * 1` 只在同时为奇数日和周一的午夜触发。
 - **部署**：逐条执行 `systemd-analyze calendar -- <表达式>`，全部通过才进入远端变更阶段。非法规则返回 `VALIDATION_ERROR`，首次部署的草稿仍可直接删除。写入 `.env`（`0600`）和可选的 `run.sh`（`0755`，CRLF 转为 LF）。显式 `exec_start` 优先。仅提供脚本时，有 shebang 则直接执行，否则使用 `/bin/sh <workload_dir>/run.sh`。安装 `Type=oneshot` 的 `.service` 和引用该服务的 `.timer`，执行 `daemon-reload`，再按期望状态启用或停用 `.timer`。切换至仅 `exec_start` 时，在新单元生效后清理旧脚本。
 - **控制、观测与卸载**：
   - `start` / `stop`：`systemctl enable --now` / `disable --now stackpier-<slug>.timer`（`observed_state` 为 `enabled` / `disabled`）
