@@ -215,17 +215,17 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	}
 	// Deploy and control already query remote state after their last remote mutation.
 	// Refresh on failure as well, but preserve the original action error and revision.
+	hasObservation := err == nil && action != task.ActionRemove
 	if err != nil {
 		state = ObservedStateUnknown
-	}
-	if err != nil && shouldRefreshAfterFailure(w, err) && ref.Target.ServerID != "" && !offline && ctx.Err() == nil {
-		refreshCtx, cancel := o.queryContext(ctx)
-		observed, refreshErr := o.syncByType(refreshCtx, w.Type, ref)
-		cancel()
-		if refreshErr == nil {
-			state = observed
-		} else {
-			state = ObservedStateUnknown
+		if shouldRefreshAfterFailure(w, err) && ref.Target.ServerID != "" && !offline && ctx.Err() == nil {
+			refreshCtx, cancel := o.queryContext(ctx)
+			observed, refreshErr := o.syncByType(refreshCtx, w.Type, ref)
+			cancel()
+			if refreshErr == nil {
+				state = observed
+				hasObservation = true
+			}
 		}
 	}
 	if offline {
@@ -242,7 +242,11 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 				return o.workloads.ApplyDeploySuccessTx(ctx, tx, w.ID, w.ConfigRevision, state, now)
 			}
 		}
-		return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, state, &now)
+		var syncedAt *string
+		if hasObservation {
+			syncedAt = &now
+		}
+		return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, state, syncedAt)
 	}}, err
 }
 
@@ -251,22 +255,26 @@ func shouldRefreshAfterFailure(w Workload, err error) bool {
 	if !errors.As(err, &actionError) || actionError.Code != apperr.CodeValidationError {
 		return true
 	}
-	// Remote OnCalendar validation fails after reaching the host; if this timer was already
-	// deployed, refresh via SyncTimerStatus so observed_state recovers to enabled/disabled
-	// rather than staying at "unknown". Local validation errors still skip remote SSH.
-	return w.DeployedRevision > 0 && isRemoteCalendarValidationError(actionError)
-}
-
-func isRemoteCalendarValidationError(appErr *apperr.AppError) bool {
-	if appErr == nil || appErr.Code != apperr.CodeValidationError {
+	// Rejected remote models and calendars don't describe the running revision.
+	// Only query a published project/unit; local validation needs no SSH.
+	if w.DeployedRevision == 0 {
 		return false
 	}
-	details, ok := appErr.Details.(map[string]any)
-	if !ok {
-		return false
+	details, _ := actionError.Details.(map[string]any)
+	switch w.Type {
+	case TypeDockerCompose:
+		// The local spec decoder and remote Compose checks share a field.
+		// Only validation performed on the candidate warrants SSH.
+		if details["field"] == "spec.compose_yaml" {
+			switch details["reason"] {
+			case "invalid_compose_config", "image_required", "unsafe_bind_source":
+				return true
+			}
+		}
+	case TypeSystemdTimer:
+		return details["reason"] == "invalid_on_calendar"
 	}
-	reason, _ := details["reason"].(string)
-	return reason == "invalid_on_calendar"
+	return false
 }
 
 func (o *Operations) execute(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef) (string, error) {
@@ -580,7 +588,11 @@ func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 		}
 	}
 	now := clock.FormatRFC3339(clock.Now())
-	_, err = o.workloads.db.ExecContext(ctx, `UPDATE workloads SET observed_state=?,last_synced_at=?,updated_at=? WHERE id=? AND sync_generation=? AND ?=(SELECT COALESCE(MAX(rowid),0) FROM tasks WHERE workload_id=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE workload_id=? AND status IN ('pending','running'))`, state, now, now, id, syncGeneration, generation, id, id)
+	var syncedAt *string
+	if !offline {
+		syncedAt = &now
+	}
+	_, err = o.workloads.db.ExecContext(ctx, `UPDATE workloads SET observed_state=?,last_synced_at=COALESCE(?,last_synced_at),updated_at=? WHERE id=? AND sync_generation=? AND ?=(SELECT COALESCE(MAX(rowid),0) FROM tasks WHERE workload_id=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE workload_id=? AND status IN ('pending','running'))`, state, syncedAt, now, id, syncGeneration, generation, id, id)
 	if err != nil {
 		return w, err
 	}
