@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,11 +42,12 @@ const (
 var (
 	m4AnyUnitRe        = regexp.MustCompile(`stackpier-[a-z0-9-]+\.(?:service|timer)`)
 	m4ServiceUnitRe    = regexp.MustCompile(`stackpier-[a-z0-9-]+\.service`)
-	m4TimerUnitRe      = regexp.MustCompile(`stackpier-[a-z0-9-]+\.timer`)
+	m4ShowRe           = regexp.MustCompile(`^systemctl show(?: --all)?(?: -p [A-Za-z]+)+ --(?: 'stackpier-[a-z0-9-]+\.(?:service|timer)')+$`)
+	m4ControlRe        = regexp.MustCompile(`^(?:sudo -n )?systemctl (start|restart|stop|enable|disable --now|enable --now) -- '(stackpier-[a-z0-9-]+\.(?:service|timer))'$`)
 	m4ComposeProjectRe = regexp.MustCompile(`-p\s+'?(stackpier-[a-z0-9-]+)'?`)
 	m4WorkloadSlugRe   = regexp.MustCompile(`/workloads/([a-z0-9][a-z0-9-]*)`)
 	m4StageDirRe       = regexp.MustCompile(`/tmp/stackpier-stage-[A-Za-z0-9._-]+`)
-	m4InstallFromRe    = regexp.MustCompile(`(sudo -n )?install (?:-o \d+ )?-m ([0-7]{4}) -T -- '([^']+)' '([^']+)' && (?:sudo -n )?mv -Tf -- '[^']+' '([^']+)'`)
+	m4InstallFromRe    = regexp.MustCompile(`(sudo -n )?install (?:-o \d+ )?-m ([0-7]{4}) -T -- '([^']+)' '([^']+)' && (?:sudo -n )?mv -Tf -- '([^']+)' '([^']+)'`)
 	m4SHA256PathRe     = regexp.MustCompile(`sha256sum -- '([^']+)'`)
 )
 
@@ -74,6 +78,7 @@ type m4DualDriverHost struct {
 	servers map[string]*m4ServerConfig
 
 	commands       []m4RecordedCommand
+	uploadCalls    map[string]int
 	uploads        map[string]map[string]string          // serverID -> stagePath -> content
 	installedFiles map[string]map[string]m4InstalledFile // serverID -> destPath -> file
 	installedUnits map[string]bool                       // serverID/unit -> true
@@ -106,6 +111,7 @@ func newM4DualDriverHost() *m4DualDriverHost {
 	return &m4DualDriverHost{
 		servers:          make(map[string]*m4ServerConfig),
 		uploads:          make(map[string]map[string]string),
+		uploadCalls:      make(map[string]int),
 		installedFiles:   make(map[string]map[string]m4InstalledFile),
 		installedUnits:   make(map[string]bool),
 		composeFiles:     make(map[string]bool),
@@ -195,16 +201,16 @@ func (h *m4DualDriverHost) commandsFor(serverID string) []string {
 	return out
 }
 
-func (h *m4DualDriverHost) clearUploads(serverID string) {
+func (h *m4DualDriverHost) resetUploadCount(serverID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.uploads, serverID)
+	delete(h.uploadCalls, serverID)
 }
 
 func (h *m4DualDriverHost) uploadCountFor(serverID string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.uploads[serverID])
+	return h.uploadCalls[serverID]
 }
 
 func (h *m4DualDriverHost) installedFile(serverID, destPath string) (m4InstalledFile, bool) {
@@ -237,6 +243,10 @@ func (h *m4DualDriverHost) Upload(ctx context.Context, target remote.Target, rem
 	defer h.mu.Unlock()
 	if _, ok := ctx.Deadline(); !ok {
 		h.missingDeadline = true
+	}
+	h.uploadCalls[target.ServerID]++
+	if path.Clean(remotePath) != remotePath || !h.activeStageDirs[target.ServerID+":"+path.Dir(remotePath)] {
+		return fmt.Errorf("upload outside active staging directory: %s", remotePath)
 	}
 	if h.uploads[target.ServerID] == nil {
 		h.uploads[target.ServerID] = make(map[string]string)
@@ -392,6 +402,11 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 		}
 		if strings.Contains(cmd, "rm -rf --") && !strings.Contains(cmd, "install ") {
 			delete(h.activeStageDirs, stageKey)
+			for p := range h.uploads[target.ServerID] {
+				if path.Dir(p) == stageDir {
+					delete(h.uploads[target.ServerID], p)
+				}
+			}
 			h.cleanedStageDirs = append(h.cleanedStageDirs, stageKey)
 			return remote.CommandResult{ExitCode: 0}, nil
 		}
@@ -410,14 +425,18 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 	}
 
 	// 8. Atomic file installation from staging directory.
-	if m := m4InstallFromRe.FindStringSubmatch(cmd); len(m) == 6 {
+	if strings.Contains(cmd, "install ") && strings.Contains(cmd, " -T ") {
+		m := m4InstallFromRe.FindStringSubmatch(cmd)
+		if m == nil || m[4] != m[5] {
+			return remote.CommandResult{ExitCode: 1, Stderr: "invalid atomic install command"}, nil
+		}
 		usedSudo := m[1] != ""
 		mode := m[2]
 		stageFile := m[3]
-		destPath := m[5]
-		content := ""
-		if serverUploads := h.uploads[target.ServerID]; serverUploads != nil {
-			content = serverUploads[stageFile]
+		destPath := m[6]
+		content, exists := h.uploads[target.ServerID][stageFile]
+		if !exists {
+			return remote.CommandResult{ExitCode: 1, Stderr: "missing staged source"}, nil
 		}
 		if h.installedFiles[target.ServerID] == nil {
 			h.installedFiles[target.ServerID] = make(map[string]m4InstalledFile)
@@ -507,8 +526,17 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 	}
 
 	// 11. Systemd show (preflight checkManaged/checkManagedTimer, queryUnitState, queryTimerState, SyncStatus, SyncTimerStatus).
-	if idx := strings.Index(cmd, "systemctl show"); idx >= 0 {
-		showCmd := cmd[idx:]
+	systemCmd := strings.TrimPrefix(cmd, "export LC_ALL=C; ")
+	systemCmd = strings.TrimPrefix(systemCmd, "LC_ALL=C ")
+	showCmd := strings.TrimPrefix(systemCmd, "sudo -n ")
+	// The managed-path preflight ends its quoted sh script with a single show query.
+	if script, ok := strings.CutPrefix(showCmd, "sh -c 'set -eu\n"); ok {
+		lastLine := strings.LastIndexByte(script, '\n') + 1
+		if query, quoted := strings.CutSuffix(script[lastLine:], "'"); quoted && !strings.Contains(script[:lastLine], "systemctl ") {
+			showCmd = strings.ReplaceAll(query, `'\''`, "'")
+		}
+	}
+	if m4ShowRe.MatchString(showCmd) {
 		units := extractShowUnits(showCmd)
 		wantID := strings.Contains(showCmd, "-p Id")
 		wantFragment := strings.Contains(showCmd, "-p FragmentPath")
@@ -564,22 +592,27 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 
 	// 12. Systemd control actions (enable/disable/start/stop/restart).
 	if strings.Contains(cmd, "systemctl ") {
-		if timerUnit := m4TimerUnitRe.FindString(cmd); timerUnit != "" {
-			key := target.ServerID + "/" + timerUnit
-			switch {
-			case strings.Contains(cmd, "disable --now"):
-				h.timerState[key] = "inactive"
-			case strings.Contains(cmd, "enable --now"):
-				h.timerState[key] = "active"
+		for _, part := range strings.Split(systemCmd, " && ") {
+			if strings.TrimPrefix(part, "sudo -n ") == "systemctl daemon-reload" {
+				continue
 			}
-		}
-		if svcUnit := m4ServiceUnitRe.FindString(cmd); svcUnit != "" {
-			key := target.ServerID + "/" + svcUnit
-			switch {
-			case strings.Contains(cmd, "disable --now") || strings.Contains(cmd, "systemctl stop"):
-				h.serviceState[key] = "inactive"
-			case strings.Contains(cmd, "systemctl start") || strings.Contains(cmd, "systemctl restart"):
-				h.serviceState[key] = "active"
+			m := m4ControlRe.FindStringSubmatch(part)
+			if m == nil {
+				return remote.CommandResult{ExitCode: 1, Stderr: "unsupported systemctl command: " + part}, nil
+			}
+			key := target.ServerID + "/" + m[2]
+			if !h.installedUnits[key] {
+				return remote.CommandResult{ExitCode: 4, Stderr: "unit not found: " + m[2]}, nil
+			}
+			states := h.serviceState
+			if strings.HasSuffix(m[2], ".timer") {
+				states = h.timerState
+			}
+			switch m[1] {
+			case "stop", "disable --now":
+				states[key] = "inactive"
+			case "start", "restart", "enable --now":
+				states[key] = "active"
 			}
 		}
 		return remote.CommandResult{ExitCode: 0}, nil
@@ -592,6 +625,56 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 	}
 
 	return remote.CommandResult{ExitCode: 0}, nil
+}
+
+func TestM4Fixture(t *testing.T) {
+	h := newM4DualDriverHost()
+	target := remote.Target{ServerID: "fixture"}
+	ctx := context.Background()
+	const dir = "/tmp/stackpier-stage-test"
+	const source = dir + "/unit"
+	exec := func(cmd string, wantOK bool) remote.CommandResult {
+		t.Helper()
+		res, err := h.Exec(ctx, target, cmd)
+		if err != nil || (res.ExitCode == 0) != wantOK {
+			t.Errorf("%q: exit=%d err=%v, want success=%t", cmd, res.ExitCode, err, wantOK)
+		}
+		return res
+	}
+	install := func(src, mvSrc, dest string, wantOK bool) {
+		t.Helper()
+		exec(fmt.Sprintf("install -m 0644 -T -- '%s' '/tmp/unit.new' && mv -Tf -- '%s' '%s'", src, mvSrc, dest), wantOK)
+		if _, exists := h.installedFile(target.ServerID, dest); exists != wantOK {
+			t.Errorf("%s exists=%t, want %t", dest, exists, wantOK)
+		}
+	}
+	if err := h.Upload(ctx, target, source, strings.NewReader("unit")); err == nil {
+		t.Error("upload before mkdir succeeded")
+	}
+	exec("mkdir -m 0700 -- '"+dir+"'", true)
+	if err := h.Upload(ctx, target, source, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	install(source+".missing", "/tmp/unit.new", "/missing-source", false)
+	install(source, "/tmp/wrong", "/wrong-move", false)
+	for _, unit := range []string{"stackpier-test.service", "stackpier-test.timer"} {
+		install(source, "/tmp/unit.new", "/etc/systemd/system/"+unit, true)
+		show := "systemctl show -p ActiveState -- '" + unit + "'"
+		if res := exec(show, true); !strings.Contains(res.Stdout, "ActiveState=inactive\n") {
+			t.Errorf("new %s: %s", unit, res.Stdout)
+		}
+		invalid := "systemctl start-invalid -- '" + unit + "'"
+		exec(invalid, false)
+		exec(invalid+" && "+show, false)
+		exec(show+" && "+invalid, false)
+		exec("systemctl start -- '"+unit+"'", true)
+		if res := exec(show, true); !strings.Contains(res.Stdout, "ActiveState=active\n") {
+			t.Errorf("started %s: %s", unit, res.Stdout)
+		}
+	}
+	exec("rm -rf -- '"+dir+"'", true)
+	exec("mkdir -m 0700 -- '"+dir+"'", true)
+	install(source, "/tmp/unit.new", "/after-cleanup", false)
 }
 
 func extractSlugFromPath(s string) string {
@@ -630,12 +713,12 @@ func extractShowUnits(showCmd string) []string {
 
 func systemdStatePair(state, activeSub string) (active, sub string) {
 	switch state {
-	case "inactive":
-		return "inactive", "dead"
+	case "active":
+		return "active", activeSub
 	case "failed":
 		return "failed", "failed"
 	default:
-		return "active", activeSub
+		return "inactive", "dead"
 	}
 }
 
@@ -1023,6 +1106,19 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	if w1Patched.Env["API_SECRET"] != envV2Dollar || w1Patched.Env["QUOTED_SECRET"] != envV2Clean {
 		t.Fatalf("patched env_json mismatch: %+v", w1Patched.Env)
 	}
+	detailRec := doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"/"+w1.ID, m4TestMasterKey, "")
+	var detail struct {
+		Data struct {
+			Spec workload.DockerComposeSpec `json:"spec_json"`
+			Env  map[string]string          `json:"env_json"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil || detailRec.Code != http.StatusOK {
+		t.Fatalf("GET after PATCH: status=%d err=%v", detailRec.Code, err)
+	}
+	if detail.Data.Spec.ComposeYAML != composeV2 || !maps.Equal(detail.Data.Env, map[string]string{"API_SECRET": envV2Dollar, "QUOTED_SECRET": envV2Clean}) {
+		t.Fatal("GET after PATCH did not return the updated Compose YAML and environment")
+	}
 	if env.host.execCount() != callsBeforePatch {
 		t.Fatalf("PATCH executed remote commands: before=%d after=%d", callsBeforePatch, env.host.execCount())
 	}
@@ -1238,7 +1334,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		"spec_json": {"compose_yaml": "services:\n  app:\n    image: alpine:3.20\n"},
 		"env_json": {"SECRET": %q}
 	}`, srvNoDocker.ID, noDockerEnvSecret))
-	env.host.clearUploads(srvNoDocker.ID)
+	env.host.resetUploadCount(srvNoDocker.ID)
 	noDockerTask := env.enqueueAction(t, wNoDocker.ID, task.ActionDeploy, "")
 	noDockerDone, _ := env.waitTask(t, noDockerTask.ID, task.StatusFailed)
 	if noDockerDone.ErrorCode != apperr.CodeDockerUnavailable {
@@ -1271,6 +1367,28 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		noDockerEnvSecret,
 		"wrong-bearer-token-at11",
 	)
+}
+
+func assertM4Calendars(t *testing.T, content string, commands []string, want ...string) {
+	t.Helper()
+	var installed, validated []string
+	for _, line := range strings.Split(content, "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "OnCalendar="); ok {
+			installed = append(installed, value)
+		}
+	}
+	for _, cmd := range commands {
+		if _, args, ok := strings.Cut(cmd, "systemd-analyze calendar "); ok {
+			validated = append(validated, args)
+		}
+	}
+	var wantArgs []string
+	for _, value := range want {
+		wantArgs = append(wantArgs, "-- '"+value+"'")
+	}
+	if !slices.Equal(installed, want) || !slices.Equal(validated, wantArgs) {
+		t.Fatalf("OnCalendar=%q, validation arguments=%q, want %q and %q", installed, validated, want, wantArgs)
+	}
 }
 
 // TestAT12_SystemdTimerLifecycle verifies AT-12, AT-14, SEC-01, SEC-03, SEC-04,
@@ -1328,7 +1446,7 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 		}
 	}`, srv.ID))
 	env.host.clearCommands()
-	env.host.clearUploads(srv.ID)
+	env.host.resetUploadCount(srv.ID)
 	_, createdBeforeBadCal, _ := env.host.stageStats()
 
 	badCalTask := env.enqueueAction(t, badCalDraft.ID, task.ActionDeploy, "")
@@ -1438,8 +1556,8 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 	if !ok || tmrUnit.Mode != "0644" {
 		t.Fatalf("installed backup .timer = {ok:%t mode:%q}", ok, tmrUnit.Mode)
 	}
+	assertM4Calendars(t, tmrUnit.Content, env.host.commandsFor(srv.ID), "*-*-* 03:00:00")
 	for _, wantLine := range []string{
-		"OnCalendar=*-*-* 03:00:00",
 		"Persistent=true",
 		"Unit=stackpier-backup.service",
 		"WantedBy=timers.target",
@@ -1511,8 +1629,6 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 		wantCronCal2 = "Mon,Tue,Wed,Thu,Fri *-*-* 02:30:00"
 	)
 	for _, wantLine := range []string{
-		"OnCalendar=" + wantCronCal1,
-		"OnCalendar=" + wantCronCal2,
 		"Persistent=false",
 		"Unit=stackpier-report.service",
 	} {
@@ -1520,18 +1636,7 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 			t.Fatalf("report .timer missing %q:\n%s", wantLine, reportTmr.Content)
 		}
 	}
-	var sawCronCal1, sawCronCal2 bool
-	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "systemd-analyze calendar -- '"+wantCronCal1+"'") {
-			sawCronCal1 = true
-		}
-		if strings.Contains(cmd, "systemd-analyze calendar -- '"+wantCronCal2+"'") {
-			sawCronCal2 = true
-		}
-	}
-	if !sawCronCal1 || !sawCronCal2 {
-		t.Fatalf("expected systemd-analyze calendar for both expanded expressions: cal1=%t cal2=%t cmds=%v", sawCronCal1, sawCronCal2, env.host.commandsFor(srv.ID))
-	}
+	assertM4Calendars(t, reportTmr.Content, env.host.commandsFor(srv.ID), wantCronCal1, wantCronCal2)
 
 	// Review Focus #5 (deployed timer path): patching an already-deployed timer to an invalid
 	// OnCalendar and redeploying fails with VALIDATION_ERROR without mutating remote, keeps
@@ -1545,7 +1650,7 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 	}`)
 	decodeWorkloadData(t, badPatchRec, http.StatusOK)
 	env.host.clearCommands()
-	env.host.clearUploads(srv.ID)
+	env.host.resetUploadCount(srv.ID)
 	_, createdBeforeBadRedeploy, _ := env.host.stageStats()
 	badRedeployTask := env.enqueueAction(t, reportTimer.ID, task.ActionDeploy, "")
 	badRedeployDone, _ := env.waitTask(t, badRedeployTask.ID, task.StatusFailed)
@@ -1787,6 +1892,13 @@ func TestAT13_AllWorkloadTypesSyncAndOffline(t *testing.T) {
 			t.Fatalf("single sync %s did not refresh last_synced_at: got %v", id, synced.LastSyncedAt)
 		}
 		assertWorkloadShanghaiRFC3339(t, "single sync last_synced_at", *synced.LastSyncedAt)
+		var state, timestamp string
+		if err := env.db.QueryRow(`SELECT observed_state, last_synced_at FROM workloads WHERE id=?`, id).Scan(&state, &timestamp); err != nil {
+			t.Fatal(err)
+		}
+		if synced.ID != id || state != synced.ObservedState || timestamp != *synced.LastSyncedAt {
+			t.Fatalf("single sync %s: SQLite (%q, %q), response %s (%q, %q)", id, state, timestamp, synced.ID, synced.ObservedState, *synced.LastSyncedAt)
+		}
 	}
 
 	// 2. Drift #2 -> batch runtime.Operations.Refresh(ctx) updates all 4 observed_state and last_synced_at.
@@ -1808,9 +1920,20 @@ func TestAT13_AllWorkloadTypesSyncAndOffline(t *testing.T) {
 		wTimer.ID:   workload.ObservedStateEnabled,
 	}
 	listAfterRefresh, totalAfterRefresh := decodeWorkloadList(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"?server_id="+srv.ID, m4TestMasterKey, ""))
-	if totalAfterRefresh != 4 || len(listAfterRefresh) != 4 {
-		t.Fatalf("list after refresh count = %d/%d, want 4", len(listAfterRefresh), totalAfterRefresh)
+	assertListIDs := func(items []workload.Workload, total int, want []string) {
+		t.Helper()
+		var got []string
+		for _, item := range items {
+			got = append(got, item.ID)
+		}
+		slices.Sort(got)
+		expected := slices.Clone(want)
+		slices.Sort(expected)
+		if total != len(want) || !slices.Equal(got, expected) {
+			t.Fatalf("list IDs=%q total=%d, want %q", got, total, expected)
+		}
 	}
+	assertListIDs(listAfterRefresh, totalAfterRefresh, allIDs)
 	for _, item := range listAfterRefresh {
 		if item.ObservedState != drift2Want[item.ID] {
 			t.Fatalf("Refresh %s (%s) observed_state = %q, want %q", item.ID, item.Type, item.ObservedState, drift2Want[item.ID])
@@ -1835,29 +1958,28 @@ func TestAT13_AllWorkloadTypesSyncAndOffline(t *testing.T) {
 
 	for _, listURL := range []string{workloadsURL, workloadsURL + "?server_id=" + srv.ID} {
 		items, total := decodeWorkloadList(t, doJSONRequest(t, env.handler, http.MethodGet, listURL, m4TestMasterKey, ""))
-		if total != 4 || len(items) != 4 {
-			t.Fatalf("offline %s returned %d/%d items, want 4", listURL, len(items), total)
-		}
+		assertListIDs(items, total, allIDs)
 		for _, item := range items {
 			if item.ObservedState != workload.ObservedStateServerOffline {
 				t.Fatalf("offline %s item %s (%s) observed_state = %q, want server_offline", listURL, item.ID, item.Type, item.ObservedState)
 			}
 		}
 	}
-	for _, wType := range []string{workload.TypeBinary, workload.TypeSystemdService, workload.TypeDockerCompose, workload.TypeSystemdTimer} {
+	for wType, id := range map[string]string{workload.TypeBinary: wBinary.ID, workload.TypeSystemdService: wService.ID, workload.TypeDockerCompose: wCompose.ID, workload.TypeSystemdTimer: wTimer.ID} {
 		items, total := decodeWorkloadList(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"?server_id="+srv.ID+"&type="+wType, m4TestMasterKey, ""))
-		if total != 1 || len(items) != 1 || items[0].ObservedState != workload.ObservedStateServerOffline {
+		assertListIDs(items, total, []string{id})
+		if items[0].Type != wType || items[0].ServerID != srv.ID || items[0].ObservedState != workload.ObservedStateServerOffline {
 			t.Fatalf("offline filtered list type=%s got %+v (total=%d), want 1 server_offline", wType, items, total)
 		}
 	}
 	for _, id := range allIDs {
 		got := env.getWorkload(t, id)
-		if got.ObservedState != workload.ObservedStateServerOffline {
+		if got.ID != id || got.ObservedState != workload.ObservedStateServerOffline {
 			t.Fatalf("offline GET /workloads/%s (%s) observed_state = %q, want server_offline", id, got.Type, got.ObservedState)
 		}
 		syncRec := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL+"/"+id+"/sync", m4TestMasterKey, "")
 		synced := decodeWorkloadData(t, syncRec, http.StatusOK)
-		if synced.ObservedState != workload.ObservedStateServerOffline {
+		if synced.ID != id || synced.ObservedState != workload.ObservedStateServerOffline {
 			t.Fatalf("offline POST /workloads/%s/sync (%s) observed_state = %q, want server_offline", id, synced.Type, synced.ObservedState)
 		}
 	}
@@ -1892,7 +2014,7 @@ func TestAT13_AllWorkloadTypesSyncAndOffline(t *testing.T) {
 	for _, id := range allIDs {
 		rec := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL+"/"+id+"/sync", m4TestMasterKey, "")
 		synced := decodeWorkloadData(t, rec, http.StatusOK)
-		if synced.ObservedState != recoveredWant[id] {
+		if synced.ID != id || synced.ObservedState != recoveredWant[id] {
 			t.Fatalf("recovered sync %s (%s) observed_state = %q, want %q", id, synced.Type, synced.ObservedState, recoveredWant[id])
 		}
 		if synced.LastSyncedAt == nil || *synced.LastSyncedAt == staleTS3 {
@@ -1901,9 +2023,7 @@ func TestAT13_AllWorkloadTypesSyncAndOffline(t *testing.T) {
 		assertWorkloadShanghaiRFC3339(t, "recovered last_synced_at", *synced.LastSyncedAt)
 	}
 	finalList, finalTotal := decodeWorkloadList(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"?server_id="+srv.ID, m4TestMasterKey, ""))
-	if finalTotal != 4 || len(finalList) != 4 {
-		t.Fatalf("final list count = %d/%d, want 4", len(finalList), finalTotal)
-	}
+	assertListIDs(finalList, finalTotal, allIDs)
 	for _, item := range finalList {
 		if item.ObservedState != recoveredWant[item.ID] {
 			t.Fatalf("final list %s (%s) observed_state = %q, want %q", item.ID, item.Type, item.ObservedState, recoveredWant[item.ID])
