@@ -83,9 +83,9 @@
 | `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载或任务不存在 | `resource`, `id` |
 | `409` | `CONFLICT` | 资源唯一约束冲突（如同一服务器下 `slug` 重复） | `field` |
 | `409` | `SERVER_HAS_WORKLOADS` | 删除服务器时其下仍存在工作负载记录 | `server_id`, `workload_count` |
-| `409` | `ARTIFACT_IN_USE` | 删除成品时仍有工作负载引用该成品 | `artifact_id`, `workload_ids` |
+| `409` | `ARTIFACT_IN_USE` | 删除成品时仍有工作负载期望配置或活跃异步任务引用该成品 | `artifact_id`, `workload_ids` |
 | `409` | `WORKLOAD_BUSY` | 目标工作负载已有进行中的 `pending`/`running` 异步任务 | `workload_id`, `active_task_id` |
-| `409` | `WORKLOAD_REMOTE_ACTIVE` | 直接 `DELETE` 已部署工作负载且未指定 `?force_local=true` | `workload_id`, `deployed_revision` |
+| `409` | `WORKLOAD_REMOTE_ACTIVE` | 直接 `DELETE` 已部署或已触及远端的工作负载且未指定 `?force_local=true` | `workload_id`, `deployed_revision` |
 | `409` | `SSH_HOSTKEY_MISMATCH` | 目标服务器 SSH 公钥指纹与已存指纹不一致 | `expected_fingerprint`, `observed_fingerprint` |
 | `413` | `PAYLOAD_TOO_LARGE` | 上传成品或请求体超过配置上限 | `max_bytes` |
 | `422` | `REMOTE_PERMISSION_DENIED` | 目标机缺少执行 `systemd` 或受管目录操作所需的 `root`/免密 `sudo` 权限 | `required` |
@@ -148,7 +148,7 @@
 | `POST /api/v1/workloads` | 创建工作负载配置（初始 `deployed_revision = 0`） | `201` |
 | `GET /api/v1/workloads/{id}` | 查询工作负载详情（含 `has_pending_changes` 标记并明文返回 `env_json`；所属服务器离线时 `observed_state` 返回 `server_offline`） | `200` |
 | `PATCH /api/v1/workloads/{id}` | 更新期望配置并递增 `config_revision`，不自动下发 | `200` |
-| `DELETE /api/v1/workloads/{id}` | 同步删除未部署草稿（`deployed_revision == 0`），或带 `?force_local=true` 仅删本地记录（成功返回 `{"data": {"deleted": true}}`） | `200` |
+| `DELETE /api/v1/workloads/{id}` | 同步删除未触及远端的草稿（`deployed_revision == 0` 且未进入远端部署变更），或带 `?force_local=true` 仅删本地记录；存在活跃任务返回 `409 WORKLOAD_BUSY`（成功返回 `{"data": {"deleted": true}}`） | `200` |
 | `POST /api/v1/workloads/{id}/actions/{action}` | 触发异步动作：`action` ∈ `{deploy, start, stop, restart, trigger, remove}`；`remove` 可选 `{"purge_volumes": false}` | `202` |
 | `POST /api/v1/workloads/{id}/sync` | 同步刷新单个工作负载的远端 `observed_state`（所属服务器离线时置为 `server_offline`） | `200` |
 | `GET /api/v1/workloads/{id}/logs?lines=200` | 读取目标机近期日志（默认 `200` 行，单次上限 `2000` 行） | `200` |

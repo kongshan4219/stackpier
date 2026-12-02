@@ -85,10 +85,10 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 
 ### 启动顺序
 
-1. **配置加载**：定位当前可执行文件同目录的 `config.json`（唯一配置位置；文件缺失时自动创建并填入默认值），加载并校验配置（格式与初始化细则见[数据模型规范 §1](../spec/data-model-spec.md#1-json-配置文件格式)），打印脱敏后的启动摘要。
+1. **配置加载与存储锁**：定位当前可执行文件同目录的 `config.json`（唯一配置位置；文件缺失时自动创建并填入默认值），加载并校验配置（格式与初始化细则见[数据模型规范 §1](../spec/data-model-spec.md#1-json-配置文件格式)），打印脱敏后的启动摘要；随后创建数据目录并获取 `<data_dir>/.stackpier.lock` 与 `<db_path>.lock` 文件锁，防止多实例共用存储。
 2. **存储初始化与迁移**：打开 SQLite 数据库，配置运行参数并按序执行未应用的嵌入式 SQL 迁移。
 3. **主密钥单向同步**：读取 SQLite `system_settings` 中的 `master_key`；若尚未记录或与配置文件值不一致，则以 JSON 配置文件为准覆盖写入 SQLite。
-4. **中断任务恢复**：将数据库中异常遗留的 `pending`/`running` 任务统一置为 `failed`（错误码 `TASK_INTERRUPTED`），解除假死状态。
+4. **脱敏历史初始化、成品清理与中断任务恢复**：初始化 `<data_dir>/.env-history.key` 并补齐既有在途部署的环境脱敏历史，清理残余成品临时文件与待回收摘要，再将数据库中异常遗留的 `pending`/`running` 任务统一置为 `failed`（错误码 `TASK_INTERRUPTED`）并释放对应成品引用。
 5. **组件装配与后台启动**：构建 `remote/ssh` 客户端、业务服务与 HTTP 路由，启动后台任务 worker、监控采集调度器、样本过期清理定时器与工作负载状态同步循环。
 6. **开始监听**：绑定配置的 TCP 监听地址，对外提供 `/api/v1/*` 服务。
 
@@ -139,7 +139,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 - **SQLite 引擎**：使用纯 Go 驱动 `modernc.org/sqlite`，零 CGO 依赖。
 - **并发策略**：开启 `PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000`；写入路径通过单连接（`SetMaxOpenConns(1)`）或读写分离连接池串行化写入，规避 `SQLITE_BUSY`。
 - **Schema 迁移**：版本化 SQL 文件通过 `//go:embed` 打入单一二进制，启动时在事务中按文件名升序幂等执行并登记于 `schema_migrations` 表（Schema 细则见[数据模型规范](../spec/data-model-spec.md#3-数据表-schema)）。
-- **成品文件存储**：上传的二进制文件以内容寻址形式保存于本地磁盘 `<data_dir>/artifacts/<sha256>`，SQLite 仅保存元数据，避免数据库膨胀。
+- **成品与数据目录文件**：上传的二进制文件以内容寻址形式保存于本地磁盘 `<data_dir>/artifacts/<sha256>`，SQLite 仅保存元数据，避免数据库膨胀；数据目录另维护单实例存储锁（`.stackpier.lock`、`<db_path>.lock`）及用于历史环境变量脱敏的本地密钥 `.env-history.key`（布局与备份恢复要求见[数据模型规范 §5](../spec/data-model-spec.md#5-本地数据目录文件布局)）。
 
 ---
 
@@ -160,7 +160,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 ## 7. 安全边界
 
 - **传输与接口鉴权**：无用户管理与登录会话，所有受保护 `/api/v1/*` 接口必须通过 `Authorization: Bearer <master_key>` 校验（常量时间比较）；仅 `GET /api/v1/health` 免鉴权。
-- **存储与日志脱敏边界**：按已确认决策，主密钥、SSH 密码/私钥/口令与工作负载环境变量**明文存于 SQLite**（及配置文件），因此数据库文件与配置文件的宿主操作系统文件权限（建议 `0600`）构成静态保护边界；**运行日志、错误详情、任务输出与未鉴权响应严禁出现上述任何敏感明文**。
+- **存储与日志脱敏边界**：按已确认决策，主密钥、SSH 密码/私钥/口令与工作负载环境变量**明文存于 SQLite**（及配置文件），因此数据库文件与配置文件的宿主操作系统文件权限（建议 `0600`）构成静态保护边界；**运行日志、错误详情、任务输出与未鉴权响应严禁出现上述任何敏感明文**。历次已受理部署的环境变量值另经 `<data_dir>/.env-history.key` 加密存于 `workload_env_history`，确保环境轮换或同 `slug` 重建后仍能持续脱敏历史任务与远端日志输出。
 - **API 响应明文策略**：经 Bearer Token 鉴权通过后的服务器与工作负载查询接口允许全部明文返回 `ssh_secret`、`ssh_passphrase` 与 `env_json`，方便个人客户端直接回填编辑。
 - **输入与路径安全**：严格校验 `managed_root`（拒绝 `/`、相对路径、`..`、空白与 Shell 元字符）与 `slug`（仅 `[a-z0-9-]`），所有拼入远端 Shell 的参数统一按单引号安全转义，杜绝命令注入与路径逃逸。
 - **远端环境隔离**：敏感环境变量写入远端 `<workload_dir>/.env`（权限 `0600`）并通过 `EnvironmentFile=` / `--env-file` 加载，不拼入 `ExecStart` 命令行。
@@ -190,6 +190,7 @@ stackpier/
     ├── task/                   # 异步任务队列、互斥锁、输出截断与重启恢复
     ├── workload/               # 工作负载模型、状态同步与变更编排
     │   └── driver/             # systemd 与 docker_compose 驱动及命名空间辅助
+    ├── systemd/                # 成品、工作负载、任务与 systemd 驱动运行时装配与刷新循环
     └── api/                    # HTTP 路由注册、JSON 编解码与错误响应映射
 ```
 
@@ -197,6 +198,7 @@ stackpier/
 - `apperr`、`clock`、`config`、`remote` 不依赖任何业务包；
 - `auth` 仅依赖 `apperr` 与标准库，不依赖 `api`；
 - `server`、`monitor`、`artifact`、`task`、`workload` 可依赖 `apperr`、`store`、`remote`，不得反向依赖 `api`；
+- `systemd` 仅负责组合装配业务服务与驱动运行时，供入口层调用，不依赖 `api`；
 - `api` 仅负责组合路由和调用各业务服务，不直接操作 SQL 或 SSH。
 
 ---

@@ -1,6 +1,6 @@
 # StackPier 数据模型与配置规范
 
-> 定义 JSON 配置文件格式、SQLite 运行参数与迁移表、核心数据表 Schema、状态枚举流转及本地成品文件存储布局。
+> 定义 JSON 配置文件格式、SQLite 运行参数与迁移表、核心数据表 Schema、状态枚举流转及本地数据目录文件布局。
 
 本文属于规范层（`docs/spec/`），只定义持久化结构与配置格式。产品行为见[产品设计](../product/product-design.md)；存储并发与状态所有权见[系统架构设计](../architecture/architecture-design.md)；HTTP DTO 见[API 协议规范](api-protocol-spec.md)；术语见[术语表](../glossary.md)。
 
@@ -10,7 +10,7 @@
 - [2. SQLite 运行参数与迁移约定](#2-sqlite-运行参数与迁移约定)
 - [3. 数据表 Schema](#3-数据表-schema)
 - [4. 状态枚举与流转规则](#4-状态枚举与流转规则)
-- [5. 成品本地文件存储布局](#5-成品本地文件存储布局)
+- [5. 本地数据目录文件布局](#5-本地数据目录文件布局)
 - [6. 待评审事项](#6-待评审事项)
 
 ---
@@ -129,6 +129,10 @@
 | `storage_path` | `TEXT NOT NULL` | 相对于 `<data_dir>` 的本地存储路径（如 `artifacts/<sha256>`） |
 | `created_at` | `TEXT NOT NULL` | 上传时间 |
 
+**索引与待回收表**：
+- `CREATE INDEX artifacts_sha256_idx ON artifacts(sha256);`
+- `artifact_pending_deletes(sha256 TEXT PRIMARY KEY, created_at TEXT NOT NULL)`：当最后一条成品记录已提交删除但底层文件物理删除失败时登记待回收摘要，由启动清理与后续成品操作自动重试。
+
 ### 3.5 `workloads`（里程碑 `M3`–`M4`）
 
 | 列名 | 类型与约束 | 说明 |
@@ -146,10 +150,15 @@
 | `desired_state` | `TEXT NOT NULL` | 见 §4.2 |
 | `observed_state` | `TEXT NOT NULL DEFAULT 'unknown'` | 见 §4.2 |
 | `last_synced_at` | `TEXT` | 最近一次远端状态同步时间（可空） |
+| `sync_generation` | `INTEGER NOT NULL DEFAULT 0` | 同步观测世代号，防止过期的远端探测覆写较新观测或任务终态 |
+| `remote_touched` | `INTEGER NOT NULL DEFAULT 0` | 是否已进入远端变更阶段（`0`/`1`），用于拦截首次部署中途失败后绕过卸载直接删除记录 |
 | `created_at` | `TEXT NOT NULL` | 创建时间 |
 | `updated_at` | `TEXT NOT NULL` | 更新时间 |
 
-**唯一约束**：`UNIQUE(server_id, slug)`。
+**唯一约束、索引与关联表**：
+- 唯一约束：`UNIQUE(server_id, slug)`；索引：`idx_workloads_server_id(server_id)`、`idx_workloads_type(type)`。
+- `workload_artifact_refs(workload_id TEXT PRIMARY KEY REFERENCES workloads(id) ON DELETE CASCADE, artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE RESTRICT)`（索引 `idx_workload_artifact_refs_artifact(artifact_id)`）：维护工作负载期望配置到成品的外键引用保护。
+- `workload_env_history(server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE, slug TEXT NOT NULL, workload_id TEXT NOT NULL, revision INTEGER NOT NULL, sealed_values BLOB NOT NULL, PRIMARY KEY (workload_id, revision))`（索引 `workload_env_namespace(server_id, slug)`）：按 `(server_id, slug)` 保存历次已受理部署的环境变量值 AES-GCM 密文，用于环境轮换及同 `slug` 重建后的任务与日志输出脱敏。
 
 ### 3.6 `tasks`（里程碑 `M3`）
 
@@ -168,7 +177,10 @@
 | `finished_at` | `TEXT` | 结束时间 |
 | `created_at` | `TEXT NOT NULL` | 创建入队时间 |
 
-**索引**：`CREATE INDEX idx_tasks_workload_created ON tasks(workload_id, created_at DESC);`
+**索引与执行快照表**：
+- 部分唯一索引：`CREATE UNIQUE INDEX idx_tasks_active_workload ON tasks(workload_id) WHERE workload_id IS NOT NULL AND status IN ('pending', 'running');`（保证同工作负载至多一个活跃任务）。
+- 查询索引：`idx_tasks_workload_created(workload_id, created_at DESC)`、`idx_tasks_server_created(server_id, created_at DESC)`、`idx_tasks_status_created(status, created_at ASC)`。
+- `task_executions(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, workload_id TEXT NOT NULL, artifact_id TEXT REFERENCES artifacts(id) ON DELETE RESTRICT, input_json TEXT NOT NULL, created_at TEXT NOT NULL)`（索引 `idx_task_executions_artifact(artifact_id)`）：保存受理时固定的完整执行输入快照并通过 `artifact_id` 外键保护活跃任务引用的成品；任务进入终态（含启动恢复置为 `TASK_INTERRUPTED`）时清理，不通过任务查询 API 暴露。
 
 ---
 
@@ -195,11 +207,18 @@
 
 ---
 
-## 5. 成品本地文件存储布局
+## 5. 本地数据目录文件布局
+
+### 5.1 成品存储
 
 - 成品文件保存在本地磁盘（已确认）：`<data_dir>/artifacts/<sha256>`。
 - 写入流程：先流式写入 `<data_dir>/artifacts/.tmp-<uuid>` 并同步计算 SHA-256 与校验字节上限；超过上限立即删除临时文件并返回 `413 PAYLOAD_TOO_LARGE`；校验通过后若目标 `<sha256>` 文件不存在则原子重命名落盘，已存在则复用底层文件并登记新的 `artifacts` 元数据记录。
-- 删除成品元数据记录时，仅当数据库不再有任何其他 `artifacts` 记录引用相同 `sha256` 时，才物理删除磁盘文件。
+- 删除成品元数据记录时，仅当数据库不再有任何其他 `artifacts` 记录引用相同 `sha256` 时，才物理删除磁盘文件；若物理删除失败则写入 `artifact_pending_deletes`，在启动清理及后续成品操作中重试。
+
+### 5.2 历史脱敏密钥与存储锁
+
+- **`<data_dir>/.env-history.key`**：32 字节本地随机 AES-GCM 密钥文件（独立于 SQLite 与 `master_key`，文件权限 `0600`），用于加解密 `workload_env_history` 中的历史环境变量值。当 `workload_env_history` 已有记录但缺失该密钥文件时，服务必须拒绝启动；备份与恢复数据时须将 `.env-history.key` 与 SQLite 数据库文件一并保留。
+- **单实例存储锁**：启动时在 `<data_dir>/.stackpier.lock` 与 `<db_path>.lock` 持有非阻塞文件锁直至进程退出，防止多个进程并发共用同一数据目录或 SQLite 数据库。
 
 ---
 
