@@ -627,7 +627,16 @@ func TestWorkloads_ValidationErrorMatrix(t *testing.T) {
 		{"invalid slug too long", fmt.Sprintf(`{"server_id":%q,"slug":%q,"name":"A","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, srv.ID, strings.Repeat("a", 49))},
 		{"empty name", fmt.Sprintf(`{"server_id":%q,"slug":"ok-1","name":"   ","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, srv.ID)},
 		{"control char in name", fmt.Sprintf(`{"server_id":%q,"slug":"ok-2","name":"bad\nname","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, srv.ID)},
-		{"unsupported M4 type", fmt.Sprintf(`{"server_id":%q,"slug":"ok-3","name":"A","type":"docker_compose","spec":{"compose_yaml":"x"}}`, srv.ID)},
+		{"unsupported unknown type", fmt.Sprintf(`{"server_id":%q,"slug":"ok-3","name":"A","type":"kubernetes","spec":{}}`, srv.ID)},
+		{"docker_compose empty yaml", fmt.Sprintf(`{"server_id":%q,"slug":"ok-dc-1","name":"A","type":"docker_compose","spec":{"compose_yaml":"   "}}`, srv.ID)},
+		{"docker_compose nul yaml", fmt.Sprintf(`{"server_id":%q,"slug":"ok-dc-2","name":"A","type":"docker_compose","spec":{"compose_yaml":"services:\u0000{}"}}`, srv.ID)},
+		{"docker_compose invalid desired_state", fmt.Sprintf(`{"server_id":%q,"slug":"ok-dc-3","name":"A","type":"docker_compose","desired_state":"enabled","spec":{"compose_yaml":"services:{}"}}`, srv.ID)},
+		{"docker_compose null pull_before_up", fmt.Sprintf(`{"server_id":%q,"slug":"ok-dc-4","name":"A","type":"docker_compose","spec":{"compose_yaml":"services:{}","pull_before_up":null}}`, srv.ID)},
+		{"systemd_timer invalid desired_state", fmt.Sprintf(`{"server_id":%q,"slug":"ok-tm-1","name":"A","type":"systemd_timer","desired_state":"running","spec":{"exec_start":"/bin/true","schedule":"daily"}}`, srv.ID)},
+		{"systemd_timer missing exec and script", fmt.Sprintf(`{"server_id":%q,"slug":"ok-tm-2","name":"A","type":"systemd_timer","spec":{"schedule":"daily"}}`, srv.ID)},
+		{"systemd_timer invalid cron", fmt.Sprintf(`{"server_id":%q,"slug":"ok-tm-3","name":"A","type":"systemd_timer","spec":{"exec_start":"/bin/true","schedule_type":"cron","schedule":"*/0 * * * *"}}`, srv.ID)},
+		{"systemd_timer schedule trailing backslash", fmt.Sprintf(`{"server_id":%q,"slug":"ok-tm-4","name":"A","type":"systemd_timer","spec":{"exec_start":"/bin/true","schedule":"daily \\"}}`, srv.ID)},
+		{"systemd_timer null persistent", fmt.Sprintf(`{"server_id":%q,"slug":"ok-tm-5","name":"A","type":"systemd_timer","spec":{"exec_start":"/bin/true","schedule":"daily","persistent":null}}`, srv.ID)},
 		{"invalid desired_state", fmt.Sprintf(`{"server_id":%q,"slug":"ok-4","name":"A","type":"systemd_service","desired_state":"enabled","spec":{"exec_start":"/bin/true"}}`, srv.ID)},
 		{"invalid env key", fmt.Sprintf(`{"server_id":%q,"slug":"ok-5","name":"A","type":"systemd_service","env":{"1BAD":"x"},"spec":{"exec_start":"/bin/true"}}`, srv.ID)},
 		{"invalid env value newline", fmt.Sprintf(`{"server_id":%q,"slug":"ok-6","name":"A","type":"systemd_service","env":{"OK":"a\nb"},"spec":{"exec_start":"/bin/true"}}`, srv.ID)},
@@ -789,5 +798,109 @@ func TestWorkloads_PatchValidationMatrixNotFoundAndNoSecretEcho(t *testing.T) {
 	}
 	if strings.Contains(env.logs.String(), envSecret) {
 		t.Fatalf("logs echoed secret env value: %s", env.logs.String())
+	}
+}
+
+func TestWorkloads_DockerComposeAndSystemdTimerCreateAndPatch(t *testing.T) {
+	t.Parallel()
+	env := setupWorkloadTestEnv(t)
+
+	srv := env.createServer(t, "M4 Node", "10.0.0.70")
+
+	// Create docker_compose with default desired_state="running" and pull_before_up=false.
+	recCompose := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, fmt.Sprintf(`{
+		"server_id": %q,
+		"slug": "compose-app",
+		"name": "Compose App",
+		"type": "docker_compose",
+		"spec": {"compose_yaml": "services:\n  web:\n    image: nginx:alpine\n"}
+	}`, srv.ID))
+	composeWkl := decodeWorkloadData(t, recCompose, http.StatusCreated)
+	if composeWkl.DesiredState != workload.DesiredStateRunning || composeWkl.ConfigRevision != 1 || composeWkl.DeployedRevision != 0 || !composeWkl.HasPendingChanges {
+		t.Fatalf("unexpected compose create = %+v", composeWkl)
+	}
+	composeSpec, err := workload.DecodeDockerComposeSpec(composeWkl.Spec)
+	if err != nil {
+		t.Fatalf("DecodeDockerComposeSpec failed: %v", err)
+	}
+	if composeSpec.PullBeforeUp {
+		t.Fatalf("default pull_before_up = true, want false")
+	}
+
+	// PATCH docker_compose spec increments config_revision while deployed_revision stays 0.
+	recComposePatch := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+composeWkl.ID, workloadAPIKey, `{
+		"desired_state": "stopped",
+		"spec": {"compose_yaml": "services:\n  web:\n    image: nginx:1.27\n", "pull_before_up": true}
+	}`)
+	composePatched := decodeWorkloadData(t, recComposePatch, http.StatusOK)
+	if composePatched.DesiredState != workload.DesiredStateStopped || composePatched.ConfigRevision != 2 || composePatched.DeployedRevision != 0 || !composePatched.HasPendingChanges {
+		t.Fatalf("unexpected compose patch = %+v", composePatched)
+	}
+	composePatchedSpec, err := workload.DecodeDockerComposeSpec(composePatched.Spec)
+	if err != nil {
+		t.Fatalf("DecodeDockerComposeSpec(patched) failed: %v", err)
+	}
+	if !composePatchedSpec.PullBeforeUp {
+		t.Fatalf("patched pull_before_up = false, want true")
+	}
+
+	// Create systemd_timer with defaults desired_state="enabled", schedule_type="on_calendar", persistent=true.
+	recTimer := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, fmt.Sprintf(`{
+		"server_id": %q,
+		"slug": "nightly-backup",
+		"name": "Nightly Backup",
+		"type": "systemd_timer",
+		"spec": {"script_content": "#!/bin/sh\necho ok\n", "schedule": "*-*-* 03:30:00"}
+	}`, srv.ID))
+	timerWkl := decodeWorkloadData(t, recTimer, http.StatusCreated)
+	if timerWkl.DesiredState != workload.DesiredStateEnabled || timerWkl.ConfigRevision != 1 || timerWkl.DeployedRevision != 0 || !timerWkl.HasPendingChanges {
+		t.Fatalf("unexpected timer create = %+v", timerWkl)
+	}
+	timerSpec, err := workload.DecodeSystemdTimerSpec(timerWkl.Spec)
+	if err != nil {
+		t.Fatalf("DecodeSystemdTimerSpec failed: %v", err)
+	}
+	if timerSpec.ScheduleType != workload.ScheduleTypeOnCalendar || !timerSpec.Persistent || timerSpec.Schedule != "*-*-* 03:30:00" {
+		t.Fatalf("unexpected timer default spec = %+v", timerSpec)
+	}
+
+	// PATCH systemd_timer to cron + persistent=false + disabled; config_revision increments, deployed_revision stays 0.
+	recTimerPatch := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+timerWkl.ID, workloadAPIKey, `{
+		"desired_state": "disabled",
+		"spec": {
+			"exec_start": "/usr/local/bin/backup",
+			"schedule_type": "cron",
+			"schedule": "15 4 1,15 * 1",
+			"persistent": false
+		}
+	}`)
+	timerPatched := decodeWorkloadData(t, recTimerPatch, http.StatusOK)
+	if timerPatched.DesiredState != workload.DesiredStateDisabled || timerPatched.ConfigRevision != 2 || timerPatched.DeployedRevision != 0 || !timerPatched.HasPendingChanges {
+		t.Fatalf("unexpected timer patch = %+v", timerPatched)
+	}
+	timerPatchedSpec, err := workload.DecodeSystemdTimerSpec(timerPatched.Spec)
+	if err != nil {
+		t.Fatalf("DecodeSystemdTimerSpec(patched) failed: %v", err)
+	}
+	if timerPatchedSpec.ScheduleType != workload.ScheduleTypeCron || timerPatchedSpec.Persistent || timerPatchedSpec.Schedule != "15 4 1,15 * 1" {
+		t.Fatalf("unexpected timer patched spec = %+v", timerPatchedSpec)
+	}
+
+	// Invalid PATCHes for both types must be rejected with 400 VALIDATION_ERROR without bumping revision.
+	decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+composeWkl.ID, workloadAPIKey, `{"desired_state":"enabled"}`), http.StatusBadRequest, apperr.CodeValidationError)
+	decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+timerWkl.ID, workloadAPIKey, `{"desired_state":"running"}`), http.StatusBadRequest, apperr.CodeValidationError)
+	decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+timerWkl.ID, workloadAPIKey, `{"spec":{"exec_start":"/bin/true","schedule_type":"cron","schedule":"60 * * * *"}}`), http.StatusBadRequest, apperr.CodeValidationError)
+
+	// List filtering by type works for both new workload types.
+	composeList, composeTotal := decodeWorkloadList(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"?type=docker_compose", workloadAPIKey, ""))
+	if composeTotal != 1 || len(composeList) != 1 || composeList[0].ID != composeWkl.ID {
+		t.Fatalf("list type=docker_compose = %+v (total=%d), want [%s]", composeList, composeTotal, composeWkl.ID)
+	}
+	timerList, timerTotal := decodeWorkloadList(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"?type=systemd_timer", workloadAPIKey, ""))
+	if timerTotal != 1 || len(timerList) != 1 || timerList[0].ID != timerWkl.ID {
+		t.Fatalf("list type=systemd_timer = %+v (total=%d), want [%s]", timerList, timerTotal, timerWkl.ID)
+	}
+	if env.exec.totalCalls() != 0 {
+		t.Fatalf("remote executor calls = %d, want 0", env.exec.totalCalls())
 	}
 }

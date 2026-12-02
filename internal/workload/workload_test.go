@@ -210,17 +210,10 @@ func TestService_SpecValidationAndNormalization(t *testing.T) {
 		in   workload.CreateInput
 	}{
 		{
-			name: "M4 docker_compose rejected in M3",
+			name: "unknown workload type rejected",
 			in: workload.CreateInput{
-				ServerID: "srv-1", Slug: "c1", Name: "C1", Type: workload.TypeDockerCompose,
-				Spec: json.RawMessage(`{"compose_yaml":"services:{}"}`),
-			},
-		},
-		{
-			name: "M4 systemd_timer rejected in M3",
-			in: workload.CreateInput{
-				ServerID: "srv-1", Slug: "t1", Name: "T1", Type: workload.TypeSystemdTimer,
-				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily"}`),
+				ServerID: "srv-1", Slug: "u1", Name: "U1", Type: "kubernetes",
+				Spec: json.RawMessage(`{}`),
 			},
 		},
 		{
@@ -1033,6 +1026,446 @@ func TestService_EnvValidationErrorDoesNotEchoSensitiveValues(t *testing.T) {
 			if strings.Contains(appErr.Error(), secretVal) || strings.Contains(string(payload), secretVal) {
 				t.Fatalf("validation error echoed sensitive env value: err=%q payload=%s", appErr.Error(), string(payload))
 			}
+		})
+	}
+}
+
+func TestWorkload_DockerComposeSpecAndPatch(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	svc := workload.NewService(db, nil)
+
+	const composeYAML = "services:\n  web:\n    image: nginx:alpine\n"
+	created, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID: "srv-1",
+		Slug:     "web-stack",
+		Name:     "Web Stack",
+		Type:     workload.TypeDockerCompose,
+		Spec:     json.RawMessage(`{"compose_yaml":"services:\n  web:\n    image: nginx:alpine\n"}`),
+	})
+	if err != nil {
+		t.Fatalf("Create docker_compose failed: %v", err)
+	}
+	if created.DesiredState != workload.DesiredStateRunning {
+		t.Fatalf("desired_state = %q, want %q", created.DesiredState, workload.DesiredStateRunning)
+	}
+	if created.ConfigRevision != 1 || created.DeployedRevision != 0 || !created.HasPendingChanges {
+		t.Fatalf("revisions = (cfg=%d, dep=%d, pending=%v), want (1, 0, true)", created.ConfigRevision, created.DeployedRevision, created.HasPendingChanges)
+	}
+	spec, err := workload.DecodeDockerComposeSpec(created.Spec)
+	if err != nil {
+		t.Fatalf("DecodeDockerComposeSpec failed: %v", err)
+	}
+	if spec.ComposeYAML != composeYAML || spec.PullBeforeUp {
+		t.Fatalf("decoded compose spec = %+v, want compose_yaml preserved and pull_before_up=false", spec)
+	}
+
+	// Explicit desired_state="stopped" and pull_before_up=true.
+	stopped := workload.DesiredStateStopped
+	stoppedWkl, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID:     "srv-1",
+		Slug:         "web-stopped",
+		Name:         "Web Stopped",
+		Type:         workload.TypeDockerCompose,
+		DesiredState: &stopped,
+		Spec:         json.RawMessage(`{"compose_yaml":"services:\n  app:\n    image: busybox\n","pull_before_up":true}`),
+	})
+	if err != nil {
+		t.Fatalf("Create stopped docker_compose failed: %v", err)
+	}
+	if stoppedWkl.DesiredState != workload.DesiredStateStopped {
+		t.Fatalf("desired_state = %q, want stopped", stoppedWkl.DesiredState)
+	}
+	stoppedSpec, err := workload.DecodeDockerComposeSpec(stoppedWkl.Spec)
+	if err != nil {
+		t.Fatalf("DecodeDockerComposeSpec(stopped) failed: %v", err)
+	}
+	if !stoppedSpec.PullBeforeUp {
+		t.Fatalf("pull_before_up = false, want true")
+	}
+
+	// PATCH spec increments config_revision while keeping deployed_revision=0 and has_pending_changes=true.
+	updatedSpecRaw := json.RawMessage(`{"compose_yaml":"services:\n  web:\n    image: nginx:1.27\n","pull_before_up":true}`)
+	patched, err := svc.Patch(context.Background(), created.ID, workload.PatchInput{
+		Spec: &updatedSpecRaw,
+	})
+	if err != nil {
+		t.Fatalf("Patch docker_compose failed: %v", err)
+	}
+	if patched.ConfigRevision != 2 || patched.DeployedRevision != 0 || !patched.HasPendingChanges {
+		t.Fatalf("patched revisions = (cfg=%d, dep=%d, pending=%v), want (2, 0, true)", patched.ConfigRevision, patched.DeployedRevision, patched.HasPendingChanges)
+	}
+	patchedSpec, err := workload.DecodeDockerComposeSpec(patched.Spec)
+	if err != nil {
+		t.Fatalf("DecodeDockerComposeSpec(patched) failed: %v", err)
+	}
+	if !patchedSpec.PullBeforeUp || !strings.Contains(patchedSpec.ComposeYAML, "nginx:1.27") {
+		t.Fatalf("patched compose spec = %+v", patchedSpec)
+	}
+
+	// Explicit pull_before_up=false is preserved on PATCH.
+	falsePullRaw := json.RawMessage(`{"compose_yaml":"services:\n  web:\n    image: nginx:1.27\n","pull_before_up":false}`)
+	patchedFalse, err := svc.Patch(context.Background(), created.ID, workload.PatchInput{
+		Spec: &falsePullRaw,
+	})
+	if err != nil {
+		t.Fatalf("Patch docker_compose pull_before_up=false failed: %v", err)
+	}
+	patchedFalseSpec, err := workload.DecodeDockerComposeSpec(patchedFalse.Spec)
+	if err != nil {
+		t.Fatalf("DecodeDockerComposeSpec(patchedFalse) failed: %v", err)
+	}
+	if patchedFalse.ConfigRevision != 3 || patchedFalseSpec.PullBeforeUp {
+		t.Fatalf("patchedFalse = (rev=%d, pull=%v), want (3, false)", patchedFalse.ConfigRevision, patchedFalseSpec.PullBeforeUp)
+	}
+
+	// Reject invalid desired_state and spec variants.
+	enabled := workload.DesiredStateEnabled
+	disabled := workload.DesiredStateDisabled
+	badCases := []struct {
+		name string
+		in   workload.CreateInput
+	}{
+		{
+			name: "desired_state enabled rejected",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-1", Name: "Bad", Type: workload.TypeDockerCompose,
+				DesiredState: &enabled,
+				Spec:         json.RawMessage(`{"compose_yaml":"services:{}"}`),
+			},
+		},
+		{
+			name: "desired_state disabled rejected",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-2", Name: "Bad", Type: workload.TypeDockerCompose,
+				DesiredState: &disabled,
+				Spec:         json.RawMessage(`{"compose_yaml":"services:{}"}`),
+			},
+		},
+		{
+			name: "empty compose_yaml",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-3", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"compose_yaml":""}`),
+			},
+		},
+		{
+			name: "whitespace compose_yaml",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-4", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"compose_yaml":"   \n\t  "}`),
+			},
+		},
+		{
+			name: "nul byte compose_yaml",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-5", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"compose_yaml":"services:\u0000{}"}`),
+			},
+		},
+		{
+			name: "missing compose_yaml",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-6", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"pull_before_up":true}`),
+			},
+		},
+		{
+			name: "unknown field",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-7", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"compose_yaml":"services:{}","extra":1}`),
+			},
+		},
+		{
+			name: "case variant key",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-8", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"COMPOSE_YAML":"services:{}"}`),
+			},
+		},
+		{
+			name: "null compose_yaml",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-9", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"compose_yaml":null}`),
+			},
+		},
+		{
+			name: "null pull_before_up",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "dc-bad-10", Name: "Bad", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"compose_yaml":"services:{}","pull_before_up":null}`),
+			},
+		},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Create(context.Background(), tc.in)
+			assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		})
+	}
+}
+
+func TestWorkload_SystemdTimerSpecAndPatch(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	seedServer(t, db, "srv-1", "online")
+	svc := workload.NewService(db, nil)
+
+	// 1. ExecStart-only defaults: desired_state="enabled", schedule_type="on_calendar", persistent=true.
+	timerExec, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID: "srv-1",
+		Slug:     "timer-exec",
+		Name:     "Timer Exec",
+		Type:     workload.TypeSystemdTimer,
+		Spec:     json.RawMessage(`{"exec_start":"/usr/local/bin/backup --full","schedule":"  *-*-* 03:00:00  ","working_dir":"/opt/stackpier/workloads/timer-exec/","run_user":"www-data"}`),
+	})
+	if err != nil {
+		t.Fatalf("Create systemd_timer (exec_start) failed: %v", err)
+	}
+	if timerExec.DesiredState != workload.DesiredStateEnabled {
+		t.Fatalf("desired_state = %q, want %q", timerExec.DesiredState, workload.DesiredStateEnabled)
+	}
+	if timerExec.ConfigRevision != 1 || timerExec.DeployedRevision != 0 || !timerExec.HasPendingChanges {
+		t.Fatalf("revisions = (cfg=%d, dep=%d, pending=%v), want (1, 0, true)", timerExec.ConfigRevision, timerExec.DeployedRevision, timerExec.HasPendingChanges)
+	}
+	execSpec, err := workload.DecodeSystemdTimerSpec(timerExec.Spec)
+	if err != nil {
+		t.Fatalf("DecodeSystemdTimerSpec(exec) failed: %v", err)
+	}
+	if execSpec.ScheduleType != workload.ScheduleTypeOnCalendar ||
+		execSpec.Schedule != "*-*-* 03:00:00" ||
+		!execSpec.Persistent ||
+		execSpec.ExecStart != "/usr/local/bin/backup --full" ||
+		execSpec.ScriptContent != "" ||
+		execSpec.WorkingDir != "/opt/stackpier/workloads/timer-exec" ||
+		execSpec.RunUser != "www-data" {
+		t.Fatalf("decoded timer exec spec = %+v", execSpec)
+	}
+
+	// 2. ScriptContent-only with cron schedule, explicit persistent=false, desired_state="disabled".
+	disabled := workload.DesiredStateDisabled
+	const scriptBody = "#!/bin/sh\nset -eu\necho backup\n"
+	timerScript, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID:     "srv-1",
+		Slug:         "timer-script",
+		Name:         "Timer Script",
+		Type:         workload.TypeSystemdTimer,
+		DesiredState: &disabled,
+		Spec: json.RawMessage(`{
+			"script_content": "#!/bin/sh\nset -eu\necho backup\n",
+			"schedule_type": "cron",
+			"schedule": "15 4 1,15 * 1",
+			"persistent": false
+		}`),
+	})
+	if err != nil {
+		t.Fatalf("Create systemd_timer (script_content) failed: %v", err)
+	}
+	if timerScript.DesiredState != workload.DesiredStateDisabled {
+		t.Fatalf("desired_state = %q, want disabled", timerScript.DesiredState)
+	}
+	scriptSpec, err := workload.DecodeSystemdTimerSpec(timerScript.Spec)
+	if err != nil {
+		t.Fatalf("DecodeSystemdTimerSpec(script) failed: %v", err)
+	}
+	if scriptSpec.ScheduleType != workload.ScheduleTypeCron ||
+		scriptSpec.Schedule != "15 4 1,15 * 1" ||
+		scriptSpec.Persistent ||
+		scriptSpec.ExecStart != "" ||
+		scriptSpec.ScriptContent != scriptBody {
+		t.Fatalf("decoded timer script spec = %+v, want persistent=false and script_content preserved", scriptSpec)
+	}
+
+	// 3. Both exec_start and script_content provided together.
+	timerBoth, err := svc.Create(context.Background(), workload.CreateInput{
+		ServerID: "srv-1",
+		Slug:     "timer-both",
+		Name:     "Timer Both",
+		Type:     workload.TypeSystemdTimer,
+		Spec: json.RawMessage(`{
+			"exec_start": "/bin/sh /opt/stackpier/workloads/timer-both/run.sh",
+			"script_content": "#!/bin/sh\necho both\n",
+			"schedule": "daily"
+		}`),
+	})
+	if err != nil {
+		t.Fatalf("Create systemd_timer (both) failed: %v", err)
+	}
+	bothSpec, err := workload.DecodeSystemdTimerSpec(timerBoth.Spec)
+	if err != nil {
+		t.Fatalf("DecodeSystemdTimerSpec(both) failed: %v", err)
+	}
+	if bothSpec.ExecStart == "" || bothSpec.ScriptContent == "" || !bothSpec.Persistent {
+		t.Fatalf("decoded timer both spec = %+v", bothSpec)
+	}
+
+	// 4. PATCH spec increments config_revision while keeping deployed_revision=0 and has_pending_changes=true.
+	patchSpec := json.RawMessage(`{"exec_start":"/usr/local/bin/backup --inc","schedule_type":"cron","schedule":"*/10 * * * 1-5","persistent":false}`)
+	patched, err := svc.Patch(context.Background(), timerExec.ID, workload.PatchInput{
+		Spec:         &patchSpec,
+		DesiredState: &disabled,
+	})
+	if err != nil {
+		t.Fatalf("Patch systemd_timer failed: %v", err)
+	}
+	if patched.ConfigRevision != 2 || patched.DeployedRevision != 0 || !patched.HasPendingChanges || patched.DesiredState != workload.DesiredStateDisabled {
+		t.Fatalf("patched timer = %+v, want cfg=2 dep=0 pending=true desired=disabled", patched)
+	}
+	patchedSpec, err := workload.DecodeSystemdTimerSpec(patched.Spec)
+	if err != nil {
+		t.Fatalf("DecodeSystemdTimerSpec(patched) failed: %v", err)
+	}
+	if patchedSpec.ScheduleType != workload.ScheduleTypeCron || patchedSpec.Schedule != "*/10 * * * 1-5" || patchedSpec.Persistent {
+		t.Fatalf("patched timer spec = %+v", patchedSpec)
+	}
+
+	// 5. Validation rejection matrix.
+	running := workload.DesiredStateRunning
+	stopped := workload.DesiredStateStopped
+	badCases := []struct {
+		name string
+		in   workload.CreateInput
+	}{
+		{
+			name: "desired_state running rejected",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-1", Name: "Bad", Type: workload.TypeSystemdTimer,
+				DesiredState: &running,
+				Spec:         json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily"}`),
+			},
+		},
+		{
+			name: "desired_state stopped rejected",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-2", Name: "Bad", Type: workload.TypeSystemdTimer,
+				DesiredState: &stopped,
+				Spec:         json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily"}`),
+			},
+		},
+		{
+			name: "both exec_start and script_content missing",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-3", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"schedule":"daily"}`),
+			},
+		},
+		{
+			name: "both exec_start and script_content empty",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-4", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"","script_content":"","schedule":"daily"}`),
+			},
+		},
+		{
+			name: "whitespace only script_content",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-5", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"script_content":"   \n\t ","schedule":"daily"}`),
+			},
+		},
+		{
+			name: "invalid schedule_type",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-6", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule_type":"interval","schedule":"5m"}`),
+			},
+		},
+		{
+			name: "empty schedule_type string",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-7", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule_type":"","schedule":"daily"}`),
+			},
+		},
+		{
+			name: "empty schedule",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-8", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"   "}`),
+			},
+		},
+		{
+			name: "schedule newline control char",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-9", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily\nUnit=evil.service"}`),
+			},
+		},
+		{
+			name: "schedule trailing backslash",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-10", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily \\"}`),
+			},
+		},
+		{
+			name: "invalid 5-field cron",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-11", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule_type":"cron","schedule":"60 * * * *"}`),
+			},
+		},
+		{
+			name: "script_content with nul byte",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-12", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"script_content":"#!/bin/sh\necho hi\u0000","schedule":"daily"}`),
+			},
+		},
+		{
+			name: "exec_start privilege escalation prefix",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-13", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"+/bin/sh","schedule":"daily"}`),
+			},
+		},
+		{
+			name: "invalid working_dir relative",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-14", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily","working_dir":"relative/path"}`),
+			},
+		},
+		{
+			name: "invalid run_user",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-15", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily","run_user":"root;id"}`),
+			},
+		},
+		{
+			name: "unknown field",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-16", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily","unknown":1}`),
+			},
+		},
+		{
+			name: "null persistent field",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-17", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule":"daily","persistent":null}`),
+			},
+		},
+		{
+			name: "null schedule_type field",
+			in: workload.CreateInput{
+				ServerID: "srv-1", Slug: "tm-bad-18", Name: "Bad", Type: workload.TypeSystemdTimer,
+				Spec: json.RawMessage(`{"exec_start":"/bin/true","schedule_type":null,"schedule":"daily"}`),
+			},
+		},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Create(context.Background(), tc.in)
+			assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
 		})
 	}
 }

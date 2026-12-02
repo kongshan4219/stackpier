@@ -108,7 +108,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		return Workload{}, err
 	}
 
-	desiredState := DefaultDesiredState
+	desiredState := defaultDesiredState(in.Type)
 	if in.DesiredState != nil {
 		desiredState = *in.DesiredState
 	}

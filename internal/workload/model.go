@@ -13,7 +13,6 @@ import (
 )
 
 // Workload types locked by docs/spec/data-model-spec.md §3.5.
-// M3 supports TypeBinary and TypeSystemdService; M4 adds TypeDockerCompose and TypeSystemdTimer.
 const (
 	TypeBinary         = "binary"
 	TypeSystemdService = "systemd_service"
@@ -42,7 +41,13 @@ const (
 	ObservedStateServerOffline = "server_offline"
 )
 
-// Default configuration values for M3 workloads.
+// Systemd timer schedule_type values defined in docs/spec/remote-runtime-spec.md §3.4.
+const (
+	ScheduleTypeOnCalendar = "on_calendar"
+	ScheduleTypeCron       = "cron"
+)
+
+// Default configuration values for workloads.
 const (
 	DefaultDesiredState   = DesiredStateRunning
 	DefaultRestartPolicy  = "on-failure"
@@ -107,6 +112,23 @@ type SystemdServiceSpec struct {
 	ExtraUnitOptions map[string]string `json:"extra_unit_options,omitempty"`
 }
 
+// DockerComposeSpec is the normalized type-specific configuration for TypeDockerCompose workloads.
+type DockerComposeSpec struct {
+	ComposeYAML  string `json:"compose_yaml"`
+	PullBeforeUp bool   `json:"pull_before_up"`
+}
+
+// SystemdTimerSpec is the normalized type-specific configuration for TypeSystemdTimer workloads.
+type SystemdTimerSpec struct {
+	ExecStart     string `json:"exec_start,omitempty"`
+	ScriptContent string `json:"script_content,omitempty"`
+	ScheduleType  string `json:"schedule_type"`
+	Schedule      string `json:"schedule"`
+	Persistent    bool   `json:"persistent"`
+	WorkingDir    string `json:"working_dir,omitempty"`
+	RunUser       string `json:"run_user,omitempty"`
+}
+
 // CreateInput holds parameters for creating a new workload configuration.
 type CreateInput struct {
 	ServerID     string            `json:"server_id"`
@@ -159,6 +181,24 @@ func DecodeSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec, error) {
 	spec, err := parseAndValidateSystemdServiceSpec(raw)
 	if err != nil {
 		return SystemdServiceSpec{}, err
+	}
+	return spec, nil
+}
+
+// DecodeDockerComposeSpec parses a stored or normalized DockerComposeSpec JSON payload.
+func DecodeDockerComposeSpec(raw json.RawMessage) (DockerComposeSpec, error) {
+	spec, err := parseAndValidateDockerComposeSpec(raw)
+	if err != nil {
+		return DockerComposeSpec{}, err
+	}
+	return spec, nil
+}
+
+// DecodeSystemdTimerSpec parses a stored or normalized SystemdTimerSpec JSON payload.
+func DecodeSystemdTimerSpec(raw json.RawMessage) (SystemdTimerSpec, error) {
+	spec, err := parseAndValidateSystemdTimerSpec(raw)
+	if err != nil {
+		return SystemdTimerSpec{}, err
 	}
 	return spec, nil
 }

@@ -115,15 +115,20 @@ func validateDescription(raw string) (string, error) {
 
 func validateCreateType(raw string) error {
 	switch raw {
-	case TypeBinary, TypeSystemdService:
+	case TypeBinary, TypeSystemdService, TypeDockerCompose, TypeSystemdTimer:
 		return nil
 	case "":
 		return validationError("type", "required", "type must not be empty")
-	case TypeDockerCompose, TypeSystemdTimer:
-		return validationError("type", "unsupported_type", fmt.Sprintf("workload type %q is not supported in M3", raw))
 	default:
-		return validationError("type", "invalid_value", "type must be 'binary' or 'systemd_service'")
+		return validationError("type", "invalid_value", "type must be 'binary', 'systemd_service', 'docker_compose', or 'systemd_timer'")
 	}
+}
+
+func defaultDesiredState(wtype string) string {
+	if wtype == TypeSystemdTimer {
+		return DesiredStateEnabled
+	}
+	return DesiredStateRunning
 }
 
 func validateListType(raw string) error {
@@ -140,7 +145,7 @@ func validateListType(raw string) error {
 
 func validateDesiredState(wtype, raw string) error {
 	switch wtype {
-	case TypeBinary, TypeSystemdService:
+	case TypeBinary, TypeSystemdService, TypeDockerCompose:
 		if raw == DesiredStateRunning || raw == DesiredStateStopped {
 			return nil
 		}
@@ -148,6 +153,14 @@ func validateDesiredState(wtype, raw string) error {
 			return validationError("desired_state", "required", "desired_state must not be empty")
 		}
 		return validationError("desired_state", "invalid_value", "desired_state must be 'running' or 'stopped'")
+	case TypeSystemdTimer:
+		if raw == DesiredStateEnabled || raw == DesiredStateDisabled {
+			return nil
+		}
+		if raw == "" {
+			return validationError("desired_state", "required", "desired_state must not be empty")
+		}
+		return validationError("desired_state", "invalid_value", "desired_state must be 'enabled' or 'disabled'")
 	default:
 		return validationError("type", "unsupported_type", fmt.Sprintf("workload type %q is not supported", wtype))
 	}
@@ -199,6 +212,28 @@ func validateSpec(wtype string, raw json.RawMessage) (json.RawMessage, string, e
 		encoded, err := json.Marshal(spec)
 		if err != nil {
 			return nil, "", fmt.Errorf("marshal systemd_service spec: %w", err)
+		}
+		return encoded, "", nil
+
+	case TypeDockerCompose:
+		spec, err := parseAndValidateDockerComposeSpec(raw)
+		if err != nil {
+			return nil, "", err
+		}
+		encoded, err := json.Marshal(spec)
+		if err != nil {
+			return nil, "", fmt.Errorf("marshal docker_compose spec: %w", err)
+		}
+		return encoded, "", nil
+
+	case TypeSystemdTimer:
+		spec, err := parseAndValidateSystemdTimerSpec(raw)
+		if err != nil {
+			return nil, "", err
+		}
+		encoded, err := json.Marshal(spec)
+		if err != nil {
+			return nil, "", fmt.Errorf("marshal systemd_timer spec: %w", err)
 		}
 		return encoded, "", nil
 
@@ -401,6 +436,127 @@ func parseAndValidateSystemdServiceSpec(raw json.RawMessage) (SystemdServiceSpec
 		RunUser:          runUser,
 		RestartPolicy:    restartPolicy,
 		ExtraUnitOptions: extraOpts,
+	}, nil
+}
+
+type rawDockerComposeSpec struct {
+	ComposeYAML  string `json:"compose_yaml"`
+	PullBeforeUp *bool  `json:"pull_before_up"`
+}
+
+func parseAndValidateDockerComposeSpec(raw json.RawMessage) (DockerComposeSpec, error) {
+	var in rawDockerComposeSpec
+	if _, err := decodeStrictObjectNoNull(raw, "spec", &in); err != nil {
+		return DockerComposeSpec{}, err
+	}
+
+	if strings.ContainsRune(in.ComposeYAML, '\x00') {
+		return DockerComposeSpec{}, validationError("spec.compose_yaml", "invalid_characters", "spec.compose_yaml must not contain NUL bytes")
+	}
+	if strings.TrimSpace(in.ComposeYAML) == "" {
+		return DockerComposeSpec{}, validationError("spec.compose_yaml", "required", "spec.compose_yaml must not be empty")
+	}
+
+	pullBeforeUp := false
+	if in.PullBeforeUp != nil {
+		pullBeforeUp = *in.PullBeforeUp
+	}
+
+	return DockerComposeSpec{
+		ComposeYAML:  in.ComposeYAML,
+		PullBeforeUp: pullBeforeUp,
+	}, nil
+}
+
+type rawSystemdTimerSpec struct {
+	ExecStart     string  `json:"exec_start"`
+	ScriptContent string  `json:"script_content"`
+	ScheduleType  *string `json:"schedule_type"`
+	Schedule      string  `json:"schedule"`
+	Persistent    *bool   `json:"persistent"`
+	WorkingDir    string  `json:"working_dir"`
+	RunUser       string  `json:"run_user"`
+}
+
+func parseAndValidateSystemdTimerSpec(raw json.RawMessage) (SystemdTimerSpec, error) {
+	var in rawSystemdTimerSpec
+	if _, err := decodeStrictObjectNoNull(raw, "spec", &in); err != nil {
+		return SystemdTimerSpec{}, err
+	}
+
+	var execStart string
+	if in.ExecStart != "" {
+		var err error
+		execStart, err = validateSystemdExecStart(in.ExecStart, "spec.exec_start")
+		if err != nil {
+			return SystemdTimerSpec{}, err
+		}
+	}
+
+	var scriptContent string
+	if in.ScriptContent != "" {
+		if strings.ContainsRune(in.ScriptContent, '\x00') {
+			return SystemdTimerSpec{}, validationError("spec.script_content", "invalid_characters", "spec.script_content must not contain NUL bytes")
+		}
+		if strings.TrimSpace(in.ScriptContent) == "" {
+			return SystemdTimerSpec{}, validationError("spec.script_content", "required", "spec.script_content must not be whitespace-only")
+		}
+		scriptContent = in.ScriptContent
+	}
+
+	if execStart == "" && scriptContent == "" {
+		return SystemdTimerSpec{}, validationError("spec.exec_start", "required", "either spec.exec_start or spec.script_content must be provided")
+	}
+
+	scheduleType := ScheduleTypeOnCalendar
+	if in.ScheduleType != nil {
+		switch *in.ScheduleType {
+		case ScheduleTypeOnCalendar, ScheduleTypeCron:
+			scheduleType = *in.ScheduleType
+		case "":
+			return SystemdTimerSpec{}, validationError("spec.schedule_type", "required", "spec.schedule_type must not be empty")
+		default:
+			return SystemdTimerSpec{}, validationError("spec.schedule_type", "invalid_value", "spec.schedule_type must be 'on_calendar' or 'cron'")
+		}
+	}
+
+	var schedule string
+	switch scheduleType {
+	case ScheduleTypeOnCalendar:
+		var err error
+		schedule, err = validateOnCalendarSchedule(in.Schedule, "spec.schedule")
+		if err != nil {
+			return SystemdTimerSpec{}, err
+		}
+	case ScheduleTypeCron:
+		if _, err := ParseCronToOnCalendar(in.Schedule); err != nil {
+			return SystemdTimerSpec{}, err
+		}
+		schedule = strings.TrimSpace(in.Schedule)
+	}
+
+	persistent := true
+	if in.Persistent != nil {
+		persistent = *in.Persistent
+	}
+
+	workingDir, err := validateWorkingDir(in.WorkingDir, "spec.working_dir")
+	if err != nil {
+		return SystemdTimerSpec{}, err
+	}
+	runUser, err := validateRunUser(in.RunUser, "spec.run_user")
+	if err != nil {
+		return SystemdTimerSpec{}, err
+	}
+
+	return SystemdTimerSpec{
+		ExecStart:     execStart,
+		ScriptContent: scriptContent,
+		ScheduleType:  scheduleType,
+		Schedule:      schedule,
+		Persistent:    persistent,
+		WorkingDir:    workingDir,
+		RunUser:       runUser,
 	}, nil
 }
 
