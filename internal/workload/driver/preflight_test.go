@@ -1,10 +1,16 @@
 package driver
 
 import (
+	"context"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
 func TestRemotePathChecks(t *testing.T) {
@@ -51,4 +57,172 @@ check_file "$PWD/managed/workloads/demo/config/file"
 		}
 		check("0:755", false)
 	})
+}
+
+type stubPreflightExec struct {
+	cmds []string
+	fn   func(cmd string) (remote.CommandResult, error)
+}
+
+func (s *stubPreflightExec) Exec(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+	s.cmds = append(s.cmds, cmd)
+	return s.fn(cmd)
+}
+
+func (s *stubPreflightExec) FetchHostKey(_ context.Context, _ remote.Target) (string, error) {
+	return "SHA256:test", nil
+}
+
+func TestCheckManagedTimer(t *testing.T) {
+	tns, err := ValidateTimerNamespace("/opt/stackpier", "demo", "", "", "")
+	if err != nil {
+		t.Fatalf("ValidateTimerNamespace failed: %v", err)
+	}
+	target := remote.Target{Host: "127.0.0.1", Port: 22, Username: "root"}
+
+	cases := []struct {
+		name        string
+		res         remote.CommandResult
+		allowAbsent bool
+		wantErr     bool
+		wantCode    string
+		wantField   string
+	}{
+		{
+			name: "both managed loaded",
+			res: remote.CommandResult{
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=/etc/systemd/system/stackpier-demo.service\nLoadState=loaded\n\n" +
+					"Id=stackpier-demo.timer\nFragmentPath=/etc/systemd/system/stackpier-demo.timer\nLoadState=loaded\n",
+			},
+			allowAbsent: false,
+			wantErr:     false,
+		},
+		{
+			name: "both absent allowed",
+			res: remote.CommandResult{
+				ExitCode: 4,
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=\nLoadState=not-found\n\n" +
+					"Id=stackpier-demo.timer\nFragmentPath=\nLoadState=not-found\n",
+			},
+			allowAbsent: true,
+			wantErr:     false,
+		},
+		{
+			name: "both absent disallowed",
+			res: remote.CommandResult{
+				ExitCode: 4,
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=\nLoadState=not-found\n\n" +
+					"Id=stackpier-demo.timer\nFragmentPath=\nLoadState=not-found\n",
+			},
+			allowAbsent: false,
+			wantErr:     true,
+			wantCode:    apperr.CodeValidationError,
+		},
+		{
+			name: "service loaded and timer absent allowed",
+			res: remote.CommandResult{
+				ExitCode: 4,
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=/etc/systemd/system/stackpier-demo.service\nLoadState=loaded\n\n" +
+					"Id=stackpier-demo.timer\nFragmentPath=\nLoadState=not-found\n",
+			},
+			allowAbsent: true,
+			wantErr:     false,
+		},
+		{
+			name: "unmanaged timer in /lib/systemd/system rejected",
+			res: remote.CommandResult{
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=/etc/systemd/system/stackpier-demo.service\nLoadState=loaded\n\n" +
+					"Id=stackpier-demo.timer\nFragmentPath=/lib/systemd/system/stackpier-demo.timer\nLoadState=loaded\n",
+			},
+			allowAbsent: true,
+			wantErr:     true,
+			wantCode:    apperr.CodeValidationError,
+			wantField:   "timer_unit_name",
+		},
+		{
+			name: "unmanaged service in /lib/systemd/system rejected",
+			res: remote.CommandResult{
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=/lib/systemd/system/stackpier-demo.service\nLoadState=loaded\n\n" +
+					"Id=stackpier-demo.timer\nFragmentPath=/etc/systemd/system/stackpier-demo.timer\nLoadState=loaded\n",
+			},
+			allowAbsent: true,
+			wantErr:     true,
+			wantCode:    apperr.CodeValidationError,
+			wantField:   "unit_name",
+		},
+		{
+			name: "alias timer unit rejected",
+			res: remote.CommandResult{
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=/etc/systemd/system/stackpier-demo.service\nLoadState=loaded\n\n" +
+					"Id=other.timer\nFragmentPath=/etc/systemd/system/stackpier-demo.timer\nLoadState=loaded\n",
+			},
+			allowAbsent: true,
+			wantErr:     true,
+			wantCode:    apperr.CodeValidationError,
+			wantField:   "timer_unit_name",
+		},
+		{
+			name: "single block incomplete output rejected",
+			res: remote.CommandResult{
+				Stdout: "Id=stackpier-demo.service\nFragmentPath=/etc/systemd/system/stackpier-demo.service\nLoadState=loaded\n",
+			},
+			allowAbsent: true,
+			wantErr:     true,
+			wantCode:    apperr.CodeValidationError,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubPreflightExec{
+				fn: func(cmd string) (remote.CommandResult, error) {
+					return tc.res, nil
+				},
+			}
+			drv := NewSystemdDriver(stub, nil)
+			err := drv.checkManagedTimer(context.Background(), target, false, tns, true, []string{"/opt/stackpier/workloads/demo/.env"}, tc.allowAbsent)
+			if len(stub.cmds) != 1 {
+				t.Fatalf("expected 1 single read-only command, got %d", len(stub.cmds))
+			}
+			cmd := stub.cmds[0]
+			for _, want := range []string{
+				"check_dir",
+				"/opt/stackpier/workloads/demo",
+				"check_file",
+				"/etc/systemd/system/stackpier-demo.service",
+				"/etc/systemd/system/stackpier-demo.timer",
+				"/opt/stackpier/workloads/demo/.env",
+				"systemctl show --all -p Id -p FragmentPath -p LoadState --",
+				"stackpier-demo.service",
+				"stackpier-demo.timer",
+			} {
+				if !strings.Contains(cmd, want) {
+					t.Fatalf("checkManagedTimer script missing %q:\n%s", want, cmd)
+				}
+			}
+
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			appErr, ok := err.(*apperr.AppError)
+			if !ok {
+				t.Fatalf("expected *apperr.AppError, got %T (%v)", err, err)
+			}
+			if appErr.Status != http.StatusBadRequest || appErr.Code != tc.wantCode {
+				t.Fatalf("got status=%d code=%q, want 400 %q", appErr.Status, appErr.Code, tc.wantCode)
+			}
+			if tc.wantField != "" {
+				details, _ := appErr.Details.(map[string]any)
+				if details["field"] != tc.wantField {
+					t.Fatalf("details.field = %v, want %q", details["field"], tc.wantField)
+				}
+			}
+		})
+	}
 }

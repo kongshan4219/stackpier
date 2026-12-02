@@ -41,7 +41,10 @@ func (d *SystemdDriver) checkManaged(ctx context.Context, target remote.Target, 
 		// Staging uses exclusive mkdir under the standard sticky, root-owned /tmp.
 		script.WriteString(`[ ! -L /tmp ] && [ -d /tmp ] && [ "$(stat -c %u -- /tmp)" = 0 ] && [ -k /tmp ] || exit 1` + "\n")
 	}
-	for _, file := range append([]string{ns.UnitPath}, files...) {
+	checkFiles := make([]string, 0, 1+len(files))
+	checkFiles = append(checkFiles, ns.UnitPath)
+	checkFiles = append(checkFiles, files...)
+	for _, file := range checkFiles {
 		script.WriteString("check_file " + ShellQuote(file) + "\n")
 	}
 	// A not-found unit can yield exit status 4. Require its structured identity
@@ -55,9 +58,46 @@ func (d *SystemdDriver) checkManaged(ctx context.Context, target remote.Target, 
 	return validateManagedUnit(res, ns, allowAbsent)
 }
 
+// Inspect the filesystem and both managed timer units (.service and .timer) in one
+// read-only round trip before mutating or controlling the remote host.
+func (d *SystemdDriver) checkManagedTimer(ctx context.Context, target remote.Target, sudo bool, tns TimerNamespace, workload bool, files []string, allowAbsent bool) error {
+	var script strings.Builder
+	script.WriteString(pathChecks)
+	if workload {
+		script.WriteString("check_dir " + ShellQuote(tns.WorkloadDir) + "\n")
+	}
+	if len(files) > 0 {
+		// Staging uses exclusive mkdir under the standard sticky, root-owned /tmp.
+		script.WriteString(`[ ! -L /tmp ] && [ -d /tmp ] && [ "$(stat -c %u -- /tmp)" = 0 ] && [ -k /tmp ] || exit 1` + "\n")
+	}
+	checkFiles := make([]string, 0, 2+len(files))
+	checkFiles = append(checkFiles, tns.UnitPath, tns.TimerUnitPath)
+	checkFiles = append(checkFiles, files...)
+	for _, file := range checkFiles {
+		script.WriteString("check_file " + ShellQuote(file) + "\n")
+	}
+	// A not-found unit can yield exit status 4. Require structured identity for
+	// both managed units before accepting that result.
+	script.WriteString("systemctl show --all -p Id -p FragmentPath -p LoadState -- " + ShellQuote(tns.UnitName) + " " + ShellQuote(tns.TimerUnitName))
+	cmd := cLocaleCompoundCmd(sudoPrefix(sudo) + "sh -c " + ShellQuote(script.String()))
+	res, err := d.exec.Exec(ctx, target, cmd)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	return validateManagedTimerUnits(res, tns, allowAbsent)
+}
+
 func validateManagedUnit(res remote.CommandResult, ns Namespace, allowAbsent bool) error {
+	return validateManagedSingleUnit(res, ns.UnitName, ns.UnitPath, "unit_name", allowAbsent)
+}
+
+func validateManagedSingleUnit(res remote.CommandResult, unitName, unitPath, field string, allowAbsent bool) error {
 	if res.ExitCode != 0 && res.ExitCode != 4 {
-		if isSystemdMissingOutput(res.Stderr + "\n" + res.Stdout) {
+		combined := res.Stderr + "\n" + res.Stdout
+		if isPermissionDeniedOutput(combined) {
+			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed namespace")
+		}
+		if isSystemdMissingOutput(combined) {
 			return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
 		}
 		return commandFailedError("check managed namespace", res.ExitCode, res.Stderr)
@@ -65,18 +105,121 @@ func validateManagedUnit(res remote.CommandResult, ns Namespace, allowAbsent boo
 	props := map[string]string{}
 	for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
 		k, v, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
-		if ok {
-			props[k] = v
+		if !ok {
+			continue
+		}
+		if prev, exists := props[k]; exists && prev != v {
+			return validationError(field, "unmanaged_unit", "conflicting systemd unit properties in preflight output")
+		}
+		props[k] = v
+	}
+	absent, err := validateManagedUnitProps(props, unitName, unitPath, field, allowAbsent)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode == 4 && !absent {
+		return validationError(field, "unmanaged_unit", "systemd unit identity does not match the managed namespace")
+	}
+	return nil
+}
+
+func validateManagedTimerUnits(res remote.CommandResult, tns TimerNamespace, allowAbsent bool) error {
+	if res.ExitCode != 0 && res.ExitCode != 4 {
+		combined := res.Stderr + "\n" + res.Stdout
+		if isPermissionDeniedOutput(combined) {
+			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed namespace")
+		}
+		if isSystemdMissingOutput(combined) {
+			return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
+		}
+		return commandFailedError("check managed namespace", res.ExitCode, res.Stderr)
+	}
+	blocks, ok := parseSystemdShowBlocks(res.Stdout)
+	if !ok || len(blocks) != 2 {
+		return validationError("unit_name", "unmanaged_unit", "systemd timer unit identity does not match the managed namespace")
+	}
+
+	byID := make(map[string]map[string]string, 2)
+	for _, block := range blocks {
+		id := block["Id"]
+		if id == "" {
+			return validationError("unit_name", "unmanaged_unit", "systemd timer unit identity is incomplete")
+		}
+		if _, dup := byID[id]; dup {
+			return validationError("unit_name", "unmanaged_unit", "duplicate systemd unit identity in preflight output")
+		}
+		byID[id] = block
+	}
+
+	anyAbsent := false
+	checks := []struct {
+		unitName string
+		unitPath string
+		field    string
+	}{
+		{unitName: tns.UnitName, unitPath: tns.UnitPath, field: "unit_name"},
+		{unitName: tns.TimerUnitName, unitPath: tns.TimerUnitPath, field: "timer_unit_name"},
+	}
+	for _, c := range checks {
+		props, found := byID[c.unitName]
+		if !found {
+			return validationError(c.field, "unmanaged_unit", "systemd unit identity does not match the managed namespace")
+		}
+		absent, err := validateManagedUnitProps(props, c.unitName, c.unitPath, c.field, allowAbsent)
+		if err != nil {
+			return err
+		}
+		if absent {
+			anyAbsent = true
 		}
 	}
+	if res.ExitCode == 4 && !anyAbsent {
+		return validationError("unit_name", "unmanaged_unit", "systemd unit identity does not match the managed namespace")
+	}
+	return nil
+}
+
+func validateManagedUnitProps(props map[string]string, unitName, unitPath, field string, allowAbsent bool) (bool, error) {
 	fragment, hasFragment := props["FragmentPath"]
-	if props["Id"] == ns.UnitName && hasFragment {
+	if props["Id"] == unitName && hasFragment {
 		if allowAbsent && props["LoadState"] == "not-found" && fragment == "" {
-			return nil
+			return true, nil
 		}
-		if res.ExitCode == 0 && props["LoadState"] != "" && props["LoadState"] != "not-found" && fragment == ns.UnitPath {
-			return nil
+		if props["LoadState"] != "" && props["LoadState"] != "not-found" && fragment == unitPath {
+			return false, nil
 		}
 	}
-	return validationError("unit_name", "unmanaged_unit", "systemd unit identity does not match the managed namespace")
+	return false, validationError(field, "unmanaged_unit", "systemd unit identity does not match the managed namespace")
+}
+
+// parseSystemdShowBlocks splits `systemctl show` Key=Value output for one or more
+// units separated by blank lines. Duplicate keys within a single block are rejected.
+func parseSystemdShowBlocks(stdout string) ([]map[string]string, bool) {
+	var blocks []map[string]string
+	var current map[string]string
+	for _, raw := range strings.Split(stdout, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.TrimSpace(line) == "" {
+			if len(current) > 0 {
+				blocks = append(blocks, current)
+				current = nil
+			}
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if current == nil {
+			current = make(map[string]string)
+		}
+		if _, dup := current[k]; dup {
+			return nil, false
+		}
+		current[k] = v
+	}
+	if len(current) > 0 {
+		blocks = append(blocks, current)
+	}
+	return blocks, true
 }

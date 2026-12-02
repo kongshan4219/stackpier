@@ -30,14 +30,17 @@ type ConfigFile struct {
 }
 
 // WorkloadRef identifies the target host and StackPier-managed namespace for an operation.
-// UnitName and WorkloadDir are optional overrides; when empty they derive from ManagedRoot
-// and Slug, and when non-empty they are strictly asserted against the managed namespace (SEC-03).
+// UnitName, TimerUnitName, ProjectName, and WorkloadDir are optional overrides; when empty
+// they derive from ManagedRoot and Slug, and when non-empty they are strictly asserted
+// against the managed namespace (SEC-03).
 type WorkloadRef struct {
-	Target      remote.Target
-	ManagedRoot string
-	Slug        string
-	UnitName    string
-	WorkloadDir string
+	Target        remote.Target
+	ManagedRoot   string
+	Slug          string
+	UnitName      string
+	TimerUnitName string
+	ProjectName   string
+	WorkloadDir   string
 }
 
 // DeployBinaryRequest contains inputs for deploying a binary workload.
@@ -1205,8 +1208,10 @@ func isSystemdMissingOutput(output string) bool {
 		"system has not been booted with systemd",
 		"systemctl: command not found",
 		"journalctl: command not found",
+		"systemd-analyze: command not found",
 		"systemctl: not found",
 		"journalctl: not found",
+		"systemd-analyze: not found",
 	} {
 		if strings.Contains(lower, needle) {
 			return true

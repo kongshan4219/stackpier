@@ -13,16 +13,20 @@ import (
 	"github.com/kongshan4219/stackpier/internal/apperr"
 )
 
-// Desired and observed workload states for systemd-backed workloads.
+// Desired and observed workload states for StackPier-managed workloads.
 const (
-	DesiredStateRunning = "running"
-	DesiredStateStopped = "stopped"
+	DesiredStateRunning  = "running"
+	DesiredStateStopped  = "stopped"
+	DesiredStateEnabled  = "enabled"
+	DesiredStateDisabled = "disabled"
 
 	ObservedStateUnknown   = "unknown"
 	ObservedStateDeploying = "deploying"
 	ObservedStateRunning   = "running"
 	ObservedStateStopped   = "stopped"
 	ObservedStateFailed    = "failed"
+	ObservedStateEnabled   = "enabled"
+	ObservedStateDisabled  = "disabled"
 
 	DefaultRestartPolicy  = "on-failure"
 	DefaultConfigFileMode = "0644"
@@ -34,6 +38,7 @@ const (
 	SystemdUnitDir    = "/etc/systemd/system"
 	ManagedUnitPrefix = "stackpier-"
 	ManagedServiceExt = ".service"
+	ManagedTimerExt   = ".timer"
 	StageDirPrefix    = "/tmp/stackpier-stage-"
 )
 
@@ -117,6 +122,23 @@ type Namespace struct {
 	WorkloadDir string
 }
 
+// TimerNamespace describes the canonical validated StackPier-managed systemd_timer namespace.
+type TimerNamespace struct {
+	Namespace
+	TimerUnitName string
+	TimerUnitPath string
+}
+
+// ComposeNamespace describes the canonical validated StackPier-managed docker_compose namespace.
+type ComposeNamespace struct {
+	ManagedRoot string
+	Slug        string
+	ProjectName string
+	WorkloadDir string
+	ComposePath string
+	EnvPath     string
+}
+
 // ManagedUnitName returns the canonical StackPier-managed systemd service unit name.
 func ManagedUnitName(slug string) string {
 	return ManagedUnitPrefix + slug + ManagedServiceExt
@@ -125,6 +147,21 @@ func ManagedUnitName(slug string) string {
 // ManagedUnitPath returns the canonical systemd unit file path for slug.
 func ManagedUnitPath(slug string) string {
 	return path.Join(SystemdUnitDir, ManagedUnitName(slug))
+}
+
+// ManagedTimerUnitName returns the canonical StackPier-managed systemd timer unit name.
+func ManagedTimerUnitName(slug string) string {
+	return ManagedUnitPrefix + slug + ManagedTimerExt
+}
+
+// ManagedTimerUnitPath returns the canonical systemd timer unit file path for slug.
+func ManagedTimerUnitPath(slug string) string {
+	return path.Join(SystemdUnitDir, ManagedTimerUnitName(slug))
+}
+
+// ManagedComposeProjectName returns the canonical StackPier-managed Docker Compose project name.
+func ManagedComposeProjectName(slug string) string {
+	return ManagedUnitPrefix + slug
 }
 
 // ManagedWorkloadDir returns the canonical exclusive remote directory for slug under managedRoot.
@@ -213,22 +250,8 @@ func ValidateNamespace(managedRoot, slug, unitName, workloadDir string) (Namespa
 		return Namespace{}, validationError("unit_name", "unmanaged_unit", fmt.Sprintf("unit_name %q must equal %q", unitName, expectedUnit))
 	}
 
-	if workloadDir != "" {
-		if containsControlChar(workloadDir) || containsWhitespace(workloadDir) || strings.ContainsRune(workloadDir, '\\') {
-			return Namespace{}, validationError("workload_dir", "invalid_characters", "workload_dir contains disallowed characters")
-		}
-		if !strings.HasPrefix(workloadDir, "/") || strings.Contains(workloadDir, "//") {
-			return Namespace{}, validationError("workload_dir", "unmanaged_dir", "workload_dir must equal <managed_root>/workloads/<slug>")
-		}
-		for _, seg := range strings.Split(workloadDir, "/") {
-			if seg == "." || seg == ".." {
-				return Namespace{}, validationError("workload_dir", "path_traversal", "workload_dir must not contain '.' or '..' path segments")
-			}
-		}
-		trimmedDir := strings.TrimRight(workloadDir, "/")
-		if trimmedDir != expectedDir || path.Clean(trimmedDir) != expectedDir {
-			return Namespace{}, validationError("workload_dir", "unmanaged_dir", fmt.Sprintf("workload_dir %q must equal %q", workloadDir, expectedDir))
-		}
+	if err := validateWorkloadDirOverride(workloadDir, expectedDir); err != nil {
+		return Namespace{}, err
 	}
 
 	return Namespace{
@@ -238,6 +261,97 @@ func ValidateNamespace(managedRoot, slug, unitName, workloadDir string) (Namespa
 		UnitPath:    expectedUnitPath,
 		WorkloadDir: expectedDir,
 	}, nil
+}
+
+// ValidateTimerNamespace validates managed_root, slug, and optional serviceUnit/timerUnit/workloadDir
+// overrides for systemd_timer workloads (SEC-03).
+func ValidateTimerNamespace(managedRoot, slug, serviceUnit, timerUnit, workloadDir string) (TimerNamespace, error) {
+	ns, err := ValidateNamespace(managedRoot, slug, serviceUnit, workloadDir)
+	if err != nil {
+		return TimerNamespace{}, err
+	}
+
+	expectedTimer := ManagedTimerUnitName(slug)
+	expectedTimerPath := ManagedTimerUnitPath(slug)
+	if !strings.HasPrefix(expectedTimer, ManagedUnitPrefix) || !strings.HasSuffix(expectedTimer, ManagedTimerExt) {
+		return TimerNamespace{}, validationError("timer_unit_name", "unmanaged_unit", "timer_unit_name must be a StackPier-managed timer unit")
+	}
+	if expectedTimerPath != path.Join(SystemdUnitDir, expectedTimer) {
+		return TimerNamespace{}, validationError("timer_unit_name", "unmanaged_unit", "timer unit path must reside in /etc/systemd/system")
+	}
+	if timerUnit != "" && timerUnit != expectedTimer {
+		return TimerNamespace{}, validationError("timer_unit_name", "unmanaged_unit", fmt.Sprintf("timer_unit_name %q must equal %q", timerUnit, expectedTimer))
+	}
+
+	return TimerNamespace{
+		Namespace:     ns,
+		TimerUnitName: expectedTimer,
+		TimerUnitPath: expectedTimerPath,
+	}, nil
+}
+
+// ValidateComposeNamespace validates managed_root, slug, and optional projectName/workloadDir
+// overrides for docker_compose workloads (SEC-03).
+func ValidateComposeNamespace(managedRoot, slug, projectName, workloadDir string) (ComposeNamespace, error) {
+	normRoot, err := ValidateManagedRoot(managedRoot)
+	if err != nil {
+		return ComposeNamespace{}, err
+	}
+	if err := ValidateSlug(slug); err != nil {
+		return ComposeNamespace{}, err
+	}
+
+	expectedProject := ManagedComposeProjectName(slug)
+	expectedDir := ManagedWorkloadDir(normRoot, slug)
+	composePath := path.Join(expectedDir, "compose.yaml")
+	envPath := path.Join(expectedDir, ".env")
+
+	if !strings.HasPrefix(expectedProject, ManagedUnitPrefix) {
+		return ComposeNamespace{}, validationError("project_name", "unmanaged_project", "project_name must be a StackPier-managed compose project")
+	}
+	if !strings.HasPrefix(expectedDir, normRoot+"/workloads/") || expectedDir != path.Join(normRoot, "workloads", slug) {
+		return ComposeNamespace{}, validationError("workload_dir", "unmanaged_dir", "workload_dir must equal <managed_root>/workloads/<slug>")
+	}
+	if !strings.HasPrefix(composePath, expectedDir+"/") || !strings.HasPrefix(envPath, expectedDir+"/") {
+		return ComposeNamespace{}, validationError("workload_dir", "unmanaged_dir", "compose paths must reside within workload_dir")
+	}
+	if projectName != "" && projectName != expectedProject {
+		return ComposeNamespace{}, validationError("project_name", "unmanaged_project", fmt.Sprintf("project_name %q must equal %q", projectName, expectedProject))
+	}
+	if err := validateWorkloadDirOverride(workloadDir, expectedDir); err != nil {
+		return ComposeNamespace{}, err
+	}
+
+	return ComposeNamespace{
+		ManagedRoot: normRoot,
+		Slug:        slug,
+		ProjectName: expectedProject,
+		WorkloadDir: expectedDir,
+		ComposePath: composePath,
+		EnvPath:     envPath,
+	}, nil
+}
+
+func validateWorkloadDirOverride(workloadDir, expectedDir string) error {
+	if workloadDir == "" {
+		return nil
+	}
+	if containsControlChar(workloadDir) || containsWhitespace(workloadDir) || strings.ContainsRune(workloadDir, '\\') {
+		return validationError("workload_dir", "invalid_characters", "workload_dir contains disallowed characters")
+	}
+	if !strings.HasPrefix(workloadDir, "/") || strings.Contains(workloadDir, "//") {
+		return validationError("workload_dir", "unmanaged_dir", "workload_dir must equal <managed_root>/workloads/<slug>")
+	}
+	for _, seg := range strings.Split(workloadDir, "/") {
+		if seg == "." || seg == ".." {
+			return validationError("workload_dir", "path_traversal", "workload_dir must not contain '.' or '..' path segments")
+		}
+	}
+	trimmedDir := strings.TrimRight(workloadDir, "/")
+	if trimmedDir != expectedDir || path.Clean(trimmedDir) != expectedDir {
+		return validationError("workload_dir", "unmanaged_dir", fmt.Sprintf("workload_dir %q must equal %q", workloadDir, expectedDir))
+	}
+	return nil
 }
 
 // ValidateConfigRelPath validates a config_files relative path inside <workload_dir> (SEC-03).
@@ -353,6 +467,58 @@ func escapeEnvFileValue(v string) string {
 			b.WriteString(`\\`)
 		case '"':
 			b.WriteString(`\"`)
+		default:
+			b.WriteByte(v[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// RenderComposeEnvFile renders a `docker compose --env-file`-compatible .env document
+// with deterministic key order and literal-preserving value escaping.
+// Unlike systemd EnvironmentFile, Docker Compose expands $VAR inside double quotes, so
+// values without single quotes are emitted single-quoted verbatim, and values containing
+// single quotes are double-quoted with '\', '"', and '$' escaped.
+func RenderComposeEnvFile(env map[string]string) (string, error) {
+	validated, err := ValidateEnv(env)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+	b.WriteString("# Managed by StackPier\n")
+
+	keys := make([]string, 0, len(validated))
+	for k := range validated {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(escapeComposeEnvFileValue(validated[k]))
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
+}
+
+func escapeComposeEnvFileValue(v string) string {
+	if !strings.ContainsRune(v, '\'') {
+		return "'" + v + "'"
+	}
+	var b strings.Builder
+	b.Grow(len(v) + 4)
+	b.WriteByte('"')
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '$':
+			b.WriteString(`\$`)
 		default:
 			b.WriteByte(v[i])
 		}
