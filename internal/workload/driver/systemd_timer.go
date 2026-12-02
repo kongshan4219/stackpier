@@ -155,12 +155,6 @@ func (d *SystemdDriver) DeploySystemdTimer(ctx context.Context, req DeploySystem
 		if err := d.installFromStage(ctx, req.Target, needSudo, stageScript, runScriptPath, "0755", "install run.sh", req.Output); err != nil {
 			return DeployResult{}, err
 		}
-	} else {
-		writeOutputLine(req.Output, "[deploy] cleaning up stale run.sh if present")
-		rmScriptCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -f -- %s", ShellQuote(runScriptPath)))
-		if err := d.runAction(ctx, req.Target, rmScriptCmd, "remove stale run.sh", req.Output); err != nil {
-			return DeployResult{}, err
-		}
 	}
 
 	writeOutputLine(req.Output, "[deploy] installing .env (0600)")
@@ -175,6 +169,14 @@ func (d *SystemdDriver) DeploySystemdTimer(ctx context.Context, req DeploySystem
 	observed, err := d.installAndActivateTimerUnits(ctx, req.Target, needSudo, tns, stageDir, serviceUnitContent, timerUnitContent, desiredState, req.Output)
 	if err != nil {
 		return DeployResult{}, err
+	}
+
+	if !hasScript {
+		writeOutputLine(req.Output, "[deploy] cleaning up stale run.sh if present")
+		rmScriptCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -f -- %s", ShellQuote(runScriptPath)))
+		if err := d.runAction(ctx, req.Target, rmScriptCmd, "remove stale run.sh", req.Output); err != nil {
+			return DeployResult{}, err
+		}
 	}
 
 	return DeployResult{
@@ -437,16 +439,29 @@ func (d *SystemdDriver) validateRemoteOnCalendar(ctx context.Context, target rem
 		return mapRemoteError(err)
 	}
 	if res.ExitCode != 0 {
-		combined := res.Stdout + "\n" + res.Stderr
-		if isPermissionDeniedOutput(combined) || res.ExitCode == 126 {
+		if res.ExitCode == 126 {
 			return permissionDeniedError("systemd", "remote permission denied while running systemd-analyze calendar")
 		}
-		if isSystemdMissingOutput(combined) || res.ExitCode == 127 {
+		if res.ExitCode == 127 {
+			return permissionDeniedError("systemd", "systemd-analyze is unavailable on target server")
+		}
+		combined := res.Stdout + "\n" + res.Stderr
+		if isCalendarParseErrorOutput(combined) {
+			return validationError("spec.schedule", "invalid_on_calendar", fmt.Sprintf("invalid systemd OnCalendar expression %q", expr))
+		}
+		if isPermissionDeniedOutput(combined) {
+			return permissionDeniedError("systemd", "remote permission denied while running systemd-analyze calendar")
+		}
+		if isSystemdMissingOutput(combined) {
 			return permissionDeniedError("systemd", "systemd-analyze is unavailable on target server")
 		}
 		return validationError("spec.schedule", "invalid_on_calendar", fmt.Sprintf("invalid systemd OnCalendar expression %q", expr))
 	}
 	return nil
+}
+
+func isCalendarParseErrorOutput(output string) bool {
+	return strings.Contains(strings.ToLower(output), "failed to parse calendar specification")
 }
 
 func (d *SystemdDriver) queryTimerState(ctx context.Context, target remote.Target, timerUnitName string) (string, error) {

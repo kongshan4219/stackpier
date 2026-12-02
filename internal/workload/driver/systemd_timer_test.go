@@ -463,6 +463,155 @@ func TestDeploySystemdTimer_CalendarValidationBeforeMutation(t *testing.T) {
 			t.Fatalf("beforeCalled=%v uploads=%d, want false and 0", beforeCalled, rm.uploadCalls)
 		}
 	})
+
+	t.Run("invalid OnCalendar echoing permission or missing-binary phrases still returns 400 VALIDATION_ERROR", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			expr   string
+			stderr string
+		}{
+			{
+				name:   "echoes permission denied",
+				expr:   "permission denied",
+				stderr: "Failed to parse calendar specification 'permission denied': Invalid argument",
+			},
+			{
+				name:   "echoes access denied",
+				expr:   "access denied",
+				stderr: "Failed to parse calendar specification 'access denied': Invalid argument",
+			},
+			{
+				name:   "echoes systemd-analyze not found",
+				expr:   "systemd-analyze: not found",
+				stderr: "Failed to parse calendar specification 'systemd-analyze: not found': Invalid argument",
+			},
+			{
+				name:   "echoes system not booted with systemd",
+				expr:   "system has not been booted with systemd",
+				stderr: "Failed to parse calendar specification 'system has not been booted with systemd': Invalid argument",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rm := &mockStreamRemote{
+					customCheck: true,
+					execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+						if strings.Contains(cmd, "CAP_SYSTEMD=") {
+							return preflightResponse(true, 0, true), nil
+						}
+						if strings.Contains(cmd, "systemd-analyze calendar --") {
+							return remote.CommandResult{
+								Stderr:   tc.stderr,
+								ExitCode: 1,
+							}, nil
+						}
+						return remote.CommandResult{}, nil
+					},
+				}
+				beforeCalled := false
+				drv := driver.NewSystemdDriver(rm, nil)
+				_, err := drv.DeploySystemdTimer(ctx, driver.DeploySystemdTimerRequest{
+					WorkloadRef: ref,
+					ExecStart:   "/usr/bin/backup",
+					OnCalendars: []string{tc.expr},
+					BeforeMutation: func() error {
+						beforeCalled = true
+						return nil
+					},
+				})
+				appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+				details, _ := appErr.Details.(map[string]any)
+				if details["field"] != "spec.schedule" {
+					t.Fatalf("details.field = %v, want spec.schedule", details["field"])
+				}
+				if beforeCalled || rm.uploadCalls != 0 {
+					t.Fatalf("beforeCalled=%v uploads=%d, want false and 0", beforeCalled, rm.uploadCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("exit 126/127 and non-parse permission or missing errors map to REMOTE_PERMISSION_DENIED", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			expr     string
+			stderr   string
+			exitCode int
+		}{
+			{
+				name:     "exit 126 permission denied",
+				expr:     "daily",
+				stderr:   "sh: 1: systemd-analyze: Permission denied",
+				exitCode: 126,
+			},
+			{
+				name:     "exit 126 takes precedence even when stderr contains parse phrase",
+				expr:     "failed to parse calendar specification",
+				stderr:   "sh: 1: systemd-analyze: Permission denied (failed to parse calendar specification)",
+				exitCode: 126,
+			},
+			{
+				name:     "exit 127 takes precedence even when stderr contains parse phrase",
+				expr:     "failed to parse calendar specification",
+				stderr:   "sh: 1: systemd-analyze: not found (failed to parse calendar specification)",
+				exitCode: 127,
+			},
+			{
+				name:     "exit 1 non-parse permission denied",
+				expr:     "daily",
+				stderr:   "Access denied",
+				exitCode: 1,
+			},
+			{
+				name:     "exit 1 non-parse sudo password required",
+				expr:     "daily",
+				stderr:   "sudo: a password is required",
+				exitCode: 1,
+			},
+			{
+				name:     "exit 1 non-parse systemd not booted",
+				expr:     "daily",
+				stderr:   "System has not been booted with systemd as init system (PID 1). Can't operate.",
+				exitCode: 1,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rm := &mockStreamRemote{
+					customCheck: true,
+					execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+						if strings.Contains(cmd, "CAP_SYSTEMD=") {
+							return preflightResponse(true, 0, true), nil
+						}
+						if strings.Contains(cmd, "systemd-analyze calendar --") {
+							return remote.CommandResult{
+								Stderr:   tc.stderr,
+								ExitCode: tc.exitCode,
+							}, nil
+						}
+						return remote.CommandResult{}, nil
+					},
+				}
+				beforeCalled := false
+				drv := driver.NewSystemdDriver(rm, nil)
+				_, err := drv.DeploySystemdTimer(ctx, driver.DeploySystemdTimerRequest{
+					WorkloadRef: ref,
+					ExecStart:   "/usr/bin/backup",
+					OnCalendars: []string{tc.expr},
+					BeforeMutation: func() error {
+						beforeCalled = true
+						return nil
+					},
+				})
+				assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+				if beforeCalled || rm.uploadCalls != 0 {
+					t.Fatalf("beforeCalled=%v uploads=%d, want false and 0", beforeCalled, rm.uploadCalls)
+				}
+			})
+		}
+	})
 }
 
 func TestDeploySystemdTimer_SingleAndMultiOnCalendar(t *testing.T) {
@@ -895,7 +1044,7 @@ func TestDeploySystemdTimer_ScriptContentHandling(t *testing.T) {
 		}
 	})
 
-	t.Run("updating from script to exec_start cleans stale run.sh", func(t *testing.T) {
+	t.Run("updating from script to exec_start cleans stale run.sh after daemon-reload", func(t *testing.T) {
 		rm := newOKMock("job3")
 		drv := driver.NewSystemdDriver(rm, nil)
 		_, err := drv.DeploySystemdTimer(ctx, driver.DeploySystemdTimerRequest{
@@ -913,14 +1062,26 @@ func TestDeploySystemdTimer_ScriptContentHandling(t *testing.T) {
 			t.Fatal("did not expect run.sh upload when ScriptContent is empty")
 		}
 
-		var removedStale bool
-		for _, c := range rm.snapshotCmds() {
+		cmds := rm.snapshotCmds()
+		svcInstallIdx := -1
+		daemonReloadIdx := -1
+		rmStaleIdx := -1
+		for i, c := range cmds {
+			if strings.Contains(c.Cmd, "install -m 0644") && strings.Contains(c.Cmd, "/etc/systemd/system/stackpier-job3.service") {
+				svcInstallIdx = i
+			}
+			if strings.Contains(c.Cmd, "systemctl daemon-reload") {
+				daemonReloadIdx = i
+			}
 			if strings.Contains(c.Cmd, "rm -f -- '/opt/stackpier/workloads/job3/run.sh'") {
-				removedStale = true
+				rmStaleIdx = i
 			}
 		}
-		if !removedStale {
-			t.Fatalf("expected stale run.sh removal command, cmds: %+v", rm.snapshotCmds())
+		if svcInstallIdx == -1 || daemonReloadIdx == -1 || rmStaleIdx == -1 {
+			t.Fatalf("missing expected commands: svcInstallIdx=%d daemonReloadIdx=%d rmStaleIdx=%d cmds=%+v", svcInstallIdx, daemonReloadIdx, rmStaleIdx, cmds)
+		}
+		if !(svcInstallIdx < daemonReloadIdx && daemonReloadIdx < rmStaleIdx) {
+			t.Fatalf("expected stale run.sh removal after service install and daemon-reload: svcInstallIdx=%d daemonReloadIdx=%d rmStaleIdx=%d", svcInstallIdx, daemonReloadIdx, rmStaleIdx)
 		}
 
 		svcUp, ok := rm.uploadedBySuffix("/unit.service")
@@ -929,6 +1090,72 @@ func TestDeploySystemdTimer_ScriptContentHandling(t *testing.T) {
 		}
 		if !strings.Contains(string(svcUp.Content), "ExecStart=/usr/bin/echo updated\n") {
 			t.Fatalf("expected ExecStart=/usr/bin/echo updated, got:\n%s", string(svcUp.Content))
+		}
+	})
+
+	t.Run("does not remove stale run.sh when unit install or daemon-reload fails", func(t *testing.T) {
+		failCases := []struct {
+			name         string
+			failContains string
+		}{
+			{
+				name:         "service unit install fails",
+				failContains: "/etc/systemd/system/stackpier-jobfail.service",
+			},
+			{
+				name:         "timer unit install fails",
+				failContains: "/etc/systemd/system/stackpier-jobfail.timer",
+			},
+			{
+				name:         "daemon-reload fails",
+				failContains: "systemctl daemon-reload",
+			},
+		}
+
+		for _, tc := range failCases {
+			t.Run(tc.name, func(t *testing.T) {
+				var cleanedStage bool
+				rm := &mockStreamRemote{
+					customCheck: true,
+					execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+						switch {
+						case strings.Contains(cmd, "CAP_SYSTEMD="):
+							return preflightResponse(true, 0, true), nil
+						case strings.Contains(cmd, "systemd-analyze calendar --"):
+							return remote.CommandResult{Stdout: "ok\n"}, nil
+						case isTimerPreflightCheckCmd(cmd):
+							return managedTimerIdentity(cmd), nil
+						case strings.Contains(cmd, tc.failContains):
+							return remote.CommandResult{Stderr: "simulated failure", ExitCode: 1}, nil
+						case strings.Contains(cmd, "rm -rf -- '/tmp/stackpier-stage-"):
+							cleanedStage = true
+							return remote.CommandResult{}, nil
+						default:
+							return remote.CommandResult{}, nil
+						}
+					},
+				}
+
+				drv := driver.NewSystemdDriver(rm, nil)
+				_, err := drv.DeploySystemdTimer(ctx, driver.DeploySystemdTimerRequest{
+					WorkloadRef:   driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "jobfail"},
+					ExecStart:     "/usr/bin/echo updated",
+					ScriptContent: "",
+					OnCalendars:   []string{"hourly"},
+					Persistent:    true,
+				})
+				if err == nil {
+					t.Fatalf("expected deploy failure when %s", tc.name)
+				}
+				if !cleanedStage {
+					t.Fatal("expected staging directory cleanup on failure")
+				}
+				for _, c := range rm.snapshotCmds() {
+					if strings.Contains(c.Cmd, "rm -f -- '/opt/stackpier/workloads/jobfail/run.sh'") {
+						t.Fatalf("must not delete stale run.sh before %s succeeds; executed: %s", tc.name, c.Cmd)
+					}
+				}
+			})
 		}
 	})
 
