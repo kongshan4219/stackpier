@@ -226,3 +226,51 @@ func TestCheckManagedTimer(t *testing.T) {
 		})
 	}
 }
+
+func TestComposeUserPathChecks(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "managed", "workloads", "demo"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const run = `
+CUR_UID=1000
+stat() {
+ case "$4" in
+  "$PWD/managed") printf '%s\n' "$META" ;;
+  *) printf '%s\n' 0:755 ;;
+ esac
+}
+check_file "$PWD/managed/workloads/demo/compose.yaml"
+`
+	check := func(meta string, wantSafe bool) {
+		t.Helper()
+		cmd := exec.Command(sh, "-c", composeUserPathChecks+run)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "META="+meta)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != wantSafe {
+			t.Fatalf("meta %s: err=%v, output=%s", meta, err, out)
+		}
+	}
+	check("0:755", true)
+	check("1000:755", true)
+	check("1000:700", true)
+	check("1000:775", false)
+	check("0:775", false)
+	check("0:1777", false)
+	check("1001:755", false)
+	t.Run("intermediate symlink rejected", func(t *testing.T) {
+		demo := filepath.Join(dir, "managed", "workloads", "demo")
+		if err := os.Remove(demo); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dir, demo); err != nil {
+			t.Skipf("cannot create directory symlink: %v", err)
+		}
+		check("1000:755", false)
+	})
+}
