@@ -414,4 +414,44 @@ func TestArtifactValidationErrors(t *testing.T) {
 		checkValidation(t, rec, "multipart")
 		assertNoArtifactFiles(t, dir)
 	})
+
+	t.Run("malformed or unnamed content-disposition returns invalid_disposition", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			disposition string
+		}{
+			{"missing name", `form-data; filename="app.bin"`},
+			{"empty name", `form-data; name=""`},
+			{"non form-data", `attachment; name="file"; filename="app.bin"`},
+			{"malformed header", `form-data; name="unterminated`},
+			{"missing header", ``},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				const b = "dispboundary123"
+				var raw strings.Builder
+				raw.WriteString("--" + b + "\r\n")
+				if tc.disposition != "" {
+					raw.WriteString("Content-Disposition: " + tc.disposition + "\r\n")
+				}
+				raw.WriteString("\r\npayload\r\n")
+				raw.WriteString("--" + b + "--\r\n")
+				rec := postRawMultipart(t, raw.String(), b)
+				details := decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
+				if details["field"] != "multipart" || details["reason"] != "invalid_disposition" {
+					t.Fatalf("details = %#v, want field=multipart reason=invalid_disposition", details)
+				}
+				assertNoArtifactFiles(t, dir)
+			})
+		}
+
+		// Valid Content-Disposition with an unknown field name still reports unknown_field.
+		rec := postCustomMultipart(t, func(w *multipart.Writer) {
+			_ = w.WriteField("unexpected_key", "val")
+		})
+		details := decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
+		if details["field"] != "unexpected_key" || details["reason"] != "unknown_field" {
+			t.Fatalf("details = %#v, want field=unexpected_key reason=unknown_field", details)
+		}
+	})
 }

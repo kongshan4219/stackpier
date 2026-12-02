@@ -760,7 +760,7 @@ func (d *SystemdDriver) preflight(ctx context.Context, target remote.Target) (bo
 }
 
 func (d *SystemdDriver) resolvePrivilege(ctx context.Context, target remote.Target, requireElevated bool) (privilegeInfo, error) {
-	const checkCmd = `LC_ALL=C sh -c '
+	const checkCmdWithSudo = `LC_ALL=C sh -c '
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   printf "CAP_SYSTEMD=true\n"
 else
@@ -776,6 +776,24 @@ else
   printf "CAP_SUDO=false\n"
 fi
 '`
+	const checkCmdNoSudo = `LC_ALL=C sh -c '
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  printf "CAP_SYSTEMD=true\n"
+else
+  printf "CAP_SYSTEMD=false\n"
+fi
+UID_VAL=$(id -u 2>/dev/null || echo -1)
+printf "UID=%s\n" "$UID_VAL"
+if [ "$UID_VAL" = "0" ]; then
+  printf "CAP_SUDO=true\n"
+else
+  printf "CAP_SUDO=false\n"
+fi
+'`
+	checkCmd := checkCmdNoSudo
+	if target.UseSudo {
+		checkCmd = checkCmdWithSudo
+	}
 	res, err := d.exec.Exec(ctx, target, checkCmd)
 	if err != nil {
 		return privilegeInfo{}, mapRemoteError(err)
@@ -1146,8 +1164,19 @@ func isPermissionDeniedOutput(output string) bool {
 	return false
 }
 
+func isJournalctlPermissionHintLine(line string) bool {
+	lower := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(line, "\r")))
+	return strings.HasPrefix(lower, "hint: you are currently not seeing messages from other users and the system") ||
+		strings.HasPrefix(lower, "you are currently not seeing messages from other users and the system")
+}
+
 func isJournalctlPermissionHint(output string) bool {
-	return strings.Contains(strings.ToLower(output), "not seeing messages from other users and the system")
+	for _, raw := range strings.Split(output, "\n") {
+		if isJournalctlPermissionHintLine(raw) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasJournalLogContent(output string) bool {
@@ -1157,9 +1186,9 @@ func hasJournalLogContent(output string) bool {
 			continue
 		}
 		lower := strings.ToLower(line)
-		if strings.Contains(lower, "not seeing messages from other users and the system") ||
-			(strings.Contains(lower, "users in") && strings.Contains(lower, "can see all messages")) ||
-			strings.Contains(lower, "pass -q to turn off this notice") ||
+		if isJournalctlPermissionHintLine(line) ||
+			((strings.HasPrefix(lower, "users in groups ") || strings.HasPrefix(lower, "users in group ")) && strings.Contains(lower, "can see all messages")) ||
+			strings.HasPrefix(lower, "pass -q to turn off this notice") ||
 			lower == "-- no entries --" ||
 			(strings.HasPrefix(lower, "-- logs begin at ") && strings.HasSuffix(lower, " --")) ||
 			(strings.HasPrefix(lower, "-- journal begins at ") && strings.HasSuffix(lower, " --")) {

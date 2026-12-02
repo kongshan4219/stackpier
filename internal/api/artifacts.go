@@ -156,7 +156,7 @@ func uploadArtifact(r *http.Request, svc *artifact.Service) (artifact.Artifact, 
 			}
 		default:
 			if field == "" {
-				field = "multipart"
+				return zero, invalidUpload("multipart", "invalid_disposition")
 			}
 			return zero, invalidUpload(field, "unknown_field")
 		}

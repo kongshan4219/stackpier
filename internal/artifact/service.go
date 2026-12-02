@@ -48,8 +48,15 @@ type Service struct {
 	tempMu      sync.Mutex
 	activeTemps map[string]struct{}
 
+	reclaimMu        sync.Mutex
+	reclaimWarnedErr map[string]string
+	reclaimCursorAt  string
+	reclaimCursorSHA string
+
 	removeFile func(string) error
 }
+
+const opportunisticReclaimBatchSize = 16
 
 // NewService constructs an artifact Service storing content-addressed files under
 // <dataDir>/artifacts. Non-positive maxBytes falls back to config.DefaultMaxArtifactSizeBytes.
@@ -59,13 +66,14 @@ func NewService(db *sql.DB, dataDir string, maxBytes int64, checks ...ReferenceC
 		maxBytes = config.DefaultMaxArtifactSizeBytes
 	}
 	return &Service{
-		db:          db,
-		dir:         filepath.Join(dataDir, "artifacts"),
-		maxBytes:    maxBytes,
-		checks:      checks,
-		logger:      slog.Default(),
-		activeTemps: make(map[string]struct{}),
-		removeFile:  os.Remove,
+		db:               db,
+		dir:              filepath.Join(dataDir, "artifacts"),
+		maxBytes:         maxBytes,
+		checks:           checks,
+		logger:           slog.Default(),
+		activeTemps:      make(map[string]struct{}),
+		reclaimWarnedErr: make(map[string]string),
+		removeFile:       os.Remove,
 	}
 }
 
@@ -329,7 +337,7 @@ func (p *Pending) Save(ctx context.Context, name, version, filename string) (Art
 		s.removeTempFile(p.path, "reused_digest")
 		s.untrackTemp(p.path)
 	}
-	_ = s.reclaimPendingDeletesConn(context.WithoutCancel(ctx), conn)
+	s.clearReclaimWarn(a.SHA256)
 	return a, nil
 }
 
@@ -411,11 +419,34 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 
 	// Metadata deletion and pending reclamation are durably committed. Attempt immediate
-	// file unlink while holding the single DB connection; if the filesystem rejects unlink
-	// (e.g. file lock or permission error), the digest remains persisted for later recovery
-	// via Cleanup/ReclaimPendingDeletes or subsequent operations without returning 500.
-	_ = s.reclaimPendingDeletesConn(context.WithoutCancel(ctx), conn)
+	// file unlink for this digest while holding the single DB connection, then opportunistically
+	// rotate through a bounded batch of older pending deletes; if unlink fails (e.g. file lock
+	// or permission error), the digest remains persisted for later recovery via Cleanup/ReclaimPendingDeletes.
+	bgCtx := context.WithoutCancel(ctx)
+	if !shared {
+		_ = s.reclaimSingleDigestConn(bgCtx, conn, digest)
+	}
+	_ = s.reclaimPendingDeletesBatchConn(bgCtx, conn, digest, opportunisticReclaimBatchSize)
 	return nil
+}
+
+func (s *Service) shouldWarnReclaim(digest, errMsg string) bool {
+	s.reclaimMu.Lock()
+	defer s.reclaimMu.Unlock()
+	if s.reclaimWarnedErr == nil {
+		s.reclaimWarnedErr = make(map[string]string)
+	}
+	if s.reclaimWarnedErr[digest] == errMsg {
+		return false
+	}
+	s.reclaimWarnedErr[digest] = errMsg
+	return true
+}
+
+func (s *Service) clearReclaimWarn(digest string) {
+	s.reclaimMu.Lock()
+	delete(s.reclaimWarnedErr, digest)
+	s.reclaimMu.Unlock()
 }
 
 // ReclaimPendingDeletes retries unlinking any digests persisted in artifact_pending_deletes
@@ -461,31 +492,128 @@ func (s *Service) reclaimPendingDeletesConn(ctx context.Context, conn *sql.Conn)
 			errs = append(errs, err)
 			break
 		}
-		var referenced bool
-		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifacts WHERE sha256=?)`, digest).Scan(&referenced); err != nil {
-			s.log().Warn("failed to check artifact references before reclamation", "sha256", digest, "error", err)
-			errs = append(errs, err)
-			continue
-		}
-		if referenced {
-			if _, err := conn.ExecContext(ctx, `DELETE FROM artifact_pending_deletes WHERE sha256=?`, digest); err != nil {
-				s.log().Warn("failed to clear referenced pending delete record", "sha256", digest, "error", err)
-				errs = append(errs, err)
-			}
-			continue
-		}
-		target := filepath.Join(s.dir, digest)
-		if err := s.unlink(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.log().Warn("failed to remove unreferenced artifact file; deferred for retry", "sha256", digest, "path", target, "error", err)
-			errs = append(errs, err)
-			continue
-		}
-		if _, err := conn.ExecContext(ctx, `DELETE FROM artifact_pending_deletes WHERE sha256=?`, digest); err != nil {
-			s.log().Warn("failed to remove reclaimed pending delete record", "sha256", digest, "error", err)
+		if err := s.reclaimSingleDigestConn(ctx, conn, digest); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+type pendingDeleteEntry struct {
+	sha256    string
+	createdAt string
+}
+
+func (s *Service) reclaimPendingDeletesBatchConn(ctx context.Context, conn *sql.Conn, excludeDigest string, limit int) error {
+	if limit <= 0 {
+		return nil
+	}
+	s.reclaimMu.Lock()
+	cursorAt, cursorSHA := s.reclaimCursorAt, s.reclaimCursorSHA
+	s.reclaimMu.Unlock()
+
+	queryBatch := func(afterAt, afterSHA string) ([]pendingDeleteEntry, error) {
+		var (
+			rows *sql.Rows
+			err  error
+		)
+		if afterAt == "" && afterSHA == "" {
+			rows, err = conn.QueryContext(ctx,
+				`SELECT sha256, created_at FROM artifact_pending_deletes WHERE sha256 != ? ORDER BY created_at, sha256 LIMIT ?`,
+				excludeDigest, limit,
+			)
+		} else {
+			rows, err = conn.QueryContext(ctx,
+				`SELECT sha256, created_at FROM artifact_pending_deletes WHERE (created_at > ? OR (created_at = ? AND sha256 > ?)) AND sha256 != ? ORDER BY created_at, sha256 LIMIT ?`,
+				afterAt, afterAt, afterSHA, excludeDigest, limit,
+			)
+		}
+		if err != nil {
+			return nil, err
+		}
+		var batch []pendingDeleteEntry
+		for rows.Next() {
+			var entry pendingDeleteEntry
+			if err := rows.Scan(&entry.sha256, &entry.createdAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			batch = append(batch, entry)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		return batch, nil
+	}
+
+	batch, err := queryBatch(cursorAt, cursorSHA)
+	if err != nil {
+		s.log().Warn("failed to query pending artifact deletes", "error", err)
+		return err
+	}
+	if len(batch) == 0 && (cursorAt != "" || cursorSHA != "") {
+		batch, err = queryBatch("", "")
+		if err != nil {
+			s.log().Warn("failed to query pending artifact deletes", "error", err)
+			return err
+		}
+	}
+
+	var nextAt, nextSHA string
+	if len(batch) == limit {
+		last := batch[len(batch)-1]
+		nextAt, nextSHA = last.createdAt, last.sha256
+	}
+	s.reclaimMu.Lock()
+	s.reclaimCursorAt, s.reclaimCursorSHA = nextAt, nextSHA
+	s.reclaimMu.Unlock()
+
+	var errs []error
+	for _, entry := range batch {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		if err := s.reclaimSingleDigestConn(ctx, conn, entry.sha256); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Service) reclaimSingleDigestConn(ctx context.Context, conn *sql.Conn, digest string) error {
+	var referenced bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifacts WHERE sha256=?)`, digest).Scan(&referenced); err != nil {
+		s.log().Warn("failed to check artifact references before reclamation", "sha256", digest, "error", err)
+		return err
+	}
+	if referenced {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM artifact_pending_deletes WHERE sha256=?`, digest); err != nil {
+			s.log().Warn("failed to clear referenced pending delete record", "sha256", digest, "error", err)
+			return err
+		}
+		s.clearReclaimWarn(digest)
+		return nil
+	}
+	target := filepath.Join(s.dir, digest)
+	if err := s.unlink(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if s.shouldWarnReclaim(digest, err.Error()) {
+			s.log().Warn("failed to remove unreferenced artifact file; deferred for retry", "sha256", digest, "path", target, "error", err)
+		} else {
+			s.log().Debug("deferred artifact file removal still failing", "sha256", digest, "path", target, "error", err)
+		}
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM artifact_pending_deletes WHERE sha256=?`, digest); err != nil {
+		s.log().Warn("failed to remove reclaimed pending delete record", "sha256", digest, "error", err)
+		return err
+	}
+	s.clearReclaimWarn(digest)
+	return nil
 }
 
 // CleanupTempFiles removes orphaned .tmp-* staging files under <dataDir>/artifacts

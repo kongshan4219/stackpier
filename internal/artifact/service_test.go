@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -439,5 +440,159 @@ func TestArtifactDeleteFailureRecoveredBySubsequentDelete(t *testing.T) {
 	}
 	if pendingCount != 0 {
 		t.Fatalf("pending deletes after subsequent delete = %d, want 0", pendingCount)
+	}
+}
+
+func TestArtifactPersistentPendingDeleteBoundsScanAndDeduplicatesWarn(t *testing.T) {
+	svc, dir, logs := openTestService(t, 1024)
+
+	stuck := stageAndSave(t, svc, "stuck-payload", "stuck", "v1", "stuck.bin")
+	stuckPath := filepath.Join(dir, stuck.StoragePath)
+
+	var mu sync.Mutex
+	stuckAttempts := 0
+	failStuck := true
+	svc.removeFile = func(path string) error {
+		mu.Lock()
+		isStuck := path == stuckPath
+		shouldFail := failStuck && isStuck
+		if isStuck {
+			stuckAttempts++
+		}
+		mu.Unlock()
+		if shouldFail {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	}
+
+	if err := svc.Delete(t.Context(), stuck.ID); err != nil {
+		t.Fatalf("Delete(stuck) failed: %v", err)
+	}
+	if got := strings.Count(logs.String(), "level=WARN"); got != 1 {
+		t.Fatalf("warn count after initial delete failure = %d, want 1; logs:\n%s", got, logs.String())
+	}
+
+	// Subsequent Saves of unrelated artifacts must not scan pending deletes or repeat Warn logs.
+	mu.Lock()
+	attemptsBeforeSaves := stuckAttempts
+	mu.Unlock()
+	for i := 0; i < 3; i++ {
+		_ = stageAndSave(t, svc, fmt.Sprintf("other-save-%d", i), "other", fmt.Sprintf("v%d", i), "other.bin")
+	}
+	mu.Lock()
+	attemptsAfterSaves := stuckAttempts
+	mu.Unlock()
+	if attemptsAfterSaves != attemptsBeforeSaves {
+		t.Fatalf("Save scanned unrelated pending delete %d times, want 0", attemptsAfterSaves-attemptsBeforeSaves)
+	}
+
+	// Repeated Delete / Cleanup calls while the same permission error persists must not spam Warn.
+	extra := stageAndSave(t, svc, "extra-delete", "extra", "v1", "extra.bin")
+	if err := svc.Delete(t.Context(), extra.ID); err != nil {
+		t.Fatalf("Delete(extra) failed: %v", err)
+	}
+	if err := svc.Cleanup(t.Context()); err == nil {
+		t.Fatal("Cleanup while permission error persists returned nil, want error")
+	}
+	if err := svc.Cleanup(t.Context()); err == nil {
+		t.Fatal("second Cleanup while permission error persists returned nil, want error")
+	}
+	if got := strings.Count(logs.String(), "level=WARN"); got != 1 {
+		t.Fatalf("warn count after repeated persistent failures = %d, want 1; logs:\n%s", got, logs.String())
+	}
+
+	// Recover the stuck file and verify Cleanup clears it cleanly.
+	mu.Lock()
+	failStuck = false
+	mu.Unlock()
+	if err := svc.Cleanup(t.Context()); err != nil {
+		t.Fatalf("Cleanup after recovery failed: %v", err)
+	}
+	if _, err := os.Stat(stuckPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stuck file should be removed after recovery, stat err = %v", err)
+	}
+}
+
+func TestArtifactDeleteBoundedOpportunisticReclaimRotatesBacklog(t *testing.T) {
+	svc, dir, _ := openTestService(t, 1024)
+
+	const backlogTotal = 20
+	stuckPaths := make(map[string]bool, backlogTotal)
+	for i := 0; i < backlogTotal; i++ {
+		a := stageAndSave(t, svc, fmt.Sprintf("backlog-%02d", i), "backlog", fmt.Sprintf("v%d", i), "b.bin")
+		stuckPaths[filepath.Join(dir, a.StoragePath)] = true
+	}
+
+	// Seed 20 stuck pending delete rows and delete their metadata rows.
+	var mu sync.Mutex
+	failAllStuck := true
+	recoverablePath := ""
+	svc.removeFile = func(path string) error {
+		mu.Lock()
+		isStuck := stuckPaths[path]
+		shouldFail := failAllStuck && isStuck && path != recoverablePath
+		mu.Unlock()
+		if shouldFail {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	}
+	items, err := svc.List(t.Context())
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	for _, it := range items {
+		if err := svc.Delete(t.Context(), it.ID); err != nil {
+			t.Fatalf("Delete(%s) failed: %v", it.ID, err)
+		}
+	}
+
+	// Single subsequent Delete must bound opportunistic backlog scans instead of scanning all 20.
+	probe := stageAndSave(t, svc, "probe-bounded", "probe", "v1", "p.bin")
+	probePath := filepath.Join(dir, probe.StoragePath)
+	backlogScanCount := 0
+	svc.removeFile = func(path string) error {
+		mu.Lock()
+		isStuck := stuckPaths[path]
+		if isStuck {
+			backlogScanCount++
+		}
+		shouldFail := failAllStuck && isStuck && path != recoverablePath
+		mu.Unlock()
+		if shouldFail {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	}
+	if err := svc.Delete(t.Context(), probe.ID); err != nil {
+		t.Fatalf("Delete(probe) failed: %v", err)
+	}
+	if _, err := os.Stat(probePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("probe file should be removed immediately, stat err = %v", err)
+	}
+	if backlogScanCount >= backlogTotal {
+		t.Fatalf("single Delete scanned %d backlog items (full table of %d); expected bounded batch", backlogScanCount, backlogTotal)
+	}
+
+	// Pick the last pending digest and make it recoverable; subsequent Deletes must eventually rotate to it.
+	var lastSHA string
+	if err := svc.db.QueryRowContext(t.Context(), `SELECT sha256 FROM artifact_pending_deletes ORDER BY created_at DESC, sha256 DESC LIMIT 1`).Scan(&lastSHA); err != nil {
+		t.Fatalf("query last pending sha failed: %v", err)
+	}
+	mu.Lock()
+	recoverablePath = filepath.Join(dir, lastSHA)
+	mu.Unlock()
+	for i := 0; i < 3; i++ {
+		tmp := stageAndSave(t, svc, fmt.Sprintf("rotate-%d", i), "rot", fmt.Sprintf("v%d", i), "r.bin")
+		if err := svc.Delete(t.Context(), tmp.ID); err != nil {
+			t.Fatalf("Delete(rotate-%d) failed: %v", i, err)
+		}
+		if _, err := os.Stat(recoverablePath); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
+	if _, err := os.Stat(recoverablePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected bounded cursor rotation to reclaim last recoverable pending delete, stat err = %v", err)
 	}
 }

@@ -2286,7 +2286,8 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 			t.Fatalf("details = %#v, want required=systemd", appErr.Details)
 		}
 
-		// Non-root without sudo in systemd-journal group succeeds when no permission hint is returned.
+		// Non-root without sudo in systemd-journal group succeeds when no permission hint is returned,
+		// and UseSudo=false must not even probe `sudo -n` during privilege resolution.
 		journalGroupUser := remote.Target{
 			ServerID: "srv-jgroup",
 			Host:     "10.0.0.41",
@@ -2296,11 +2297,11 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 		}
 		rmJournalGroup := &mockStreamRemote{
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "sudo -n") {
+					t.Fatalf("non-root UseSudo=false must not invoke sudo -n (including preflight): %s", cmd)
+				}
 				if strings.Contains(cmd, "CAP_SYSTEMD=") {
 					return preflightResponse(true, 1001, false), nil
-				}
-				if strings.Contains(cmd, "sudo -n") {
-					t.Fatalf("non-root UseSudo=false must not invoke sudo -n: %s", cmd)
 				}
 				return remote.CommandResult{Stdout: "Dec 01 12:00:00 host demo[1]: ok\n", ExitCode: 0}, nil
 			},
@@ -2311,6 +2312,49 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 		if err != nil || logs != "Dec 01 12:00:00 host demo[1]: ok\n" {
 			t.Fatalf("ReadLogs journal-group user = %q, %v; want log line, nil", logs, err)
 		}
+
+		// Journal-group user (non-root, UseSudo=false) reading logs via StreamExecutor whose
+		// application log body happens to quote the journalctl permission hint must not false-positive 422.
+		t.Run("journal-group user app log mentioning hint does not false-positive", func(t *testing.T) {
+			rmJournalGroupAppMention := &mockStreamRemote{
+				execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+					if strings.Contains(cmd, "CAP_SYSTEMD=") {
+						return preflightResponse(true, 1001, false), nil
+					}
+					return remote.CommandResult{
+						Stdout:   "Dec 01 12:00:00 host demo[1]: Hint: You are currently not seeing messages from other users and the system.\n",
+						ExitCode: 0,
+					}, nil
+				},
+			}
+			logs, err := driver.NewSystemdDriver(rmJournalGroupAppMention, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+				WorkloadRef: driver.WorkloadRef{Target: journalGroupUser, ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			})
+			if err != nil || !strings.Contains(logs, "not seeing messages from other users and the system") {
+				t.Fatalf("ReadLogs journal-group user with hint text in app log body = %q, %v; want log returned without 422", logs, err)
+			}
+		})
+
+		// Root with UseSudo=false also must not execute `sudo -n` in preflight.
+		t.Run("root UseSudo=false preflight skips sudo probe", func(t *testing.T) {
+			rmRootNoSudo := &mockStreamRemote{
+				execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+					if strings.Contains(cmd, "sudo -n") {
+						t.Fatalf("UseSudo=false preflight must not invoke sudo -n: %s", cmd)
+					}
+					if strings.Contains(cmd, "CAP_SYSTEMD=") {
+						return preflightResponse(true, 0, true), nil
+					}
+					return remote.CommandResult{Stdout: "root-log\n", ExitCode: 0}, nil
+				},
+			}
+			logs, err := driver.NewSystemdDriver(rmRootNoSudo, nil).ReadLogs(ctx, driver.ReadLogsRequest{
+				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			})
+			if err != nil || logs != "root-log\n" {
+				t.Fatalf("ReadLogs root UseSudo=false = %q, %v; want root-log\\n, nil", logs, err)
+			}
+		})
 	})
 
 	t.Run("custom MaxBytes, negative MaxBytes rejection, and root app log non-false-positive", func(t *testing.T) {
