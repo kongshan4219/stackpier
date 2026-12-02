@@ -21,7 +21,7 @@
 
 ## 1. 总体架构与模块职责边界
 
-技术栈：Go（1.23+）、标准库 `net/http` / `database/sql` / `log/slog` / `crypto/subtle` / `embed`、`modernc.org/sqlite`、`golang.org/x/crypto/ssh`。
+技术栈：Go（模块要求 1.26.0）、标准库 `net/http` / `database/sql` / `log/slog` / `crypto/subtle` / `embed`、`modernc.org/sqlite`、`golang.org/x/crypto/ssh`。
 
 ```text
 HTTP 客户端 / 未来 Web 前端
@@ -125,7 +125,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 
 ### 4.4 探测与部署期权限检查分离
 
-- `POST /api/v1/servers/{id}/probe` 为同步接口（硬超时 10 秒），采集基础主机信息并分别检测 `sudo`、`systemd`、`docker_compose` 可用性，结果写入 `capabilities_json`。
+- `POST /api/v1/servers/{id}/probe` 从入口查询、SSH 执行到响应前写库共用一个截止时间，最多 10 秒。它采集主机信息与 `sudo`、`systemd`、`docker_compose` 能力。读取服务器后用尽时限，接口返回 `504 SSH_TIMEOUT`，后台在有限时限内补写离线状态。同步和延迟的失败写入都会核对端点和观测世代，避免过期失败覆盖较新的成功记录。
 - 目标机缺少 `sudo` 或 `docker compose` 不导致 `probe` 整体失败（例如纯监控服务器或仅跑 Docker 的服务器仍可正常接入）；实际部署需要对应权限的工作负载前再校验并拦截。
 
 ### 4.5 受管命名空间强隔离
@@ -153,7 +153,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 - **监控与状态同步调度**：
   - 监控采集调度器按每台服务器的 `monitor_interval_sec`（默认 30 秒）异步并发拉取，单次超时 10 秒，连续失败 3 次置为 `offline` 并退避重试，单机故障不阻塞其他服务器；
   - 监控过期清理任务每小时运行一次，删除早于 `monitor_retention_days`（默认 7 天）的样本；
-  - 工作负载状态同步调度器每 60 秒（及每次变更任务结束后立即）刷新在线服务器上的受管工作负载状态；当所属服务器处于 `offline` 时，明确标识工作负载状态为 `server_offline`，不使用上次同步结果。
+  - 工作负载状态同步每 60 秒触发一次，变更任务完成也会唤醒刷新循环。每批按服务器分组，最多并发刷新 `task_max_concurrency` 台服务器，组内逐个同步，以免一台慢服务器占满并发槽位。离线服务器跳过 SSH，其工作负载对外显示 `server_offline`。
 
 ---
 
@@ -190,7 +190,7 @@ stackpier/
     ├── task/                   # 异步任务队列、互斥锁、输出截断与重启恢复
     ├── workload/               # 工作负载模型、状态同步与变更编排
     │   └── driver/             # systemd 与 docker_compose 驱动及命名空间辅助
-    ├── systemd/                # 成品、工作负载、任务与 systemd 驱动运行时装配与刷新循环
+    ├── systemd/                # 装配成品、工作负载、任务和 systemd / Docker Compose 双驱动，运行状态刷新循环
     └── api/                    # HTTP 路由注册、JSON 编解码与错误响应映射
 ```
 

@@ -81,7 +81,7 @@
 | `400` | `VALIDATION_ERROR` | 请求体格式非法、字段缺失或参数越界（含非法 `managed_root` / `slug` / 定时规则） | `field`, `reason` |
 | `401` | `UNAUTHORIZED` | 缺少或无效的 Bearer Token | — |
 | `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载或任务不存在 | `resource`, `id` |
-| `409` | `CONFLICT` | 资源唯一约束冲突（如同一服务器下 `slug` 重复） | `field` |
+| `409` | `CONFLICT` | 资源唯一约束冲突、试图更改已绑定的部署目的地，或在途探测及指纹确认时服务器端点已改变 | `field` 或 `server_id` |
 | `409` | `SERVER_HAS_WORKLOADS` | 删除服务器时其下仍存在工作负载记录 | `server_id`, `workload_count` |
 | `409` | `ARTIFACT_IN_USE` | 删除成品时仍有工作负载期望配置或活跃异步任务引用该成品 | `artifact_id`, `workload_ids` |
 | `409` | `WORKLOAD_BUSY` | 目标工作负载已有进行中的 `pending`/`running` 异步任务 | `workload_id`, `active_task_id` |
@@ -89,7 +89,7 @@
 | `409` | `SSH_HOSTKEY_MISMATCH` | 目标服务器 SSH 公钥指纹与已存指纹不一致 | `expected_fingerprint`, `observed_fingerprint` |
 | `413` | `PAYLOAD_TOO_LARGE` | 上传成品或请求体超过配置上限 | `max_bytes` |
 | `422` | `REMOTE_PERMISSION_DENIED` | 目标机缺少执行 `systemd` 或受管目录操作所需的 `root`/免密 `sudo` 权限 | `required` |
-| `422` | `DOCKER_UNAVAILABLE` | 目标机未安装或无法调用 `docker compose` v2 | `reason` |
+| `422` | `DOCKER_UNAVAILABLE` | Compose v2 或目标 Engine 不可用，或无法确认当前 Engine 与部署时的绑定一致 | `reason` |
 | `502` | `SSH_AUTH_FAILED` | SSH 用户名、密码、私钥或口令认证失败 | — |
 | `502` | `SSH_CONNECT_FAILED` | 无法建立到目标服务器的 TCP/SSH 连接 | — |
 | `504` | `SSH_TIMEOUT` | 同步 SSH 操作（如 `probe`）超过硬超时 | `timeout_sec` |
@@ -121,7 +121,7 @@
 
 **服务器请求/响应约定**：
 - 创建请求体：`name`、`host`、`port`（默认 `22`）、`username`、`auth_type`（`password` | `private_key`）、`ssh_secret`、`ssh_passphrase`（可选）、`use_sudo`（默认 `false`）、`managed_root`（默认 `/opt/stackpier`）、`monitor_enabled`（默认 `true`）、`monitor_interval_sec`（默认沿用配置 `30`）。
-- 局部更新（`PATCH`）语义：未传入的指针字段保持原值（不清空已有 `ssh_secret`/`ssh_passphrase`）；当修改 `host` 或 `port` 时，自动清空 `host_key_fingerprint` 并将 `status` 重置为 `unknown`（下次连接重新走首次自动信任保存）。
+- 局部更新（`PATCH`）保留省略字段的原值。服务器上有已部署、已触及远端的工作负载，或有 `pending` / `running` 任务时，更改 `host`、`port` 或 `managed_root` 返回 `409 CONFLICT`。允许更改 `host` 或 `port` 时，清空指纹并将状态重置为 `unknown`，下次连接重新学习指纹。
 - 响应 DTO 明文回显：鉴权通过后的服务器查询接口全部明文返回 `ssh_secret`、`ssh_passphrase` 及完整元数据与 `capabilities`（但运行日志与错误详情仍严禁打印明文）。
 
 ### 4.3 监控指标（里程碑 `M2`）
@@ -152,6 +152,10 @@
 | `POST /api/v1/workloads/{id}/actions/{action}` | 触发异步动作：`action` ∈ `{deploy, start, stop, restart, trigger, remove}`；`remove` 可选 `{"purge_volumes": false}` | `202` |
 | `POST /api/v1/workloads/{id}/sync` | 同步刷新单个工作负载的远端 `observed_state`（所属服务器离线时置为 `server_offline`） | `200` |
 | `GET /api/v1/workloads/{id}/logs?lines=200` | 读取目标机近期日志（默认 `200` 行，单次上限 `2000` 行） | `200` |
+
+四类工作负载都支持 `deploy`、`start`、`stop` 和 `remove`。`restart` 仅适用于常驻类，`trigger` 仅适用于 `systemd_timer`。尚未成功部署的工作负载只能受理 `deploy` 或 `remove`。动作名和请求体合法后，若同一工作负载已有活跃任务，返回 `409 WORKLOAD_BUSY`。通过互斥检查后，对该负载不适用的动作或参数在入队前返回 `400 VALIDATION_ERROR`。只有 `remove` 接受 `purge_volumes` 参数，且只有 `docker_compose` 允许取 `true`。Compose 卸载任务的 `payload_json` 始终记录该值，默认 `false`。
+
+非法五段 Cron 在创建或修改配置时返回 `400 VALIDATION_ERROR`。需要目标机判断的原生 `OnCalendar` 在部署时校验。动作已受理后，客户端通过任务终态 `failed` 和 `error_code = VALIDATION_ERROR` 取得校验失败的结果。
 
 `spec_json` 和 `env_json` 均为 JSON 对象。创建与更新请求也接受旧字段 `spec` 和 `env`。同一请求同时提供一对新旧字段时返回 `400 VALIDATION_ERROR`。工作负载响应同时提供两种字段名，值相同。
 

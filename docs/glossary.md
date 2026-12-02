@@ -40,7 +40,7 @@
 | 术语 | 英文标识 | 定义 |
 | --- | --- | --- |
 | 远端执行器 | `RemoteExecutor` | 后端隔离网络与远端文件/命令执行的统一抽象接口，生产由纯 Go SSH/SFTP 客户端实现，测试中由进程内 SSH Server 或 Mock 替换。 |
-| 受管根目录 | `managed_root` | 每台服务器上专供 StackPier 存放工作负载文件与版本的根目录（默认 `/opt/stackpier`），严禁写入该目录与受管 `systemd` 单元之外的任意位置。 |
+| 受管根目录 | `managed_root` | 每台服务器存放工作负载文件与版本的专属根目录，默认 `/opt/stackpier`。受管 systemd 单元安装在系统单元目录，部署中转文件使用任务私有暂存目录，详见[远端运行时规范 §2](spec/remote-runtime-spec.md#2-受管命名空间与路径约束)及[系统架构设计 §4.3](architecture/architecture-design.md#43-非-root-与-sudo-执行模型)。 |
 | 受管命名空间 | Managed Namespace | 由 `<managed_root>/workloads/<slug>/` 目录、`stackpier-<slug>.service` / `.timer` 单元名及 `docker compose -p stackpier-<slug>` 项目名共同构成的操作边界，用于与系统服务及 1Panel 彻底隔离。 |
 | 工作负载标识 | `slug` | 同一服务器内唯一、仅包含小写字母/数字/连字符的短标识符，决定远端目录名、`systemd` 单元名与 Docker Compose 项目名。 |
 | 步行骨架 | Walking Skeleton | 具备完整编译、配置、存储迁移、鉴权、健康检查与自动化测试流水线的最薄可运行后端基座（对应里程碑 `M0`），不含具体业务模块。 |

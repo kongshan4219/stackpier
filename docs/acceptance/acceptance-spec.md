@@ -68,6 +68,8 @@
 | `M3` | 成品、任务与 `systemd` 切片 | `M2` 回归 + `AT-08`, `AT-09`, `AT-10`, `AT-14`, `AR-03`, `AR-04`, `SEC-03`, `SEC-04` | 覆盖 `binary`/`systemd_service` 全生命周期、并发互斥与重启恢复 |
 | `M4` | Docker、定时任务与后端总验收 | `M3` 回归 + `AT-11`, `AT-12`, `AT-13` + 后端全链路回归 | 全部 P0 条目绿灯，至少在 1 台真实测试 Linux 主机完成监控与四类 Workload 实机联调并记录证据，且 `docs/` 正式文档与实现核对一致后方可进入 `M5` |
 
+M4 的 Linux 实机环境、各类负载的观测结果与清理对照见 [M4 后端实机验收记录](m4-linux-verification.md)。
+
 ---
 
 ## 4. 验收条目矩阵
@@ -78,7 +80,7 @@
 | --- | --- | --- | --- | --- |
 | `AT-01` | `M0` | `SYS-01`, `SYS-02`, `SYS-04` | 缺省 `config.json` 启动、以合法/非法 `config.json` 启动；修改配置文件 `master_key` 重启；发送退出信号 | 二进制同目录缺失 `config.json` 时自动创建默认配置（权限 `0600`）并自动生成 32 字节随机 hex `master_key` 同步入库直接启动，日志仅提示配置路径不打印明文；显式非法数值或手动置空主密钥拒绝启动；首次启动写入 `system_settings.master_key`，值相同时不误改，值不同时以配置文件覆盖 SQLite；重新打开库迁移幂等；收到退出信号优雅关闭无错误 |
 | `AT-02` | `M0` | `SYS-03` | 不带 Token、带错 Token、带正确 `Bearer <master_key>` 分别请求 `/api/v1/health`、`/api/v1/auth/verify` 与任意业务路径 | `/api/v1/health` 恒返回 `200`；其余路径缺失或错 Token 返回 `401 UNAUTHORIZED`；正确 Token 访问 `/api/v1/auth/verify` 返回 `200` |
-| `AT-03` | `M1` | `SRV-01`, `SRV-04` | 创建、列出、查询、局部 `PATCH` 更新、删除服务器（含存在工作负载的服务器） | 鉴权通过后的详情/列表响应明文返回凭据，运行日志不含凭据原文；仅改 `name` 时保留已有 `ssh_secret`/`ssh_passphrase` 与指纹；修改 `host`/`port` 自动清空 `host_key_fingerprint` 并将 `status` 重置为 `unknown`；存在关联工作负载时删除返回 `409 SERVER_HAS_WORKLOADS`，无工作负载删除成功返回 `200 {"data":{"deleted":true}}` |
+| `AT-03` | `M1` | `SRV-01`, `SRV-04` | 创建、列出、查询、局部 `PATCH` 更新、删除服务器（含存在工作负载的服务器） | 鉴权通过后的详情/列表响应明文返回凭据，运行日志不含凭据原文；仅改 `name` 时保留已有 `ssh_secret`/`ssh_passphrase` 与指纹；允许修改 `host`/`port` 时自动清空 `host_key_fingerprint` 并将 `status` 重置为 `unknown`；存在关联工作负载时删除返回 `409 SERVER_HAS_WORKLOADS`，无工作负载删除成功返回 `200 {"data":{"deleted":true}}` |
 | `AT-04` | `M1` | `SRV-02` | 对目标服务器调用 `POST /api/v1/servers/{id}/probe`，分别覆盖完整权限、缺 `sudo`、缺 `docker compose` 与响应超时 | 正常与缺部分权限均返回 `200` 并准确更新 `os_info`/`arch`/`cpu_cores`/`memory_total_bytes` 与 `capabilities_json`；超过 10 秒硬超时返回 `504 SSH_TIMEOUT` |
 | `AT-05` | `M1` | `SRV-03` | 进程内真 SSH Server 首次连接、二次正常连接、服务端更换 HostKey 后重连、调用 `trust-host-key`（`confirm_change: false` vs `confirm_change: true`） | 首次连接成功并持久化 `SHA256:...` 指纹；二次连接通过；换密钥后拒绝并返回 `409 SSH_HOSTKEY_MISMATCH`（`details` 含期望与观测指纹）；`confirm_change: false` 返回 `400 VALIDATION_ERROR`，`confirm_change: true` 重新抓取当前远端指纹更新并恢复连通 |
 | `AT-06` | `M2` | `MON-01`, `MON-02` | 无样本时查询 `/metrics/latest`；启用监控的服务器按调度运行采集后，查询 `/metrics/latest` 与 `/metrics?from=&to=&step=` | 无样本时 `/metrics/latest` 返回 `200 {"data": null}`；采集后准确解析 `/proc/stat`、`/proc/meminfo`、`/proc/loadavg`、`/proc/uptime`、`/proc/net/dev` 与 `df`（过滤虚拟文件系统），入库并可通过最新与上海时区历史接口查回 |
@@ -86,7 +88,7 @@
 | `AT-08` | `M3` | `ART-01`, `ART-02` | 上传合法二进制成品、上传超上限文件、删除被引用成品与未引用成品 | 合法上传按 `<data_dir>/artifacts/<sha256>` 落盘并返回准确 `sha256` 与 `size_bytes`；超上限返回 `413 PAYLOAD_TOO_LARGE` 且不留临时文件；被引用删除返回 `409 ARTIFACT_IN_USE`，无引用删除清理元数据与无共享磁盘文件 |
 | `AT-09` | `M3` | `WKL-01`, `WKL-06` | 创建 `binary` 工作负载 → `deploy` → `PATCH` 改参数（验证不自动部署）→ 再次 `deploy` → `stop`/`start`/`restart` → 查 `logs` → 尝试直接 `DELETE`（被拒）→ `actions/remove` | 远端生成 `releases/<id>/<fn>`、`current` 软链、`.env`（`0600`）与 `stackpier-<slug>.service`；改配置递增 `config_revision` 但不改 `deployed_revision`；`remove` 清理单元与目录后再删库记录 |
 | `AT-10` | `M3` | `WKL-02` | 创建 `systemd_service` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → `actions/remove` | 生成受管 `stackpier-<slug>.service` 与 `.env`，无需成品上传；启停、日志与卸载均作用于受管单元并正确更新状态 |
-| `AT-11` | `M4` | `WKL-03` | 创建 `docker_compose` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → 分别以默认和 `purge_volumes: true` 执行 `remove` | 远端落盘 `compose.yaml` 与 `.env`，所有命令带 `-p stackpier-<slug>`；无 Docker 权限且开 `use_sudo` 时使用 `sudo -n`；默认卸载不带 `-v`，显式传参才带 `-v` |
+| `AT-11` | `M4` | `WKL-03` | 创建 `docker_compose` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → 分别以默认和 `purge_volumes: true` 执行 `remove` | 远端落盘 `compose.yaml` 与 `.env`，Compose 项目动作均指定 `-p stackpier-<slug>`；无 Docker 权限且开 `use_sudo` 时使用 `sudo -n`；默认卸载不带 `-v`，显式传参才带 `-v` |
 | `AT-12` | `M4` | `WKL-04` | 创建 `systemd_timer` 工作负载（非法规则 vs 合法原生 `OnCalendar` vs 合法 5 段 Cron）→ `deploy` → `stop`/`start` 开关 → `trigger` 手动触发 → 查 `logs` → `remove` | 非法规则在部署前校验失败返回 `VALIDATION_ERROR`；原生 `OnCalendar` 与标准 5 段 Cron 均正确转换并经 `systemd-analyze calendar` 校验落地 `stackpier-<slug>.service` + `.timer`；启停控制 `.timer` 状态（`enabled`/`disabled`）；`trigger` 触发 `.service` 执行；日志来自 `journalctl` |
 | `AT-13` | `M4` | `WKL-05` | 在线服务器触发批量/单工作负载 `sync`；随后将服务器置为 `offline` 再查询/同步工作负载 | 在线同步更新 `observed_state` 与 `last_synced_at`；服务器处于 `offline` 时明确标识为 `server_offline`，不使用上次同步结果 |
 | `AT-14` | `M3` | `TSK-01` | 发起部署/启停/卸载等变更动作并轮询 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}` | 接口立即返回 `202` 与 `task_id`；任务状态沿 `pending` → `running` → `succeeded`/`failed` 演进，完整记录时间戳、输出日志与失败错误码；`remove` 完成后 `tasks.workload_id` 置空但任务记录与 `payload_json` 快照保留可查 |

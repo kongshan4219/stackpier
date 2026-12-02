@@ -33,7 +33,7 @@
 | `max_artifact_size_bytes` | `int64` | 否 | `268435456`（256 MiB） | `>= 1024` |
 | `monitor_default_interval_sec` | `int` | 否 | `30`（已确认） | `>= 5` |
 | `monitor_retention_days` | `int` | 否 | `7`（已确认） | `>= 1` |
-| `probe_timeout_sec` | `int` | 否 | `10` | `>= 1` |
+| `probe_timeout_sec` | `int` | 否 | `10` | `>= 1`；同步服务器探测最多使用 10 秒，并遵守调用方更早的截止时间 |
 | `task_max_concurrency` | `int` | 否 | `4` | `>= 1` |
 | `task_output_max_bytes` | `int` | 否 | `524288`（512 KiB） | `>= 4096` |
 
@@ -96,6 +96,7 @@
 | `memory_total_bytes` | `INTEGER NOT NULL DEFAULT 0` | 总内存字节数 |
 | `capabilities_json` | `TEXT NOT NULL DEFAULT '{}'` | `probe` 探测的能力 JSON（`sudo`/`systemd`/`docker_compose`） |
 | `last_seen_at` | `TEXT` | 最近一次连通或采集成功时间（可空） |
+| `observation_generation` | `INTEGER NOT NULL DEFAULT 0` | 更新 `status` 或 `last_seen_at` 时由触发器递增。探测失败按端点与读取时的世代号写入，防止旧失败覆盖后到的成功观测 |
 | `created_at` | `TEXT NOT NULL` | 创建时间 |
 | `updated_at` | `TEXT NOT NULL` | 更新时间 |
 
@@ -146,12 +147,14 @@
 | `spec_json` | `TEXT NOT NULL` | 按 `type` 校验的配置 JSON（结构见[远端运行时规范](remote-runtime-spec.md#3-四类-workload-远端落盘与控制合同)） |
 | `env_json` | `TEXT NOT NULL DEFAULT '{}'` | 环境变量键值对 JSON（明文存库，已确认） |
 | `config_revision` | `INTEGER NOT NULL DEFAULT 1` | 期望配置修订号 |
-| `deployed_revision` | `INTEGER NOT NULL DEFAULT 0` | 已部署修订号（`0` 表示草稿） |
+| `deployed_revision` | `INTEGER NOT NULL DEFAULT 0` | 最近一次成功部署的修订号，`0` 表示尚无成功部署。草稿能否直接删除还取决于 `remote_touched` 和活跃任务 |
 | `desired_state` | `TEXT NOT NULL` | 见 §4.2 |
 | `observed_state` | `TEXT NOT NULL DEFAULT 'unknown'` | 见 §4.2 |
 | `last_synced_at` | `TEXT` | 最近一次远端状态同步时间（可空） |
 | `sync_generation` | `INTEGER NOT NULL DEFAULT 0` | 同步观测世代号，防止过期的远端探测覆写较新观测或任务终态 |
 | `remote_touched` | `INTEGER NOT NULL DEFAULT 0` | 是否已进入远端变更阶段（`0`/`1`），用于拦截首次部署中途失败后绕过卸载直接删除记录 |
+| `compose_endpoint` | `TEXT NOT NULL DEFAULT ''` | Compose 首次部署绑定的目标机 Unix socket 端点 |
+| `compose_engine_id` | `TEXT NOT NULL DEFAULT ''` | 与端点同时绑定的 Docker Engine ID。已部署或已触及远端的旧记录若缺少绑定信息，驱动拒绝操作，防止接管其他 Engine 上的同名项目 |
 | `created_at` | `TEXT NOT NULL` | 创建时间 |
 | `updated_at` | `TEXT NOT NULL` | 更新时间 |
 
@@ -194,8 +197,8 @@
 ### 4.2 `workloads.desired_state` 与 `observed_state`
 
 - `desired_state`：
-  - 常驻类（`binary` / `systemd_service` / `docker_compose`）：`running` | `stopped`
-  - 定时任务类（`systemd_timer`）：`enabled` | `disabled`
+  - 常驻类（`binary` / `systemd_service` / `docker_compose`）：`running` | `stopped`，默认 `running`。
+  - 定时任务类（`systemd_timer`）：`enabled` | `disabled`，默认 `enabled`。
 - `observed_state`：
   - 枚举：`unknown` | `deploying` | `running` | `stopped` | `failed` | `enabled` | `disabled` | `removing` | `server_offline`
   - **服务器离线规则**：当所属服务器处于 `offline` 时，必须明确标识工作负载状态为 `server_offline`（服务器离线），不使用上次同步结果，避免误报。

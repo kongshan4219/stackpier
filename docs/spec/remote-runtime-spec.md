@@ -19,7 +19,7 @@
 ### 1.1 目标机前提
 
 - 目标服务器为可通过纯 SSH 直连的 Linux 主机，托管 `binary` / `systemd_service` / `systemd_timer` 时需运行 `systemd`（已确认）。
-- 托管 `docker_compose` 时目标机需已安装 Docker Engine 与 `docker compose` v2 插件。
+- 托管 `docker_compose` 时目标机需运行 Docker Engine，并安装支持 `config --format json` 的 `docker compose` v2 插件。驱动只接受指向该主机的绝对 Unix socket。对于 `env_file: .env`，常规候选解析使用 Compose 的 `!override` 指向待发布的环境文件。遇到需先插值才能解析的 `extends.service` 时，驱动改在私有目录解析，目录中的 `.env` 链接指向候选文件。
 - 目标机不安装 StackPier Agent 或第三方监控工具（已确认）。
 
 ### 1.2 能力探测（`Probe`）输出合同
@@ -60,7 +60,7 @@
   - 服务单元：`/etc/systemd/system/stackpier-<slug>.service`
   - 定时单元：`/etc/systemd/system/stackpier-<slug>.timer`
 - **受管 Docker Compose 项目名**：`-p stackpier-<slug>`。
-- **驱动防御断言**：任何写入、启停、日志或删除操作执行前必须校验目标单元名以 `stackpier-` 开头、删除目录严格等于 `<managed_root>/workloads/<slug>` 且经路径清理无越界。
+- **驱动防御断言**：写入、启停、读取日志或删除前校验目标单元或项目名称及受管路径。三种 systemd 负载和已绑定 Engine 的 Compose 负载在卸载变更前检查 `/proc/self/mountinfo`，递归删除目录前再次检查。工作负载目录本身或其下存在挂载点，或无法完成检查时，任务失败并保留记录供重试。未绑定的 Compose 草稿只读确认目录及该项目的容器、网络和卷均不存在后，即可完成卸载。
 
 ### 2.3 环境变量文件合同
 
@@ -103,12 +103,14 @@
 ### 3.3 `docker_compose`（Docker Compose 项目）
 
 - **`spec_json` 字段**：`compose_yaml`（必填，Compose YAML 原文）、`pull_before_up`（布尔，默认 `false`）。
-- **目录布局**：`<workload_dir>/compose.yaml` + `<workload_dir>/.env`（`0600`）。
-- **部署步骤**：校验目标机 `docker compose version` 可用（无 Docker Socket 权限且 `use_sudo = true` 时自动前置 `sudo -n`）→ 写入 `compose.yaml` 与 `.env` → 可选执行 `pull` → 执行 `docker compose -p stackpier-<slug> -f compose.yaml --env-file .env up -d --remove-orphans` → 解析 `docker compose -p stackpier-<slug> ps --format json` 判定 `observed_state`（全部服务 `running` 记 `running`，含异常退出记 `failed`，全停记 `stopped`）。
+- **目录与环境变量**：发布文件为 `<workload_dir>/compose.yaml`（原始 YAML，`0644`）和 `.env`（`0600`）。`RenderComposeEnvFile` 按键排序，通常用单引号保留值。值中有单引号或末尾有奇数个反斜杠时，改用双引号并转义反斜杠、双引号和 `$`。Compose 插值与服务的 `env_file: .env` 均使用本次工作负载配置的值。
+- **部署归属**：驱动检查 Compose 插件和 Engine 访问权限，必要时按 `use_sudo` 使用 `sudo -n`。首次部署先确认受管目录和项目资源未被占用，再绑定 socket 与 Engine ID。后续操作重新核对二者。Engine 已变更或已触及远端的旧记录缺少身份时，返回 `DOCKER_UNAVAILABLE`。
+- **发布**：驱动在私有暂存目录解析候选配置，检查有效配置中的 bind 源严格位于工作负载目录内，然后用同一份解析结果执行项目命令。`pull_before_up` 为真时先 `pull`。期望 `running` 时执行 `up -d --remove-orphans --no-build`。期望 `stopped` 时执行 `up --no-start --remove-orphans --no-build` 后再 `stop`。服务声明 `build` 时必须同时指定成品 `image`。仅有构建来源的服务在发布、拉取或启动前返回 `VALIDATION_ERROR`。首次发布保留已校验的控制文件，供部分启动失败后卸载。更新时，驱动在操作与状态校验通过后发布新文件。失败时保留上次成功修订，已发生的容器变更仍需同步观测。
+- **状态**：在绑定的 Engine 上按 `-p stackpier-<slug> ps -a --format json` 查询，接受 JSON 数组、逐行 JSON 对象和空输出。观测排除 `compose run` 的一次性容器。有运行容器时，要求常驻容器全部运行且预期服务均存在，才记 `running`。部署时从候选配置取得预期服务，独立同步时从已发布的 YAML 取得。异常退出或部分运行记 `failed`，空项目或全部正常停止记 `stopped`。正式 YAML 缺失时仍可按项目查询现存容器。
 - **控制、日志与卸载**：
   - `start` / `stop` / `restart`：`docker compose -p stackpier-<slug> start|stop|restart`
   - 日志：`docker compose -p stackpier-<slug> logs --tail <lines> --no-color`
-  - 卸载（`remove`）：默认执行 `docker compose -p stackpier-<slug> down`（**不加 `-v`，保留数据卷**；仅当任务参数显式指定 `purge_volumes: true` 时附加 `-v`）→ 删除 `<workload_dir>`。
+  - 卸载（`remove`）：在绑定的 Engine 上执行 `down`，默认保留卷，只有显式 `purge_volumes: true` 才加 `-v`。按项目标签确认容器和网络已清零，清卷时也检查卷。正式 YAML 缺失时仍按项目名尝试卸载。无法确认清理结果时，任务失败并保留记录。确认后复检目录挂载点，再移除工作负载目录。
 
 ### 3.4 `systemd_timer`（本机定时任务）
 
@@ -120,10 +122,11 @@
   - `persistent`（布尔，默认 `true`）
   - `working_dir`（默认 `<workload_dir>`）
   - `run_user`（可选）
-- **部署步骤**：校验 `systemd` 与 `root`/`sudo` 权限 → 若为 `cron` 先在后端完成语法校验并转换为 `OnCalendar`（非法直接返回 `VALIDATION_ERROR`）→ 在目标机运行 `systemd-analyze calendar -- <on_calendar>` 校验最终 `OnCalendar` 规则（非法则任务失败并返回 `VALIDATION_ERROR`）→ 写入脚本（如有）与 `.env`（`0600`）→ 原子写入 `stackpier-<slug>.service`（`Type=oneshot`）与 `stackpier-<slug>.timer` → `systemctl daemon-reload` → 按 `desired_state` 执行 `enable --now` 或 `disable --now` `.timer`。
+- **Cron 转换**：创建或修改配置时校验五段表达式。月份和星期支持英文缩写，`0` 和 `7` 都表示周日。数值区间可表示为 `..`，星期区间展开为星期名称列表，如 `1-5` 对应 `Mon,Tue,Wed,Thu,Fri`。日期与星期都以明确取值开头时取并集，例如 `17 3 13 * mon` 生成 `*-*-13 03:17:00` 和 `Mon *-*-* 03:17:00` 两行。任一字段以 `*` 开头时取交集，例如 `0 0 */2 * 1` 只在同时为奇数日和周一的午夜触发。
+- **部署**：逐条执行 `systemd-analyze calendar -- <表达式>`，全部通过才进入远端变更阶段。非法规则返回 `VALIDATION_ERROR`，首次部署的草稿仍可直接删除。写入 `.env`（`0600`）和可选的 `run.sh`（`0755`，CRLF 转为 LF）。显式 `exec_start` 优先。仅提供脚本时，有 shebang 则直接执行，否则使用 `/bin/sh <workload_dir>/run.sh`。安装 `Type=oneshot` 的 `.service` 和引用该服务的 `.timer`，执行 `daemon-reload`，再按期望状态启用或停用 `.timer`。切换至仅 `exec_start` 时，在新单元生效后清理旧脚本。
 - **控制、观测与卸载**：
   - `start` / `stop`：`systemctl enable --now` / `disable --now stackpier-<slug>.timer`（`observed_state` 为 `enabled` / `disabled`）
-  - `trigger`：`systemctl start stackpier-<slug>.service`（立即执行一次受管服务）
+  - `trigger`：`systemctl start stackpier-<slug>.service` 立即执行一次受管服务。动作结束后和单独同步时均查询 `.timer`，已启用的计划在 oneshot 退出后仍显示 `enabled`。
   - 日志：`journalctl -u stackpier-<slug>.service -n <lines> --no-pager`
   - 卸载（`remove`）：停用并删除 `.timer` 与 `.service` → `systemctl daemon-reload` → 删除 `<workload_dir>`。
 
