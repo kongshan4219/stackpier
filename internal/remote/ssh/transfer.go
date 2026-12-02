@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,7 +32,13 @@ func (c *Client) Upload(ctx context.Context, target remote.Target, path string, 
 	if src == nil {
 		return errors.New("missing upload source")
 	}
-	return c.withSession(ctx, target, func(session *gossh.Session, pc *pooledConn) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// A caller's Read can outlast SSH channel cleanup. Join it before returning.
+	var transfer sync.WaitGroup
+	defer transfer.Wait()
+	return c.withSession(ctx, target, callerOwnedIO, func(session *gossh.Session, pc *pooledConn) error {
 		rd, err := session.StdoutPipe()
 		if err != nil {
 			return err
@@ -73,25 +80,33 @@ func (c *Client) Upload(ctx context.Context, target remote.Target, path string, 
 			return classifySFTPError("sftp open failed", err, pc)
 		}
 
-		readErr, writeErr := copyUpload(file, src)
-		closeErr := file.Close()
-		if writeErr != nil {
-			if isSFTPDisconnectError(writeErr, pc) || isSFTPDisconnectError(closeErr, pc) {
-				return &remote.ConnectError{Message: "sftp connection lost", Err: errors.Join(writeErr, closeErr)}
-			}
-			return errors.Join(writeErr, closeErr)
+		done := make(chan error, 1)
+		transfer.Go(func() { done <- writeUploadFile(file, src, pc) })
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		if readErr != nil {
-			if isSFTPDisconnectError(closeErr, pc) {
-				return &remote.ConnectError{Message: "sftp connection lost", Err: errors.Join(readErr, closeErr)}
-			}
-			return readErr
-		}
-		if closeErr != nil {
-			return classifySFTPError("sftp close failed", closeErr, pc)
-		}
-		return nil
 	})
+}
+
+func writeUploadFile(file *sftp.File, src io.Reader, pc *pooledConn) error {
+	readErr, writeErr := copyUpload(file, src)
+	closeErr := file.Close()
+	if writeErr != nil {
+		if isSFTPDisconnectError(writeErr, pc) || isSFTPDisconnectError(closeErr, pc) {
+			return &remote.ConnectError{Message: "sftp connection lost", Err: errors.Join(writeErr, closeErr)}
+		}
+		return errors.Join(writeErr, closeErr)
+	}
+	if readErr != nil {
+		if isSFTPDisconnectError(closeErr, pc) {
+			return &remote.ConnectError{Message: "sftp connection lost", Err: errors.Join(readErr, closeErr)}
+		}
+		return readErr
+	}
+	return classifySFTPError("sftp close failed", closeErr, pc)
 }
 
 func isSFTPSubsystemRejected(err error, pc *pooledConn) bool {
@@ -163,27 +178,15 @@ func isSFTPDisconnectError(err error, pc *pooledConn) bool {
 	return errors.As(err, &netErr)
 }
 
-func (c *Client) execTo(ctx context.Context, target remote.Target, cmd string, stdout, stderr io.Writer) (int, error) {
-	code := 0
-	err := c.withSession(ctx, target, func(session *gossh.Session, _ *pooledConn) error {
-		session.Stdout, session.Stderr = stdout, stderr
-		err := session.Run(cmd)
-		var exit *gossh.ExitError
-		if errors.As(err, &exit) {
-			code = exit.ExitStatus()
-			return nil
-		}
-		if out, ok := stdout.(*streamOutput); ok {
-			if sinkErr := out.sinkErr(); sinkErr != nil {
-				return sinkErr
-			}
-		}
-		if err != nil {
-			return &remote.ConnectError{Message: "ssh command execution failed", Err: err}
-		}
-		return nil
-	})
-	return code, err
+func commandExitStatus(err error) (int, error) {
+	var exit *gossh.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitStatus(), nil
+	}
+	if err != nil {
+		return 0, &remote.ConnectError{Message: "ssh command execution failed", Err: err}
+	}
+	return 0, nil
 }
 
 func (c *Client) ExecStream(ctx context.Context, target remote.Target, cmd string, dst io.Writer, maxBytes int) (string, int, error) {
@@ -195,15 +198,75 @@ func (c *Client) ExecStream(ctx context.Context, target remote.Target, cmd strin
 	if maxBytes <= 0 {
 		maxBytes = config.DefaultTaskOutputMaxBytes
 	}
-	out := &streamOutput{dst: dst, limit: maxBytes, cancel: cancel}
-	code, err := c.execTo(ctx, target, cmd, out, out)
-	if sinkErr := out.sinkErr(); sinkErr != nil {
-		err = sinkErr
-	}
-	return out.tail(), code, err
+	stream := streamCommand{out: streamOutput{dst: dst, limit: maxBytes, cancel: cancel}}
+	err := c.withSession(ctx, target, callerOwnedIO, func(session *gossh.Session, _ *pooledConn) error {
+		stdout, err := session.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		stderr, err := session.StderrPipe()
+		if err != nil {
+			return err
+		}
+		if err := session.Start(cmd); err != nil {
+			return &remote.ConnectError{Message: "ssh command execution failed", Err: err}
+		}
+		return stream.run(ctx, stdout, stderr, session.Wait)
+	})
+	return stream.result(err)
 }
 
-// The SSH package copies stdout and stderr concurrently. Serialize delivery to
+type streamCommand struct {
+	out                streamOutput
+	code               int
+	exitedBeforeCancel bool
+	copies             sync.WaitGroup
+	copyErrs           [2]error
+	copyCtxErrs        [2]error
+}
+
+func (s *streamCommand) run(ctx context.Context, stdout, stderr io.Reader, wait func() error) error {
+	// Wait tracks channel closure independently of buffered writes to dst.
+	for i, pipe := range [...]io.Reader{stdout, stderr} {
+		s.copies.Go(func() {
+			_, s.copyErrs[i] = io.Copy(&s.out, pipe)
+			s.copyCtxErrs[i] = ctx.Err()
+		})
+	}
+	waitErr := wait()
+	ctxErr := ctx.Err()
+	var err error
+	s.code, err = commandExitStatus(waitErr)
+	if err != nil {
+		return err
+	}
+	s.exitedBeforeCancel = ctxErr == nil
+	return ctxErr
+}
+
+func (s *streamCommand) result(err error) (string, int, error) {
+	// Join both writers outside the transport's cancellation grace period.
+	s.copies.Wait()
+	if s.exitedBeforeCancel {
+		// Session cleanup can observe a later cancellation. Only a pipe that
+		// was still draining can change an already received exit status.
+		err = cmp.Or(s.copyCtxErrs[0], s.copyCtxErrs[1])
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = &remote.TimeoutError{Message: "ssh session timed out", Err: err}
+		}
+	}
+	switch {
+	case s.out.err != nil:
+		err = s.out.err
+	case err == nil && s.code == 0:
+		if copyErr := errors.Join(s.copyErrs[:]...); copyErr != nil {
+			err = &remote.ConnectError{Message: "ssh output read failed", Err: copyErr}
+		}
+	}
+	return s.out.tail(), s.code, err
+}
+
+// ExecStream copies stdout and stderr concurrently. Serialize delivery to
 // the caller and keep a circular buffer of their combined output in that order.
 type streamOutput struct {
 	mu     sync.Mutex
@@ -250,14 +313,6 @@ func (o *streamOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (o *streamOutput) sinkErr() error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.err
-}
-
 func (o *streamOutput) tail() string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	return string(o.buf[o.start:]) + string(o.buf[:o.start])
 }

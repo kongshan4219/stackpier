@@ -181,14 +181,28 @@ func (c *Client) Close() error {
 // non-interactively while honoring ctx cancellation and deadline.
 func (c *Client) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 	var stdout, stderr bytes.Buffer
-	code, err := c.execTo(ctx, target, cmd, &stdout, &stderr)
+	var code int
+	err := c.withSession(ctx, target, sessionOwnedIO, func(session *gossh.Session, _ *pooledConn) error {
+		session.Stdout, session.Stderr = &stdout, &stderr
+		var err error
+		code, err = commandExitStatus(session.Run(cmd))
+		return err
+	})
 	if err != nil {
 		return remote.CommandResult{}, err
 	}
 	return remote.CommandResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: code}, nil
 }
 
-func (c *Client) withSession(ctx context.Context, target remote.Target, run func(*gossh.Session, *pooledConn) error) error {
+// Only callbacks with session-owned I/O may outlive a canceled call.
+type sessionIOOwnership bool
+
+const (
+	callerOwnedIO  sessionIOOwnership = false
+	sessionOwnedIO sessionIOOwnership = true
+)
+
+func (c *Client) withSession(ctx context.Context, target remote.Target, ownership sessionIOOwnership, run func(*gossh.Session, *pooledConn) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -253,11 +267,7 @@ func (c *Client) withSession(ctx context.Context, target remote.Target, run func
 			Err:     err,
 		}
 	}
-	defer func() {
-		_ = session.Close()
-	}()
-
-	return c.runSession(ctx, key, currentPC, session, run)
+	return c.runSession(ctx, key, currentPC, session, ownership, run)
 }
 
 func poolSlotKey(target remote.Target) string {
@@ -575,25 +585,40 @@ func (c *Client) openSession(ctx context.Context, key string, pc *pooledConn) (*
 	case res := <-resCh:
 		return res.session, res.err
 	case <-ctx.Done():
-		ctxErr := ctx.Err()
-		graceTimer := time.NewTimer(sessionCloseGraceTimeout)
-		var res sessionOpenResult
-		select {
-		case res = <-resCh:
-			graceTimer.Stop()
-		case <-graceTimer.C:
-			c.evictAndClose(key, pc)
-			res = <-resCh
-		}
-		if res.session != nil {
-			_ = res.session.Close()
-		}
-		return nil, ctxErr
+		c.finishCanceledSession(key, pc, sessionOwnedIO, func() {
+			if res := <-resCh; res.session != nil {
+				_ = res.session.Close()
+			}
+		})
+		return nil, ctx.Err()
 	}
 }
 
-func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, session *gossh.Session, run func(*gossh.Session, *pooledConn) error) error {
+// Give the SSH channel time to close before evicting a stalled transport.
+// Keep a pool reference through asynchronous cleanup, including late NewSession results.
+func (c *Client) finishCanceledSession(key string, pc *pooledConn, ownership sessionIOOwnership, cleanup func()) {
+	finish := func() {
+		grace := time.AfterFunc(sessionCloseGraceTimeout, func() { c.evictAndClose(key, pc) })
+		defer grace.Stop()
+		cleanup()
+	}
+	if ownership == callerOwnedIO {
+		finish()
+		return
+	}
+
+	c.mu.Lock()
+	pc.inFlight++
+	c.mu.Unlock()
+	go func() {
+		defer c.releaseConn(pc)
+		finish()
+	}()
+}
+
+func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, session *gossh.Session, ownership sessionIOOwnership, run func(*gossh.Session, *pooledConn) error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		c.finishCanceledSession(key, pc, sessionOwnedIO, func() { _ = session.Close() })
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
 			return &remote.TimeoutError{
 				Message: "ssh command timed out",
@@ -605,7 +630,9 @@ func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, ses
 
 	runErrCh := make(chan error, 1)
 	go func() {
-		runErrCh <- run(session, pc)
+		err := run(session, pc)
+		_ = session.Close()
+		runErrCh <- err
 	}()
 
 	select {
@@ -622,11 +649,10 @@ func (c *Client) runSession(ctx context.Context, key string, pc *pooledConn, ses
 		}
 		return err
 	case <-ctx.Done():
-		// Closing the channel itself can block while writing to a stalled peer.
-		graceTimer := time.AfterFunc(sessionCloseGraceTimeout, func() { c.evictAndClose(key, pc) })
-		_ = session.Close()
-		<-runErrCh
-		graceTimer.Stop()
+		c.finishCanceledSession(key, pc, ownership, func() {
+			_ = session.Close()
+			<-runErrCh
+		})
 		ctxErr := ctx.Err()
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
 			return &remote.TimeoutError{Message: "ssh session timed out", Err: ctxErr}

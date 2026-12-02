@@ -629,6 +629,99 @@ func TestService_Probe_FullAndPartialCapabilities(t *testing.T) {
 	}
 }
 
+func TestService_Probe_Deadline(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		configuredSec int
+		wantLimitSec  int
+		callerTimeout time.Duration
+	}{
+		{"protocol cap", 30, 10, 0},
+		{"shorter config", 3, 3, 0},
+		{"earlier caller deadline", 30, 10, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			var deadline, observedAt time.Time
+			exec := &mockExecutor{execFn: func(execCtx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+				deadline, _ = execCtx.Deadline()
+				observedAt = time.Now()
+				return remote.CommandResult{}, context.DeadlineExceeded
+			}}
+			svc := server.NewService(server.NewRepository(openTestDB(t)), exec, 30, tc.configuredSec, nil)
+			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "ops", AuthType: remote.AuthTypePassword, SSHSecret: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.callerTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.callerTimeout)
+				defer cancel()
+			}
+			start := time.Now()
+			_, err = svc.Probe(ctx, srv.ID)
+			appErr := assertAppError(t, err, http.StatusGatewayTimeout, apperr.CodeSSHTimeout)
+			if parent, ok := ctx.Deadline(); ok {
+				if !deadline.Equal(parent) {
+					t.Errorf("Exec deadline = %v, want caller deadline %v", deadline, parent)
+				}
+			} else {
+				limit := time.Duration(tc.wantLimitSec) * time.Second
+				if deadline.Before(start.Add(limit)) || deadline.After(observedAt.Add(limit)) {
+					t.Errorf("Exec deadline remaining at entry = %v, want %v budget", deadline.Sub(observedAt), limit)
+				}
+				if details, ok := appErr.Details.(map[string]any); !ok || details["timeout_sec"] != tc.wantLimitSec {
+					t.Errorf("SSH_TIMEOUT details = %#v, want timeout_sec=%d", appErr.Details, tc.wantLimitSec)
+				}
+			}
+		})
+	}
+}
+
+func TestService_Probe_DeadlineWithOccupiedDB(t *testing.T) {
+	for _, stage := range []string{"lookup", "success write", "timeout write"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			db := openTestDB(t)
+			occupy := func() {
+				conn, err := db.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { conn.Close() })
+			}
+			exec := &mockExecutor{execFn: func(execCtx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+				if stage == "lookup" {
+					t.Fatal("Exec reached while lookup blocked")
+				}
+				occupy()
+				if stage == "timeout write" {
+					<-execCtx.Done()
+					return remote.CommandResult{}, execCtx.Err()
+				}
+				return remote.CommandResult{Stdout: "ARCH=test"}, nil
+			}}
+			svc := server.NewService(server.NewRepository(db), exec, 30, 1, nil)
+			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "ops", AuthType: remote.AuthTypePassword, SSHSecret: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stage == "lookup" {
+				occupy()
+			}
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			start := time.Now()
+			_, err = svc.Probe(ctx, srv.ID)
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Errorf("Probe took %v with a 1s budget", elapsed)
+			}
+			assertAppError(t, err, http.StatusGatewayTimeout, apperr.CodeSSHTimeout)
+		})
+	}
+}
+
 func TestService_Probe_TimeoutAndMismatchAndAuthError(t *testing.T) {
 	t.Parallel()
 

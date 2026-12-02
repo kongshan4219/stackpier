@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/apperr"
@@ -552,6 +553,7 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 		}
 	}
 	firstFP := gossh.FingerprintSHA256(hostSigner.PublicKey())
+	pauseNextSession := make(chan chan struct{}, 1)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -620,6 +622,11 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 					if newCh.ChannelType() != "session" {
 						_ = newCh.Reject(gossh.UnknownChannelType, "unsupported")
 						continue
+					}
+					select {
+					case resume := <-pauseNextSession:
+						<-resume
+					default:
 					}
 					ch, chReqs, err := newCh.Accept()
 					if err != nil {
@@ -704,6 +711,29 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("second probe status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
+
+	t.Run("probe deadline during session open", func(t *testing.T) {
+		resume := make(chan struct{})
+		defer close(resume)
+		pauseNextSession <- resume
+
+		ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", nil)
+		req.Header.Set("Authorization", "Bearer "+masterKey)
+		rec := httptest.NewRecorder()
+		start := time.Now()
+		router.ServeHTTP(rec, req)
+		elapsed := time.Since(start)
+		decodeAPIError(t, rec, http.StatusGatewayTimeout, apperr.CodeSSHTimeout)
+		if len(pauseNextSession) != 0 {
+			t.Fatal("probe timed out before the SSH server received the session request")
+		}
+		if elapsed >= 200*time.Millisecond {
+			t.Fatalf("probe returned 504 after %v with an 80ms deadline", elapsed)
+		}
+		t.Logf("probe returned 504 after %v while session open was still blocked", elapsed)
+	})
 
 	// 4. Rotate SSH server host key (closing active connections like sshd restart/reinstall)
 	// -> probe must redial and fail with 409 SSH_HOSTKEY_MISMATCH.

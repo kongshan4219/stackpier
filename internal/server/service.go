@@ -16,6 +16,9 @@ import (
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
+// The synchronous probe endpoint has a hard limit (API protocol §4.2).
+const maxProbeTimeoutSec = 10
+
 // ConnectionInvalidator evicts cached persistent remote connections for a server
 // after connection-affecting configuration changes, host key trust updates, or deletion.
 type ConnectionInvalidator interface {
@@ -342,12 +345,28 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 }
 
 // Probe synchronously verifies SSH connectivity, learns host key on first connect,
-// collects host hardware/OS metadata and capabilities within probeTimeoutSec, and
+// collects host hardware/OS metadata and capabilities within the probe deadline, and
 // updates the server record's status accordingly.
 func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	timeoutSec := min(s.probeTimeoutSec, maxProbeTimeoutSec)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	result, err := s.probe(ctx, id, timeoutSec)
+	switch ctx.Err() {
+	case context.Canceled:
+		return Server{}, context.Canceled
+	case context.DeadlineExceeded:
+		timeoutErr, _ := s.mapRemoteError(ctx, context.DeadlineExceeded, Server{}, "probe", timeoutSec)
+		return Server{}, timeoutErr
+	}
+	return result, err
+}
+
+func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server, error) {
 	if s.exec == nil {
 		return Server{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "remote executor is not configured", nil)
 	}
@@ -360,14 +379,11 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 		return Server{}, err
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(s.probeTimeoutSec)*time.Second)
-	defer cancel()
-
 	target := s.repo.RemoteTarget(srv)
 
-	res, err := s.exec.Exec(probeCtx, target, BuildProbeCommand(srv.UseSudo))
+	res, err := s.exec.Exec(ctx, target, BuildProbeCommand(srv.UseSudo))
 	if err != nil {
-		if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && !errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(ctx.Err(), context.Canceled) {
 			s.logger.Info("server probe canceled by caller",
 				slog.String("server_id", srv.ID),
 				slog.String("host", srv.Host),
@@ -382,11 +398,9 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 			return Server{}, notFoundError(id)
 		}
 
-		appErr, lastErr := s.mapRemoteError(probeCtx, err, srv, "probe")
-		dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
-		defer dbCancel()
+		appErr, lastErr := s.mapRemoteError(ctx, err, srv, "probe", timeoutSec)
 		now := clock.FormatRFC3339(clock.Now())
-		if markErr := s.repo.MarkOfflineForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, lastErr, now); markErr != nil {
+		if markErr := s.repo.MarkOfflineForEndpoint(ctx, srv.ID, srv.Host, srv.Port, lastErr, now); markErr != nil {
 			if errors.Is(markErr, ErrEndpointChanged) {
 				return Server{}, endpointChangedError()
 			}
@@ -407,13 +421,10 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 		return Server{}, appErr
 	}
 
-	dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
-	defer dbCancel()
-
 	if res.ExitCode != 0 {
 		lastErr := fmt.Sprintf("remote probe command exited with code %d", res.ExitCode)
 		now := clock.FormatRFC3339(clock.Now())
-		if markErr := s.repo.MarkOfflineForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
+		if markErr := s.repo.MarkOfflineForEndpoint(ctx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
 			return Server{}, endpointChangedError()
 		}
 		s.logger.Warn("server probe exited non-zero",
@@ -427,7 +438,7 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 	if err != nil {
 		lastErr := "failed to parse remote probe output"
 		now := clock.FormatRFC3339(clock.Now())
-		if markErr := s.repo.MarkOfflineForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
+		if markErr := s.repo.MarkOfflineForEndpoint(ctx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
 			return Server{}, endpointChangedError()
 		}
 		s.logger.Warn("server probe output parse failed",
@@ -437,7 +448,7 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 	}
 
 	now := clock.FormatRFC3339(clock.Now())
-	if err := s.repo.UpdateProbeResultForEndpoint(dbCtx, srv.ID, srv.Host, srv.Port, ProbeUpdate{
+	if err := s.repo.UpdateProbeResultForEndpoint(ctx, srv.ID, srv.Host, srv.Port, ProbeUpdate{
 		OSInfo:           info.OSInfo,
 		Arch:             info.Arch,
 		CPUCores:         info.CPUCores,
@@ -455,7 +466,7 @@ func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
 		return Server{}, err
 	}
 
-	updated, err := s.repo.GetByID(dbCtx, srv.ID)
+	updated, err := s.repo.GetByID(ctx, srv.ID)
 	if errors.Is(err, ErrNotFound) {
 		return Server{}, notFoundError(id)
 	}
@@ -509,7 +520,7 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 		if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) && !errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
 			return Server{}, ctx.Err()
 		}
-		appErr, reason := s.mapRemoteError(fetchCtx, err, srv, "trust-host-key")
+		appErr, reason := s.mapRemoteError(fetchCtx, err, srv, "trust-host-key", s.probeTimeoutSec)
 		s.logger.Warn("server trust-host-key failed",
 			slog.String("server_id", srv.ID),
 			slog.String("host", srv.Host),
@@ -556,7 +567,7 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 	return updated, nil
 }
 
-func (s *Service) mapRemoteError(opCtx context.Context, err error, srv Server, operation string) (*apperr.AppError, string) {
+func (s *Service) mapRemoteError(opCtx context.Context, err error, srv Server, operation string, timeoutSec int) (*apperr.AppError, string) {
 	var mismatchErr *remote.HostKeyMismatchError
 	if errors.As(err, &mismatchErr) {
 		msg := "ssh host key fingerprint does not match stored fingerprint"
@@ -573,12 +584,12 @@ func (s *Service) mapRemoteError(opCtx context.Context, err error, srv Server, o
 
 	var timeoutErr *remote.TimeoutError
 	if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(opCtx.Err(), context.DeadlineExceeded) {
-		msg := fmt.Sprintf("ssh %s timed out after %ds", operation, s.probeTimeoutSec)
+		msg := fmt.Sprintf("ssh %s timed out after %ds", operation, timeoutSec)
 		return apperr.New(
 			http.StatusGatewayTimeout,
 			apperr.CodeSSHTimeout,
 			msg,
-			map[string]any{"timeout_sec": s.probeTimeoutSec},
+			map[string]any{"timeout_sec": timeoutSec},
 		), msg
 	}
 

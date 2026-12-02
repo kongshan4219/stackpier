@@ -531,6 +531,9 @@ func TestClient_FirstConnectAbortsWhenCallbackFails(t *testing.T) {
 	if !errors.Is(err, persistErr) {
 		t.Fatalf("Exec error = %v, want wrapping %v", err, persistErr)
 	}
+	if got := srv.SessionOpenCount(); got != 0 {
+		t.Fatalf("server received %d session open requests after callback failure, want 0", got)
+	}
 	if got := srv.execCount.Load(); got != 0 {
 		t.Fatalf("server execCount = %d, want 0 (AR-02: must abort handshake without executing any command)", got)
 	}
@@ -1760,8 +1763,8 @@ func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
 		if !errors.As(err, &timeoutErr) {
 			t.Fatalf("blackhole runSession Exec error = %T (%v), want *remote.TimeoutError", err, err)
 		}
-		if took < 300*time.Millisecond || took >= 2*time.Second {
-			t.Fatalf("blackhole runSession Exec took %v, want ~330ms (80ms timeout + 250ms grace) and < 2s", took)
+		if !errors.Is(err, context.DeadlineExceeded) || took >= 200*time.Millisecond {
+			t.Fatalf("blackhole runSession Exec returned %v after %v, want deadline error within 200ms", err, took)
 		}
 
 		// Session goroutines must exit promptly after forced eviction.
@@ -1829,8 +1832,8 @@ func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
 		if !errors.As(err, &timeoutErr) {
 			t.Fatalf("blackhole openSession Exec error = %T (%v), want *remote.TimeoutError", err, err)
 		}
-		if took < 300*time.Millisecond || took >= 2*time.Second {
-			t.Fatalf("blackhole openSession Exec took %v, want ~330ms (80ms timeout + 250ms grace) and < 2s", took)
+		if !errors.Is(err, context.DeadlineExceeded) || took >= 200*time.Millisecond {
+			t.Fatalf("blackhole openSession Exec returned %v after %v, want deadline error within 200ms", err, took)
 		}
 
 		// openSession / NewSession goroutines must exit promptly after forced eviction.

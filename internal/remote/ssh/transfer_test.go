@@ -87,6 +87,110 @@ func TestTransportLiveOutput(t *testing.T) {
 	}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestTransportCanceledExecStreamSlowWriterKeepsSharedConn(t *testing.T) {
+	srv, client, target := setupTransport(t)
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	payload := strings.Repeat("a", 96*1024) + "tail"
+	sent := make(chan struct{})
+	srv.setExecHandler(func(cmd string) execResponse {
+		switch cmd {
+		case "stream":
+			return execResponse{stdout: payload, beforeExit: func() { close(sent); <-streamCtx.Done() }}
+		case "peer":
+			// This command already shares the transport when cancellation starts.
+			cancelStream()
+			return execResponse{delay: 500 * time.Millisecond, stdout: "peer-ok"}
+		default:
+			return execResponse{stdout: "after-ok"}
+		}
+	})
+
+	entered, resume := make(chan struct{}), make(chan struct{})
+	resumeWrite := sync.OnceFunc(func() { close(resume) })
+	defer resumeWrite()
+	blockFirstWrite := sync.OnceFunc(func() { close(entered); <-resume })
+	var output bytes.Buffer
+	dst := writerFunc(func(p []byte) (int, error) {
+		blockFirstWrite()
+		return output.Write(p)
+	})
+	done := make(chan error, 1)
+	var tail string
+	go func() {
+		var err error
+		tail, _, err = client.ExecStream(streamCtx, target, "stream", dst, 4)
+		done <- err
+	}()
+	for _, ready := range []chan struct{}{entered, sent} {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal("stream did not deliver output to the blocked writer")
+		}
+	}
+	peer, err := client.Exec(ctx, target, "peer")
+	if err != nil || peer.Stdout != "peer-ok" || peer.ExitCode != 0 {
+		t.Fatalf("concurrent Exec interrupted during local Write: result=%+v err=%v", peer, err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("ExecStream returned %v while its writer was blocked", err)
+	default:
+	}
+	resumeWrite()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || tail != "tail" || output.String() != payload {
+			t.Fatalf("drained %d/%d bytes, tail=%q err=%v", output.Len(), len(payload), tail, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("ExecStream did not return after the writer was released")
+	}
+	after, err := client.Exec(ctx, target, "after")
+	if err != nil || after.Stdout != "after-ok" || srv.AcceptCount() != 1 {
+		t.Fatalf("connection reuse: result=%+v err=%v accepts=%d", after, err, srv.AcceptCount())
+	}
+}
+
+func TestTransportCanceledExecStreamEvictsBlackhole(t *testing.T) {
+	srv, client, target := setupTransport(t)
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	srv.setExecHandler(func(cmd string) execResponse {
+		if cmd == "stream" {
+			srv.BlackholeActiveConns()
+			cancelStream()
+		}
+		return execResponse{stdout: "ok"}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := client.ExecStream(streamCtx, target, "stream", io.Discard, 4)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("blackholed ExecStream returned %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("blackholed ExecStream did not terminate")
+	}
+	after, err := client.Exec(ctx, target, "after")
+	if err != nil || after.Stdout != "ok" || srv.AcceptCount() != 2 {
+		t.Fatalf("redial after blackhole: result=%+v err=%v accepts=%d", after, err, srv.AcceptCount())
+	}
+}
+
 func TestTransportCancelAndDisconnect(t *testing.T) {
 	for _, operation := range []string{"upload", "stream"} {
 		for _, disconnect := range []bool{false, true} {
@@ -612,6 +716,86 @@ func (e *eofHookReader) Read(p []byte) (int, error) {
 		e.once.Do(e.onEOF)
 	}
 	return n, err
+}
+
+func TestTransportCanceledUploadWaitsForSourceRead(t *testing.T) {
+	t.Run("healthy shared connection", func(t *testing.T) { testCanceledUploadDuringRead(t, false) })
+	t.Run("blackholed shared connection", func(t *testing.T) { testCanceledUploadDuringRead(t, true) })
+}
+
+func testCanceledUploadDuringRead(t *testing.T, blackhole bool) {
+	dir := t.TempDir()
+	srv, client, target := setupTransport(t)
+	srv.mu.Lock()
+	srv.sftpHandler = func(ch gossh.Channel) {
+		s, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(dir))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer s.Close()
+		_ = s.Serve()
+	}
+	srv.mu.Unlock()
+
+	entered, resume := make(chan struct{}), make(chan struct{})
+	resumeRead := sync.OnceFunc(func() { close(resume) })
+	defer resumeRead()
+	src := &eofHookReader{r: bytes.NewReader(nil), onEOF: func() {
+		close(entered)
+		<-resume
+	}}
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	uploadCtx, cancelUpload := context.WithCancel(ctx)
+	defer cancelUpload()
+	srv.setExecHandler(func(cmd string) execResponse {
+		if cmd == "peer" {
+			if blackhole {
+				srv.BlackholeActiveConns()
+			}
+			cancelUpload()
+			return execResponse{delay: 500 * time.Millisecond, stdout: "peer-ok"}
+		}
+		return execResponse{stdout: "after-ok"}
+	})
+	done := make(chan error, 1)
+	go func() { done <- client.Upload(uploadCtx, target, "upload", src) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("upload did not reach the caller's reader")
+	}
+	// The peer is already on the upload's transport when its handler cancels Upload.
+	peer, err := client.Exec(ctx, target, "peer")
+	wantAccepts := int64(1)
+	if blackhole {
+		var connErr *remote.ConnectError
+		if !errors.As(err, &connErr) {
+			t.Fatalf("expected eviction while Read was blocked, peer error = %v", err)
+		}
+		wantAccepts = 2
+	} else if err != nil || peer.Stdout != "peer-ok" || peer.ExitCode != 0 {
+		t.Fatalf("concurrent Exec interrupted during local Read: result=%+v err=%v", peer, err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Upload returned %v with a source Read still in progress", err)
+	default:
+	}
+	resumeRead()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Upload returned %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Upload did not return after its source Read finished")
+	}
+	after, err := client.Exec(ctx, target, "after")
+	if err != nil || after.Stdout != "after-ok" || srv.AcceptCount() != wantAccepts {
+		t.Fatalf("subsequent Exec: result=%+v err=%v accepts=%d want %d", after, err, srv.AcceptCount(), wantAccepts)
+	}
 }
 
 func TestTransportDeadlineExceededReturnsTimeoutError(t *testing.T) {

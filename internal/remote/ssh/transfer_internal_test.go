@@ -2,17 +2,73 @@ package ssh
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/pkg/sftp"
 )
+
+func TestStreamCommandCancellationOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		sessionErr       error
+		cancelDuringCopy bool
+	}{
+		{name: "cancel after output"},
+		{name: "cancel during session cleanup", sessionErr: context.Canceled},
+		{name: "cancel before output drains", cancelDuringCopy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stream := streamCommand{out: streamOutput{limit: 4}}
+			stdout, writer := io.Pipe()
+			defer stdout.Close()
+			if err := stream.run(ctx, stdout, strings.NewReader(""), func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			var wantErr error
+			if tc.cancelDuringCopy {
+				cancel()
+				wantErr = context.Canceled
+			}
+			if _, err := io.WriteString(writer, "tail"); err != nil {
+				t.Fatal(err)
+			}
+			writer.Close()
+			stream.copies.Wait()
+			cancel()
+
+			tail, code, err := stream.result(tc.sessionErr)
+			if tail != "tail" || code != 0 || !errors.Is(err, wantErr) {
+				t.Fatalf("tail=%q code=%d err=%v, want tail, 0, %v", tail, code, err, wantErr)
+			}
+		})
+	}
+}
+
+func TestStreamCommandCanceledWaitingForExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stream := streamCommand{out: streamOutput{limit: 4}}
+	sessionErr := stream.run(ctx, strings.NewReader("tail"), strings.NewReader(""), func() error {
+		stream.copies.Wait()
+		cancel()
+		return nil
+	})
+	tail, code, err := stream.result(sessionErr)
+	if tail != "tail" || code != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("tail=%q code=%d err=%v, want tail, 0, context.Canceled", tail, code, err)
+	}
+}
 
 func TestTransportClassifySFTPError(t *testing.T) {
 	livePC := &pooledConn{done: make(chan struct{})}
