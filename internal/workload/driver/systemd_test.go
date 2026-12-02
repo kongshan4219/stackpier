@@ -42,16 +42,17 @@ func managedIdentity(cmd string) remote.CommandResult {
 }
 
 type mockStreamRemote struct {
-	customCheck bool
-	mu          sync.Mutex
-	execFn      func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error)
-	streamFn    func(ctx context.Context, target remote.Target, cmd string, dst io.Writer, maxBytes int) (string, int, error)
-	uploadFn    func(ctx context.Context, target remote.Target, path string, src io.Reader) error
-	cmds        []recordedCmd
-	uploads     []recordedUpload
-	execCalls   int
-	streamCalls int
-	uploadCalls int
+	customComposeConfig bool
+	customCheck         bool
+	mu                  sync.Mutex
+	execFn              func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error)
+	streamFn            func(ctx context.Context, target remote.Target, cmd string, dst io.Writer, maxBytes int) (string, int, error)
+	uploadFn            func(ctx context.Context, target remote.Target, path string, src io.Reader) error
+	cmds                []recordedCmd
+	uploads             []recordedUpload
+	execCalls           int
+	streamCalls         int
+	uploadCalls         int
 }
 
 func (m *mockStreamRemote) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
@@ -60,6 +61,9 @@ func (m *mockStreamRemote) Exec(ctx context.Context, target remote.Target, cmd s
 	m.cmds = append(m.cmds, recordedCmd{Target: target, Cmd: cmd, Streamed: false, CtxErr: ctx.Err()})
 	fn := m.execFn
 	m.mu.Unlock()
+	if !m.customComposeConfig && strings.Contains(cmd, " config --format json") {
+		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
+	}
 	if !m.customCheck && strings.Contains(cmd, "check_file") && strings.Contains(cmd, "systemctl show --all -p Id") {
 		return managedIdentity(cmd), nil
 	}
@@ -148,6 +152,9 @@ func (e *execOnlyRemote) Exec(ctx context.Context, target remote.Target, cmd str
 	e.cmds = append(e.cmds, cmd)
 	fn := e.execFn
 	e.mu.Unlock()
+	if strings.Contains(cmd, " config --format json") {
+		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
+	}
 	if strings.Contains(cmd, "systemctl show --all -p Id") {
 		return managedIdentity(cmd), nil
 	}

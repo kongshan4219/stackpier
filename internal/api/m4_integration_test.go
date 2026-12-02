@@ -63,6 +63,7 @@ type m4InstalledFile struct {
 }
 
 type m4ServerConfig struct {
+	engineID, socket   string
 	dockerMode         string // "root", "nonroot_sudo_required", "docker_unavailable"
 	systemdNonRootSudo bool
 	probeOffline       bool
@@ -314,19 +315,19 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 	}
 
 	// 2. Docker Compose driver probe.
-	if strings.Contains(cmd, "DIRECT_COMPOSE=") && strings.Contains(cmd, "DIRECT_INFO=") {
+	if strings.Contains(cmd, "probe_client DIRECT") {
 		switch cfg.dockerMode {
 		case "nonroot_sudo_required":
 			var b strings.Builder
 			b.WriteString("UID=1000\n")
 			b.WriteString("DOCKER_BIN=true\n")
-			b.WriteString("DIRECT_COMPOSE=true\n")
+			b.WriteString("DIRECT_ENDPOINT=unix:///run/user/1000/docker.sock\nDIRECT_COMPOSE=true\n")
 			b.WriteString("DIRECT_INFO=fail\n")
 			b.WriteString("DIRECT_INFO_ERR=permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock\n")
 			if target.UseSudo {
 				b.WriteString("CAP_SUDO=true\n")
-				b.WriteString("SUDO_COMPOSE=true\n")
-				b.WriteString("SUDO_INFO=ok\n")
+				b.WriteString("SUDO_ENDPOINT=unix:///run/engine.sock\nSUDO_COMPOSE=true\n")
+				b.WriteString("SUDO_INFO=ok\nSUDO_ENGINE=fixture\n")
 			} else {
 				b.WriteString("CAP_SUDO=false\n")
 			}
@@ -349,7 +350,7 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 
 		default:
 			return remote.CommandResult{
-				Stdout:   "UID=0\nCAP_SUDO=true\nDOCKER_BIN=true\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\n",
+				Stdout:   "UID=0\nCAP_SUDO=true\nDOCKER_BIN=true\nDIRECT_ENDPOINT=unix:///run/" + cfg.socket + "engine.sock\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\nDIRECT_ENGINE=fixture" + cfg.engineID + "\n",
 				ExitCode: 0,
 			}, nil
 		}
@@ -395,7 +396,7 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 	// 6. Staging directory creation and cleanup.
 	if stageDir := m4StageDirRe.FindString(cmd); stageDir != "" {
 		stageKey := target.ServerID + ":" + stageDir
-		if strings.Contains(cmd, "mkdir -m 0700") {
+		if strings.Contains(cmd, "mkdir -m 0700 -- '"+stageDir+"'") {
 			h.activeStageDirs[stageKey] = true
 			h.createdStageDirs = append(h.createdStageDirs, stageKey)
 			return remote.CommandResult{ExitCode: 0}, nil
@@ -424,6 +425,29 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 		}, nil
 	}
 
+	// Compose prepares the pair in a private destination directory, then renames both.
+	if strings.Contains(cmd, "/compose.yaml' || {") {
+		stage := m4StageDirRe.FindString(cmd)
+		slug := extractSlugFromPath(cmd)
+		key := target.ServerID + "/stackpier-" + slug
+		if h.installedFiles[target.ServerID] == nil {
+			h.installedFiles[target.ServerID] = make(map[string]m4InstalledFile)
+		}
+		for _, item := range []struct{ src, dst, mode string }{{"compose.yaml", "compose.yaml", "0644"}, {"env", ".env", "0600"}} {
+			src := path.Join(stage, item.src)
+			body, ok := h.uploads[target.ServerID][src]
+			if !ok || !strings.Contains(cmd, "-m "+item.mode+" -T -- '"+src+"'") {
+				return remote.CommandResult{ExitCode: 1}, nil
+			}
+			dst := path.Join("/opt/stackpier/workloads", slug, item.dst)
+			if !strings.Contains(cmd, "'"+dst+"'") {
+				return remote.CommandResult{ExitCode: 1}, nil
+			}
+			h.installedFiles[target.ServerID][dst] = m4InstalledFile{Content: body, Mode: item.mode, UsedSudo: strings.Contains(cmd, "sudo -n install")}
+		}
+		h.composeFiles[key], h.composeEnvFiles[key] = true, true
+		return remote.CommandResult{}, nil
+	}
 	// 8. Atomic file installation from staging directory.
 	if strings.Contains(cmd, "install ") && strings.Contains(cmd, " -T ") {
 		m := m4InstallFromRe.FindStringSubmatch(cmd)
@@ -463,6 +487,9 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 	}
 
 	// 9. Docker Compose operations.
+	if strings.Contains(cmd, " config --format json") {
+		return remote.CommandResult{Stdout: `{"services":{"app":{}}}`}, nil
+	}
 	if strings.Contains(cmd, "docker compose") {
 		proj := extractComposeProject(cmd)
 		projKey := target.ServerID + "/" + proj
@@ -725,11 +752,11 @@ func systemdStatePair(state, activeSub string) (active, sub string) {
 func renderComposePSJSON(project, state string) string {
 	switch state {
 	case "running":
-		return fmt.Sprintf(`[{"ID":"c1","Name":"%s-app-1","Service":"app","State":"running","ExitCode":0}]`, project)
+		return fmt.Sprintf(`[{"ID":"c1","Name":"%s-app-1","Labels":"com.docker.compose.oneoff=False","Service":"app","State":"running","ExitCode":0}]`, project)
 	case "stopped":
-		return fmt.Sprintf(`[{"ID":"c1","Name":"%s-app-1","Service":"app","State":"exited","ExitCode":0}]`, project)
+		return fmt.Sprintf(`[{"ID":"c1","Name":"%s-app-1","Labels":"com.docker.compose.oneoff=False","Service":"app","State":"exited","ExitCode":0}]`, project)
 	case "failed":
-		return fmt.Sprintf(`[{"ID":"c1","Name":"%s-app-1","Service":"app","State":"exited","ExitCode":1}]`, project)
+		return fmt.Sprintf(`[{"ID":"c1","Name":"%s-app-1","Labels":"com.docker.compose.oneoff=False","Service":"app","State":"exited","ExitCode":1}]`, project)
 	default:
 		return "[]"
 	}
@@ -1025,6 +1052,15 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		t.Fatalf("created compose workload = %+v", w1)
 	}
 
+	patchRoot := func(root string, status int) {
+		t.Helper()
+		rec := doJSONRequest(t, env.handler, http.MethodPatch, "/api/v1/servers/"+srv.ID, m4TestMasterKey, fmt.Sprintf(`{"managed_root":%q}`, root))
+		if rec.Code != status {
+			t.Fatalf("PATCH root status=%d want %d", rec.Code, status)
+		}
+	}
+	patchRoot("/srv/draft", 200)
+	patchRoot("/opt/stackpier", 200)
 	// Unauthenticated action / sync / logs must return 401.
 	for _, ep := range []struct{ method, path string }{
 		{http.MethodPost, workloadsURL + "/" + w1.ID + "/actions/deploy"},
@@ -1038,7 +1074,10 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	// 3. Deploy workload #1 -> verify 202 + task_id, -p stackpier-web, compose.yaml (0644),
 	// .env (0600, literal $SECRET), sudo -n escalation, staging cleanup, deployed_revision=1, running.
 	env.host.clearCommands()
+	env.runtime.Tasks.Pause()
 	deployTask := env.enqueueAction(t, w1.ID, task.ActionDeploy, "")
+	patchRoot("/srv/queued", 409)
+	env.runtime.Tasks.Resume()
 	deployDone, _ := env.waitTask(t, deployTask.ID, task.StatusSucceeded)
 	assertNoSecrets(t, "deploy task output", deployDone.Output, envV1Dollar, envV1Quoted, m4TestSSHSecret, m4TestSSHPassphrase, m4TestMasterKey)
 
@@ -1065,8 +1104,8 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	var sawSudoUp, sawSudoPS bool
 	for _, cmd := range deployCmds {
 		assertNoSecrets(t, "remote deploy command", cmd, envV1Dollar, envV1Quoted)
-		if strings.Contains(cmd, "docker compose") && !strings.Contains(cmd, "DIRECT_COMPOSE=") {
-			if !strings.Contains(cmd, "sudo -n docker compose") {
+		if strings.Contains(cmd, "docker compose") && !strings.Contains(cmd, "probe_client DIRECT") {
+			if !strings.Contains(cmd, "sudo -n ") {
 				t.Fatalf("expected sudo -n escalation on compose command: %s", cmd)
 			}
 			if !strings.Contains(cmd, "-p 'stackpier-web'") {
@@ -1127,6 +1166,41 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		t.Fatalf("PATCH unexpectedly altered remote compose.yaml: ok=%t content=%q", ok, remoteCompose.Content)
 	}
 
+	for _, fail := range []string{" config --format json", " pull", " up -d"} {
+		env.host.setFailure(fail, "synthetic failed command")
+		attempt := env.enqueueAction(t, w1.ID, task.ActionDeploy, "")
+		env.waitTask(t, attempt.ID, task.StatusFailed)
+		if got := env.getWorkload(t, w1.ID); got.DeployedRevision != 1 || !got.HasPendingChanges {
+			t.Fatal("failed update advanced revision")
+		}
+		for name, want := range map[string]string{"compose.yaml": composeV1, ".env": envFile.Content} {
+			got, ok := env.host.installedFile(srv.ID, "/opt/stackpier/workloads/web/"+name)
+			if !ok || got.Content != want {
+				t.Fatalf("%s failure replaced %s", fail, name)
+			}
+		}
+	}
+	// Simulate loss of the published YAML alone. Failed recovery must leave the previous env intact.
+	env.host.mu.Lock()
+	key := srv.ID + "/stackpier-web"
+	env.host.composeFiles[key] = false
+	delete(env.host.installedFiles[srv.ID], "/opt/stackpier/workloads/web/compose.yaml")
+	env.host.mu.Unlock()
+	for _, fail := range []string{" pull", " up -d"} {
+		env.host.setFailure(fail, "fixture failure")
+		env.waitTask(t, env.enqueueAction(t, w1.ID, task.ActionDeploy, "").ID, task.StatusFailed)
+		if got, ok := env.host.installedFile(srv.ID, "/opt/stackpier/workloads/web/.env"); !ok || got != envFile {
+			t.Fatal("missing YAML recovery replaced previous env")
+		}
+		if _, ok := env.host.installedFile(srv.ID, "/opt/stackpier/workloads/web/compose.yaml"); ok {
+			t.Fatal("failed recovery published candidate YAML")
+		}
+	}
+	env.host.mu.Lock()
+	env.host.composeFiles[key] = true
+	env.host.installedFiles[srv.ID]["/opt/stackpier/workloads/web/compose.yaml"] = composeFile
+	env.host.mu.Unlock()
+	env.host.setFailure("", "")
 	// 5. stop -> start -> restart lifecycle on workload #1.
 	env.host.clearCommands()
 	stopTask := env.enqueueAction(t, w1.ID, task.ActionStop, "")
@@ -1148,7 +1222,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	}
 	var sawStop, sawStart, sawRestart bool
 	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "sudo -n docker compose -p 'stackpier-web'") {
+		if strings.HasPrefix(cmd, "sudo -n env ") && strings.Contains(cmd, "-p 'stackpier-web'") {
 			if strings.HasSuffix(cmd, " stop") {
 				sawStop = true
 			}
@@ -1174,7 +1248,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		"type": "docker_compose",
 		"spec_json": {"compose_yaml": "services:\n  redis:\n    image: redis:7-alpine\n"}
 	}`, srv.ID))
-	entered, release := env.host.setBlockGate("stackpier-web' -f '/opt/stackpier/workloads/web/compose.yaml' --env-file '/opt/stackpier/workloads/web/.env' restart")
+	entered, release := env.host.setBlockGate("--profile '*' restart")
 	defer release()
 	busyTask := env.enqueueAction(t, w1.ID, task.ActionRestart, "")
 	select {
@@ -1214,7 +1288,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	assertNoSecrets(t, "compose logs", logContent, envV1Dollar, envV1Quoted, envV2Dollar, envV2Clean, m4TestSSHSecret, m4TestSSHPassphrase, m4TestMasterKey)
 	var sawLogsCmd bool
 	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "sudo -n docker compose -p 'stackpier-web' logs --tail 150 --no-color") {
+		if strings.Contains(cmd, "sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/engine.sock' docker compose -p 'stackpier-web' logs --tail 150 --no-color") {
 			sawLogsCmd = true
 		}
 	}
@@ -1222,6 +1296,11 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		t.Fatalf("expected sudo docker compose logs command, cmds=%v", env.host.commandsFor(srv.ID))
 	}
 
+	retry := env.enqueueAction(t, w1.ID, task.ActionDeploy, "")
+	env.waitTask(t, retry.ID, task.StatusSucceeded)
+	if got := env.getWorkload(t, w1.ID); got.DeployedRevision != 2 || got.HasPendingChanges {
+		t.Fatal("retry did not publish revision 2")
+	}
 	// 7. Default remove on workload #1 (empty body -> no -v, tasks.workload_id == nil, payload_json snapshot kept).
 	directDelRec := doJSONRequest(t, env.handler, http.MethodDelete, workloadsURL+"/"+w1.ID, m4TestMasterKey, "")
 	decodeAPIError(t, directDelRec, http.StatusConflict, apperr.CodeWorkloadRemoteActive)
@@ -1231,8 +1310,8 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	rm1Done, rm1Raw := env.waitTask(t, rm1Task.ID, task.StatusSucceeded)
 	var sawDownNoV, sawRmDir1 bool
 	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "docker compose -p 'stackpier-web'") && strings.Contains(cmd, " down") {
-			if strings.Contains(cmd, " -v") || !strings.HasSuffix(cmd, " down") {
+		if strings.Contains(cmd, "-p 'stackpier-web'") && strings.Contains(cmd, " down") {
+			if strings.Contains(cmd, " down -v") || !strings.HasSuffix(cmd, " down --remove-orphans") {
 				t.Fatalf("default compose remove unexpectedly included -v: %s", cmd)
 			}
 			sawDownNoV = true
@@ -1277,7 +1356,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	rm2Done, rm2Raw := env.waitTask(t, rm2Task.ID, task.StatusSucceeded)
 	var sawDownWithV, sawRmDir2 bool
 	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "sudo -n docker compose -p 'stackpier-cache'") && strings.Contains(cmd, "down -v") {
+		if strings.HasPrefix(cmd, "sudo -n env ") && strings.Contains(cmd, "-p 'stackpier-cache'") && strings.Contains(cmd, "down -v") {
 			sawDownWithV = true
 		}
 		if strings.Contains(cmd, "sudo -n rm -rf -- '/opt/stackpier/workloads/cache'") {
@@ -1296,6 +1375,13 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	}
 	decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"/"+w2.ID, m4TestMasterKey, ""), http.StatusNotFound, apperr.CodeNotFound)
 
+	for _, slug := range []string{"web", "cache"} {
+		for _, name := range []string{"compose.yaml", ".env"} {
+			if _, ok := env.host.installedFile(srv.ID, path.Join("/opt/stackpier/workloads", slug, name)); ok {
+				t.Fatal("remove retained old managed file")
+			}
+		}
+	}
 	// SEC-04 mid-deploy failure path: staging directory must STILL be cleaned up on non-root + use_sudo=true.
 	wFailStage := env.createWorkload(t, fmt.Sprintf(`{
 		"server_id": %q,
@@ -1315,6 +1401,25 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 			active, created, createdBeforeFail, cleaned, cleanedBeforeFail)
 	}
 
+	if got := env.getWorkload(t, wFailStage.ID); got.DeployedRevision != 0 {
+		t.Fatal("failed first deployment advanced revision")
+	}
+	patchRoot("/srv/next", 409)
+	bound := srv
+	bound.ManagedRoot = "/srv/next"
+	if err := server.NewRepository(env.db).Update(t.Context(), bound); err == nil {
+		t.Fatal("repository update bypassed bound destination")
+	}
+	if _, err := server.NewRepository(env.db).UpdateInTx(t.Context(), srv.ID, func(next server.Server) (server.Server, bool, error) {
+		next.ID = "unbound-server"
+		next.ManagedRoot = "/srv/next"
+		return next, false, nil
+	}); err == nil {
+		t.Fatal("callback ID bypassed destination guard")
+	}
+	cleanup := env.enqueueAction(t, wFailStage.ID, task.ActionRemove, "")
+	env.waitTask(t, cleanup.ID, task.StatusSucceeded)
+	patchRoot("/srv/next", 200)
 	// 9. Target server without Docker Compose -> deploy fails with error_code == DOCKER_UNAVAILABLE and zero secret leakage.
 	srvNoDocker := env.createServer(t, "no-docker-host", "10.10.11.2", "root", false)
 	const noDockerEnvSecret = "nodocker-env-secret-value"
@@ -1791,6 +1896,70 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 		t.Fatalf("timer staging dirs leaked: active=%d created=%d cleaned=%d", active, created, cleaned)
 	}
 	assertNoSecrets(t, "timer runtime logs", env.logs.String(), m4TestMasterKey, m4TestSSHSecret, m4TestSSHPassphrase, timerEnvV1, timerEnvV2, cronEnvSecret)
+}
+
+func TestUnboundComposeOwnership(t *testing.T) {
+	for _, fixture := range []string{"legacy deployed", "legacy touched", "draft directory", "draft resources"} {
+		t.Run(fixture, func(t *testing.T) {
+			e := setupM4APIEnv(t)
+			s := e.createServer(t, "legacy", "192.0.2.7", "root", false)
+			e.probeServerOK(t, s.ID)
+			w := e.createWorkload(t, fmt.Sprintf(`{"server_id":%q,"slug":"legacy","name":"Legacy","type":"docker_compose","spec_json":{"compose_yaml":"services: {app: {image: example}}"}}`, s.ID))
+			switch fixture {
+			case "legacy deployed", "legacy touched":
+				if _, err := e.db.Exec(`UPDATE workloads SET deployed_revision=?,remote_touched=1 WHERE id=?`, map[bool]int{true: 1}[fixture == "legacy deployed"], w.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "draft directory":
+				e.host.setFailure("test ! -e", "directory exists")
+			case "draft resources":
+				e.host.setFailure("docker container ls", "cannot confirm inventory")
+			}
+			for _, act := range []string{task.ActionDeploy, task.ActionRemove} {
+				e.waitTask(t, e.enqueueAction(t, w.ID, act, "").ID, task.StatusFailed)
+			}
+			var engine string
+			if err := e.db.QueryRow(`SELECT compose_engine_id FROM workloads WHERE id=?`, w.ID).Scan(&engine); err != nil || engine != "" {
+				t.Fatalf("unexpected ownership: engine=%q err=%v", engine, err)
+			}
+		})
+	}
+}
+
+func TestComposeEngineOwnership(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
+			e := setupM4APIEnv(t)
+			s := e.createServer(t, "engine-host", "192.0.2.88", "root", false)
+			e.probeServerOK(t, s.ID)
+			w := e.createWorkload(t, fmt.Sprintf(`{"server_id":%q,"slug":"demo","name":"Demo","type":"docker_compose","spec_json":{"compose_yaml":"services: {app: {image: example}}"}}`, s.ID))
+			want := task.StatusSucceeded
+			if partial {
+				e.host.setFailure("up -d", "fixture failure")
+				want = task.StatusFailed
+			}
+			e.waitTask(t, e.enqueueAction(t, w.ID, task.ActionDeploy, "").ID, want)
+			e.host.setFailure("", "")
+			for _, cfg := range []m4ServerConfig{{socket: "other-"}, {engineID: "-replacement"}} {
+				e.host.configureServer(s.ID, cfg)
+				if _, err := e.runtime.Operations.Sync(t.Context(), w.ID); err == nil {
+					t.Error("sync accepted changed Engine")
+				}
+				if _, err := e.runtime.Operations.Logs(t.Context(), w.ID, 10); err == nil {
+					t.Error("logs accepted changed Engine")
+				}
+				acts := []string{task.ActionDeploy, task.ActionRemove}
+				if !partial {
+					acts = append(acts, task.ActionStart)
+				}
+				for _, a := range acts {
+					e.waitTask(t, e.enqueueAction(t, w.ID, a, "").ID, task.StatusFailed)
+				}
+			}
+			e.host.configureServer(s.ID, m4ServerConfig{})
+			e.waitTask(t, e.enqueueAction(t, w.ID, task.ActionRemove, "").ID, task.StatusSucceeded)
+		})
+	}
 }
 
 // TestAT13_AllWorkloadTypesSyncAndOffline verifies AT-13 across all four workload types

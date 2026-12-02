@@ -678,6 +678,59 @@ func TestService_Probe_Deadline(t *testing.T) {
 	}
 }
 
+func TestExpiredProbePreservesNewObservation(t *testing.T) {
+	for _, change := range []string{"same-second success", "endpoint change"} {
+		t.Run(change, func(t *testing.T) {
+			repo := server.NewRepository(openTestDB(t))
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			exec := &mockExecutor{execFn: func(ctx context.Context, _ remote.Target, _ string) (remote.CommandResult, error) {
+				close(entered)
+				<-release
+				<-ctx.Done()
+				return remote.CommandResult{}, ctx.Err()
+			}}
+			svc := server.NewService(repo, exec, 30, 1, nil)
+			srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "ops", AuthType: "password", SSHSecret: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp := "2026-06-01T00:00:00+08:00"
+			success := func() {
+				if err := repo.MarkOnlineForEndpoint(t.Context(), srv.ID, srv.Host, srv.Port, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			success()
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := svc.Probe(ctx, srv.ID); done <- err }()
+			<-entered
+			want := server.StatusOnline
+			if change == "endpoint change" {
+				_, err = svc.Patch(t.Context(), srv.ID, server.PatchInput{Host: strPtr("192.0.2.2")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = server.StatusUnknown
+			} else {
+				success()
+			}
+			close(release)
+			assertAppError(t, <-done, 504, apperr.CodeSSHTimeout)
+			until := time.Now().Add(150 * time.Millisecond)
+			for time.Now().Before(until) {
+				got, err := svc.Get(t.Context(), srv.ID)
+				if err != nil || got.Status != want {
+					t.Fatalf("stale offline write: %s %v", got.Status, err)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}
+
 func TestService_Probe_DeadlineWithOccupiedDB(t *testing.T) {
 	for _, stage := range []string{"lookup", "success write", "timeout write"} {
 		t.Run(stage, func(t *testing.T) {
@@ -888,6 +941,38 @@ func TestService_TrustHostKey_RequiresConfirmBoolAndUpdatesFingerprint(t *testin
 	}
 	if persisted.HostKeyFingerprint != "SHA256:rotated" {
 		t.Fatalf("persisted.HostKeyFingerprint = %q, want %q", persisted.HostKeyFingerprint, "SHA256:rotated")
+	}
+}
+
+func TestProbeImmediateFailurePreservesNewerSuccess(t *testing.T) {
+	for _, failure := range []string{"ssh", "exit", "parse"} {
+		t.Run(failure, func(t *testing.T) {
+			repo := server.NewRepository(openTestDB(t))
+			svc := server.NewService(repo, &mockExecutor{execFn: func(ctx context.Context, target remote.Target, _ string) (remote.CommandResult, error) {
+				if err := repo.MarkOnlineForEndpoint(ctx, target.ServerID, target.Host, target.Port, "2026-12-02T00:00:00Z", "2026-12-02T00:00:00Z"); err != nil {
+					t.Fatal(err)
+				}
+				switch failure {
+				case "ssh":
+					return remote.CommandResult{}, &remote.ConnectError{Message: "connection failed"}
+				case "exit":
+					return remote.CommandResult{ExitCode: 1}, nil
+				default:
+					return remote.CommandResult{Stdout: "invalid"}, nil
+				}
+			}}, 30, 10, nil)
+			srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "192.0.2.5", Username: "ops", AuthType: remote.AuthTypePassword, SSHSecret: "pw"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Probe(t.Context(), srv.ID); err == nil {
+				t.Fatal("expected probe failure")
+			}
+			after, err := svc.Get(t.Context(), srv.ID)
+			if err != nil || after.Status != server.StatusOnline || after.LastError != "" {
+				t.Fatalf("after newer success: status=%s err=%v", after.Status, err)
+			}
+		})
 	}
 }
 

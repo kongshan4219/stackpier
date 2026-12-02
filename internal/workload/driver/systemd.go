@@ -34,6 +34,7 @@ type ConfigFile struct {
 // they derive from ManagedRoot and Slug, and when non-empty they are strictly asserted
 // against the managed namespace (SEC-03).
 type WorkloadRef struct {
+	ComposeEngine *ComposeEngine
 	Target        remote.Target
 	ManagedRoot   string
 	Slug          string
@@ -112,7 +113,9 @@ type DeployResult struct {
 }
 
 // SystemdDriver manages remote systemd services for binary and systemd_service workloads.
-type SystemdDriver struct {
+type SystemdDriver struct{ remoteDriver }
+
+type remoteDriver struct {
 	exec           remote.Executor
 	streamExec     remote.StreamExecutor
 	uploader       remote.Uploader
@@ -124,7 +127,11 @@ type SystemdDriver struct {
 // If exec also implements remote.StreamExecutor, streaming execution is preferred for
 // action commands; if uploader is nil and exec implements remote.Uploader, it is reused.
 func NewSystemdDriver(exec remote.Executor, uploader remote.Uploader) *SystemdDriver {
-	d := &SystemdDriver{
+	return &SystemdDriver{newRemoteDriver(exec, uploader)}
+}
+
+func newRemoteDriver(exec remote.Executor, uploader remote.Uploader) remoteDriver {
+	d := remoteDriver{
 		exec:           exec,
 		uploader:       uploader,
 		cleanupTimeout: defaultCleanupTimeout,
@@ -882,7 +889,7 @@ func (d *SystemdDriver) verifyRemoteSHA256(ctx context.Context, target remote.Ta
 	return nil
 }
 
-func (d *SystemdDriver) newStageDir(taskID string) (string, error) {
+func (d *remoteDriver) newStageDir(taskID string) (string, error) {
 	suffix, err := d.randHex(8)
 	if err != nil {
 		return "", apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "failed to generate staging directory token", nil)
@@ -894,22 +901,44 @@ func (d *SystemdDriver) newStageDir(taskID string) (string, error) {
 	return dir, nil
 }
 
-func (d *SystemdDriver) createStageDir(ctx context.Context, target remote.Target, stageDir string, output io.Writer) error {
+func (d *remoteDriver) createStageDir(ctx context.Context, target remote.Target, stageDir string, output io.Writer) error {
 	if !isSafeStageDir(stageDir) {
 		return validationError("stage_dir", "invalid_stage_dir", "invalid staging directory path")
 	}
-	cmd := cLocaleCompoundCmd(fmt.Sprintf("umask 077 && mkdir -m 0700 -- %s", ShellQuote(stageDir)))
-	return d.runAction(ctx, target, cmd, "create staging directory", output)
+	token, err := d.randHex(16)
+	if err != nil {
+		return err
+	}
+	marker := ShellQuote(path.Join(stageDir, ".owner-"+token))
+	cmd := cLocaleCompoundCmd(fmt.Sprintf("umask 077 && mkdir -m 0700 -- %s && : > %s", ShellQuote(stageDir), marker))
+	text, code, err := d.execStreaming(ctx, target, cmd, output)
+	if err != nil {
+		// A lost acknowledgement can also hide EEXIST. Only our marker proves creation.
+		guard := fmt.Sprintf(`[ ! -L %s ] && [ "$(stat -c %%u:%%a -- %s)" = "$(id -u):700" ] && [ -f %s ] && `, ShellQuote(stageDir), ShellQuote(stageDir), marker)
+		d.removeStageDir(ctx, target, stageDir, guard, output)
+		return mapRemoteError(err)
+	}
+	if code != 0 {
+		if isHostPermissionDeniedOutput(text) {
+			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied creating staging directory")
+		}
+		return commandFailedError("create staging directory", code, text)
+	}
+	return nil
 }
 
-func (d *SystemdDriver) cleanupStageDir(ctx context.Context, target remote.Target, stageDir string, output io.Writer) {
+func (d *remoteDriver) cleanupStageDir(ctx context.Context, target remote.Target, stageDir string, output io.Writer) {
+	d.removeStageDir(ctx, target, stageDir, "", output)
+}
+
+func (d *remoteDriver) removeStageDir(ctx context.Context, target remote.Target, stageDir, guard string, output io.Writer) {
 	if !isSafeStageDir(stageDir) {
 		return
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.cleanupTimeout)
 	defer cancel()
 
-	cmd := cLocaleCmd(fmt.Sprintf("rm -rf -- %s", ShellQuote(stageDir)))
+	cmd := cLocaleCmd(guard + fmt.Sprintf("rm -rf -- %s", ShellQuote(stageDir)))
 	res, err := d.exec.Exec(cleanupCtx, target, cmd)
 	if err != nil || res.ExitCode != 0 {
 		writeOutputLine(output, "[deploy] warning: failed to remove remote staging directory")
@@ -965,7 +994,7 @@ func (d *SystemdDriver) switchCurrentSymlink(
 	return d.runAction(ctx, target, cmd, "switch current symlink", output)
 }
 
-func (d *SystemdDriver) uploadFile(ctx context.Context, target remote.Target, remotePath string, src io.Reader) error {
+func (d *remoteDriver) uploadFile(ctx context.Context, target remote.Target, remotePath string, src io.Reader) error {
 	if err := d.uploader.Upload(ctx, target, remotePath, src); err != nil {
 		return mapRemoteError(err)
 	}
@@ -986,7 +1015,7 @@ func (d *SystemdDriver) runAction(ctx context.Context, target remote.Target, cmd
 	return nil
 }
 
-func (d *SystemdDriver) execStreaming(ctx context.Context, target remote.Target, cmd string, output io.Writer) (string, int, error) {
+func (d *remoteDriver) execStreaming(ctx context.Context, target remote.Target, cmd string, output io.Writer) (string, int, error) {
 	if d.streamExec != nil {
 		return d.streamExec.ExecStream(ctx, target, cmd, output, defaultStreamMaxBytes)
 	}

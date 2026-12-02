@@ -29,6 +29,8 @@ type ConnectionInvalidator interface {
 type Service struct {
 	repo                      *Repository
 	exec                      remote.Executor
+	offlineMu                 sync.Mutex
+	pendingOffline            map[string]offlineObservation
 	invMu                     sync.RWMutex
 	invalidator               ConnectionInvalidator
 	defaultMonitorIntervalSec int
@@ -379,6 +381,15 @@ func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server,
 		return Server{}, err
 	}
 
+	observation := func(reason string) offlineObservation {
+		return offlineObservation{id: srv.ID, host: srv.Host, port: srv.Port, generation: srv.observationGeneration, reason: reason, at: clock.FormatRFC3339(clock.Now())}
+	}
+	defer func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			_, reason := s.mapRemoteError(ctx, context.DeadlineExceeded, srv, "probe", timeoutSec)
+			s.queueOffline(observation(reason))
+		}
+	}()
 	target := s.repo.RemoteTarget(srv)
 
 	res, err := s.exec.Exec(ctx, target, BuildProbeCommand(srv.UseSudo))
@@ -399,8 +410,8 @@ func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server,
 		}
 
 		appErr, lastErr := s.mapRemoteError(ctx, err, srv, "probe", timeoutSec)
-		now := clock.FormatRFC3339(clock.Now())
-		if markErr := s.repo.MarkOfflineForEndpoint(ctx, srv.ID, srv.Host, srv.Port, lastErr, now); markErr != nil {
+		markErr := s.repo.markProbeOffline(ctx, observation(lastErr))
+		if markErr != nil && ctx.Err() == nil {
 			if errors.Is(markErr, ErrEndpointChanged) {
 				return Server{}, endpointChangedError()
 			}
@@ -423,8 +434,7 @@ func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server,
 
 	if res.ExitCode != 0 {
 		lastErr := fmt.Sprintf("remote probe command exited with code %d", res.ExitCode)
-		now := clock.FormatRFC3339(clock.Now())
-		if markErr := s.repo.MarkOfflineForEndpoint(ctx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
+		if markErr := s.repo.markProbeOffline(ctx, observation(lastErr)); errors.Is(markErr, ErrEndpointChanged) {
 			return Server{}, endpointChangedError()
 		}
 		s.logger.Warn("server probe exited non-zero",
@@ -437,8 +447,7 @@ func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server,
 	info, err := ParseProbeOutput(res.Stdout)
 	if err != nil {
 		lastErr := "failed to parse remote probe output"
-		now := clock.FormatRFC3339(clock.Now())
-		if markErr := s.repo.MarkOfflineForEndpoint(ctx, srv.ID, srv.Host, srv.Port, lastErr, now); errors.Is(markErr, ErrEndpointChanged) {
+		if markErr := s.repo.markProbeOffline(ctx, observation(lastErr)); errors.Is(markErr, ErrEndpointChanged) {
 			return Server{}, endpointChangedError()
 		}
 		s.logger.Warn("server probe output parse failed",
@@ -482,6 +491,53 @@ func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server,
 		slog.String("arch", updated.Arch),
 	)
 	return updated, nil
+}
+
+type offlineObservation struct {
+	id, host, reason, at string
+	port                 int
+	generation           int64
+	deadline             time.Time
+}
+
+// Coalesce by server. One short-lived worker drains pending writes without extending
+// a caller's deadline. The SQLite predicate also covers monitor successes and ABA edits.
+func (s *Service) queueOffline(obs offlineObservation) {
+	s.offlineMu.Lock()
+	defer s.offlineMu.Unlock()
+	if s.pendingOffline == nil {
+		s.pendingOffline = make(map[string]offlineObservation)
+		go s.flushOffline()
+	}
+	if prev, ok := s.pendingOffline[obs.id]; ok && prev.generation > obs.generation {
+		return
+	}
+	obs.deadline = time.Now().Add(dbWriteTimeout)
+	s.pendingOffline[obs.id] = obs
+}
+
+func (s *Service) flushOffline() {
+	for {
+		s.offlineMu.Lock()
+		if len(s.pendingOffline) == 0 {
+			s.pendingOffline = nil
+			s.offlineMu.Unlock()
+			return
+		}
+		var obs offlineObservation
+		for id, o := range s.pendingOffline {
+			obs = o
+			delete(s.pendingOffline, id)
+			break
+		}
+		s.offlineMu.Unlock()
+		ctx, cancel := context.WithDeadline(context.Background(), obs.deadline)
+		err := s.repo.markProbeOffline(ctx, obs)
+		cancel()
+		if err != nil {
+			s.logger.Warn("failed to persist expired probe", slog.String("server_id", obs.id))
+		}
+	}
 }
 
 // TrustHostKey requires explicit confirmChange == true, reconnects to fetch the remote

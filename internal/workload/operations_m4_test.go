@@ -134,9 +134,9 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 	}
 
 	// 1. Docker probe
-	if strings.Contains(cmd, "DIRECT_COMPOSE=") && strings.Contains(cmd, "DIRECT_INFO=") {
+	if strings.Contains(cmd, "probe_client DIRECT") {
 		return remote.CommandResult{
-			Stdout: "UID=0\nCAP_SUDO=true\nDOCKER_BIN=true\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\n",
+			Stdout: "UID=0\nCAP_SUDO=true\nDOCKER_BIN=true\nDIRECT_ENDPOINT=unix:///run/engine.sock\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\nDIRECT_ENGINE=fixture\n",
 		}, nil
 	}
 
@@ -165,6 +165,9 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 		return remote.CommandResult{Stdout: "Normalized form: ok\n"}, nil
 	}
 
+	if strings.Contains(cmd, " config --format json") {
+		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
+	}
 	// 5. Docker compose commands
 	if strings.Contains(cmd, "docker compose") {
 		proj := ""
@@ -176,11 +179,11 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 			st := f.composeState[proj]
 			switch st {
 			case workload.ObservedStateRunning:
-				return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Service":"web","State":"running","Status":"Up","ExitCode":0}]`}, nil
+				return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","Status":"Up","ExitCode":0}]`}, nil
 			case workload.ObservedStateStopped:
-				return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Service":"web","State":"exited","Status":"Exited (0)","ExitCode":0}]`}, nil
+				return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Labels":"com.docker.compose.oneoff=False","Service":"web","State":"exited","Status":"Exited (0)","ExitCode":0}]`}, nil
 			case workload.ObservedStateFailed:
-				return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Service":"web","State":"exited","Status":"Exited (1)","ExitCode":1}]`}, nil
+				return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Labels":"com.docker.compose.oneoff=False","Service":"web","State":"exited","Status":"Exited (1)","ExitCode":1}]`}, nil
 			default:
 				return remote.CommandResult{Stdout: `[]`}, nil
 			}
@@ -692,7 +695,7 @@ func TestOperationsM4_NilDriverGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Create compose: %v", err)
 		}
-		if _, err := db.ExecContext(ctx, `UPDATE workloads SET deployed_revision=1 WHERE id=?`, w.ID); err != nil {
+		if _, err := db.ExecContext(ctx, `UPDATE workloads SET deployed_revision=1, remote_touched=1, compose_endpoint='unix:///run/engine.sock', compose_engine_id='fixture' WHERE id=?`, w.ID); err != nil {
 			t.Fatalf("update deployed_revision: %v", err)
 		}
 
@@ -1609,6 +1612,9 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 		t.Fatalf("create offline compose: %v", err)
 	}
 
+	if _, err := h.db.ExecContext(ctx, `UPDATE workloads SET deployed_revision=1, remote_touched=1, compose_endpoint='unix:///run/engine.sock', compose_engine_id='fixture' WHERE id=?`, wCompose.ID); err != nil {
+		t.Fatal(err)
+	}
 	// Pin created_at deterministically so srv-slow's 3 workloads are strictly first in List().
 	orderedIDs := []string{
 		slowWorkloads[0].ID,
@@ -1658,6 +1664,8 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 
 	slowEntered := make(chan struct{})
 	slowRelease := make(chan struct{})
+	releaseSlow := sync.OnceFunc(func() { close(slowRelease) })
+	defer releaseSlow()
 	var enterOnce sync.Once
 	var slowInFlight atomic.Int32
 	var slowPeakFlight atomic.Int32
@@ -1713,7 +1721,6 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			close(slowRelease)
 			t.Fatalf("fast/offline hosts blocked by slow host: svc=%q compose=%q timer=%q offline=%q", sSvc, sCompose, sTimer, sOff)
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -1721,12 +1728,11 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 
 	// Offline server must have triggered ZERO remote SSH commands.
 	if offCmds := h.remote.commandsFor("srv-offline"); len(offCmds) != 0 {
-		close(slowRelease)
 		t.Fatalf("offline server triggered remote SSH commands: %v", offCmds)
 	}
 
 	// Release slow host and wait for Refresh to finish.
-	close(slowRelease)
+	releaseSlow()
 	select {
 	case <-refreshDone:
 	case <-time.After(3 * time.Second):

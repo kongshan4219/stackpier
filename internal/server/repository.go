@@ -36,7 +36,7 @@ const serverSelectColumns = `
 	id, name, host, port, username, auth_type, ssh_secret, ssh_passphrase,
 	host_key_fingerprint, use_sudo, managed_root, monitor_enabled, monitor_interval_sec,
 	status, last_error, os_info, arch, cpu_cores, memory_total_bytes,
-	capabilities_json, last_seen_at, created_at, updated_at
+	capabilities_json, last_seen_at, created_at, updated_at, observation_generation
 `
 
 // Create inserts a new server record into SQLite.
@@ -132,7 +132,23 @@ func (r *Repository) List(ctx context.Context) ([]Server, error) {
 
 // Update saves mutable configuration, host key fingerprint, and status fields of a server record.
 func (r *Repository) Update(ctx context.Context, srv Server) error {
-	res, err := r.db.ExecContext(ctx, `
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var existing Server
+	err = tx.QueryRowContext(ctx, `SELECT host,port,managed_root FROM servers WHERE id=?`, srv.ID).Scan(&existing.Host, &existing.Port, &existing.ManagedRoot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := checkDeploymentDestination(ctx, tx, srv.ID, existing, srv); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE servers
 		SET name = ?,
 			host = ?,
@@ -170,7 +186,25 @@ func (r *Repository) Update(ctx context.Context, srv Server) error {
 	if err != nil {
 		return fmt.Errorf("update server: %w", err)
 	}
-	return requireRowAffected(res)
+	if err := requireRowAffected(res); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func checkDeploymentDestination(ctx context.Context, tx *sql.Tx, id string, existing, next Server) error {
+	if existing.Host == next.Host && existing.Port == next.Port && existing.ManagedRoot == next.ManagedRoot {
+		return nil
+	}
+	var bound bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workloads WHERE server_id=? AND (deployed_revision>0 OR remote_touched=1)) OR EXISTS(SELECT 1 FROM tasks WHERE server_id=? AND status IN ('pending','running'))`, id, id).Scan(&bound)
+	if err != nil {
+		return fmt.Errorf("check deployment destination: %w", err)
+	}
+	if bound {
+		return apperr.New(http.StatusConflict, apperr.CodeConflict, "cannot change host, port or managed_root while workloads are deployed or tasks are active", map[string]any{"server_id": id})
+	}
+	return nil
 }
 
 // Delete removes a server record by ID. Foreign key restriction failures return ErrServerHasWorkloads.
@@ -226,17 +260,8 @@ func (r *Repository) UpdateInTx(
 		return Server{}, err
 	}
 
-	if existing.Host != next.Host || existing.Port != next.Port || existing.ManagedRoot != next.ManagedRoot {
-		var bound bool
-		err := tx.QueryRowContext(ctx, `
- SELECT EXISTS(SELECT 1 FROM workloads WHERE server_id=? AND (deployed_revision>0 OR remote_touched=1))
-     OR EXISTS(SELECT 1 FROM tasks WHERE server_id=? AND status IN ('pending','running'))`, id, id).Scan(&bound)
-		if err != nil {
-			return Server{}, fmt.Errorf("check deployment destination: %w", err)
-		}
-		if bound {
-			return Server{}, apperr.New(http.StatusConflict, apperr.CodeConflict, "cannot change host, port or managed_root while workloads are deployed or tasks are active", map[string]any{"server_id": id})
-		}
+	if err := checkDeploymentDestination(ctx, tx, id, existing, next); err != nil {
+		return Server{}, err
 	}
 	if endpointChanged {
 		res, err := tx.ExecContext(ctx, `
@@ -453,6 +478,28 @@ func (r *Repository) MarkOnlineForEndpoint(
 	return r.requireEndpointMatch(ctx, id, res)
 }
 
+// A newer observation on the same endpoint supersedes this failure, while a
+// changed endpoint retains the conflict response of an in-flight probe.
+func (r *Repository) markProbeOffline(ctx context.Context, obs offlineObservation) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE servers SET status='offline', last_error=?, updated_at=? WHERE id=? AND host=? AND port=? AND observation_generation=?`, obs.reason, obs.at, obs.id, obs.host, obs.port, obs.generation)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n > 0 {
+		return err
+	}
+	var same bool
+	err = r.db.QueryRowContext(ctx, `SELECT host=? AND port=? FROM servers WHERE id=?`, obs.host, obs.port, obs.id).Scan(&same)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err == nil && !same {
+		return ErrEndpointChanged
+	}
+	return err
+}
+
 // MarkOfflineForEndpoint marks a server offline only if it still points to (expectedHost, expectedPort).
 func (r *Repository) MarkOfflineForEndpoint(
 	ctx context.Context,
@@ -605,6 +652,7 @@ func scanServer(scanner rowScanner) (Server, error) {
 		&lastSeenAt,
 		&srv.CreatedAt,
 		&srv.UpdatedAt,
+		&srv.observationGeneration,
 	)
 	if err != nil {
 		return Server{}, err

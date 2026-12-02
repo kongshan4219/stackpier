@@ -59,6 +59,47 @@ check_file "$PWD/managed/workloads/demo/config/file"
 	})
 }
 
+func TestComposePublishedFileTrust(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubPreflightExec{}
+	d := NewDockerComposeDriver(stub, nil)
+	pwd := exec.Command(sh, "-c", "pwd")
+	pwd.Dir = dir
+	b, err := pwd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := strings.TrimSpace(string(b))
+	ns := ComposeNamespace{WorkloadDir: root, ComposePath: root + "/compose.yaml", EnvPath: root + "/.env"}
+	for _, tc := range []struct {
+		meta string
+		ok   bool
+	}{{"0:644", true}, {"123:644", false}, {"0:666", false}} {
+		stub.fn = func(command string) (remote.CommandResult, error) {
+			prefix := `stat() { case "$4" in */compose.yaml) echo ` + tc.meta + `;; *) echo 0:755;; esac; }; `
+			command = strings.Replace(command, "set -eu\n", "set -eu\n"+prefix+"\n", 1)
+			cmd := exec.Command(sh, "-c", command)
+			cmd.Dir = dir
+			out, err := cmd.Output()
+			if err != nil {
+				return remote.CommandResult{ExitCode: 1}, nil
+			}
+			return remote.CommandResult{Stdout: string(out)}, nil
+		}
+		_, _, err := d.checkComposePaths(t.Context(), remote.Target{}, dockerPrivilege{isRoot: true}, ns, false, false, false)
+		if (err == nil) != tc.ok {
+			t.Errorf("file metadata %s: err=%v", tc.meta, err)
+		}
+	}
+}
+
 type stubPreflightExec struct {
 	cmds []string
 	fn   func(cmd string) (remote.CommandResult, error)

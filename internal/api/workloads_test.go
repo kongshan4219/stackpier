@@ -900,6 +900,9 @@ func TestWorkloads_DockerComposeAndSystemdTimerCreateAndPatch(t *testing.T) {
 	if timerTotal != 1 || len(timerList) != 1 || timerList[0].ID != timerWkl.ID {
 		t.Fatalf("list type=systemd_timer = %+v (total=%d), want [%s]", timerList, timerTotal, timerWkl.ID)
 	}
+	if composeList[0].ConfigRevision != 2 || timerList[0].ConfigRevision != 2 {
+		t.Fatal("invalid PATCH advanced configuration revision")
+	}
 	if env.exec.totalCalls() != 0 {
 		t.Fatalf("remote executor calls = %d, want 0", env.exec.totalCalls())
 	}

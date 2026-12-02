@@ -77,12 +77,14 @@ func (f *runtimeFakeRemote) Exec(_ context.Context, _ remote.Target, cmd string)
 	f.mu.Unlock()
 
 	switch {
-	case strings.Contains(cmd, "DIRECT_COMPOSE=") && strings.Contains(cmd, "DIRECT_INFO="):
-		return remote.CommandResult{Stdout: "UID=0\nCAP_SUDO=true\nDOCKER_BIN=true\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\n"}, nil
+	case strings.Contains(cmd, "probe_client DIRECT"):
+		return remote.CommandResult{Stdout: "UID=0\nCAP_SUDO=true\nDOCKER_BIN=true\nDIRECT_ENDPOINT=unix:///run/engine.sock\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\nDIRECT_ENGINE=fixture\n"}, nil
 	case strings.Contains(cmd, "COMPOSE_FILE_EXISTS="):
 		return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n"}, nil
+	case strings.Contains(cmd, "config --format json"):
+		return remote.CommandResult{Stdout: `{"services":{"web":{}}}`}, nil
 	case strings.Contains(cmd, "ps -a --format json"):
-		return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Service":"web","State":"running","Status":"Up","ExitCode":0}]`}, nil
+		return remote.CommandResult{Stdout: `[{"ID":"c1","Name":"app-1","Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","Status":"Up","ExitCode":0}]`}, nil
 	case strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, "stackpier-rt-timer.timer"):
 		return remote.CommandResult{Stdout: "Id=stackpier-rt-timer.timer\nFragmentPath=/etc/systemd/system/stackpier-rt-timer.timer\nLoadState=loaded\nActiveState=active\nSubState=waiting\n"}, nil
 	default:
@@ -148,8 +150,8 @@ func TestRuntimeAssemblesSystemdAndComposeDrivers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync compose via Runtime: %v", err)
 	}
-	if syncedCompose.ObservedState != workload.ObservedStateRunning {
-		t.Fatalf("compose observed_state = %q, want running", syncedCompose.ObservedState)
+	if syncedCompose.ObservedState != workload.ObservedStateStopped {
+		t.Fatalf("empty draft observed_state = %q, want stopped", syncedCompose.ObservedState)
 	}
 
 	syncedTimer, err := rt.Operations.Sync(ctx, timerW.ID)

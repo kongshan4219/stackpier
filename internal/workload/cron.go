@@ -79,8 +79,8 @@ func validateOnCalendarSchedule(raw, field string) (string, error) {
 
 // ParseCronToOnCalendar deterministically converts a standard 5-field Cron expression
 // (min hour dom month dow) into 1 or 2 systemd OnCalendar expressions.
-// When both dom and dow are constrained (neither is '*'), two OnCalendar expressions
-// are returned to preserve Cron's OR semantics between day-of-month and day-of-week.
+// Vixie cron records DOM_STAR/DOW_STAR from the first character, including */step.
+// Only two fields that both start with an explicit value use OR.
 func ParseCronToOnCalendar(expr string) ([]string, error) {
 	if containsControlChar(expr) {
 		return nil, validationError("spec.schedule", "invalid_characters", "spec.schedule must not contain control characters or newlines")
@@ -124,20 +124,17 @@ func ParseCronToOnCalendar(expr string) ([]string, error) {
 		return nil, err
 	}
 
-	domConstrained := fields[2] != "*"
-	dowConstrained := fields[4] != "*"
+	useOr := !strings.HasPrefix(fields[2], "*") && !strings.HasPrefix(fields[4], "*")
 	timePart := fmt.Sprintf("%s:%s:00", hourExpr, minExpr)
 
-	if domConstrained && dowConstrained {
+	if useOr {
 		return []string{
 			fmt.Sprintf("*-%s-%s %s", monthExpr, domExpr, timePart),
 			fmt.Sprintf("%s *-%s-* %s", dowExpr, monthExpr, timePart),
 		}, nil
 	}
-	if dowConstrained {
-		return []string{
-			fmt.Sprintf("%s *-%s-* %s", dowExpr, monthExpr, timePart),
-		}, nil
+	if dowExpr != "*" {
+		return []string{fmt.Sprintf("%s *-%s-%s %s", dowExpr, monthExpr, domExpr, timePart)}, nil
 	}
 	return []string{
 		fmt.Sprintf("*-%s-%s %s", monthExpr, domExpr, timePart),
@@ -168,7 +165,7 @@ func parseCronNumericField(field string, minVal, maxVal int, aliases map[string]
 			var ok bool
 			step, ok = parseCronStep(slashParts[1], maxStep)
 			if !ok {
-				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron %s step must be an integer in [1..%d]", label, maxStep))
+				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron %s step must be a positive integer", label))
 			}
 		}
 
@@ -177,7 +174,11 @@ func parseCronNumericField(field string, minVal, maxVal int, aliases map[string]
 			if !hasStep {
 				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron %s field cannot combine '*' in a list", label))
 			}
-			out = append(out, fmt.Sprintf("%02d/%d", minVal, step))
+			if step > maxVal-minVal {
+				out = append(out, fmt.Sprintf("%02d", minVal))
+			} else {
+				out = append(out, fmt.Sprintf("%02d/%d", minVal, step))
+			}
 
 		case strings.Contains(base, "-"):
 			rangeParts := strings.Split(base, "-")
@@ -192,7 +193,9 @@ func parseCronNumericField(field string, minVal, maxVal int, aliases map[string]
 			if a > b {
 				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron %s range start must not exceed range end", label))
 			}
-			if hasStep {
+			if hasStep && step > b-a {
+				out = append(out, fmt.Sprintf("%02d", a))
+			} else if hasStep {
 				out = append(out, fmt.Sprintf("%02d..%02d/%d", a, b, step))
 			} else {
 				out = append(out, fmt.Sprintf("%02d..%02d", a, b))
@@ -203,7 +206,7 @@ func parseCronNumericField(field string, minVal, maxVal int, aliases map[string]
 			if !ok {
 				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron %s value is out of bounds [%d..%d]", label, minVal, maxVal))
 			}
-			if hasStep {
+			if hasStep && step <= maxVal-n {
 				out = append(out, fmt.Sprintf("%02d..%02d/%d", n, maxVal, step))
 			} else {
 				out = append(out, fmt.Sprintf("%02d", n))
@@ -238,7 +241,7 @@ func parseCronDOWField(field string) (string, error) {
 			var ok bool
 			step, ok = parseCronStep(slashParts[1], maxStep)
 			if !ok {
-				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron day-of-week step must be an integer in [1..%d]", maxStep))
+				return "", validationError("spec.schedule", "invalid_cron", "cron day-of-week step must be a positive integer")
 			}
 		}
 
@@ -248,7 +251,7 @@ func parseCronDOWField(field string) (string, error) {
 			if !hasStep {
 				return "", validationError("spec.schedule", "invalid_cron", "cron day-of-week field cannot combine '*' in a list")
 			}
-			start, end = 0, 6
+			start, end = 0, 7
 
 		case strings.Contains(base, "-"):
 			rangeParts := strings.Split(base, "-")
@@ -275,11 +278,7 @@ func parseCronDOWField(field string) (string, error) {
 			}
 			start = n
 			if hasStep {
-				if n == 7 {
-					end = 7
-				} else {
-					end = 6
-				}
+				end = 7
 			} else {
 				end = n
 			}
@@ -331,7 +330,16 @@ func cronDOWToCanonicalIndex(v int) int {
 }
 
 func parseCronStep(raw string, maxStep int) (int, bool) {
-	return parseCronIntInRange(raw, 1, maxStep)
+	// Any step beyond the span selects only the first value. Saturate while
+	// checking every digit so valid decimal inputs cannot overflow.
+	step := 0
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		step = min(maxStep+1, step*10+int(c-'0'))
+	}
+	return step, step > 0
 }
 
 // parseCronIntInRange parses an ASCII unsigned decimal integer strictly within

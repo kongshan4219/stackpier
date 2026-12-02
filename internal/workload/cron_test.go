@@ -17,6 +17,12 @@ func TestParseCronToOnCalendar_Valid(t *testing.T) {
 		expr string
 		want []string
 	}{
+		// June 2026: Mon 1 and 15 match, Mon 8 and Wed 3 do not.
+		{"odd dates that are Mondays", "0 0 */2 * 1", []string{"Mon *-*-01/2 00:00:00"}},
+		{"even weekdays on first of month", "0 0 1 * */2", []string{"Tue,Thu,Sat,Sun *-*-01 00:00:00"}},
+		{"dow start through MAX", "0 0 * * 1/2", []string{"Mon,Wed,Fri,Sun *-*-* 00:00:00"}},
+		{"dow range through MAX", "0 0 * * 1-7/2", []string{"Mon,Wed,Fri,Sun *-*-* 00:00:00"}},
+		{"large positive steps", "*/99999999999999999999 2-10/42 5/36 * 1/100", []string{"*-*-05 02:00:00", "Mon *-*-* 02:00:00"}},
 		{
 			name: "every minute wildcard",
 			expr: "* * * * *",
@@ -95,22 +101,22 @@ func TestParseCronToOnCalendar_Valid(t *testing.T) {
 		{
 			name: "minute step max boundary 60",
 			expr: "*/60 * * * *",
-			want: []string{"*-*-* *:00/60:00"},
+			want: []string{"*-*-* *:00:00"},
 		},
 		{
 			name: "hour step max boundary 24",
 			expr: "0 */24 * * *",
-			want: []string{"*-*-* 00/24:00:00"},
+			want: []string{"*-*-* 00:00:00"},
 		},
 		{
 			name: "dom step max boundary 31",
 			expr: "0 0 */31 * *",
-			want: []string{"*-*-01/31 00:00:00"},
+			want: []string{"*-*-01 00:00:00"},
 		},
 		{
 			name: "month step max boundary 12",
 			expr: "0 0 * */12 *",
-			want: []string{"*-01/12-* 00:00:00"},
+			want: []string{"*-01-* 00:00:00"},
 		},
 		{
 			name: "weekday range step max boundary 7",
@@ -188,18 +194,7 @@ func TestParseCronToOnCalendar_Invalid(t *testing.T) {
 		{"step negative", "*/-2 * * * *"},
 		{"step non-numeric", "*/abc * * * *"},
 		{"step missing", "*/ * * * *"},
-		{"step exceeds minute span 61", "*/61 * * * *"},
-		{"step exceeds minute span range 61", "1-10/61 * * * *"},
-		{"step exceeds minute span start 61", "5/61 * * * *"},
-		{"step exceeds hour span 25", "0 */25 * * *"},
-		{"step exceeds dom span 32", "0 0 */32 * *"},
-		{"step exceeds month span 13", "0 0 * */13 *"},
-		{"step exceeds dow span wildcard 8", "0 0 * * */8"},
-		{"step exceeds dow span range 8", "0 0 * * 1-6/8"},
-		{"step exceeds dow int64 max", "0 0 * * 1-6/9223372036854775807"},
-		{"step exceeds minute int64 max", "*/9223372036854775807 * * * *"},
-		{"step exceeds int32 overflow", "*/2147483648 * * * *"},
-		{"step exceeds huge integer", "*/999999999999999999999999999999 * * * *"},
+		{"large step with non-digit suffix", "*/99999999999999999999x * * * *"},
 		{"multiple slashes", "1/2/3 * * * *"},
 		{"inverted range minute", "10-5 * * * *"},
 		{"inverted range hour", "0 18-9 * * *"},

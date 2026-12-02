@@ -732,7 +732,20 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 		if elapsed >= 200*time.Millisecond {
 			t.Fatalf("probe returned 504 after %v with an 80ms deadline", elapsed)
 		}
-		t.Logf("probe returned 504 after %v while session open was still blocked", elapsed)
+		until := time.Now().Add(time.Second)
+		for {
+			stored, err := svc.Get(t.Context(), srvID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.Status == server.StatusOffline && strings.Contains(stored.LastError, "timed out") {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("504 left SQLite status %q", stored.Status)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	})
 
 	// 4. Rotate SSH server host key (closing active connections like sshd restart/reinstall)

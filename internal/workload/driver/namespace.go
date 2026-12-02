@@ -131,12 +131,13 @@ type TimerNamespace struct {
 
 // ComposeNamespace describes the canonical validated StackPier-managed docker_compose namespace.
 type ComposeNamespace struct {
-	ManagedRoot string
-	Slug        string
-	ProjectName string
-	WorkloadDir string
-	ComposePath string
-	EnvPath     string
+	ManagedRoot    string
+	Slug           string
+	ProjectName    string
+	WorkloadDir    string
+	ComposePath    string
+	EnvPath        string
+	configOverride string
 }
 
 // ManagedUnitName returns the canonical StackPier-managed systemd service unit name.
@@ -478,8 +479,8 @@ func escapeEnvFileValue(v string) string {
 // RenderComposeEnvFile renders a `docker compose --env-file`-compatible .env document
 // with deterministic key order and literal-preserving value escaping.
 // Unlike systemd EnvironmentFile, Docker Compose expands $VAR inside double quotes, so
-// values without single quotes are emitted single-quoted verbatim, and values containing
-// single quotes are double-quoted with '\', '"', and '$' escaped.
+// use literal single quotes unless the value contains an apostrophe or an odd trailing
+// backslash would consume the closing quote. Double quotes require escaping '\\', '"' and '$'.
 func RenderComposeEnvFile(env map[string]string) (string, error) {
 	validated, err := ValidateEnv(env)
 	if err != nil {
@@ -505,7 +506,8 @@ func RenderComposeEnvFile(env map[string]string) (string, error) {
 }
 
 func escapeComposeEnvFileValue(v string) string {
-	if !strings.ContainsRune(v, '\'') {
+	trailingSlashes := len(v) - len(strings.TrimRight(v, `\`))
+	if !strings.ContainsRune(v, '\'') && trailingSlashes%2 == 0 {
 		return "'" + v + "'"
 	}
 	var b strings.Builder

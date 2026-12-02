@@ -15,6 +15,12 @@ import (
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
+const composeBlogModelPrefix = "--project-directory '/opt/stackpier/workloads/blog' -p 'stackpier-blog' -f '/tmp/stackpier-stage-"
+
+func testComposeEngine() *driver.ComposeEngine {
+	return &driver.ComposeEngine{Endpoint: "unix:///run/test-engine.sock", ID: "fixture"}
+}
+
 func userTargetNoSudo() remote.Target {
 	return remote.Target{
 		ServerID: "srv-3",
@@ -47,12 +53,13 @@ func formatDockerProbeOutput(spec dockerProbeSpec) remote.CommandResult {
 	fmt.Fprintf(&b, "UID=%d\n", spec.uid)
 	fmt.Fprintf(&b, "CAP_SUDO=%t\n", spec.capSudo)
 	fmt.Fprintf(&b, "DOCKER_BIN=%t\n", spec.dockerBin)
+	b.WriteString("DIRECT_ENDPOINT=unix:///run/test-engine.sock\n")
 	fmt.Fprintf(&b, "DIRECT_COMPOSE=%t\n", spec.directCompose)
 	if !spec.directCompose && spec.directComposeErr != "" {
 		fmt.Fprintf(&b, "DIRECT_COMPOSE_ERR=%s\n", spec.directComposeErr)
 	}
 	if spec.directInfoOK {
-		b.WriteString("DIRECT_INFO=ok\n")
+		b.WriteString("DIRECT_INFO=ok\nDIRECT_ENGINE=fixture\n")
 	} else {
 		b.WriteString("DIRECT_INFO=fail\n")
 		if spec.directInfoErr != "" {
@@ -60,12 +67,13 @@ func formatDockerProbeOutput(spec dockerProbeSpec) remote.CommandResult {
 		}
 	}
 	if spec.sudoChecked {
+		b.WriteString("SUDO_ENDPOINT=unix:///run/test-engine.sock\n")
 		fmt.Fprintf(&b, "SUDO_COMPOSE=%t\n", spec.sudoCompose)
 		if !spec.sudoCompose && spec.sudoComposeErr != "" {
 			fmt.Fprintf(&b, "SUDO_COMPOSE_ERR=%s\n", spec.sudoComposeErr)
 		}
 		if spec.sudoInfoOK {
-			b.WriteString("SUDO_INFO=ok\n")
+			b.WriteString("SUDO_INFO=ok\nSUDO_ENGINE=fixture\n")
 		} else {
 			b.WriteString("SUDO_INFO=fail\n")
 			if spec.sudoInfoErr != "" {
@@ -77,7 +85,7 @@ func formatDockerProbeOutput(spec dockerProbeSpec) remote.CommandResult {
 }
 
 func isDockerProbeCmd(cmd string) bool {
-	return strings.Contains(cmd, "DIRECT_COMPOSE=") && strings.Contains(cmd, "DIRECT_INFO=")
+	return strings.Contains(cmd, "probe_client DIRECT")
 }
 
 func isComposePathCheckCmd(cmd string) bool {
@@ -105,6 +113,7 @@ func TestRenderComposeEnvFileDockerCompose(t *testing.T) {
 			"C_APOS":     `it's$1`,
 			"D_COMPLEX":  `a'b"c\d$e`,
 			"E_BACKSLSH": `C:\path\to\dir`,
+			"F_PAIR":     `tail\\`, "G_SINGLE": `tail\`,
 		})
 		if err != nil {
 			t.Fatalf("RenderComposeEnvFile unexpected error: %v", err)
@@ -116,6 +125,7 @@ func TestRenderComposeEnvFileDockerCompose(t *testing.T) {
 			`C_APOS="it's\$1"`,
 			`D_COMPLEX="a'b\"c\\d\$e"`,
 			`E_BACKSLSH='C:\path\to\dir'`,
+			`F_PAIR='tail\\'`, `G_SINGLE="tail\\"`,
 			`Z_PLAIN='plain value'`,
 		}, "\n") + "\n"
 		if got != want {
@@ -135,10 +145,9 @@ func TestRenderComposeEnvFileDockerCompose(t *testing.T) {
 			{"OK": "line1\r\nline2"},
 			{"OK": "has\x00nul"},
 		}
-		for i, env := range badEnvs {
+		for _, env := range badEnvs {
 			_, err := driver.RenderComposeEnvFile(env)
 			assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
-			_ = i
 		}
 	})
 }
@@ -323,7 +332,7 @@ func TestParseComposePSJSON(t *testing.T) {
 			`[{"State":"running"}] trailing`,
 			"{\"State\":\"running\"}\nnot-json",
 			"{\"State\":\"running\"}\nnull",
-			`{"State":123}`,
+			`{"State":123}`, `{}`, `[{"State":null}]`,
 		}
 		for _, in := range badInputs {
 			got, err := driver.ParseComposePSJSON(in)
@@ -342,31 +351,31 @@ func TestDockerComposeNamespaceIsolation(t *testing.T) {
 	}{
 		{
 			name: "non-stackpier project name",
-			ref:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", ProjectName: "blog"},
+			ref:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", ProjectName: "blog"},
 		},
 		{
 			name: "1panel project name",
-			ref:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", ProjectName: "1panel-blog"},
+			ref:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", ProjectName: "1panel-blog"},
 		},
 		{
 			name: "mismatched stackpier project name",
-			ref:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", ProjectName: "stackpier-other"},
+			ref:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", ProjectName: "stackpier-other"},
 		},
 		{
 			name: "escaped workload dir",
-			ref:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", WorkloadDir: "/opt/stackpier/workloads/../etc"},
+			ref:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", WorkloadDir: "/opt/stackpier/workloads/../etc"},
 		},
 		{
 			name: "foreign workload dir",
-			ref:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", WorkloadDir: "/var/lib/docker"},
+			ref:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog", WorkloadDir: "/var/lib/docker"},
 		},
 		{
 			name: "forbidden managed_root",
-			ref:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/etc", Slug: "blog"},
+			ref:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/etc", Slug: "blog"},
 		},
 		{
 			name: "invalid slug",
-			ref:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "Bad_Slug"},
+			ref:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "Bad_Slug"},
 		},
 	}
 
@@ -427,14 +436,14 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
 				}
 				if strings.Contains(cmd, "ps -a --format json") {
-					return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+					return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
 				}
 				return remote.CommandResult{ExitCode: 0}, nil
 			},
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		res, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef: driver.WorkloadRef{
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(),
 				Target:      userTargetNoSudo(),
 				ManagedRoot: "/home/deploy/stackpier",
 				Slug:        "web",
@@ -484,14 +493,14 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
 				}
 				if strings.Contains(cmd, "ps -a --format json") {
-					return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+					return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
 				}
 				return remote.CommandResult{ExitCode: 0}, nil
 			},
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef: driver.WorkloadRef{
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(),
 				Target:      sudoTarget(),
 				ManagedRoot: "/opt/stackpier",
 				Slug:        "web",
@@ -557,14 +566,14 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 							return remote.CommandResult{ExitCode: 1, Stderr: "pull access denied for private/image"}, nil
 						}
 						if strings.Contains(cmd, "ps -a --format json") {
-							return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+							return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
 						}
 						return remote.CommandResult{ExitCode: 0}, nil
 					},
 				}
 				drv := driver.NewDockerComposeDriver(rm, nil)
 				_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-					WorkloadRef: driver.WorkloadRef{
+					WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(),
 						Target:      sudoTarget(),
 						ManagedRoot: "/opt/stackpier",
 						Slug:        "app",
@@ -595,7 +604,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					if strings.Contains(c.Cmd, "sudo -n install -m 0600") && strings.Contains(c.Cmd, ".env") {
 						sawSudoInstallEnv = true
 					}
-					if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.Contains(c.Cmd, "up -d --remove-orphans") {
+					if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, "up -d --remove-orphans") {
 						sawSudoComposeUp = true
 					}
 				}
@@ -810,7 +819,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				}
 				drv := driver.NewDockerComposeDriver(rm, nil)
 				_, err := drv.SyncStatus(ctx, driver.SyncStatusRequest{
-					WorkloadRef: driver.WorkloadRef{
+					WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(),
 						Target:      tc.target,
 						ManagedRoot: "/opt/stackpier",
 						Slug:        "demo",
@@ -846,7 +855,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef: driver.WorkloadRef{
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(),
 				Target:      userTargetNoSudo(),
 				ManagedRoot: "/opt/stackpier",
 				Slug:        "demo",
@@ -956,7 +965,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					},
 				}
 				drv := driver.NewDockerComposeDriver(rm, nil)
-				ref := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}
+				ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}
 				var err error
 				if tc.action == "down" {
 					err = drv.Remove(ctx, driver.RemoveComposeRequest{
@@ -1011,14 +1020,14 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 						}, nil
 					}
 					if strings.Contains(cmd, "ps -a --format json") {
-						return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+						return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
 					}
 					return remote.CommandResult{ExitCode: 0}, nil
 				},
 			}
 			drv := driver.NewDockerComposeDriver(rm, nil)
 			state, err := drv.Start(ctx, driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			})
 			if err != nil {
 				t.Fatalf("Start failed: %v", err)
@@ -1031,10 +1040,10 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 			}
 			var sawSudoStart, sawSudoPS bool
 			for _, c := range rm.snapshotCmds() {
-				if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.HasSuffix(c.Cmd, " start") {
+				if strings.Contains(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, " start") {
 					sawSudoStart = true
 				}
-				if strings.Contains(c.Cmd, "sudo -n docker compose -p 'stackpier-blog' ps -a --format json") {
+				if strings.Contains(c.Cmd, "sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' ps -a --format json") {
 					sawSudoPS = true
 				}
 			}
@@ -1067,7 +1076,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 			}
 			drv := driver.NewDockerComposeDriver(rm, nil)
 			_, err := drv.Start(ctx, driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/home/deploy/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: sudoTarget(), ManagedRoot: "/home/deploy/stackpier", Slug: "blog"},
 			})
 			assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)
 			if pathChecksSeen != 2 {
@@ -1099,7 +1108,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 			}
 			drv := driver.NewDockerComposeDriver(rm, nil)
 			_, err := drv.Start(ctx, driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			})
 			assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
 		})
@@ -1138,14 +1147,14 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 						}, nil
 					}
 					if strings.Contains(cmd, "ps -a --format json") {
-						return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+						return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
 					}
 					return remote.CommandResult{ExitCode: 0}, nil
 				},
 			}
 			drv := driver.NewDockerComposeDriver(rm, nil)
 			res, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-				WorkloadRef:  driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
+				WorkloadRef:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
 				TaskID:       "tsk-traverse",
 				DesiredState: driver.DesiredStateRunning,
 				ComposeYAML:  sampleYAML,
@@ -1168,7 +1177,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 					}
 					sawSudoInstallEnvRoot = true
 				}
-				if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.Contains(c.Cmd, "up -d --remove-orphans") {
+				if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, "up -d --remove-orphans") {
 					sawSudoComposeUp = true
 				}
 			}
@@ -1205,7 +1214,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 			}
 			drv := driver.NewDockerComposeDriver(rm, nil)
 			_, err := drv.Start(ctx, driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
 			})
 			assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
 		})
@@ -1234,7 +1243,7 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 			}
 			drv := driver.NewDockerComposeDriver(rm, nil)
 			_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-				WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "locked"},
 				ComposeYAML: sampleYAML,
 			})
 			assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
@@ -1270,7 +1279,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 				}
 				if strings.Contains(cmd, "ps -a --format json") {
 					return remote.CommandResult{
-						Stdout: "{\"Service\":\"web\",\"State\":\"running\",\"ExitCode\":0}\n",
+						Stdout: "{\"Labels\":\"com.docker.compose.oneoff=False\",\"Service\":\"web\",\"State\":\"running\",\"ExitCode\":0}\n",
 					}, nil
 				}
 				return remote.CommandResult{ExitCode: 0}, nil
@@ -1278,7 +1287,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		res, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef: driver.WorkloadRef{
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(),
 				Target:      rootTarget(),
 				ManagedRoot: "/opt/stackpier/",
 				Slug:        "blog",
@@ -1329,7 +1338,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 			t.Fatalf("uploaded .env =\n%s\nwant:\n%s", string(upEnv.Content), wantEnv)
 		}
 
-		wantPrefix := "-p 'stackpier-blog' -f '/opt/stackpier/workloads/blog/compose.yaml' --env-file '/opt/stackpier/workloads/blog/.env'"
+		wantPrefix := composeBlogModelPrefix
 		var sawInstallCompose, sawInstallEnv, sawUp, sawPS, sawStageCleanup bool
 		for _, c := range rm.snapshotCmds() {
 			// SEC-04: env values must never appear on any shell command line.
@@ -1383,7 +1392,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 						order = append(order, "up")
 					case strings.Contains(cmd, " ps -a --format json"):
 						order = append(order, "ps")
-						return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+						return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
 					}
 				}
 				return remote.CommandResult{ExitCode: 0}, nil
@@ -1391,7 +1400,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
 			PullBeforeUp: true,
@@ -1402,7 +1411,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 		if strings.Join(order, ",") != "pull,up,ps" {
 			t.Fatalf("compose command order = %v, want [pull up ps]", order)
 		}
-		wantPrefix := "-p 'stackpier-blog' -f '/opt/stackpier/workloads/blog/compose.yaml' --env-file '/opt/stackpier/workloads/blog/.env'"
+		wantPrefix := composeBlogModelPrefix
 		for _, c := range rm.snapshotCmds() {
 			if strings.Contains(c.Cmd, " pull") && !strings.Contains(c.Cmd, wantPrefix) {
 				t.Fatalf("pull command missing canonical compose flags: %s", c.Cmd)
@@ -1412,7 +1421,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 
 	t.Run("deploy with desired_state=stopped executes up --no-start --remove-orphans then stop then ps -a", func(t *testing.T) {
 		var order []string
-		wantPrefix := "-p 'stackpier-blog' -f '/opt/stackpier/workloads/blog/compose.yaml' --env-file '/opt/stackpier/workloads/blog/.env'"
+		wantPrefix := composeBlogModelPrefix
 		rm := &mockStreamRemote{
 			customCheck: true,
 			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
@@ -1436,7 +1445,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 						order = append(order, "stop")
 					case strings.Contains(cmd, " ps -a --format json"):
 						order = append(order, "ps")
-						return remote.CommandResult{Stdout: `[{"Service":"web","State":"created","ExitCode":0}]`}, nil
+						return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"created","ExitCode":0}]`}, nil
 					}
 				}
 				return remote.CommandResult{ExitCode: 0}, nil
@@ -1444,7 +1453,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		res, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			DesiredState: driver.DesiredStateStopped,
 			ComposeYAML:  sampleYAML,
 		})
@@ -1470,14 +1479,14 @@ func TestDockerComposeDeploy(t *testing.T) {
 					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
 				}
 				if strings.Contains(cmd, "ps -a --format json") {
-					return remote.CommandResult{Stdout: `[{"Service":"web","State":"exited","ExitCode":1}]`}, nil
+					return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"exited","ExitCode":1}]`}, nil
 				}
 				return remote.CommandResult{ExitCode: 0}, nil
 			},
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef:  driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			TaskID:       "tsk-mismatch",
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
@@ -1497,7 +1506,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 	t.Run("deploy validation errors perform zero remote calls", func(t *testing.T) {
 		rm := &mockStreamRemote{customCheck: true}
 		drv := driver.NewDockerComposeDriver(rm, nil)
-		baseRef := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+		baseRef := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 
 		badReqs := []driver.DeployComposeRequest{
 			{WorkloadRef: baseRef, ComposeYAML: "   \n  "},
@@ -1518,7 +1527,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 
 func TestDockerComposeControl(t *testing.T) {
 	ctx := context.Background()
-	wantPrefix := "-p 'stackpier-blog' -f '/opt/stackpier/workloads/blog/compose.yaml' --env-file '/opt/stackpier/workloads/blog/.env'"
+	wantPrefix := composeBlogModelPrefix
 
 	actions := []struct {
 		name      string
@@ -1530,21 +1539,21 @@ func TestDockerComposeControl(t *testing.T) {
 		{
 			name:      "Start",
 			subcmd:    " start",
-			psOutput:  `[{"Service":"web","State":"running","ExitCode":0}]`,
+			psOutput:  `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`,
 			wantState: driver.ObservedStateRunning,
 			invoke:    func(d *driver.DockerComposeDriver, r driver.ControlRequest) (string, error) { return d.Start(ctx, r) },
 		},
 		{
 			name:      "Stop",
 			subcmd:    " stop",
-			psOutput:  `[{"Service":"web","State":"exited","ExitCode":0}]`,
+			psOutput:  `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"exited","ExitCode":0}]`,
 			wantState: driver.ObservedStateStopped,
 			invoke:    func(d *driver.DockerComposeDriver, r driver.ControlRequest) (string, error) { return d.Stop(ctx, r) },
 		},
 		{
 			name:      "Restart",
 			subcmd:    " restart",
-			psOutput:  `{"Service":"web","State":"running","ExitCode":0}` + "\n",
+			psOutput:  `{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}` + "\n",
 			wantState: driver.ObservedStateRunning,
 			invoke:    func(d *driver.DockerComposeDriver, r driver.ControlRequest) (string, error) { return d.Restart(ctx, r) },
 		},
@@ -1575,7 +1584,7 @@ func TestDockerComposeControl(t *testing.T) {
 			}
 			drv := driver.NewDockerComposeDriver(rm, nil)
 			state, err := tc.invoke(drv, driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			})
 			if err != nil {
 				t.Fatalf("%s failed: %v", tc.name, err)
@@ -1626,7 +1635,7 @@ func TestDockerComposeReadLogs(t *testing.T) {
 				return remote.CommandResult{}, nil
 			},
 			streamFn: func(_ context.Context, _ remote.Target, cmd string, _ io.Writer, maxBytes int) (string, int, error) {
-				wantCmd := "LC_ALL=C sudo -n docker compose -p 'stackpier-blog' logs --tail 50 --no-color"
+				wantCmd := "LC_ALL=C sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' logs --tail 50 --no-color"
 				if cmd != wantCmd {
 					t.Errorf("logs cmd = %q, want %q", cmd, wantCmd)
 				}
@@ -1638,7 +1647,7 @@ func TestDockerComposeReadLogs(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		got, err := drv.ReadLogs(ctx, driver.ReadLogsRequest{
-			WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			Lines:       50,
 			MaxBytes:    10,
 		})
@@ -1662,7 +1671,7 @@ func TestDockerComposeReadLogs(t *testing.T) {
 						directInfoOK:  true,
 					}), nil
 				}
-				wantCmd := "LC_ALL=C docker compose -p 'stackpier-blog' logs --tail 200 --no-color"
+				wantCmd := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' logs --tail 200 --no-color"
 				if cmd != wantCmd {
 					t.Errorf("logs cmd = %q, want %q", cmd, wantCmd)
 				}
@@ -1671,7 +1680,7 @@ func TestDockerComposeReadLogs(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		got, err := drv.ReadLogs(ctx, driver.ReadLogsRequest{
-			WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			MaxBytes:    8,
 		})
 		if err != nil {
@@ -1685,7 +1694,7 @@ func TestDockerComposeReadLogs(t *testing.T) {
 	t.Run("invalid lines or maxBytes rejected with zero remote calls", func(t *testing.T) {
 		rm := &mockStreamRemote{customCheck: true}
 		drv := driver.NewDockerComposeDriver(rm, nil)
-		ref := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+		ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 
 		for _, req := range []driver.ReadLogsRequest{
 			{WorkloadRef: ref, Lines: -1},
@@ -1717,21 +1726,21 @@ func TestDockerComposeSyncStatus(t *testing.T) {
 						directInfoOK:  true,
 					}), nil
 				}
-				if strings.Contains(cmd, "compose.yaml") || strings.Contains(cmd, "check_dir") || strings.Contains(cmd, "--env-file") {
-					t.Fatalf("SyncStatus must not depend on compose.yaml or workload_dir: %s", cmd)
+				if isComposePathCheckCmd(cmd) {
+					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
 				}
-				wantCmd := "LC_ALL=C docker compose -p 'stackpier-blog' ps -a --format json"
+				wantCmd := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' ps -a --format json"
 				if cmd != wantCmd {
 					t.Fatalf("SyncStatus cmd = %q, want %q", cmd, wantCmd)
 				}
 				return remote.CommandResult{
-					Stdout: "{\"Service\":\"web\",\"State\":\"running\",\"ExitCode\":0}\n{\"Service\":\"db\",\"State\":\"exited\",\"ExitCode\":0}\n",
+					Stdout: "{\"Labels\":\"com.docker.compose.oneoff=False\",\"Service\":\"web\",\"State\":\"running\",\"ExitCode\":0}\n{\"Labels\":\"com.docker.compose.oneoff=False\",\"Service\":\"db\",\"State\":\"exited\",\"ExitCode\":0}\n",
 				}, nil
 			},
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		state, err := drv.SyncStatus(ctx, driver.SyncStatusRequest{
-			WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: userTargetNoSudo(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 		})
 		if err != nil {
 			t.Fatalf("SyncStatus failed: %v", err)
@@ -1759,7 +1768,7 @@ func TestDockerComposeSyncStatus(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		_, err := drv.SyncStatus(ctx, driver.SyncStatusRequest{
-			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 		})
 		if err == nil {
 			t.Fatal("expected error for invalid JSON from ps -a --format json")
@@ -1793,7 +1802,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			},
 			PurgeVolumes: false,
 		})
@@ -1804,7 +1813,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		var sawDown, sawRmDir bool
 		for _, c := range rm.snapshotCmds() {
 			if strings.Contains(c.Cmd, "docker compose") && strings.Contains(c.Cmd, " down") {
-				if strings.Contains(c.Cmd, " -v") || strings.Contains(c.Cmd, "--volumes") {
+				if strings.Contains(c.Cmd, " down -v") || strings.Contains(c.Cmd, "--volumes") {
 					t.Fatalf("PurgeVolumes=false MUST NOT pass -v/--volumes: %s", c.Cmd)
 				}
 				if !strings.Contains(c.Cmd, "-p 'stackpier-blog'") {
@@ -1837,7 +1846,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			},
 			PurgeVolumes: true,
 		})
@@ -1847,7 +1856,7 @@ func TestDockerComposeRemove(t *testing.T) {
 
 		var sawDownV, sawRmDir bool
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "docker compose") && strings.HasSuffix(c.Cmd, " down -v") {
+			if strings.Contains(c.Cmd, "docker compose") && strings.HasSuffix(c.Cmd, " down -v --remove-orphans") {
 				sawDownV = true
 			}
 			if c.Cmd == "LC_ALL=C rm -rf -- '/opt/stackpier/workloads/blog'" {
@@ -1862,10 +1871,10 @@ func TestDockerComposeRemove(t *testing.T) {
 	t.Run("missing compose.yaml still cleans up via -p stackpier-<slug> down [-v] and removes workload_dir", func(t *testing.T) {
 		for _, purge := range []bool{false, true} {
 			name := "keep_volumes"
-			wantDown := "LC_ALL=C docker compose -p 'stackpier-blog' down"
+			wantDown := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' down"
 			if purge {
 				name = "purge_volumes"
-				wantDown = "LC_ALL=C docker compose -p 'stackpier-blog' down -v"
+				wantDown += " -v"
 			}
 			t.Run(name, func(t *testing.T) {
 				rm := &mockStreamRemote{
@@ -1887,7 +1896,7 @@ func TestDockerComposeRemove(t *testing.T) {
 				drv := driver.NewDockerComposeDriver(rm, nil)
 				err := drv.Remove(ctx, driver.RemoveComposeRequest{
 					ControlRequest: driver.ControlRequest{
-						WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+						WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 					},
 					PurgeVolumes: purge,
 				})
@@ -1929,14 +1938,14 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			},
 		})
 		if err == nil {
 			t.Fatal("expected error when docker compose down fails critically")
 		}
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "rm -rf") {
+			if strings.Contains(c.Cmd, "rm -rf -- '/opt/stackpier/workloads/blog'") {
 				t.Fatalf("must not delete workload_dir after failed down: %s", c.Cmd)
 			}
 		}
@@ -1961,7 +1970,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			},
 		})
 		assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
@@ -1988,16 +1997,16 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			},
 		})
 		if err != nil {
 			t.Fatalf("Remove failed: %v", err)
 		}
-		wantDown := "LC_ALL=C docker compose -p 'stackpier-blog' -f '/opt/stackpier/workloads/blog/compose.yaml' down"
+		wantDown := "--env-file /dev/null --profile '*' down --remove-orphans"
 		var sawDown bool
 		for _, c := range rm.snapshotCmds() {
-			if c.Cmd == wantDown {
+			if strings.HasSuffix(c.Cmd, wantDown) {
 				sawDown = true
 			}
 		}
@@ -2032,7 +2041,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			},
 		})
 		if err != nil {
@@ -2040,7 +2049,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		}
 		var sawSudoDown, sawSudoRm bool
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.HasSuffix(c.Cmd, " down") {
+			if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, " down --remove-orphans") {
 				sawSudoDown = true
 			}
 			if c.Cmd == "LC_ALL=C sudo -n rm -rf -- '/opt/stackpier/workloads/blog'" {
@@ -2078,7 +2087,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: userTargetNoSudo(), ManagedRoot: "/home/deploy/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: userTargetNoSudo(), ManagedRoot: "/home/deploy/stackpier", Slug: "blog"},
 			},
 		})
 		if err != nil {
@@ -2093,7 +2102,7 @@ func TestDockerComposeRemove(t *testing.T) {
 			if strings.Contains(c.Cmd, "sudo -n") {
 				t.Fatalf("unexpected sudo -n when compose.yaml is absent: %s", c.Cmd)
 			}
-			if c.Cmd == "LC_ALL=C docker compose -p 'stackpier-blog' down" {
+			if c.Cmd == "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' down" {
 				sawDown = true
 			}
 			if c.Cmd == "LC_ALL=C rm -rf -- '/home/deploy/stackpier/workloads/blog'" {
@@ -2142,7 +2151,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		err := drv.Remove(ctx, driver.RemoveComposeRequest{
 			ControlRequest: driver.ControlRequest{
-				WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			},
 		})
 		if err != nil {
@@ -2153,7 +2162,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		}
 		var sawSudoDown bool
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "sudo -n docker compose") && strings.HasSuffix(c.Cmd, " down") {
+			if strings.HasPrefix(c.Cmd, "sudo -n env ") && strings.HasSuffix(c.Cmd, " down --remove-orphans") {
 				sawSudoDown = true
 			}
 		}
@@ -2189,7 +2198,7 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		sentinel := errors.New("db commit failed")
 		_, err := drv.Deploy(context.Background(), driver.DeployComposeRequest{
-			WorkloadRef:    driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef:    driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			BeforeMutation: func() error { return sentinel },
 			ComposeYAML:    sampleYAML,
 		})
@@ -2217,7 +2226,7 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		_, err := drv.Deploy(context.Background(), driver.DeployComposeRequest{
-			WorkloadRef:    driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef:    driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			BeforeMutation: func() error { beforeCalled = true; return nil },
 			ComposeYAML:    sampleYAML,
 		})
@@ -2249,7 +2258,7 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 		}
 		drv := driver.NewDockerComposeDriver(rm, nil)
 		_, err := drv.Deploy(ctx, driver.DeployComposeRequest{
-			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			TaskID:      "tsk-cancel",
 			ComposeYAML: sampleYAML,
 		})
@@ -2280,7 +2289,7 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
 				}
 				if strings.Contains(cmd, "ps -a --format json") {
-					return remote.CommandResult{Stdout: `[{"Service":"web","State":"running","ExitCode":0}]`}, nil
+					return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
 				}
 				return remote.CommandResult{ExitCode: 0}, nil
 			},
@@ -2288,7 +2297,7 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 		uploaderOnly := &mockUploaderOnly{}
 		drv := driver.NewDockerComposeDriver(execOnly, uploaderOnly)
 		res, err := drv.Deploy(context.Background(), driver.DeployComposeRequest{
-			WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			ComposeYAML: sampleYAML,
 		})
 		if err != nil {
@@ -2303,7 +2312,7 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 	})
 
 	t.Run("nil dependencies return 500 INTERNAL_ERROR", func(t *testing.T) {
-		ref := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+		ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 		var nilDrv *driver.DockerComposeDriver
 		_, err := nilDrv.SyncStatus(context.Background(), driver.SyncStatusRequest{WorkloadRef: ref})
 		assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)

@@ -37,29 +37,30 @@ type Capabilities struct {
 // and returned on authenticated API responses, but must never be written to logs
 // or error details.
 type Server struct {
-	ID                 string       `json:"id"`
-	Name               string       `json:"name"`
-	Host               string       `json:"host"`
-	Port               int          `json:"port"`
-	Username           string       `json:"username"`
-	AuthType           string       `json:"auth_type"`
-	SSHSecret          string       `json:"ssh_secret"`
-	SSHPassphrase      string       `json:"ssh_passphrase"`
-	HostKeyFingerprint string       `json:"host_key_fingerprint"`
-	UseSudo            bool         `json:"use_sudo"`
-	ManagedRoot        string       `json:"managed_root"`
-	MonitorEnabled     bool         `json:"monitor_enabled"`
-	MonitorIntervalSec int          `json:"monitor_interval_sec"`
-	Status             string       `json:"status"`
-	LastError          string       `json:"last_error"`
-	OSInfo             string       `json:"os_info"`
-	Arch               string       `json:"arch"`
-	CPUCores           int          `json:"cpu_cores"`
-	MemoryTotalBytes   int64        `json:"memory_total_bytes"`
-	Capabilities       Capabilities `json:"capabilities"`
-	LastSeenAt         *string      `json:"last_seen_at"`
-	CreatedAt          string       `json:"created_at"`
-	UpdatedAt          string       `json:"updated_at"`
+	observationGeneration int64
+	ID                    string       `json:"id"`
+	Name                  string       `json:"name"`
+	Host                  string       `json:"host"`
+	Port                  int          `json:"port"`
+	Username              string       `json:"username"`
+	AuthType              string       `json:"auth_type"`
+	SSHSecret             string       `json:"ssh_secret"`
+	SSHPassphrase         string       `json:"ssh_passphrase"`
+	HostKeyFingerprint    string       `json:"host_key_fingerprint"`
+	UseSudo               bool         `json:"use_sudo"`
+	ManagedRoot           string       `json:"managed_root"`
+	MonitorEnabled        bool         `json:"monitor_enabled"`
+	MonitorIntervalSec    int          `json:"monitor_interval_sec"`
+	Status                string       `json:"status"`
+	LastError             string       `json:"last_error"`
+	OSInfo                string       `json:"os_info"`
+	Arch                  string       `json:"arch"`
+	CPUCores              int          `json:"cpu_cores"`
+	MemoryTotalBytes      int64        `json:"memory_total_bytes"`
+	Capabilities          Capabilities `json:"capabilities"`
+	LastSeenAt            *string      `json:"last_seen_at"`
+	CreatedAt             string       `json:"created_at"`
+	UpdatedAt             string       `json:"updated_at"`
 }
 
 // CreateInput holds parameters for creating a new server record.

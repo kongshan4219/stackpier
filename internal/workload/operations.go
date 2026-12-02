@@ -179,7 +179,21 @@ func (o *Operations) reference(ctx context.Context, w Workload) (driver.Workload
 		return driver.WorkloadRef{}, secrets, false, err
 	}
 	secrets = append(secrets, s.SSHSecret, s.SSHPassphrase)
-	return driver.WorkloadRef{ManagedRoot: s.ManagedRoot, Slug: w.Slug, Target: o.servers.RemoteTarget(s)}, secrets, s.Status == server.StatusOffline, nil
+	ref := driver.WorkloadRef{ManagedRoot: s.ManagedRoot, Slug: w.Slug, Target: o.servers.RemoteTarget(s)}
+	if w.Type == TypeDockerCompose {
+		var engine driver.ComposeEngine
+		var bound bool
+		err := o.workloads.db.QueryRowContext(ctx, `SELECT compose_endpoint,compose_engine_id,remote_touched OR deployed_revision>0 FROM workloads WHERE id=?`, w.ID).Scan(&engine.Endpoint, &engine.ID, &bound)
+		if err != nil {
+			return driver.WorkloadRef{}, secrets, false, err
+		}
+		// A nil identity prevents remote access to a legacy deployment. Offline
+		// sync can still report server_offline without contacting that Engine.
+		if !bound || engine.Endpoint != "" && engine.ID != "" {
+			ref.ComposeEngine = &engine
+		}
+	}
+	return ref, secrets, s.Status == server.StatusOffline, nil
 }
 
 func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.ExecutionResult, error) {
@@ -424,14 +438,25 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 			return "", err
 		}
 		r, err := cd.Deploy(ctx, driver.DeployComposeRequest{
-			BeforeMutation: beforeMutation,
-			WorkloadRef:    ref,
-			TaskID:         e.Task.ID,
-			DesiredState:   w.DesiredState,
-			ComposeYAML:    spec.ComposeYAML,
-			PullBeforeUp:   spec.PullBeforeUp,
-			Env:            w.Env,
-			Output:         e.Output,
+			DeployedRevision: w.DeployedRevision,
+			BindEngine: func(engine driver.ComposeEngine) error {
+				res, err := o.workloads.db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1,compose_endpoint=?,compose_engine_id=? WHERE id=? AND remote_touched=0 AND deployed_revision=0 AND compose_endpoint='' AND compose_engine_id=''`, engine.Endpoint, engine.ID, w.ID)
+				if err != nil {
+					return err
+				}
+				n, err := res.RowsAffected()
+				if err == nil && n != 1 {
+					return apperr.New(http.StatusConflict, apperr.CodeConflict, "deployment ownership changed", nil)
+				}
+				return err
+			},
+			WorkloadRef:  ref,
+			TaskID:       e.Task.ID,
+			DesiredState: w.DesiredState,
+			ComposeYAML:  spec.ComposeYAML,
+			PullBeforeUp: spec.PullBeforeUp,
+			Env:          w.Env,
+			Output:       e.Output,
 		})
 		return r.ObservedState, err
 	case TypeSystemdTimer:
