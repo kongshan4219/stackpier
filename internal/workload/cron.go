@@ -2,7 +2,6 @@ package workload
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"unicode"
 )
@@ -151,6 +150,7 @@ func parseCronNumericField(field string, minVal, maxVal int, aliases map[string]
 	}
 
 	items := strings.Split(field, ",")
+	maxStep := maxVal - minVal + 1
 	out := make([]string, 0, len(items))
 	for _, item := range items {
 		if item == "" {
@@ -166,9 +166,9 @@ func parseCronNumericField(field string, minVal, maxVal int, aliases map[string]
 		var step int
 		if hasStep {
 			var ok bool
-			step, ok = parsePositiveCronInt(slashParts[1])
+			step, ok = parseCronStep(slashParts[1], maxStep)
 			if !ok {
-				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron %s step must be a positive integer", label))
+				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron %s step must be an integer in [1..%d]", label, maxStep))
 			}
 		}
 
@@ -220,6 +220,7 @@ func parseCronDOWField(field string) (string, error) {
 	}
 
 	var selected [7]bool
+	maxStep := len(canonicalDOWNames)
 	items := strings.Split(field, ",")
 	for _, item := range items {
 		if item == "" {
@@ -235,9 +236,9 @@ func parseCronDOWField(field string) (string, error) {
 		step := 1
 		if hasStep {
 			var ok bool
-			step, ok = parsePositiveCronInt(slashParts[1])
+			step, ok = parseCronStep(slashParts[1], maxStep)
 			if !ok {
-				return "", validationError("spec.schedule", "invalid_cron", "cron day-of-week step must be a positive integer")
+				return "", validationError("spec.schedule", "invalid_cron", fmt.Sprintf("cron day-of-week step must be an integer in [1..%d]", maxStep))
 			}
 		}
 
@@ -307,11 +308,7 @@ func parseCronFieldValue(raw string, minVal, maxVal int, aliases map[string]int)
 			return v, true
 		}
 	}
-	v, ok := parseNonNegativeCronInt(raw)
-	if !ok || v < minVal || v > maxVal {
-		return 0, false
-	}
-	return v, true
+	return parseCronIntInRange(raw, minVal, maxVal)
 }
 
 func parseCronDOWValue(raw string) (val int, isNamedSun bool, ok bool) {
@@ -319,8 +316,8 @@ func parseCronDOWValue(raw string) (val int, isNamedSun bool, ok bool) {
 	if v, found := cronDOWAliases[lower]; found {
 		return v, lower == "sun", true
 	}
-	v, valid := parseNonNegativeCronInt(raw)
-	if !valid || v < 0 || v > 7 {
+	v, valid := parseCronIntInRange(raw, 0, 7)
+	if !valid {
 		return 0, false, false
 	}
 	return v, false, true
@@ -333,26 +330,32 @@ func cronDOWToCanonicalIndex(v int) int {
 	return v - 1 // 1=Mon(0) .. 6=Sat(5)
 }
 
-func parsePositiveCronInt(raw string) (int, bool) {
-	v, ok := parseNonNegativeCronInt(raw)
-	if !ok || v < 1 {
-		return 0, false
-	}
-	return v, true
+func parseCronStep(raw string, maxStep int) (int, bool) {
+	return parseCronIntInRange(raw, 1, maxStep)
 }
 
-func parseNonNegativeCronInt(raw string) (int, bool) {
-	if len(raw) == 0 {
+// parseCronIntInRange parses an ASCII unsigned decimal integer strictly within
+// [minVal, maxVal] without relying on platform-dependent int bit width.
+func parseCronIntInRange(raw string, minVal, maxVal int) (int, bool) {
+	if len(raw) == 0 || minVal < 0 || maxVal < minVal {
 		return 0, false
 	}
+	limitDiv := maxVal / 10
+	limitRem := maxVal % 10
+	val := 0
 	for i := 0; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
+		c := raw[i]
+		if c < '0' || c > '9' {
 			return 0, false
 		}
+		d := int(c - '0')
+		if val > limitDiv || (val == limitDiv && d > limitRem) {
+			return 0, false
+		}
+		val = val*10 + d
 	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
+	if val < minVal {
 		return 0, false
 	}
-	return v, true
+	return val, true
 }
