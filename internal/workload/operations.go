@@ -201,12 +201,10 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	}
 	// Deploy and control already query remote state after their last remote mutation.
 	// Refresh on failure as well, but preserve the original action error and revision.
-	var actionError *apperr.AppError
-	invalidInput := errors.As(err, &actionError) && actionError.Code == apperr.CodeValidationError
 	if err != nil {
 		state = ObservedStateUnknown
 	}
-	if err != nil && !invalidInput && ref.Target.ServerID != "" && !offline && ctx.Err() == nil {
+	if err != nil && shouldRefreshAfterFailure(w, err) && ref.Target.ServerID != "" && !offline && ctx.Err() == nil {
 		refreshCtx, cancel := o.queryContext(ctx)
 		observed, refreshErr := o.syncByType(refreshCtx, w.Type, ref)
 		cancel()
@@ -232,6 +230,29 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 		}
 		return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, state, &now)
 	}}, err
+}
+
+func shouldRefreshAfterFailure(w Workload, err error) bool {
+	var actionError *apperr.AppError
+	if !errors.As(err, &actionError) || actionError.Code != apperr.CodeValidationError {
+		return true
+	}
+	// Remote OnCalendar validation fails after reaching the host; if this timer was already
+	// deployed, refresh via SyncTimerStatus so observed_state recovers to enabled/disabled
+	// rather than staying at "unknown". Local validation errors still skip remote SSH.
+	return w.DeployedRevision > 0 && isRemoteCalendarValidationError(actionError)
+}
+
+func isRemoteCalendarValidationError(appErr *apperr.AppError) bool {
+	if appErr == nil || appErr.Code != apperr.CodeValidationError {
+		return false
+	}
+	details, ok := appErr.Details.(map[string]any)
+	if !ok {
+		return false
+	}
+	reason, _ := details["reason"].(string)
+	return reason == "invalid_on_calendar"
 }
 
 func (o *Operations) execute(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef) (string, error) {
@@ -593,16 +614,27 @@ func (o *Operations) Refresh(ctx context.Context) {
 	if err != nil || len(ws) == 0 {
 		return
 	}
+	groups := make([][]string, 0)
+	groupIndex := make(map[string]int)
+	for _, w := range ws {
+		idx, ok := groupIndex[w.ServerID]
+		if !ok {
+			idx = len(groups)
+			groupIndex[w.ServerID] = idx
+			groups = append(groups, nil)
+		}
+		groups[idx] = append(groups[idx], w.ID)
+	}
 	limit := o.cfg.TaskMaxConcurrency
 	if limit < 1 {
 		limit = 1
 	}
-	if limit > len(ws) {
-		limit = len(ws)
+	if limit > len(groups) {
+		limit = len(groups)
 	}
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
-	for _, w := range ws {
+	for _, ids := range groups {
 		select {
 		case <-ctx.Done():
 			wg.Wait()
@@ -615,11 +647,16 @@ func (o *Operations) Refresh(ctx context.Context) {
 			return
 		}
 		wg.Add(1)
-		id := w.ID
+		serverWorkloads := ids
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			_, _ = o.Sync(ctx, id)
+			for _, id := range serverWorkloads {
+				if ctx.Err() != nil {
+					return
+				}
+				_, _ = o.Sync(ctx, id)
+			}
 		}()
 	}
 	wg.Wait()

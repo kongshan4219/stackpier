@@ -383,6 +383,25 @@ func (f *m4FakeRemote) clearCommands() {
 	f.commands = nil
 }
 
+func (f *m4FakeRemote) clearUploads() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uploads = map[string]string{}
+}
+
+func (f *m4FakeRemote) uploadPathsFor(serverID string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	prefix := serverID + ":"
+	var out []string
+	for k := range f.uploads {
+		if serverID == "" || strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 func (f *m4FakeRemote) uploadedFileBySuffix(serverID, suffix string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1264,6 +1283,260 @@ func TestOperationsM4_SystemdTimerLifecycleAndTriggerState(t *testing.T) {
 	if !sawDisableTimer || !sawRmBothUnits {
 		t.Fatalf("timer remove did not execute RemoveTimer sequence: disable=%v rmBoth=%v cmds=%v", sawDisableTimer, sawRmBothUnits, h.remote.commandsFor("srv-1"))
 	}
+
+	assertNoTimerRemoteMutation := func(t *testing.T, cmds []string, uploads []string) {
+		t.Helper()
+		if len(uploads) != 0 {
+			t.Fatalf("expected zero uploaded files on validation failure, got %v", uploads)
+		}
+		for _, c := range cmds {
+			for _, forbidden := range []string{
+				"mkdir ",
+				"install ",
+				"systemctl daemon-reload",
+				"systemctl enable",
+				"systemctl disable",
+				"rm -f",
+			} {
+				if strings.Contains(c, forbidden) {
+					t.Fatalf("remote mutation command %q ran despite calendar validation failure: %q", forbidden, c)
+				}
+			}
+		}
+	}
+
+	// Review Focus #5: Draft systemd_timer with invalid OnCalendar must fail with VALIDATION_ERROR
+	// before remote mutation, keep remote_touched == 0, upload nothing, and allow sync Delete.
+	t.Run("draft_invalid_on_calendar_keeps_remote_touched_zero", func(t *testing.T) {
+		t.Parallel()
+
+		subCtx := context.Background()
+		sh := newM4Harness(t, 2)
+		seedM4Server(t, sh.db, "srv-1", server.StatusOnline)
+
+		draft, err := sh.svc.Create(subCtx, workload.CreateInput{
+			ServerID: "srv-1",
+			Slug:     "invalid-cal-draft",
+			Name:     "Invalid Calendar Draft",
+			Type:     workload.TypeSystemdTimer,
+			Spec: json.RawMessage(`{
+				"exec_start": "/bin/true",
+				"schedule_type": "on_calendar",
+				"schedule": "invalid-calendar"
+			}`),
+		})
+		if err != nil {
+			t.Fatalf("Create draft timer: %v", err)
+		}
+
+		sh.remote.clearCommands()
+		sh.remote.clearUploads()
+
+		depTask, err := sh.ops.Enqueue(subCtx, draft.ID, task.ActionDeploy, nil)
+		if err != nil {
+			t.Fatalf("Enqueue draft timer deploy: %v", err)
+		}
+		depDone := waitM4Task(t, sh.tasks, depTask.ID)
+		if depDone.Status != task.StatusFailed {
+			t.Fatalf("draft invalid calendar deploy status = %q, want failed", depDone.Status)
+		}
+		if depDone.ErrorCode != apperr.CodeValidationError {
+			t.Fatalf("draft invalid calendar error_code = %q, want %s (msg=%q)", depDone.ErrorCode, apperr.CodeValidationError, depDone.ErrorMessage)
+		}
+		if !strings.Contains(depDone.ErrorMessage, "invalid-calendar") {
+			t.Fatalf("draft invalid calendar error_message = %q, want mention of invalid-calendar", depDone.ErrorMessage)
+		}
+
+		cmds := sh.remote.commandsFor("srv-1")
+		var sawCalendarCheck bool
+		for _, c := range cmds {
+			if strings.Contains(c, "systemd-analyze calendar") && strings.Contains(c, "invalid-calendar") {
+				sawCalendarCheck = true
+			}
+		}
+		if !sawCalendarCheck {
+			t.Fatalf("expected systemd-analyze calendar check on srv-1, cmds=%v", cmds)
+		}
+		assertNoTimerRemoteMutation(t, cmds, sh.remote.uploadPathsFor("srv-1"))
+
+		var deployedRev int
+		var remoteTouched int
+		var observedState string
+		if err := sh.db.QueryRowContext(
+			subCtx,
+			`SELECT deployed_revision, remote_touched, observed_state FROM workloads WHERE id=?`,
+			draft.ID,
+		).Scan(&deployedRev, &remoteTouched, &observedState); err != nil {
+			t.Fatalf("query draft timer row: %v", err)
+		}
+		if deployedRev != 0 || remoteTouched != 0 || observedState != workload.ObservedStateUnknown {
+			t.Fatalf("draft timer row = {deployed_revision:%d remote_touched:%d observed_state:%q}, want {0 0 unknown}", deployedRev, remoteTouched, observedState)
+		}
+
+		// remote_touched == 0 && deployed_revision == 0 -> synchronous Delete(forceLocal=false) MUST succeed.
+		if err := sh.svc.Delete(subCtx, draft.ID, false); err != nil {
+			t.Fatalf("Delete(forceLocal=false) failed after invalid calendar deploy: %v", err)
+		}
+		if _, err := sh.svc.Get(subCtx, draft.ID); err == nil {
+			t.Fatal("draft timer still exists after synchronous Delete")
+		}
+	})
+
+	// Deployed systemd_timer patched to invalid OnCalendar must fail with VALIDATION_ERROR
+	// (reason == invalid_on_calendar), avoid mutating remote, and refresh observed_state via SyncTimerStatus.
+	t.Run("deployed_invalid_on_calendar_refreshes_observed_state", func(t *testing.T) {
+		t.Parallel()
+
+		subCtx := context.Background()
+		sh := newM4Harness(t, 2)
+		seedM4Server(t, sh.db, "srv-1", server.StatusOnline)
+
+		deployed, err := sh.svc.Create(subCtx, workload.CreateInput{
+			ServerID: "srv-1",
+			Slug:     "invalid-cal-deployed",
+			Name:     "Invalid Calendar Deployed",
+			Type:     workload.TypeSystemdTimer,
+			Spec: json.RawMessage(`{
+				"exec_start": "/bin/true",
+				"schedule_type": "on_calendar",
+				"schedule": "hourly"
+			}`),
+		})
+		if err != nil {
+			t.Fatalf("Create timer: %v", err)
+		}
+
+		firstDeploy, err := sh.ops.Enqueue(subCtx, deployed.ID, task.ActionDeploy, nil)
+		if err != nil {
+			t.Fatalf("Enqueue initial deploy: %v", err)
+		}
+		if done := waitM4Task(t, sh.tasks, firstDeploy.ID); done.Status != task.StatusSucceeded {
+			t.Fatalf("initial deploy failed: %s %s", done.ErrorCode, done.ErrorMessage)
+		}
+		got, err := sh.svc.Get(subCtx, deployed.ID)
+		if err != nil {
+			t.Fatalf("Get after initial deploy: %v", err)
+		}
+		if got.DeployedRevision != 1 || got.ObservedState != workload.ObservedStateEnabled {
+			t.Fatalf("initial deployed timer = {rev:%d state:%q}, want {1 enabled}", got.DeployedRevision, got.ObservedState)
+		}
+
+		badSpec := json.RawMessage(`{
+			"exec_start": "/bin/true",
+			"schedule_type": "on_calendar",
+			"schedule": "invalid-calendar"
+		}`)
+		patched, err := sh.svc.Patch(subCtx, deployed.ID, workload.PatchInput{Spec: &badSpec})
+		if err != nil {
+			t.Fatalf("Patch timer to invalid-calendar: %v", err)
+		}
+		if patched.ConfigRevision != 2 || patched.DeployedRevision != 1 {
+			t.Fatalf("patched timer revisions = {cfg:%d dep:%d}, want {2 1}", patched.ConfigRevision, patched.DeployedRevision)
+		}
+
+		// Case A: timer is currently enabled -> failed redeploy with invalid_on_calendar recovers to enabled via SyncTimerStatus.
+		sh.remote.clearCommands()
+		sh.remote.clearUploads()
+
+		redeploy, err := sh.ops.Enqueue(subCtx, deployed.ID, task.ActionDeploy, nil)
+		if err != nil {
+			t.Fatalf("Enqueue redeploy with invalid calendar: %v", err)
+		}
+		redeployDone := waitM4Task(t, sh.tasks, redeploy.ID)
+		if redeployDone.Status != task.StatusFailed {
+			t.Fatalf("redeploy invalid calendar status = %q, want failed", redeployDone.Status)
+		}
+		if redeployDone.ErrorCode != apperr.CodeValidationError {
+			t.Fatalf("redeploy invalid calendar error_code = %q, want %s (msg=%q)", redeployDone.ErrorCode, apperr.CodeValidationError, redeployDone.ErrorMessage)
+		}
+
+		cmds := sh.remote.commandsFor("srv-1")
+		assertNoTimerRemoteMutation(t, cmds, sh.remote.uploadPathsFor("srv-1"))
+
+		var sawCalendarCheck, sawSyncTimerShow bool
+		for _, c := range cmds {
+			if strings.Contains(c, "systemd-analyze calendar") && strings.Contains(c, "invalid-calendar") {
+				sawCalendarCheck = true
+			}
+			if strings.Contains(c, "systemctl show") && strings.Contains(c, "stackpier-invalid-cal-deployed.timer") && strings.Contains(c, "-p ActiveState") {
+				sawSyncTimerShow = true
+			}
+		}
+		if !sawCalendarCheck || !sawSyncTimerShow {
+			t.Fatalf("expected calendar check + SyncTimerStatus refresh, calendar=%v syncTimer=%v cmds=%v", sawCalendarCheck, sawSyncTimerShow, cmds)
+		}
+
+		afterEnabled, err := sh.svc.Get(subCtx, deployed.ID)
+		if err != nil {
+			t.Fatalf("Get after failed redeploy (enabled): %v", err)
+		}
+		if afterEnabled.DeployedRevision != 1 || afterEnabled.ConfigRevision != 2 {
+			t.Fatalf("revisions after failed redeploy = {dep:%d cfg:%d}, want {1 2}", afterEnabled.DeployedRevision, afterEnabled.ConfigRevision)
+		}
+		if afterEnabled.ObservedState != workload.ObservedStateEnabled {
+			t.Fatalf("observed_state after failed redeploy = %q, want enabled (recovered via SyncTimerStatus)", afterEnabled.ObservedState)
+		}
+		if afterEnabled.LastSyncedAt == nil {
+			t.Fatal("last_synced_at should be non-nil after failed redeploy refresh")
+		}
+
+		// Case B: timer is stopped (disabled) -> failed redeploy with invalid_on_calendar recovers to disabled.
+		stopTask, err := sh.ops.Enqueue(subCtx, deployed.ID, task.ActionStop, nil)
+		if err != nil {
+			t.Fatalf("Enqueue stop: %v", err)
+		}
+		if done := waitM4Task(t, sh.tasks, stopTask.ID); done.Status != task.StatusSucceeded {
+			t.Fatalf("stop timer failed: %s %s", done.ErrorCode, done.ErrorMessage)
+		}
+
+		sh.remote.clearCommands()
+		sh.remote.clearUploads()
+		redeployDisabled, err := sh.ops.Enqueue(subCtx, deployed.ID, task.ActionDeploy, nil)
+		if err != nil {
+			t.Fatalf("Enqueue redeploy while disabled: %v", err)
+		}
+		redeployDisabledDone := waitM4Task(t, sh.tasks, redeployDisabled.ID)
+		if redeployDisabledDone.Status != task.StatusFailed || redeployDisabledDone.ErrorCode != apperr.CodeValidationError {
+			t.Fatalf("redeploy while disabled = {%s %s}, want failed/VALIDATION_ERROR", redeployDisabledDone.Status, redeployDisabledDone.ErrorCode)
+		}
+		assertNoTimerRemoteMutation(t, sh.remote.commandsFor("srv-1"), sh.remote.uploadPathsFor("srv-1"))
+		afterDisabled, err := sh.svc.Get(subCtx, deployed.ID)
+		if err != nil {
+			t.Fatalf("Get after failed redeploy (disabled): %v", err)
+		}
+		if afterDisabled.ObservedState != workload.ObservedStateDisabled {
+			t.Fatalf("observed_state after failed redeploy while disabled = %q, want disabled", afterDisabled.ObservedState)
+		}
+
+		// Case C: local VALIDATION_ERROR (e.g. forbidden managed_root='/', NOT invalid_on_calendar)
+		// must still skip SyncTimerStatus and send ZERO SSH commands.
+		if _, err := sh.db.ExecContext(subCtx, `UPDATE servers SET managed_root='/' WHERE id='srv-1'`); err != nil {
+			t.Fatalf("corrupt server managed_root: %v", err)
+		}
+		sh.remote.clearCommands()
+		sh.remote.clearUploads()
+		localFailTask, err := sh.ops.Enqueue(subCtx, deployed.ID, task.ActionDeploy, nil)
+		if err != nil {
+			t.Fatalf("Enqueue deploy with invalid managed_root: %v", err)
+		}
+		localFailDone := waitM4Task(t, sh.tasks, localFailTask.ID)
+		if localFailDone.Status != task.StatusFailed || localFailDone.ErrorCode != apperr.CodeValidationError {
+			t.Fatalf("local validation deploy = {%s %s}, want failed/VALIDATION_ERROR", localFailDone.Status, localFailDone.ErrorCode)
+		}
+		if cmds := sh.remote.commandsFor("srv-1"); len(cmds) != 0 {
+			t.Fatalf("local VALIDATION_ERROR must not invoke remote SSH, got cmds=%v", cmds)
+		}
+		if uploads := sh.remote.uploadPathsFor("srv-1"); len(uploads) != 0 {
+			t.Fatalf("local VALIDATION_ERROR must not upload files, got %v", uploads)
+		}
+		afterLocal, err := sh.svc.Get(subCtx, deployed.ID)
+		if err != nil {
+			t.Fatalf("Get after local validation failure: %v", err)
+		}
+		if afterLocal.ObservedState != workload.ObservedStateUnknown {
+			t.Fatalf("observed_state after local validation failure = %q, want unknown", afterLocal.ObservedState)
+		}
+	})
 }
 
 func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
@@ -1279,16 +1552,21 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 	seedM4Server(t, h.db, "srv-offline", server.StatusOffline)
 	seedArtifact(t, h.db, "art-bin")
 
-	// Create all 4 workload types across servers + offline server workload.
-	wSlow, err := h.svc.Create(ctx, workload.CreateInput{
-		ServerID: "srv-slow",
-		Slug:     "slow-bin",
-		Name:     "Slow Binary",
-		Type:     workload.TypeBinary,
-		Spec:     json.RawMessage(`{"artifact_id":"art-bin"}`),
-	})
-	if err != nil {
-		t.Fatalf("create slow binary: %v", err)
+	// Give srv-slow 3 (>= maxConcurrency) workloads positioned at the very front of List()
+	// so a naive flat semaphore would fill all slots with srv-slow and starve healthy hosts.
+	var slowWorkloads []workload.Workload
+	for i := 1; i <= maxConcurrency+1; i++ {
+		wSlow, err := h.svc.Create(ctx, workload.CreateInput{
+			ServerID: "srv-slow",
+			Slug:     fmt.Sprintf("slow-bin-%d", i),
+			Name:     fmt.Sprintf("Slow Binary %d", i),
+			Type:     workload.TypeBinary,
+			Spec:     json.RawMessage(`{"artifact_id":"art-bin"}`),
+		})
+		if err != nil {
+			t.Fatalf("create slow binary %d: %v", i, err)
+		}
+		slowWorkloads = append(slowWorkloads, wSlow)
 	}
 	wSvc, err := h.svc.Create(ctx, workload.CreateInput{
 		ServerID: "srv-fast-a",
@@ -1330,6 +1608,36 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create offline compose: %v", err)
 	}
+
+	// Pin created_at deterministically so srv-slow's 3 workloads are strictly first in List().
+	orderedIDs := []string{
+		slowWorkloads[0].ID,
+		slowWorkloads[1].ID,
+		slowWorkloads[2].ID,
+		wSvc.ID,
+		wCompose.ID,
+		wTimer.ID,
+		wOffline.ID,
+	}
+	for i, id := range orderedIDs {
+		ts := fmt.Sprintf("2026-12-01T00:00:%02d+08:00", i+1)
+		if _, err := h.db.ExecContext(ctx, `UPDATE workloads SET created_at=? WHERE id=?`, ts, id); err != nil {
+			t.Fatalf("pin created_at for %s: %v", id, err)
+		}
+	}
+	listed, err := h.svc.List(ctx, workload.ListFilter{})
+	if err != nil {
+		t.Fatalf("List workloads: %v", err)
+	}
+	if len(listed) != len(orderedIDs) {
+		t.Fatalf("List len = %d, want %d", len(listed), len(orderedIDs))
+	}
+	for i := 0; i < len(slowWorkloads); i++ {
+		if listed[i].ServerID != "srv-slow" {
+			t.Fatalf("precondition failed: listed[%d].ServerID = %q, want srv-slow", i, listed[i].ServerID)
+		}
+	}
+
 	// Pre-set offline workload DB state to "running" to verify Refresh actively persists "server_offline".
 	if _, err := h.db.ExecContext(ctx, `UPDATE workloads SET observed_state='running' WHERE id=?`, wOffline.ID); err != nil {
 		t.Fatalf("seed offline observed_state: %v", err)
@@ -1337,8 +1645,11 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 
 	// Configure remote state for online hosts.
 	h.remote.mu.Lock()
-	h.remote.installed["srv-slow/stackpier-slow-bin.service"] = true
-	h.remote.serviceState["srv-slow/stackpier-slow-bin.service"] = "active"
+	for i := 1; i <= len(slowWorkloads); i++ {
+		unit := fmt.Sprintf("srv-slow/stackpier-slow-bin-%d.service", i)
+		h.remote.installed[unit] = true
+		h.remote.serviceState[unit] = "active"
+	}
 	h.remote.installed["srv-fast-a/stackpier-fast-svc.service"] = true
 	h.remote.serviceState["srv-fast-a/stackpier-fast-svc.service"] = "active"
 	h.remote.composeState["stackpier-fast-compose"] = workload.ObservedStateRunning
@@ -1348,8 +1659,19 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 	slowEntered := make(chan struct{})
 	slowRelease := make(chan struct{})
 	var enterOnce sync.Once
+	var slowInFlight atomic.Int32
+	var slowPeakFlight atomic.Int32
 	h.remote.onSyncHook = func(ctx context.Context, target remote.Target, cmd string) {
 		if target.ServerID == "srv-slow" {
+			cur := slowInFlight.Add(1)
+			for {
+				prev := slowPeakFlight.Load()
+				if cur <= prev || slowPeakFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer slowInFlight.Add(-1)
+
 			enterOnce.Do(func() { close(slowEntered) })
 			select {
 			case <-slowRelease:
@@ -1372,7 +1694,8 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 		t.Fatal("timed out waiting for srv-slow to enter SyncStatus")
 	}
 
-	// Even while srv-slow is blocked, all other hosts + offline workload MUST complete!
+	// Even while srv-slow (which has 3 >= maxConcurrency workloads at the front of List) is blocked,
+	// all other hosts + offline workload MUST complete!
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		var sSvc, sCompose, sTimer, sOff string
@@ -1410,23 +1733,31 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 		t.Fatal("Refresh did not return after releasing slow host")
 	}
 
-	var sSlow string
-	if err := h.db.QueryRowContext(ctx, `SELECT observed_state FROM workloads WHERE id=?`, wSlow.ID).Scan(&sSlow); err != nil {
-		t.Fatalf("query slow workload state: %v", err)
-	}
-	if sSlow != workload.ObservedStateRunning {
-		t.Fatalf("slow workload observed_state = %q, want running", sSlow)
+	for _, wSlow := range slowWorkloads {
+		var sSlow string
+		if err := h.db.QueryRowContext(ctx, `SELECT observed_state FROM workloads WHERE id=?`, wSlow.ID).Scan(&sSlow); err != nil {
+			t.Fatalf("query slow workload %s state: %v", wSlow.Slug, err)
+		}
+		if sSlow != workload.ObservedStateRunning {
+			t.Fatalf("slow workload %s observed_state = %q, want running", wSlow.Slug, sSlow)
+		}
 	}
 	if peak := h.remote.peakFlight.Load(); peak > maxConcurrency {
 		t.Fatalf("Refresh peak concurrency = %d, exceeds TaskMaxConcurrency=%d", peak, maxConcurrency)
 	}
+	if slowPeak := slowPeakFlight.Load(); slowPeak != 1 {
+		t.Fatalf("srv-slow peak concurrency = %d, want 1 (per-server serial refresh)", slowPeak)
+	}
 
-	// Context cancellation: Refresh must wait for in-flight goroutines before returning (no goroutine leak).
+	// Context cancellation: Refresh must wait for in-flight goroutines before returning (no goroutine leak)
+	// and stop the slow server's worker from syncing remaining workloads after cancellation.
 	cancelEntered := make(chan struct{})
 	var cancelOnce sync.Once
+	var slowCancelAttempts atomic.Int32
 	h.remote.mu.Lock()
 	h.remote.onSyncHook = func(ctx context.Context, target remote.Target, cmd string) {
 		if target.ServerID == "srv-slow" {
+			slowCancelAttempts.Add(1)
 			cancelOnce.Do(func() { close(cancelEntered) })
 			<-ctx.Done()
 		}
@@ -1455,6 +1786,9 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 	}
 	if cur := h.remote.inFlight.Load(); cur != 0 {
 		t.Fatalf("inFlight after canceled Refresh = %d, want 0 (goroutine leak)", cur)
+	}
+	if attempts := slowCancelAttempts.Load(); attempts != 1 {
+		t.Fatalf("srv-slow sync attempts under canceled ctx = %d, want 1", attempts)
 	}
 
 	// Verify TaskMaxConcurrency == 0 falls back safely to 1 without deadlocking.
