@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
@@ -24,19 +26,74 @@ type Operations struct {
 	workloads *Service
 	tasks     *task.Service
 	servers   *server.Repository
-	driver    *driver.SystemdDriver
+	systemd   *driver.SystemdDriver
+	compose   *driver.DockerComposeDriver
 	cfg       config.Config
 	history   cipher.AEAD
 }
 
-func NewOperations(w *Service, t *task.Service, s *server.Repository, d *driver.SystemdDriver, c config.Config) *Operations {
-	return &Operations{workloads: w, tasks: t, servers: s, driver: d, cfg: c}
+func NewOperations(w *Service, t *task.Service, s *server.Repository, sd *driver.SystemdDriver, cd *driver.DockerComposeDriver, c config.Config) *Operations {
+	return &Operations{workloads: w, tasks: t, servers: s, systemd: sd, compose: cd, cfg: c}
+}
+
+func (o *Operations) requireSystemdDriver() (*driver.SystemdDriver, error) {
+	if o == nil || o.systemd == nil {
+		return nil, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "systemd driver is not configured", nil)
+	}
+	return o.systemd, nil
+}
+
+func (o *Operations) requireComposeDriver() (*driver.DockerComposeDriver, error) {
+	if o == nil || o.compose == nil {
+		return nil, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "docker compose driver is not configured", nil)
+	}
+	return o.compose, nil
 }
 
 type snapshotWorkload Workload // Persist only one copy of the configuration, without HTTP aliases.
 type executionSnapshot struct {
-	Workload snapshotWorkload
-	Artifact artifact.Artifact
+	Workload     snapshotWorkload
+	Artifact     artifact.Artifact
+	PurgeVolumes bool
+}
+
+func validateActionForWorkload(w Workload, action string, purge *bool) error {
+	switch w.Type {
+	case TypeBinary, TypeSystemdService:
+		switch action {
+		case task.ActionDeploy, task.ActionStart, task.ActionStop, task.ActionRestart, task.ActionRemove:
+		default:
+			return validationError("action", "unsupported", "unsupported workload action")
+		}
+		if purge != nil && (action != task.ActionRemove || *purge) {
+			return validationError("purge_volumes", "unsupported", "volume removal is only supported for compose workloads")
+		}
+	case TypeDockerCompose:
+		switch action {
+		case task.ActionDeploy, task.ActionStart, task.ActionStop, task.ActionRestart, task.ActionRemove:
+		default:
+			return validationError("action", "unsupported", "unsupported workload action")
+		}
+		if purge != nil && action != task.ActionRemove {
+			return validationError("purge_volumes", "unsupported", "purge_volumes is only supported for remove action")
+		}
+	case TypeSystemdTimer:
+		switch action {
+		case task.ActionDeploy, task.ActionStart, task.ActionStop, task.ActionTrigger, task.ActionRemove:
+		default:
+			return validationError("action", "unsupported", "unsupported workload action")
+		}
+		if purge != nil && (action != task.ActionRemove || *purge) {
+			return validationError("purge_volumes", "unsupported", "volume removal is only supported for compose workloads")
+		}
+	default:
+		return validationError("type", "unsupported", "unsupported workload type")
+	}
+
+	if w.DeployedRevision == 0 && (action == task.ActionStart || action == task.ActionStop || action == task.ActionRestart || action == task.ActionTrigger) {
+		return validationError("action", "not_deployed", "workload has not been deployed")
+	}
+	return nil
 }
 
 func (o *Operations) Enqueue(ctx context.Context, id, action string, purge *bool) (task.Task, error) {
@@ -46,18 +103,16 @@ func (o *Operations) Enqueue(ctx context.Context, id, action string, purge *bool
 		if err != nil {
 			return p, err
 		}
-		if w.Type != TypeBinary && w.Type != TypeSystemdService || action == task.ActionTrigger {
-			return p, validationError("action", "unsupported", "unsupported workload action")
-		}
-		if purge != nil && (action != task.ActionRemove || *purge) {
-			return p, validationError("purge_volumes", "unsupported", "volume removal is only supported for compose workloads")
-		}
-		if w.DeployedRevision == 0 && (action == task.ActionStart || action == task.ActionStop || action == task.ActionRestart) {
-			return p, validationError("action", "not_deployed", "workload has not been deployed")
+		if err := validateActionForWorkload(w, action, purge); err != nil {
+			return p, err
 		}
 		snap := executionSnapshot{Workload: snapshotWorkload(w)}
 		payload := map[string]any{"workload_name": w.Name, "workload_slug": w.Slug, "config_revision": w.ConfigRevision}
-		if purge != nil {
+		if action == task.ActionRemove && w.Type == TypeDockerCompose {
+			purgeVolumes := purge != nil && *purge
+			snap.PurgeVolumes = purgeVolumes
+			payload["purge_volumes"] = purgeVolumes
+		} else if purge != nil {
 			payload["purge_volumes"] = *purge
 		}
 		if action == task.ActionDeploy && w.Type == TypeBinary {
@@ -144,7 +199,7 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 		state, err = o.execute(remoteCtx, e, snap, ref)
 		cancel()
 	}
-	// Deploy and control already read systemctl show after their last remote mutation.
+	// Deploy and control already query remote state after their last remote mutation.
 	// Refresh on failure as well, but preserve the original action error and revision.
 	var actionError *apperr.AppError
 	invalidInput := errors.As(err, &actionError) && actionError.Code == apperr.CodeValidationError
@@ -153,7 +208,7 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	}
 	if err != nil && !invalidInput && ref.Target.ServerID != "" && !offline && ctx.Err() == nil {
 		refreshCtx, cancel := o.queryContext(ctx)
-		observed, refreshErr := o.driver.SyncStatus(refreshCtx, driver.SyncStatusRequest{WorkloadRef: ref})
+		observed, refreshErr := o.syncByType(refreshCtx, w.Type, ref)
 		cancel()
 		if refreshErr == nil {
 			state = observed
@@ -181,19 +236,110 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 
 func (o *Operations) execute(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef) (string, error) {
 	control := driver.ControlRequest{WorkloadRef: ref, Output: e.Output}
+	w := s.Workload
 	switch e.Task.Action {
-	case task.ActionStart:
-		return o.driver.Start(ctx, control)
-	case task.ActionStop:
-		return o.driver.Stop(ctx, control)
-	case task.ActionRestart:
-		return o.driver.Restart(ctx, control)
-	case task.ActionRemove:
-		return "", o.driver.Remove(ctx, control)
 	case task.ActionDeploy:
 		return o.deploy(ctx, e, s, ref)
+	case task.ActionStart:
+		switch w.Type {
+		case TypeBinary, TypeSystemdService:
+			sd, err := o.requireSystemdDriver()
+			if err != nil {
+				return "", err
+			}
+			return sd.Start(ctx, control)
+		case TypeDockerCompose:
+			cd, err := o.requireComposeDriver()
+			if err != nil {
+				return "", err
+			}
+			return cd.Start(ctx, control)
+		case TypeSystemdTimer:
+			sd, err := o.requireSystemdDriver()
+			if err != nil {
+				return "", err
+			}
+			return sd.StartTimer(ctx, control)
+		default:
+			return "", validationError("type", "unsupported", "unsupported workload type")
+		}
+	case task.ActionStop:
+		switch w.Type {
+		case TypeBinary, TypeSystemdService:
+			sd, err := o.requireSystemdDriver()
+			if err != nil {
+				return "", err
+			}
+			return sd.Stop(ctx, control)
+		case TypeDockerCompose:
+			cd, err := o.requireComposeDriver()
+			if err != nil {
+				return "", err
+			}
+			return cd.Stop(ctx, control)
+		case TypeSystemdTimer:
+			sd, err := o.requireSystemdDriver()
+			if err != nil {
+				return "", err
+			}
+			return sd.StopTimer(ctx, control)
+		default:
+			return "", validationError("type", "unsupported", "unsupported workload type")
+		}
+	case task.ActionRestart:
+		switch w.Type {
+		case TypeBinary, TypeSystemdService:
+			sd, err := o.requireSystemdDriver()
+			if err != nil {
+				return "", err
+			}
+			return sd.Restart(ctx, control)
+		case TypeDockerCompose:
+			cd, err := o.requireComposeDriver()
+			if err != nil {
+				return "", err
+			}
+			return cd.Restart(ctx, control)
+		default:
+			return "", validationError("action", "unsupported", "unsupported workload action")
+		}
+	case task.ActionTrigger:
+		if w.Type != TypeSystemdTimer {
+			return "", validationError("action", "unsupported", "unsupported workload action")
+		}
+		sd, err := o.requireSystemdDriver()
+		if err != nil {
+			return "", err
+		}
+		return sd.TriggerTimer(ctx, control)
+	case task.ActionRemove:
+		switch w.Type {
+		case TypeBinary, TypeSystemdService:
+			sd, err := o.requireSystemdDriver()
+			if err != nil {
+				return "", err
+			}
+			return "", sd.Remove(ctx, control)
+		case TypeDockerCompose:
+			cd, err := o.requireComposeDriver()
+			if err != nil {
+				return "", err
+			}
+			return "", cd.Remove(ctx, driver.RemoveComposeRequest{
+				ControlRequest: control,
+				PurgeVolumes:   s.PurgeVolumes,
+			})
+		case TypeSystemdTimer:
+			sd, err := o.requireSystemdDriver()
+			if err != nil {
+				return "", err
+			}
+			return "", sd.RemoveTimer(ctx, control)
+		default:
+			return "", validationError("type", "unsupported", "unsupported workload type")
+		}
 	default:
-		return "", errors.New("unsupported task action")
+		return "", validationError("action", "unsupported", "unsupported workload action")
 	}
 }
 
@@ -203,45 +349,155 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 		_, err := o.workloads.db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID)
 		return err
 	}
-	if w.Type == TypeSystemdService {
+	switch w.Type {
+	case TypeSystemdService:
+		sd, err := o.requireSystemdDriver()
+		if err != nil {
+			return "", err
+		}
 		spec, err := DecodeSystemdServiceSpec(w.Spec)
 		if err != nil {
 			return "", err
 		}
-		r, err := o.driver.DeploySystemdService(ctx, driver.DeploySystemdServiceRequest{
+		r, err := sd.DeploySystemdService(ctx, driver.DeploySystemdServiceRequest{
 			BeforeMutation: beforeMutation,
 			WorkloadRef:    ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
 			ExecStart: spec.ExecStart, WorkingDir: spec.WorkingDir, RunUser: spec.RunUser,
 			RestartPolicy: spec.RestartPolicy, ExtraUnitOptions: spec.ExtraUnitOptions, Env: w.Env, Output: e.Output,
 		})
 		return r.ObservedState, err
+	case TypeBinary:
+		sd, err := o.requireSystemdDriver()
+		if err != nil {
+			return "", err
+		}
+		spec, err := DecodeBinarySpec(w.Spec)
+		if err != nil {
+			return "", err
+		}
+		a := s.Artifact
+		f, err := os.Open(filepath.Join(o.cfg.DataDir, a.StoragePath))
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		files := make([]driver.ConfigFile, 0, len(spec.ConfigFiles))
+		for _, cf := range spec.ConfigFiles {
+			files = append(files, driver.ConfigFile{Path: cf.Path, Content: cf.Content, Mode: cf.Mode})
+		}
+		r, err := sd.DeployBinary(ctx, driver.DeployBinaryRequest{
+			BeforeMutation: beforeMutation,
+			WorkloadRef:    ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
+			ArtifactID: a.ID, ArtifactFilename: a.Filename, ArtifactSHA256: a.SHA256, ArtifactContent: f,
+			Args: spec.Args, WorkingDir: spec.WorkingDir, RunUser: spec.RunUser, RestartPolicy: spec.RestartPolicy,
+			ConfigFiles: files, Env: w.Env, Output: e.Output,
+		})
+		return r.ObservedState, err
+	case TypeDockerCompose:
+		cd, err := o.requireComposeDriver()
+		if err != nil {
+			return "", err
+		}
+		spec, err := DecodeDockerComposeSpec(w.Spec)
+		if err != nil {
+			return "", err
+		}
+		r, err := cd.Deploy(ctx, driver.DeployComposeRequest{
+			BeforeMutation: beforeMutation,
+			WorkloadRef:    ref,
+			TaskID:         e.Task.ID,
+			DesiredState:   w.DesiredState,
+			ComposeYAML:    spec.ComposeYAML,
+			PullBeforeUp:   spec.PullBeforeUp,
+			Env:            w.Env,
+			Output:         e.Output,
+		})
+		return r.ObservedState, err
+	case TypeSystemdTimer:
+		sd, err := o.requireSystemdDriver()
+		if err != nil {
+			return "", err
+		}
+		spec, err := DecodeSystemdTimerSpec(w.Spec)
+		if err != nil {
+			return "", err
+		}
+		onCalendars, err := ResolveTimerSchedules(spec.ScheduleType, spec.Schedule)
+		if err != nil {
+			return "", err
+		}
+		r, err := sd.DeploySystemdTimer(ctx, driver.DeploySystemdTimerRequest{
+			BeforeMutation: beforeMutation,
+			WorkloadRef:    ref,
+			TaskID:         e.Task.ID,
+			Description:    w.Name,
+			DesiredState:   w.DesiredState,
+			ExecStart:      spec.ExecStart,
+			ScriptContent:  spec.ScriptContent,
+			OnCalendars:    onCalendars,
+			Persistent:     spec.Persistent,
+			WorkingDir:     spec.WorkingDir,
+			RunUser:        spec.RunUser,
+			Env:            w.Env,
+			Output:         e.Output,
+		})
+		return r.ObservedState, err
+	default:
+		return "", validationError("type", "unsupported", "unsupported workload type")
 	}
-	spec, err := DecodeBinarySpec(w.Spec)
-	if err != nil {
-		return "", err
+}
+
+func (o *Operations) syncByType(ctx context.Context, workloadType string, ref driver.WorkloadRef) (string, error) {
+	req := driver.SyncStatusRequest{WorkloadRef: ref}
+	switch workloadType {
+	case TypeBinary, TypeSystemdService:
+		sd, err := o.requireSystemdDriver()
+		if err != nil {
+			return "", err
+		}
+		return sd.SyncStatus(ctx, req)
+	case TypeDockerCompose:
+		cd, err := o.requireComposeDriver()
+		if err != nil {
+			return "", err
+		}
+		return cd.SyncStatus(ctx, req)
+	case TypeSystemdTimer:
+		sd, err := o.requireSystemdDriver()
+		if err != nil {
+			return "", err
+		}
+		return sd.SyncTimerStatus(ctx, req)
+	default:
+		return "", validationError("type", "unsupported", "unsupported workload type")
 	}
-	a := s.Artifact
-	f, err := os.Open(filepath.Join(o.cfg.DataDir, a.StoragePath))
-	if err != nil {
-		return "", err
+}
+
+func (o *Operations) readLogsByType(ctx context.Context, workloadType string, req driver.ReadLogsRequest) (string, error) {
+	switch workloadType {
+	case TypeBinary, TypeSystemdService, TypeSystemdTimer:
+		sd, err := o.requireSystemdDriver()
+		if err != nil {
+			return "", err
+		}
+		return sd.ReadLogs(ctx, req)
+	case TypeDockerCompose:
+		cd, err := o.requireComposeDriver()
+		if err != nil {
+			return "", err
+		}
+		return cd.ReadLogs(ctx, req)
+	default:
+		return "", validationError("type", "unsupported", "unsupported workload type")
 	}
-	defer f.Close()
-	files := make([]driver.ConfigFile, 0, len(spec.ConfigFiles))
-	for _, cf := range spec.ConfigFiles {
-		files = append(files, driver.ConfigFile{Path: cf.Path, Content: cf.Content, Mode: cf.Mode})
-	}
-	r, err := o.driver.DeployBinary(ctx, driver.DeployBinaryRequest{
-		BeforeMutation: beforeMutation,
-		WorkloadRef:    ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
-		ArtifactID: a.ID, ArtifactFilename: a.Filename, ArtifactSHA256: a.SHA256, ArtifactContent: f,
-		Args: spec.Args, WorkingDir: spec.WorkingDir, RunUser: spec.RunUser, RestartPolicy: spec.RestartPolicy,
-		ConfigFiles: files, Env: w.Env, Output: e.Output,
-	})
-	return r.ObservedState, err
 }
 
 func (o *Operations) queryContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, time.Duration(o.cfg.ProbeTimeoutSec)*time.Second)
+	timeoutSec := o.cfg.ProbeTimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = config.DefaultProbeTimeoutSec
+	}
+	return context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 }
 
 func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
@@ -272,7 +528,7 @@ func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 	if !offline {
 		probe, cancel := o.queryContext(ctx)
 		defer cancel()
-		state, err = o.driver.SyncStatus(probe, driver.SyncStatusRequest{WorkloadRef: ref})
+		state, err = o.syncByType(probe, w.Type, ref)
 		if err != nil {
 			return w, redactOperationError(err, secrets)
 		}
@@ -296,8 +552,8 @@ func (o *Operations) Logs(ctx context.Context, id string, lines int) (string, er
 	}
 	probe, cancel := o.queryContext(ctx)
 	defer cancel()
-	logs, err := o.driver.ReadLogs(probe, driver.ReadLogsRequest{WorkloadRef: ref, Lines: lines})
-	// A deploy can be admitted while journalctl is reading. Include its snapshot too.
+	logs, err := o.readLogsByType(probe, w.Type, driver.ReadLogsRequest{WorkloadRef: ref, Lines: lines})
+	// A deploy can be admitted while logs are being read. Include its snapshot too.
 	latest, historyErr := o.historicalSecrets(ctx, w)
 	if historyErr != nil {
 		return "", historyErr
@@ -330,14 +586,41 @@ func redactOperationError(err error, secrets []string) error {
 }
 
 func (o *Operations) Refresh(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ws, err := o.workloads.List(ctx, ListFilter{})
-	if err != nil {
+	if err != nil || len(ws) == 0 {
 		return
 	}
+	limit := o.cfg.TaskMaxConcurrency
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > len(ws) {
+		limit = len(ws)
+	}
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
 	for _, w := range ws {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		case sem <- struct{}{}:
+		}
 		if ctx.Err() != nil {
+			<-sem
+			wg.Wait()
 			return
 		}
-		_, _ = o.Sync(ctx, w.ID)
+		wg.Add(1)
+		id := w.ID
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			_, _ = o.Sync(ctx, id)
+		}()
 	}
+	wg.Wait()
 }

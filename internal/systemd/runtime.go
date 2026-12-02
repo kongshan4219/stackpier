@@ -31,7 +31,14 @@ func New(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.
 	w.SetActiveTaskCheck(t.ActiveTaskIDTx)
 	a := artifact.NewService(db, cfg.DataDir, cfg.MaxArtifactSizeBytes, w.ArtifactReferenceCheck(t.ReferencedWorkloadIDsTx))
 	a.SetLogger(logger)
-	o := workload.NewOperations(w, t, servers, driver.NewSystemdDriver(exec, nil), cfg)
+	o := workload.NewOperations(
+		w,
+		t,
+		servers,
+		driver.NewSystemdDriver(exec, nil),
+		driver.NewDockerComposeDriver(exec, nil),
+		cfg,
+	)
 	t.SetRunner(o)
 	return &Runtime{completed: completed, Artifacts: a, Workloads: w, Tasks: t, Operations: o}
 }
