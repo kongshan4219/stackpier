@@ -3,12 +3,46 @@ package driver_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
+
+// A different logical key must not turn an external volume into a managed one.
+func TestM4ComposeConflictingVolumeRoles(t *testing.T) {
+	const model = `{"name":"stackpier-blog","services":{"web":{"image":"example","volumes":[{"type":"volume","source":"managed","target":"/app"},{"type":"volume","source":"shared","target":"/media"}]}},"volumes":{"managed":{"name":"shared-media"},"shared":{"name":"shared-media","external":true}}}`
+	for _, op := range []string{"deploy", "purge", "keep"} {
+		t.Run(op, func(t *testing.T) {
+			f := &rvFixture{files: map[string]string{rvDir + "/compose.yaml": model}, owners: map[string]string{rvExternal: "neighbor"}}
+			d := driver.NewDockerComposeDriver(f, f)
+			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			var err error
+			if op == "deploy" {
+				_, err = d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, DeployedRevision: 1, ComposeYAML: model})
+			} else {
+				err = d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: op == "purge"})
+			}
+			if f.owners[rvExternal] != "neighbor" {
+				t.Fatal("external volume was removed or claimed")
+			}
+			if op == "keep" {
+				if err != nil || len(f.down) != 1 || f.down[0] != "down --remove-orphans" {
+					t.Fatalf("ordinary down should remain available: %v, down=%v", err, f.down)
+				}
+			} else {
+				appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+				details, _ := appErr.Details.(map[string]any)
+				if details["field"] != "spec.compose_yaml" || details["reason"] != "conflicting_volume_roles" || f.running || len(f.down) != 0 {
+					t.Fatalf("conflicting roles must fail before mutation: details=%v running=%t down=%v", details, f.running, f.down)
+				}
+			}
+		})
+	}
+}
 
 // A bound Engine and a matching physical name do not establish ownership of
 // an existing non-external volume. Reject before Compose can mount it.

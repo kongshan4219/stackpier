@@ -119,6 +119,49 @@ func TestComposeDeployPrebuiltImages(t *testing.T) {
 	}
 }
 
+func TestComposeControlLegacyBuildOnly(t *testing.T) {
+	for _, action := range []string{"start", "restart", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			host := m41RestartHost()
+			base := host.execFn
+			var acted bool
+			host.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, " config --format json") {
+					return remote.CommandResult{Stdout: `{"services":{"web":{"build":{"context":"/legacy"}}}}`}, nil
+				}
+				if strings.HasSuffix(cmd, " "+action) {
+					acted = true
+				}
+				if acted && action == "stop" && strings.Contains(cmd, " ps -a --format json") {
+					return remote.CommandResult{Stdout: `[{"Service":"web","State":"exited","ExitCode":0,"Labels":"com.docker.compose.oneoff=False"}]`}, nil
+				}
+				return base(ctx, target, cmd)
+			}
+			d := driver.NewDockerComposeDriver(host, nil)
+			control := d.Start
+			if action == "restart" {
+				control = d.Restart
+			} else if action == "stop" {
+				control = d.Stop
+			}
+			state, err := control(t.Context(), driver.ControlRequest{WorkloadRef: driver.WorkloadRef{
+				Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web", ComposeEngine: testComposeEngine(),
+			}})
+			if action == "stop" {
+				if err != nil || !acted || state != driver.ObservedStateStopped {
+					t.Fatalf("stop must remain available: acted=%t state=%q err=%v", acted, state, err)
+				}
+				return
+			}
+			appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+			details, _ := appErr.Details.(map[string]any)
+			if acted || details["reason"] != "image_required" {
+				t.Fatalf("expected image_required before %s: acted=%t err=%v", action, acted, err)
+			}
+		})
+	}
+}
+
 func TestComposeCandidateAndProjectChecks(t *testing.T) {
 	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}
 	for _, failure := range []string{"unconfirmed paths", "bad yaml", "outside bind", "outside default", "outside recursive", "outside writable", "bind ownership", "mounted bind", "nested mount", "pull", "up", "missing service", "residual container", "residual network", "residual volume", "unknown resources", "mkdir unconfirmed", "mkdir collision"} {

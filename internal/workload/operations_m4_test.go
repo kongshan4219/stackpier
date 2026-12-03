@@ -51,6 +51,10 @@ type m4FakeRemote struct {
 	composeEnvFiles map[string]bool   // project -> .env exists
 	composeLogs     map[string]string // project -> logs output
 
+	candidateModel string // resolved stage input (optional)
+	publishedModel string // resolved published input (optional)
+	containerList  string // project inventory for control preflight
+
 	serviceState map[string]string // unit -> active|inactive|failed
 	timerState   map[string]string // timerUnit -> active|inactive|failed
 	installed    map[string]bool   // serverID/unit -> true
@@ -165,7 +169,16 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 		return remote.CommandResult{Stdout: "Normalized form: ok\n"}, nil
 	}
 
+	if strings.Contains(cmd, "docker container ls -aq --no-trunc") {
+		return remote.CommandResult{Stdout: f.containerList}, nil
+	}
 	if strings.Contains(cmd, " config --format json") {
+		if f.publishedModel != "" && strings.Contains(cmd, "-f '/opt/stackpier/workloads/") {
+			return remote.CommandResult{Stdout: f.publishedModel}, nil
+		}
+		if f.candidateModel != "" && strings.Contains(cmd, "-f '/tmp/stackpier-stage-") {
+			return remote.CommandResult{Stdout: f.candidateModel}, nil
+		}
 		return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"}}}`}, nil
 	}
 	// 5. Docker compose commands

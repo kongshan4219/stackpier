@@ -264,10 +264,13 @@ func shouldRefreshAfterFailure(w Workload, err error) bool {
 	switch w.Type {
 	case TypeDockerCompose:
 		// The local spec decoder and remote Compose checks share a field.
-		// Only validation performed on the candidate warrants SSH.
+		// Refresh only for checks made on the remote model or deployed project.
+		if details["field"] == "purge_volumes" && details["reason"] == "volume_ownership_unconfirmed" {
+			return true
+		}
 		if details["field"] == "spec.compose_yaml" {
 			switch details["reason"] {
-			case "invalid_compose_config", "image_required", "unsafe_bind_source":
+			case "invalid_compose_config", "image_required", "unsafe_bind_source", "conflicting_volume_roles", "container_mounts_unconfirmed":
 				return true
 			}
 		}

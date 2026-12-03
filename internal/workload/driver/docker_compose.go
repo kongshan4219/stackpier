@@ -134,11 +134,11 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	if err != nil {
 		return DeployResult{}, err
 	}
-	// Validate the resolved services so interpolation and inherited images work.
-	for _, svc := range cfg.Services {
-		if svc.Build != nil && strings.TrimSpace(svc.Image) == "" {
-			return DeployResult{}, validationError("spec.compose_yaml", "image_required", "Compose services with build must specify a prebuilt image")
-		}
+	if err := cfg.requirePrebuiltImages(); err != nil {
+		return DeployResult{}, err
+	}
+	if err := cfg.checkVolumeRoles(); err != nil {
+		return DeployResult{}, err
 	}
 	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stageDir, nil); err != nil {
 		return DeployResult{}, err
@@ -262,8 +262,19 @@ func (d *DockerComposeDriver) control(ctx context.Context, req ControlRequest, s
 	if err != nil {
 		return "", err
 	}
+	checkExisting := subcmd == "start" || subcmd == "restart"
+	if checkExisting {
+		if err := cfg.requirePrebuiltImages(); err != nil {
+			return "", err
+		}
+	}
 	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stage, nil); err != nil {
 		return "", err
+	}
+	if checkExisting {
+		if err := d.checkControlMounts(ctx, req.Target, priv, ns.ProjectName, subcmd, cfg); err != nil {
+			return "", err
+		}
 	}
 	cmd := cfg.model.command(priv, ns, subcmd)
 	if err := d.runComposeAction(ctx, req.Target, cmd, stepName, req.Output); err != nil {
@@ -403,6 +414,9 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		}
 		downSubcmd := "down"
 		if req.PurgeVolumes {
+			if err := cfg.checkVolumeRoles(); err != nil {
+				return err
+			}
 			downSubcmd = "down -v"
 		}
 		downCmd = cfg.model.command(priv, ns, downSubcmd+" --remove-orphans")

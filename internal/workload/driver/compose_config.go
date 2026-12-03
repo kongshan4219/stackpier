@@ -153,8 +153,10 @@ func invalidComposeConfig() error {
 }
 
 type composeVolume struct {
-	Type   string `json:"type"`
-	Source string `json:"source"`
+	Type     string `json:"type"`
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"read_only"`
 }
 
 type composeResource struct {
@@ -175,6 +177,8 @@ type composeConfig struct {
 		} `json:"deploy"`
 	} `json:"services"`
 	Volumes map[string]struct {
+		Name       string            `json:"name"`
+		External   bool              `json:"external"`
 		DriverOpts map[string]string `json:"driver_opts"`
 	} `json:"volumes"`
 }
@@ -262,6 +266,30 @@ func (d *DockerComposeDriver) prepareResourceEnv(ctx context.Context, target rem
 
 func invalidResourceEnv() error {
 	return validationError("spec.compose_yaml", "invalid_compose_config", "Compose resource requires a variable from the managed workload environment")
+}
+
+// Roles belong to Engine names, not to logical keys in the Compose model.
+func (cfg composeConfig) checkVolumeRoles() error {
+	roles := make(map[string]bool, len(cfg.Volumes))
+	for _, volume := range cfg.Volumes {
+		if volume.Name == "" {
+			return invalidComposeConfig()
+		}
+		if external, seen := roles[volume.Name]; seen && external != volume.External {
+			return validationError("spec.compose_yaml", "conflicting_volume_roles", "a Compose volume cannot be both managed and external")
+		}
+		roles[volume.Name] = volume.External
+	}
+	return nil
+}
+
+func (cfg composeConfig) requirePrebuiltImages() error {
+	for _, svc := range cfg.Services {
+		if svc.Build != nil && strings.TrimSpace(svc.Image) == "" {
+			return validationError("spec.compose_yaml", "image_required", "Compose services with build must specify a prebuilt image")
+		}
+	}
+	return nil
 }
 
 func (cfg composeConfig) expectedServices() map[string]bool {
