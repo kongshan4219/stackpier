@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>已实现功能 · StackPier</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --base: #f5f7fa;
+      --surface: #fff;
+      --ink: #11253c;
+      --body: #384d65;
+      --muted: #526781;
+      --line: #dae3ec;
+      --accent: #005f69;
+      --accent-tint: #e7f4f4;
+      --mono: "Cascadia Code", Consolas, "SFMono-Regular", monospace;
+      font-family: "Segoe UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--base); color: var(--ink); line-height: 1.65; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    :focus-visible { outline: 3px solid #16858e; outline-offset: 3px; }
+    h1, h2, h3, h4, p, dl, dd { margin: 0; }
+    [hidden] { display: none !important; }
+    code { font-family: var(--mono); font-size: .9em; overflow-wrap: anywhere; }
+    p code, dd code { background: #ecf2f7; border-radius: 3px; padding: .08em .28em; }
+    .wrap { width: min(1160px, calc(100% - 64px)); margin-inline: auto; }
+    .skip { position: absolute; inset-block-start: -100px; inset-inline-start: 16px; z-index: 2; }
+    .skip:focus { inset-block-start: 16px; padding: 8px 14px; background: #fff; }
+    .hero {
+      color: #fff;
+      background: radial-gradient(ellipse at right top, #14596b 0%, transparent 57%), #112a42;
+      border-block-end: 4px solid #478e96;
+    }
+    .hero .wrap { padding-block: 43px 42px; }
+    .brand { color: #a9dfe0; font: 700 1rem var(--mono); letter-spacing: .04em; }
+    h1 { margin-block: 13px 9px; font-size: clamp(2rem, 5vw, 3.5rem); letter-spacing: -.035em; line-height: 1.18; }
+    .hero-text { max-width: 62ch; color: #d9e7f1; font-size: clamp(1rem, 2vw, 1.15rem); text-wrap: pretty; }
+    .overview { display: flex; flex-wrap: wrap; gap: 13px 29px; margin-block-start: 24px; }
+    .overview > div { display: flex; align-items: baseline; gap: 8px; }
+    .overview dt { font-size: .82rem; color: #bfd6e1; }
+    .overview dd { font: 700 .95rem var(--mono); }
+    .overview code { background: transparent; padding: 0; font-size: inherit; }
+    .layout { display: grid; grid-template-columns: 185px minmax(0, 1fr); align-items: start; gap: 34px; padding-block: 35px 54px; }
+    .toc { position: sticky; inset-block-start: 25px; }
+    .toc-title { color: var(--muted); font-size: .84rem; font-weight: 700; padding: 0 12px 8px; }
+    .toc ul { list-style: none; padding: 0; margin: 0; border-inline-start: 1px solid var(--line); }
+    .toc a { display: block; color: var(--body); padding: 6px 12px; text-decoration: none; border-radius: 0 6px 6px 0; }
+    .toc a:hover, .toc a:focus-visible { color: var(--accent); background: var(--accent-tint); }
+    main { min-width: 0; }
+    .feature-section {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: clamp(18px, 3vw, 29px);
+      margin-block-end: 18px;
+      scroll-margin-block-start: 20px;
+    }
+    .section-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 12px; }
+    h2 { font-size: clamp(1.4rem, 3vw, 1.67rem); line-height: 1.3; }
+    .milestone { background: var(--accent-tint); color: var(--accent); border-radius: 5px; padding: 4px 8px; font: 700 .76rem var(--mono); white-space: nowrap; }
+    .intro { color: var(--body); margin-block: 9px 16px; }
+    .fact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 23px; }
+    .fact { border-block-start: 1px solid var(--line); padding-block: 11px 9px; }
+    dt { font-weight: 700; }
+    .fact dd { color: var(--body); margin-block-start: 3px; font-size: .94rem; }
+    .subhead { margin: 19px 0 10px; font-size: 1.14rem; }
+    .type-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .type-card { background: #f4f8fb; border: 1px solid var(--line); border-radius: 9px; padding: 14px; }
+    .type-name { color: var(--accent); font-weight: 700; }
+    .type-name code { background: transparent; padding: 0; }
+    .type-card h4 { margin-block: 3px 5px; font-size: 1rem; }
+    .type-card p:not(.type-name) { color: var(--body); font-size: .92rem; }
+    .type-card .type-actions { border-block-start: 1px solid var(--line); margin-block-start: 9px; padding-block-start: 7px; }
+    .type-actions strong { color: var(--ink); margin-inline-end: .25em; }
+    .note { margin-block-start: 11px; color: var(--muted); font-size: .88rem; }
+    .search { margin-block: 16px 12px; }
+    .search label { display: block; font-weight: 700; font-size: .93rem; margin-block-end: 5px; }
+    .search input { display: block; width: min(100%, 29rem); font: inherit; color: var(--ink); border: 1px solid #91a7bc; padding: 7px 10px; border-radius: 6px; }
+    .results { margin-block-start: 4px; font-size: .82rem; color: var(--muted); }
+    table { table-layout: fixed; border-collapse: collapse; width: 100%; font-size: .88rem; }
+    th, td { text-align: start; vertical-align: top; border-block-end: 1px solid var(--line); padding: 9px 7px; overflow-wrap: anywhere; }
+    thead { background: #edf3f8; }
+    thead th:nth-child(1) { width: 5rem; }
+    thead th:nth-child(2) { width: 47%; }
+    thead th:nth-child(3) { width: 4rem; }
+    tbody th { font-weight: 500; }
+    tbody td { color: var(--body); }
+    .method { border-radius: 3px; padding: .13em .35em; font: 700 .75rem var(--mono); background: #e6eff8; color: #194c78; }
+    .method.post { background: #e7f4ea; color: #16603a; }
+    .method.patch { background: #f8f0da; color: #704807; }
+    .method.delete { background: #f8e9ec; color: #8d2937; }
+    .http-status { font-family: var(--mono); }
+    .source-list { padding-inline-start: 1.2em; margin-block: 12px 0; }
+    .source-list li + li { margin-block-start: 5px; }
+    @media (max-width: 880px) {
+      .wrap { width: calc(100% - 40px); }
+      .layout { grid-template-columns: 140px minmax(0, 1fr); gap: 18px; }
+    }
+    @media (max-width: 680px) {
+      .wrap { width: calc(100% - 28px); }
+      .hero .wrap { padding-block: 27px 24px; }
+      .layout { display: block; padding-block: 16px 30px; }
+      .toc { position: static; margin-block-end: 16px; }
+      .toc-title { padding: 0 0 5px; }
+      .toc ul { display: flex; flex-wrap: wrap; gap: 4px; border: 0; }
+      .toc a { padding: 4px 7px; border: 1px solid var(--line); border-radius: 5px; font-size: .84rem; }
+      .feature-section { margin-block-end: 12px; }
+      .fact-grid, .type-grid { grid-template-columns: minmax(0, 1fr); }
+      table { font-size: .81rem; }
+      th, td { padding: 7px 4px; }
+      thead th:nth-child(1) { width: 3.45rem; }
+      thead th:nth-child(2) { width: 42%; }
+      thead th:nth-child(3) { width: 2rem; }
+      .method { font-size: .66rem; }
+    }
+    @media print {
+      body, .hero { background: #fff; color: #111; }
+      .hero { border-color: #aaa; }
+      .hero .wrap { padding-block: 8px 16px; }
+      .hero-text, .brand, .overview dt { color: #444; }
+      .wrap { width: 100%; }
+      .layout { display: block; padding: 12px 0; }
+      .toc, .search, .skip { display: none !important; }
+      .feature-section { padding: 12px; }
+      .fact, .type-card, tr { break-inside: avoid; }
+      h2, h3 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="hero">
+    <div class="wrap">
+      <p class="brand">StackPier</p>
+      <h1>已实现功能</h1>
+      <p class="hero-text">从接入 Linux 服务器、查看资源指标，到部署和维护工作负载。</p>
+      <dl class="overview">
+        <div><dt>后端里程碑</dt><dd>M0–M4.1</dd></div>
+        <div><dt>工作负载类型</dt><dd>4</dd></div>
+        <div><dt>HTTP 操作</dt><dd>28</dd></div>
+        <div><dt>源码基准</dt><dd><code>2436ac3</code></dd></div>
+      </dl>
+    </div>
+  </header>
+  <div class="layout wrap">
+    <nav class="toc" aria-label="页内目录">
+      <p class="toc-title">目录</p>
+      <ul>
+        <li><a href="#system">服务与鉴权</a></li>
+        <li><a href="#servers">服务器管理</a></li>
+        <li><a href="#monitoring">主机监控</a></li>
+        <li><a href="#artifacts">二进制成品</a></li>
+        <li><a href="#workloads">工作负载</a></li>
+        <li><a href="#volumes">Docker 卷管理</a></li>
+        <li><a href="#tasks">异步任务</a></li>
+        <li><a href="#api">API 索引</a></li>
+        <li><a href="#sources">资料依据</a></li>
+      </ul>
+    </nav>
+    <main id="main" tabindex="-1">
+        <section class="feature-section" id="system" aria-labelledby="system-title">
+          <header class="section-head">
+            <h2 id="system-title">服务与鉴权</h2><span class="milestone">M0</span>
+          </header>
+          <p class="intro">单个 Go 二进制运行后端，业务数据由本地 SQLite 持久化。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>配置初始化</dt><dd>从二进制同目录的 <code>config.json</code> 加载配置。文件缺失时创建默认配置并生成 32 字节随机主密钥。启动时校验配置，并以文件中的主密钥同步 SQLite。</dd></div>
+            <div class="fact"><dt>健康检查与 Token</dt><dd>健康检查公开访问。其他 API 均要求有效的主密钥 Bearer Token，客户端可调用专门的核验接口。</dd></div>
+            <div class="fact"><dt>持久化与生命周期</dt><dd>启动时自动应用数据库迁移。数据目录和数据库使用进程锁防止被两个实例同时写入。停机时收拢探测、监控和任务执行后释放资源。</dd></div>
+            <div class="fact"><dt>敏感数据处理</dt><dd>鉴权后的服务器查询可回显 SSH 凭据，工作负载查询可回显环境变量。运行日志、错误详情与任务输出对敏感值脱敏。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="servers" aria-labelledby="servers-title">
+          <header class="section-head">
+            <h2 id="servers-title">服务器管理</h2><span class="milestone">M1</span>
+          </header>
+          <p class="intro">集中登记多台 Linux 服务器，通过 SSH／SFTP 连接目标机。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>服务器台账</dt><dd>创建、列表、详情、局部修改与删除。支持密码或私钥登录、可选私钥口令、免密 <code>sudo</code>、受管目录和单机监控设置。</dd></div>
+            <div class="fact"><dt>连通与能力探测</dt><dd>同步获取系统版本、架构、CPU 核数、总内存，并识别 <code>sudo</code>、<code>systemd</code>、Docker Compose 能力。探测上限 10 秒。缺少个别能力会体现在结果里。</dd></div>
+            <div class="fact"><dt>SSH 主机身份</dt><dd>首次连接保存 HostKey 指纹，后续连接比对。指纹不同时拒绝连接，用户显式确认后可重新抓取并保存。</dd></div>
+            <div class="fact"><dt>目标变更与删除保护</dt><dd>工作负载已触及远端或有活跃任务时，保护主机、端口和受管根目录。仍有关联工作负载时拒绝删除服务器。删除获准后会清理该服务器的本地卷历史，并保留远端卷。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="monitoring" aria-labelledby="monitoring-title">
+          <header class="section-head">
+            <h2 id="monitoring-title">主机监控</h2><span class="milestone">M2</span>
+          </header>
+          <p class="intro">复用 SSH 连接，用 Linux 原生指标持续采集服务器状态。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>定时采集</dt><dd>启用监控的服务器默认每 30 秒采集一次，可调整单机间隔。采集 CPU 使用率、1／5／15 分钟负载、内存、根分区和实际挂载点、网络收发速率及运行时长。</dd></div>
+            <div class="fact"><dt>最新与历史查询</dt><dd>查询单机最新快照，或按 RFC 3339 时间区间查询历史。默认查询最近一小时，可按整秒步长降采样。无样本时，最新接口返回 <code>null</code>。</dd></div>
+            <div class="fact"><dt>离线与恢复</dt><dd>连续 3 次采集失败后标记服务器离线并记录最近错误，后台退避重试，下一次成功时恢复在线。</dd></div>
+            <div class="fact"><dt>样本保留</dt><dd>SQLite 默认保留 7 天原始样本，并在后台定期清理过期记录。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="artifacts" aria-labelledby="artifacts-title">
+          <header class="section-head">
+            <h2 id="artifacts-title">二进制成品</h2><span class="milestone">M3</span>
+          </header>
+          <p class="intro">上传已编译的可执行文件，供 <code>binary</code> 工作负载部署。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>上传与校验</dt><dd>通过 <code>multipart/form-data</code> 提交文件、名称与版本。服务端计算 SHA-256，按内容摘要本地存储并去重。上传默认上限为 256 MiB，可在配置里调整。</dd></div>
+            <div class="fact"><dt>查询与安全删除</dt><dd>可查询成品列表、详情及摘要、大小等元数据。仍被工作负载配置或活跃任务引用时，删除返回 <code>ARTIFACT_IN_USE</code>。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="workloads" aria-labelledby="workloads-title">
+          <header class="section-head">
+            <h2 id="workloads-title">工作负载</h2><span class="milestone">M3–M4.1</span>
+          </header>
+          <p class="intro">按服务器和类型管理配置、发布、运行状态与日志。目标机通过受管路径、单元名或 Compose 项目名隔离。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>配置与发布</dt><dd>创建、列表、详情和局部更新，支持按服务器及类型过滤。可配置发布后的期望状态。编辑会递增 <code>config_revision</code>，<code>has_pending_changes</code> 标出尚未下发的变更，显式部署成功后更新 <code>deployed_revision</code>。</dd></div>
+            <div class="fact"><dt>状态同步</dt><dd>默认每 60 秒批量同步，也在操作完成后回查并支持手动刷新单项。状态观测成功后更新同步时间，服务器离线时显示 <code>server_offline</code>。</dd></div>
+            <div class="fact"><dt>运行日志</dt><dd>从目标机读取近期日志，默认 200 行，上限 2,000 行。systemd 类型读取 journal，Compose 类型读取项目日志。</dd></div>
+            <div class="fact"><dt>卸载与本地删除</dt><dd>异步卸载先确认受管资源已清理，再删除记录。目录有挂载、被引用或无法核实时，保留目录和记录。未触及远端的草稿可直接删，显式 <code>force_local=true</code> 可仅删本地记录。</dd></div>
+          </dl>
+          <h3 class="subhead">四类工作负载</h3>
+          <div class="type-grid">
+            <article class="type-card">
+              <p class="type-name"><code>binary</code></p>
+              <h4>二进制成品服务</h4>
+              <p>引用已上传成品，支持启动参数、配置文件、运行用户和环境变量。通过 SFTP 分发并校验 SHA-256，切换成品链接后由 systemd 托管。</p>
+              <p class="type-actions"><strong>支持操作</strong> 部署、启动、停止、重启、日志、同步、卸载</p>
+            </article>
+            <article class="type-card">
+              <p class="type-name"><code>systemd_service</code></p>
+              <h4>自定义 systemd 服务</h4>
+              <p>按启动命令、工作目录、运行用户、重启策略和白名单单元选项生成受管服务。</p>
+              <p class="type-actions"><strong>支持操作</strong> 部署、启动、停止、重启、日志、同步、卸载</p>
+            </article>
+            <article class="type-card">
+              <p class="type-name"><code>docker_compose</code></p>
+              <h4>Docker Compose 项目</h4>
+              <p>提交 Compose YAML 与环境变量，可在启动前拉取成品镜像。部署先校验候选配置并绑定 Docker Engine。启停和更新检查实际卷挂载，核验后可移除旧服务或挂载关系并保留旧卷。更新失败时保留上次成功修订。</p>
+              <p class="type-actions"><strong>支持操作</strong> 部署、启动、停止、重启、日志、同步、保卷卸载</p>
+            </article>
+            <article class="type-card">
+              <p class="type-name"><code>systemd_timer</code></p>
+              <h4>目标机定时任务</h4>
+              <p>支持命令或脚本、原生 <code>OnCalendar</code>、五段 Cron 和补跑设置。部署时用目标机的 <code>systemd-analyze calendar</code> 校验，安装 <code>.service</code> 和 <code>.timer</code>，由目标机按计划执行。</p>
+              <p class="type-actions"><strong>支持操作</strong> 部署、启用计划、停用计划、手动执行一次、日志、同步、卸载</p>
+            </article>
+          </div>
+          <p class="note">五段 Cron 字段以普通空格分隔，Tab 会被拒绝。工作负载首次成功部署前可提交的异步动作限于部署和卸载。</p>
+        </section>
+
+        <section class="feature-section" id="volumes" aria-labelledby="volumes-title">
+          <header class="section-head">
+            <h2 id="volumes-title">Docker 卷管理</h2><span class="milestone">M4／M4.1</span>
+          </header>
+          <p class="intro">从服务器下查看卷清单、主动盘点和手动删除单个历史卷。卸载 Compose 项目始终保留卷及历史。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>挂载记录</dt><dd>只登记已部署容器实际挂载的 Docker 卷，包含有记录的匿名卷。同一 Engine 上的共享卷只列一条，保留各工作负载、容器、挂载点、读写模式及观测时间。</dd></div>
+            <div class="fact"><dt>本地清单与现场盘点</dt><dd>读取清单直接返回本地历史。主动刷新在已绑定的 Engine 上核对卷和引用，区分 <code>in_use</code>、<code>unused</code>、<code>absent</code>、<code>unknown</code>。外部容器的引用仅显示占用结论。</dd></div>
+            <div class="fact"><dt>单卷删除</dt><dd>仅可删除有成功受管证据、非 external、经现场完整复查无引用的历史卷。已停止或只读容器的挂载仍视为占用。按清单 ID 选卷，执行非强制删除。</dd></div>
+            <div class="fact"><dt>回执与冲突保护</dt><dd>区分本次已删除（<code>deleted</code>）和复查时已不存在（<code>absent</code>），并保留历史。同一服务器的 Compose 部署或卸载进行中时，刷新和删除返回冲突。观测不完整时保留最后一次完整结果。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="tasks" aria-labelledby="tasks-title">
+          <header class="section-head">
+            <h2 id="tasks-title">异步任务</h2><span class="milestone">M3–M4.1</span>
+          </header>
+          <p class="intro">部署、启停、重启、触发和卸载通过队列执行。受理返回 HTTP <code>202</code> 和任务 ID，可轮询任务。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>状态与执行记录</dt><dd>查询列表或单项，支持按服务器、工作负载和状态过滤并分页。记录排队、运行、成功或失败状态，以及时间戳、脱敏输出与结构化错误。</dd></div>
+            <div class="fact"><dt>互斥与排队</dt><dd>同一工作负载只允许一个活动任务，其他工作负载按全局上限并行执行，默认 4 个。受理时固定执行所需配置和成品，后续编辑不改变已排队任务的输入。</dd></div>
+            <div class="fact"><dt>日志与动作进度</dt><dd>任务输出默认保留末尾 512 KiB。Compose 的动作进度写入任务输出，供查询端随任务状态追踪。</dd></div>
+            <div class="fact"><dt>中断恢复与卸载留痕</dt><dd>服务异常重启后，遗留排队或运行中的任务标记为 <code>TASK_INTERRUPTED</code>。卸载成功后仍可查询任务及当时的工作负载名称等快照。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="api" aria-labelledby="api-title">
+          <h2 id="api-title">API 索引</h2>
+          <p class="intro">以下路径统一加前缀 <code>/api/v1</code>。除 <code>/health</code> 外，均使用 Bearer Token。</p>
+          <div class="search" id="api-search" hidden>
+            <label for="api-query">筛选接口</label>
+            <input type="search" id="api-query" placeholder="例如 volumes、POST、任务" aria-controls="api-table" autocomplete="off">
+            <p class="results" id="api-result-count" aria-live="polite"></p>
+          </div>
+          <table id="api-table" aria-labelledby="api-title">
+            <thead><tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">成功码</th><th scope="col">功能</th></tr></thead>
+            <tbody>
+                <tr data-domain="服务与鉴权"><td><span class="method get">GET</span></td><th scope="row"><code>/health</code></th><td class="http-status">200</td><td>检查后端健康，免鉴权</td></tr>
+                <tr data-domain="服务与鉴权"><td><span class="method get">GET</span></td><th scope="row"><code>/auth/verify</code></th><td class="http-status">200</td><td>校验 Bearer Token</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method get">GET</span></td><th scope="row"><code>/servers</code></th><td class="http-status">200</td><td>列出服务器</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers</code></th><td class="http-status">201</td><td>创建服务器</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}</code></th><td class="http-status">200</td><td>获取服务器详情</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/servers/{id}</code></th><td class="http-status">200</td><td>局部更新服务器</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}</code></th><td class="http-status">200</td><td>删除无工作负载的服务器</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/probe</code></th><td class="http-status">200</td><td>探测连通性及主机能力</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/trust-host-key</code></th><td class="http-status">200</td><td>确认并更新 SSH 主机指纹</td></tr>
+                <tr data-domain="主机监控"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/metrics/latest</code></th><td class="http-status">200</td><td>查询最新快照</td></tr>
+                <tr data-domain="主机监控"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/metrics</code></th><td class="http-status">200</td><td>查询历史指标，支持 from、to、step</td></tr>
+                <tr data-domain="二进制成品"><td><span class="method get">GET</span></td><th scope="row"><code>/artifacts</code></th><td class="http-status">200</td><td>列出成品</td></tr>
+                <tr data-domain="二进制成品"><td><span class="method post">POST</span></td><th scope="row"><code>/artifacts</code></th><td class="http-status">201</td><td>上传二进制成品</td></tr>
+                <tr data-domain="二进制成品"><td><span class="method get">GET</span></td><th scope="row"><code>/artifacts/{id}</code></th><td class="http-status">200</td><td>查询成品详情</td></tr>
+                <tr data-domain="二进制成品"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/artifacts/{id}</code></th><td class="http-status">200</td><td>删除未被引用的成品</td></tr>
+                <tr data-domain="工作负载"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads</code></th><td class="http-status">200</td><td>列出工作负载，支持服务器和类型过滤</td></tr>
+                <tr data-domain="工作负载"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads</code></th><td class="http-status">201</td><td>创建工作负载配置</td></tr>
+                <tr data-domain="工作负载"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>查询工作负载详情</td></tr>
+                <tr data-domain="工作负载"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>编辑配置并增加修订号</td></tr>
+                <tr data-domain="工作负载"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>删除草稿或显式仅删除本地记录</td></tr>
+                <tr data-domain="工作负载"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/actions/{action}</code></th><td class="http-status">202</td><td>提交 deploy、start、stop、restart、trigger 或 remove</td></tr>
+                <tr data-domain="工作负载"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/sync</code></th><td class="http-status">200</td><td>同步单项远端状态</td></tr>
+                <tr data-domain="工作负载"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/logs</code></th><td class="http-status">200</td><td>获取运行日志，可指定 lines</td></tr>
+                <tr data-domain="Docker 卷管理"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/docker-volumes</code></th><td class="http-status">200</td><td>读取本地 Docker 卷清单</td></tr>
+                <tr data-domain="Docker 卷管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/docker-volumes/refresh</code></th><td class="http-status">200</td><td>现场核对卷及引用状态</td></tr>
+                <tr data-domain="Docker 卷管理"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/docker-volumes/{volume_id}</code></th><td class="http-status">200</td><td>现场复查后删除选定卷，返回卷记录与结果</td></tr>
+                <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks</code></th><td class="http-status">200</td><td>按条件分页查询任务</td></tr>
+                <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks/{id}</code></th><td class="http-status">200</td><td>查询单项任务及输出</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="feature-section" id="sources" aria-labelledby="sources-title">
+          <h2 id="sources-title">资料依据</h2>
+          <p class="intro">能力以实际后端实现为准，详细协议与验收见项目文档。M5 交互原型与 Web 前端仍在规划中。</p>
+          <ul class="source-list">
+            <li><a href="product/product-design.md">产品设计与里程碑</a></li>
+            <li><a href="spec/api-protocol-spec.md">API 协议与错误码</a></li>
+            <li><a href="spec/data-model-spec.md">配置与数据模型</a></li>
+            <li><a href="spec/remote-runtime-spec.md">目标机运行规则</a></li>
+            <li><a href="acceptance/m4-merge-verification.md">M4 最终验收记录</a></li>
+          </ul>
+        </section>
+    </main>
+  </div>
+  <script>
+    const searchPanel = document.getElementById('api-search');
+    const query = document.getElementById('api-query');
+    const count = document.getElementById('api-result-count');
+    const rows = [...document.querySelectorAll('#api-table tbody tr')].map(row => ({
+      row,
+      text: [...row.cells].map(cell => cell.textContent).join(' ').toLowerCase() + ' ' + row.dataset.domain
+    }));
+
+    function updateResults() {
+      const terms = query.value.trim().toLowerCase().replaceAll('/api/v1', '').split(/\s+/).filter(Boolean);
+      let matches = 0;
+      for (const { row, text } of rows) {
+        row.hidden = !terms.every(term => text.includes(term));
+        if (!row.hidden) matches += 1;
+      }
+      count.textContent = matches ? '显示 ' + matches + ' / ' + rows.length + ' 项' : '没有匹配的接口';
+    }
+
+    query.addEventListener('input', updateResults);
+    updateResults();
+    searchPanel.hidden = false;
+  </script>
+</body>
+</html>
