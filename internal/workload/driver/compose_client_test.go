@@ -174,14 +174,14 @@ check_config "$@" || exit 2
 exec "$COMPOSE_TEST_BIN" "$@"`, "stage/env": env, "stage/compose.yaml": `services:
   base: {image: example, env_file: "` + envFile + `"}
   web:
-    extends: {service: "${BASE_SERVICE:?missing base}"}
+    extends: &base-ref {service: "${BASE_SERVICE:?missing base}"}
     labels: {literal-path: "` + envFile + `"}
     secrets: [token]
     configs: [settings]
     volumes: ["${VOL}:/data"]
     environment: ["VALUE=${SECRET}", "LOCALE=${LC_ALL}", "CLIENT=${HOME}", "CFG=${DOCKER_CONFIG}", "HOST=${DOCKER_HOST}", "CTX=${DOCKER_CONTEXT}"]
-  reset: {extends: {service: "${BASE_SERVICE:?missing base}"}, env_file: !reset []}
-  replaced: {extends: {service: "${BASE_SERVICE:?missing base}"}, env_file: !override [.extra.env]}
+  reset: {extends: *base-ref, env_file: !reset []}
+  replaced: {extends: *base-ref, env_file: !override [.extra.env]}
   chosen: {image: example, profiles: [chosen], env_file: ["${TENANT_ENV_FILE:-.env}", {path: .extra.env, format: raw}, {path: .missing.env, required: false}]}
   omitted: {image: example, profiles: [other]}
 secrets: {token: {environment: DOCKER_HOST}}
@@ -195,7 +195,7 @@ configs: {settings: {environment: HOME}}
 	}
 	files["published/.extra.env"] = "EXTRA=$HOME\nORDER=last\n"
 	if published {
-		files["published/.env"] = "SECRET='previous'\n"
+		files["published/.env"] = "SECRET='previous'\nPUBLISHED_ONLY='previous-only'\n"
 		files["published/compose.yaml"] = `services: {app: {image: example, configs: [settings]}}
 configs: {settings: {environment: SECRET}}`
 	}
@@ -294,8 +294,13 @@ configs: {settings: {environment: SECRET}}`
 		if len(cfg.Services) != 5 {
 			t.Fatal("unexpected selected services")
 		}
+		for name, svc := range cfg.Services {
+			if _, stale := svc.Environment["PUBLISHED_ONLY"]; stale {
+				t.Errorf("%s: %s read the published env_file", phase, name)
+			}
+		}
 		if got := cfg.Services["chosen"].Environment["SECRET"]; got != strings.ReplaceAll(values["SECRET"], "$", "$$") {
-			t.Fatal("selected profile did not read candidate env_file through interpolated path")
+			t.Errorf("%s: selected profile did not read candidate env_file through interpolated path", phase)
 		}
 		if cfg.Services["chosen"].Environment["EXTRA"] != "$$HOME" || cfg.Services["chosen"].Environment["ORDER"] != "last" {
 			t.Fatal("second env_file lost its raw format or precedence")
@@ -309,7 +314,7 @@ configs: {settings: {environment: SECRET}}`
 		want := map[string]string{"SECRET": strings.ReplaceAll(values["SECRET"], "$", "$$"), "LOCALE": values["LC_ALL"], "VALUE": strings.ReplaceAll(values["SECRET"], "$", "$$"), "CLIENT": values["HOME"], "CFG": values["DOCKER_CONFIG"], "HOST": values["DOCKER_HOST"], "CTX": values["DOCKER_CONTEXT"]}
 		for k, v := range want {
 			if web.Environment[k] != v {
-				t.Errorf("incorrect round trip for %s", k)
+				t.Errorf("%s: incorrect round trip for %s", phase, k)
 			}
 		}
 	}
