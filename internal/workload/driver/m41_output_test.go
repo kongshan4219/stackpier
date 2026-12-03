@@ -101,7 +101,10 @@ func TestM41ComposeActionOutput(t *testing.T) {
 			}
 			var exec remote.Executor = host
 			if !stream {
-				exec = struct{ remote.Executor }{host}
+				exec = struct {
+					remote.Executor
+					remote.DuplexExecutor
+				}{host, host}
 			}
 			drv := driver.NewDockerComposeDriver(exec, host)
 			ref := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web", ComposeEngine: testComposeEngine()}

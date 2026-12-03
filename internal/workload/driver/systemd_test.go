@@ -42,6 +42,7 @@ func managedIdentity(cmd string) remote.CommandResult {
 }
 
 type mockStreamRemote struct {
+	directoryReply      func(string) (int, any) // optional overrides for the directory Engine fixture
 	customComposeConfig bool
 	customCheck         bool
 	mu                  sync.Mutex

@@ -37,10 +37,7 @@ type deploymentSource struct{ Project, WorkingDir, ConfigFiles, OneOff, Service 
 type inventoryContainer struct {
 	deploymentSource
 	ID     string
-	Mounts []struct {
-		Type, Name, Destination string
-		RW                      *bool
-	}
+	Mounts []boundSummaryMount
 }
 
 var inventoryVolumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -249,16 +246,6 @@ func (d *DockerComposeDriver) projectVolumeInventory(ctx context.Context, ref Wo
 // supplies an already recorded name, not a request to discover Engine assets.
 func (d *DockerComposeDriver) VolumeState(ctx context.Context, ref WorkloadRef, name string) (string, error) {
 	return d.checkedVolume(ctx, ref, name, false)
-}
-
-// Match only the requested local object's missing response. A missing plugin,
-// failed listing, foreign name or ambiguous command result is not absence.
-func localVolumeMissing(res remote.CommandResult, name string) bool {
-	return volumeDiagnostic(res, "Error response from daemon: get "+name+": no such volume")
-}
-
-func volumeDiagnostic(res remote.CommandResult, exact string) bool {
-	return res.ExitCode == 1 && strings.TrimSpace(res.Stdout) == "" && strings.TrimSpace(res.Stderr) == exact
 }
 
 func volumeInUse() (string, error) {

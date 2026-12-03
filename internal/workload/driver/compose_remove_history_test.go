@@ -43,25 +43,33 @@ func TestUnboundDraftExplicitPurge(t *testing.T) {
 func removalHost(t *testing.T, f *rvFixture, containers ...listedReplica) *mockStreamRemote {
 	t.Helper()
 	containers = slices.Clone(containers)
-	return &mockStreamRemote{customComposeConfig: true, uploadFn: f.Upload, execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+	return &mockStreamRemote{customComposeConfig: true, uploadFn: f.Upload, directoryReply: func(uri string) (int, any) {
+		switch uri {
+		case allURI, allURI + "&" + projectQuery:
+			rows := []any{}
+			for _, c := range containers {
+				rows = append(rows, map[string]any{"Id": c.ID, "Mounts": c.Mounts, "Labels": map[string]string{"com.docker.compose.project": rvProject}})
+			}
+			return 200, rows
+		case localListURI:
+			rows := []any{}
+			for name := range f.owners {
+				rows = append(rows, directoryVolume(name, ""))
+			}
+			return 200, map[string]any{"Volumes": rows, "Warnings": nil}
+		}
+		if name, ok := strings.CutPrefix(uri, directoryAPI+"/volumes/"); ok {
+			if _, found := f.owners[name]; !found {
+				t.Fatal("unknown volume")
+			}
+			return 200, directoryVolume(name, "")
+		}
+		return 0, nil
+	}, execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 		var r remote.CommandResult
 		switch {
-		case strings.HasSuffix(cmd, "docker container ls -aq --no-trunc"), strings.HasSuffix(cmd, "docker container ls -aq --filter 'label=com.docker.compose.project="+rvProject+"'"):
-			for _, c := range containers {
-				r.Stdout += c.ID + "\n"
-			}
-		case strings.HasSuffix(cmd, "docker volume ls -q --filter driver=local"):
-			r.Stdout = strings.Join(slices.Sorted(maps.Keys(f.owners)), "\n")
-		case strings.HasSuffix(cmd, "docker volume ls -q"):
-			t.Fatal("directory clearance must query only local-driver volumes")
-		case strings.Contains(cmd, "docker volume inspect"):
-			for name := range f.owners {
-				if strings.HasSuffix(cmd, " -- '"+name+"'") {
-					r.Stdout = fmt.Sprintf(`{"Name":%q,"Driver":"local","Scope":"local","Mountpoint":%q,"Device":""}`, name, "/var/lib/docker/volumes/"+name+"/_data")
-					return r, nil
-				}
-			}
-			t.Fatal("unknown volume")
+		case strings.Contains(cmd, "docker volume ls"), strings.Contains(cmd, "docker volume inspect"), strings.HasSuffix(cmd, "docker container ls -aq --no-trunc"):
+			t.Fatal("unexpected CLI directory inventory")
 		case strings.Contains(cmd, "realpath -e -P -z"):
 			for p, data := range f.files {
 				if strings.HasSuffix(cmd, "< '"+p+"'") {
@@ -134,7 +142,7 @@ func TestMissingComposePlainDownPreservesVolumes(t *testing.T) {
 			_, volumePresent := f.owners[name]
 			var removed, verified bool
 			for _, call := range host.snapshotCmds() {
-				if strings.Contains(call.Cmd, "docker container ls -aq --filter 'label=com.docker.compose.project="+rvProject+"'") {
+				if call.Cmd == "GET "+allURI {
 					verified = true
 				}
 				if strings.HasSuffix(call.Cmd, "rm -rf -- '"+rvDir+"'") {

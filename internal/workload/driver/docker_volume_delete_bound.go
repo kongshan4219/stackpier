@@ -107,23 +107,13 @@ func boundVolumeExchange(ctx context.Context, stream io.ReadWriter, engineID, na
 // Use the unfiltered all-container summaries, not full container inspections
 // (which include Env). A malformed row after a positive match still vetoes.
 func boundVolumeUsed(ctx context.Context, stream io.ReadWriter, name string) (bool, error) {
-	res, body, err := boundRequest(ctx, stream, http.MethodGet, localVolumeAPI+"/containers/json?all=1", 4<<20)
-	var containers []inventoryContainer
-	if err != nil || res.StatusCode != http.StatusOK || res.Close || json.Unmarshal(body, &containers) != nil || containers == nil {
-		return false, incompleteVolumeInventory()
-	}
-	seen := make(map[string]bool, len(containers))
 	used := false
-	for _, c := range containers {
-		if seen[c.ID] || !sha256HexPattern.MatchString(c.ID) {
-			return false, incompleteVolumeInventory()
-		}
-		seen[c.ID] = true
-		if err := inventoryAttachments(c, func(m VolumeMount) { used = used || m.Name == name }); err != nil {
-			return false, err
-		}
-	}
-	return used, nil
+	err := walkBoundContainerSummaries(ctx, stream, localVolumeAPI, func(c boundContainerSummary) error {
+		return inventoryAttachments(inventoryContainer{ID: c.ID, Mounts: c.Mounts}, func(m VolumeMount) {
+			used = used || m.Name == name
+		})
+	})
+	return err == nil && used, err
 }
 
 func boundMessage(body []byte) string {
@@ -168,20 +158,9 @@ func removeBoundVolume(ctx context.Context, stream io.ReadWriter, name string) (
 // response (including status line, headers and chunk framing), not just JSON.
 // Nothing is pipelined, so there must not be a buffered subsequent response.
 func boundRequest(ctx context.Context, stream io.ReadWriter, method, path string, limit int64) (*http.Response, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Close = method == http.MethodDelete
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	if err := req.Write(stream); err != nil {
-		return nil, nil, err
-	}
 	wire := &io.LimitedReader{R: stream, N: limit + 1}
 	r := bufio.NewReader(wire)
-	res, err := http.ReadResponse(r, req)
+	res, err := openBoundResponse(ctx, stream, r, method, path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -190,8 +169,28 @@ func boundRequest(ctx context.Context, stream io.ReadWriter, method, path string
 	if err != nil {
 		return nil, nil, err
 	}
-	if wire.N == 0 || r.Buffered() != 0 || res.Proto != "HTTP/1.1" {
+	if wire.N == 0 || r.Buffered() != 0 {
 		return nil, nil, errors.New("invalid Docker API response")
 	}
 	return res, body, nil
+}
+
+// The caller supplies a reader over this same stream with the appropriate wire limit.
+func openBoundResponse(ctx context.Context, stream io.Writer, r *bufio.Reader, method, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Close = method == http.MethodDelete
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := req.Write(stream); err != nil {
+		return nil, err
+	}
+	res, err := http.ReadResponse(r, req)
+	if err == nil && res.Proto != "HTTP/1.1" {
+		return nil, errors.New("invalid Docker API response")
+	}
+	return res, err
 }

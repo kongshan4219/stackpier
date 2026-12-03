@@ -1,17 +1,34 @@
 package driver
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
+
+// Run the dial command through the same shell/CLI recorder as the probe;
+// only the HTTP stream is synthetic, never a connection to a Docker socket.
+type endpointInventoryFake struct{ *boundPipeFake }
+
+func (f endpointInventoryFake) ExecDuplex(ctx context.Context, target remote.Target, cmd string, exchange func(io.ReadWriter) error) error {
+	r, err := f.Exec(ctx, target, cmd)
+	if err != nil || r.ExitCode != 0 {
+		return fmt.Errorf("fixture dial failed: %v, exit %d", err, r.ExitCode)
+	}
+	return f.boundPipeFake.ExecDuplex(ctx, target, cmd, exchange)
+}
 
 // Run the driver's probe and Docker commands in separate shells, as SSH does.
 // The CLI stand-in records every Engine invocation, including the privilege probe.
@@ -74,7 +91,7 @@ while [ $# -gt 0 ]; do
 done
 case "$*" in
  'compose version') op=version;; 'info --format {{.ID}}') op=info;; *' config --format json') op=config;; *' down --remove-orphans') op=down;;
- 'compose '*logs*) op=logs;; 'container ls '*) op=containers;; 'network ls '*) op=networks;; 'volume ls '*) op=volumes;; *) op="unexpected: $*";;
+ 'system dial-stdio') op=dial;; 'compose '*logs*) op=logs;; 'container ls '*) op=containers;; 'network ls '*) op=networks;; 'volume ls '*) op=volumes;; *) op="unexpected: $*";;
 esac
 printf '%s|%s|%s|%s\n' "$CLIENT" "$host" "$config" "$op" >> calls
 case "$op" in
@@ -122,7 +139,8 @@ esac`,
 				}
 				return remote.CommandResult{Stdout: string(out), Stderr: stderr.String()}, err
 			}
-			d := NewDockerComposeDriver(stub, nil)
+			pipe := &boundPipeFake{Executor: stub, replies: []string{wireReply(200, `{"ApiVersion":"1.48"}`), wireReply(200, `{"ID":"fixture"}`), wireReply(200, `[]`), wireReply(200, `{"Volumes":[],"Warnings":null}`), wireReply(200, `[]`), wireReply(200, `[]`)}}
+			d := NewDockerComposeDriver(endpointInventoryFake{pipe}, nil)
 			expected := tc.want
 			if expected == "" {
 				expected = defaultHost
@@ -155,7 +173,7 @@ esac`,
 				t.Fatal(err)
 			}
 			seen := map[string]bool{}
-			var checkedContainersAfterDown bool
+			var dialAfterDown bool
 			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 				fields := strings.Split(line, "|")
 				if len(fields) != 4 {
@@ -175,15 +193,17 @@ esac`,
 				if tc.escalate && op == "down" && client != "sudo" {
 					t.Error("down did not escalate")
 				}
-				if op == "containers" && seen["down"] {
-					checkedContainersAfterDown = true
+				if op == "dial" && seen["down"] {
+					dialAfterDown = true
 				}
 				seen[op] = true
 			}
-			if !checkedContainersAfterDown {
-				t.Error("directory cleanup skipped survivor inventory after down")
+			filter := "filters=" + url.QueryEscape(`{"label":["com.docker.compose.project=stackpier-demo"]}`)
+			want := []string{"GET /version", "GET /v1.48/info", "GET /v1.48/containers/json?all=1", "GET /v1.48/volumes?filters=" + url.QueryEscape(`{"driver":["local"]}`), "GET /v1.48/containers/json?all=1&" + filter, "GET /v1.48/networks?" + filter}
+			if !dialAfterDown || !slices.Equal(pipe.requests, want) {
+				t.Errorf("unexpected post-down Engine inventory: dial=%t requests=%q", dialAfterDown, pipe.requests)
 			}
-			for _, op := range []string{"version", "info", "logs", "config", "down", "containers", "networks"} {
+			for _, op := range []string{"version", "info", "logs", "config", "down", "containers", "dial"} {
 				if !seen[op] {
 					t.Errorf("missing %s", op)
 				}

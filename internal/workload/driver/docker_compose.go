@@ -503,8 +503,10 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	}
 	// Do not discard the last mount evidence for a volume whose bind device
 	// would prevent directory cleanup, even if a later retry has no YAML.
-	if err := d.checkVolumeBackingPaths(ctx, req.Target, priv, ns.WorkloadDir, attached, nil); err != nil {
-		return err
+	if len(attached) != 0 {
+		if err := d.checkDirectoryInventory(ctx, req.Target, priv, ns.WorkloadDir, attached, ""); err != nil {
+			return err
+		}
 	}
 	for _, name := range req.ObservedVolumes {
 		if _, live := attached[name]; !live {
@@ -530,10 +532,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		}
 	}
 
-	if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, false); err != nil {
-		return err
-	}
-	if err := d.checkRemoveDirectoryReferences(ctx, req.Target, priv, ns.WorkloadDir, attached); err != nil {
+	if err := d.checkDirectoryInventory(ctx, req.Target, priv, ns.WorkloadDir, attached, ns.ProjectName); err != nil {
 		return err
 	}
 	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {

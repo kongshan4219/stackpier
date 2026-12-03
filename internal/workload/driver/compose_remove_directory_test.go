@@ -1,14 +1,14 @@
 package driver_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
-	"text/template"
 
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
@@ -23,6 +23,16 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 		name, phase, kind, source, device, mountTable, fault string
 		wantDown, wantRemove                                 bool
 	}{
+		{"empty replacement Engine", "idle", "", "", "", "", "replacement", true, false},
+		{"no duplex available", "idle", "", "", "", "", "no-duplex", true, false},
+		{"remaining project network", "idle", "", "", "", "", "network", true, false},
+		{"remaining project container", "idle", "", "", "", "", "container", true, false},
+		{"Warnings omitted", "idle", "", "", "", "", "missing-warnings", true, false},
+		{"duplicate Warnings", "idle", "", "", "", "", "duplicate-warnings", true, false},
+		{"large complete local volume list", "idle", "", "", "", "", "large-list", true, true},
+		{"missing local volume options", "history", "volume", backing, "", "", "missing-options", true, false},
+		{"unrecognized local filesystem", "history", "volume", backing, "", "", "non-bind", true, false},
+		{"200 with Warnings despite silent CLI", "idle", "", "", "", "", "api-warnings", true, false},
 		{"directory", "survivor", "bind", rvDir, "", "", "", true, false},
 		{"ancestor", "survivor", "bind", "/opt/stackpier", "", "", "", true, false},
 		{"child", "survivor", "bind", rvDir + "/file", "", "", "", true, false},
@@ -33,7 +43,7 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 		{"project volume rechecked after down", "project", "volume", backing, "", "", "changed device", true, false},
 		{"previously observed detached volume", "history", "volume", backing, rvDir + "/data", "", "", true, false},
 		{"confirmed absent history", "history", "volume", backing, "", "", "absent", true, true},
-		{"confirmed absent history CLI diagnostic", "history", "volume", backing, "", "", "absent-cli", true, true},
+		{"unconfirmed 404 diagnostic", "history", "volume", backing, "", "", "absent-cli", true, false},
 		{"cluster fallback is not the local volume", "history", "volume", backing, "", "", "cluster", true, false},
 		{"directory inspection negotiates current Engine API", "history", "volume", backing, "", "", "modern", true, true},
 		{"inspect failed is not absence", "history", "volume", backing, "", "", "denied", true, false},
@@ -74,6 +84,100 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 				var err error
 				manifest, err = io.ReadAll(src)
 				return err
+			}, directoryReply: func(uri string) (int, any) {
+				switch uri {
+				case directoryAPI + "/info":
+					if tc.fault == "replacement" {
+						return 200, map[string]string{"ID": "replacement"}
+					}
+				case allURI:
+					if !down {
+						t.Fatal("survivor inventory before down")
+					}
+					if tc.fault == "list" {
+						return 500, nil
+					}
+					if tc.fault == "list-warning" {
+						return 200, nil
+					}
+					if tc.phase == "survivor" {
+						row := map[string]any{"Id": c.ID, "Mounts": c.Mounts}
+						if tc.fault == "inspect-warning" {
+							delete(row, "Mounts")
+						}
+						rows := []any{row}
+						if tc.fault == "list-duplicate" {
+							rows = append(rows, row)
+						}
+						return 200, rows
+					}
+				case directoryAPI + "/networks?" + projectQuery:
+					if tc.fault == "network" {
+						return 200, []any{map[string]string{"Id": "residual"}}
+					}
+				case allURI + "&" + projectQuery:
+					if tc.fault == "container" {
+						return 200, []any{map[string]string{"Id": c.ID}}
+					}
+					if tc.fault == "project-list-warning" {
+						return 200, nil
+					}
+				case localListURI:
+					switch tc.fault {
+					case "missing-warnings":
+						return 200, map[string]any{"Volumes": []any{}}
+					case "duplicate-warnings":
+						return 200, json.RawMessage(`{"Volumes":[],"Warnings":["private diagnostic"],"Warnings":null}`)
+					case "large-list":
+						rows := []any{}
+						for i := range 68 {
+							rows = append(rows, map[string]any{"Name": fmt.Sprintf("data%d", i), "Labels": map[string]string{"private diagnostic": strings.Repeat("x", 64<<10)}})
+						}
+						return 200, map[string]any{"Volumes": rows, "Warnings": []string{}}
+					}
+					if tc.fault == "volume-list-failed" {
+						return 500, nil
+					}
+					if tc.fault == "volume-list-warning" || tc.fault == "api-warnings" {
+						return 200, map[string]any{"Volumes": []any{}, "Warnings": []string{"private diagnostic"}}
+					}
+					if tc.phase == "idle-local" {
+						name := "data"
+						if tc.fault == "volume-list-invalid" {
+							name = "foo bad"
+						}
+						return 200, map[string]any{"Volumes": []any{directoryVolume(name, tc.device)}, "Warnings": nil}
+					}
+				case directoryAPI + "/volumes/data":
+					inspected = true
+					switch tc.fault {
+					case "absent":
+						return 404, map[string]string{"message": "get data: no such volume"}
+					case "absent-cli":
+						return 404, map[string]string{"message": "Error: No such volume: data"}
+					case "denied":
+						return 403, nil
+					}
+					device := tc.device
+					if tc.fault == "changed device" && down {
+						device = rvDir
+					}
+					v := directoryVolume("data", device)
+					if tc.fault == "missing-options" {
+						delete(v, "Options")
+					}
+					if tc.fault == "non-bind" {
+						v["Options"] = map[string]string{"type": "nfs", "device": "private diagnostic"}
+					}
+					if tc.fault == "cluster" {
+						v["Scope"] = "cluster"
+					}
+					return 200, v
+				}
+				if name, ok := strings.CutPrefix(uri, directoryAPI+"/volumes/"); ok && tc.fault == "large-list" {
+					return 200, directoryVolume(name, "")
+				}
+				return 0, nil
 			}, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
 				var r remote.CommandResult
 				switch {
@@ -83,89 +187,14 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 					r.Stdout = "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"
 				case strings.HasSuffix(cmd, " down"):
 					down = true
-				case strings.HasSuffix(cmd, "docker container ls -aq --no-trunc"):
-					if !down {
-						t.Fatal("expected survivor inventory after down")
-					}
-					if tc.fault == "list" {
-						r.ExitCode = 1
-					} else if tc.phase == "survivor" {
-						r.Stdout = c.ID
-						if tc.fault == "list-warning" {
-							r.Stderr = "partial list"
-						} else if tc.fault == "list-duplicate" {
-							r.Stdout += "\n" + c.ID
-						}
-					}
-				case strings.Contains(cmd, "docker container ls -aq --filter ") && tc.fault == "project-list-warning":
-					r.Stderr = "partial list"
 				case strings.Contains(cmd, "docker container ls -aq --no-trunc --filter "):
 					if tc.phase == "project" && !down {
 						r.Stdout = c.ID
 					}
 				case strings.Contains(cmd, "docker container inspect"):
 					r.Stdout = projectInspect(t, cmd, c.inspectedReplica)
-					if tc.fault == "inspect-warning" {
-						r.Stderr = "partial inspection"
-					}
-				case strings.Contains(cmd, "docker volume ls"):
-					if !down || !strings.HasSuffix(cmd, "docker volume ls -q --filter driver=local") {
-						t.Fatal("directory check must read only local volume names on the bound Engine after down")
-					}
-					if tc.phase == "idle-local" {
-						r.Stdout = "data\n"
-					}
-					switch tc.fault {
-					case "volume-list-failed":
-						r.ExitCode = 1
-					case "volume-list-warning":
-						r.Stderr = "partial list"
-					case "volume-list-invalid":
-						r.Stdout = "foo bad\n"
-					}
-				case strings.Contains(cmd, "docker volume inspect"):
-					if tc.phase == "idle" || !strings.HasSuffix(cmd, " -- 'data'") {
-						t.Fatal("inspected unrelated idle volume")
-					}
-					inspected = true
-					if tc.fault == "modern" && strings.Contains(cmd, "DOCKER_API_VERSION=") {
-						r.ExitCode = 1
-						r.Stderr = "client API version too old"
-						break
-					}
-					if tc.fault == "absent" || tc.fault == "absent-cli" || tc.fault == "denied" {
-						r.ExitCode = 1
-						r.Stderr = "Error response from daemon: get data: no such volume"
-						if tc.fault == "absent-cli" {
-							r.Stderr = "Error: No such volume: data"
-						}
-						if tc.fault == "denied" {
-							r.Stderr = "permission denied"
-						}
-						break
-					}
-					device := tc.device
-					if tc.fault == "changed device" && down {
-						device = rvDir
-					}
-					opts := map[string]string{}
-					if device != "" {
-						opts = map[string]string{"type": "none", "device": device, "o": "ro,rbind,private-option"}
-					}
-					_, format, _ := strings.Cut(cmd, "inspect --format '")
-					format, _, _ = strings.Cut(format, "' -- ")
-					tpl := template.Must(template.New("volume").Funcs(template.FuncMap{"json": func(v any) (string, error) { b, e := json.Marshal(v); return string(b), e }, "split": strings.Split}).Parse(format))
-					var b bytes.Buffer
-					scope := "local"
-					if tc.fault == "cluster" {
-						scope = "cluster"
-					}
-					if err := tpl.Execute(&b, map[string]any{"Name": "data", "Driver": "local", "Scope": scope, "Mountpoint": backing, "Options": opts}); err != nil {
-						t.Fatal(err)
-					}
-					r.Stdout = b.String()
-					if strings.Contains(r.Stdout, "private-option") {
-						t.Fatal("volume backing projection exposed unrelated options")
+					if down {
+						t.Fatal("CLI survivor inspection after down")
 					}
 				case strings.Contains(cmd, "realpath -e -P -z"):
 					r.Stdout = string(manifest)
@@ -206,7 +235,31 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 			if tc.phase == "history" {
 				req.ObservedVolumes = []string{"data"}
 			}
-			err := driver.NewDockerComposeDriver(host, nil).Remove(t.Context(), req)
+			var out strings.Builder
+			req.Output = &out
+			var executor remote.Executor = host
+			if tc.fault == "no-duplex" {
+				executor = struct{ remote.Executor }{host}
+			}
+			err := driver.NewDockerComposeDriver(executor, host).Remove(t.Context(), req)
+			if text := out.String() + fmt.Sprint(err); strings.Contains(text, "private diagnostic") || strings.Contains(text, "private-option") {
+				t.Fatal("Engine output escaped directory check")
+			}
+			if tc.fault == "replacement" || tc.fault == "api-warnings" {
+				want := []string{"GET /version", "GET " + directoryAPI + "/info"}
+				if tc.fault == "api-warnings" {
+					want = append(want, "GET "+allURI, "GET "+localListURI)
+				}
+				var got []string
+				for _, c := range host.snapshotCmds() {
+					if strings.HasPrefix(c.Cmd, "GET ") {
+						got = append(got, c.Cmd)
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("did not stop at veto: %q", got)
+				}
+			}
 			if (err == nil) != tc.wantRemove || down != tc.wantDown || removed != tc.wantRemove {
 				t.Fatalf("err=%v down=%t removed=%t volume inspected=%t", err, down, removed, inspected)
 			}

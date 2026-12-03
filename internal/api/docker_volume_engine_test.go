@@ -36,17 +36,18 @@ import (
 // Nothing writes the SQLite inventory other than the real workload operations.
 type volumeEngine struct {
 	*m4DualDriverHost
-	engineMu             sync.Mutex
-	containers           map[string]*volumeContainer
-	volumes              map[string]bool
-	deletes              []string
-	calls                int
-	offline              bool
-	partialContainerList bool   // global directory precheck returned only a partial list
-	busyAtDelete         bool   // another client acquired a reference after the final scan
-	streamID             string // ID reported by /info on the actual mutation connection
-	streamAddr           string // loopback test Engine, never a real Docker socket
-	infoChecks           int
+	engineMu          sync.Mutex
+	containers        map[string]*volumeContainer
+	volumes           map[string]bool
+	deletes           []string
+	calls             int
+	offline           bool
+	swapAfterDown     bool   // new socket connections after down reach a different daemon
+	partialVolumeList bool   // the Engine returns HTTP 200 plus a non-empty Warnings array
+	busyAtDelete      bool   // another client acquired a reference after the final scan
+	streamID          string // ID reported by /info on the actual mutation connection
+	streamAddr        string // loopback test Engine, never a real Docker socket
+	infoChecks        int
 }
 
 type volumeMount struct {
@@ -163,9 +164,6 @@ func (h *volumeEngine) Exec(ctx context.Context, target remote.Target, cmd strin
 		}
 		return remote.CommandResult{ExitCode: 1, Stderr: "fixture expects an uploaded, resolved-form compose file"}, nil
 	case strings.Contains(cmd, "docker container ls"):
-		if h.partialContainerList && strings.HasSuffix(cmd, "docker container ls -aq --no-trunc") {
-			return remote.CommandResult{Stderr: "partial container list"}, nil
-		}
 		var ids []string
 		for _, c := range h.containers {
 			if c.State.Status != "running" && !strings.Contains(cmd, "docker container ls -aq") {
@@ -246,6 +244,9 @@ func (h *volumeEngine) Exec(ctx context.Context, target remote.Target, cmd strin
 			return remote.CommandResult{ExitCode: 1, Stderr: "unexpected purging down"}, nil
 		}
 		delete(h.containers, project)
+		if h.swapAfterDown {
+			h.streamID = "replacement"
+		}
 	}
 	return res, nil
 }
@@ -265,7 +266,34 @@ func (h *volumeEngine) ExecDuplex(ctx context.Context, _ remote.Target, cmd stri
 	if cmd != "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/engine.sock' docker system dial-stdio" {
 		return fmt.Errorf("unexpected Engine stream command: %s", cmd)
 	}
-	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", h.streamAddr)
+	return exchangeFixture(ctx, h.streamAddr, exchange)
+}
+
+// The base lifecycle fixture has no volume inventory. Exercise its directory
+// clearance against the same read-only HTTP routes as the stateful Engine.
+func (h *m4DualDriverHost) ExecDuplex(ctx context.Context, target remote.Target, cmd string, exchange func(io.ReadWriter) error) error {
+	h.mu.Lock()
+	cfg := *h.serverCfgLocked(target.ServerID)
+	h.commands = append(h.commands, m4RecordedCommand{ServerID: target.ServerID, Cmd: cmd})
+	h.mu.Unlock()
+	prefix := "LC_ALL=C "
+	if cfg.dockerMode == "nonroot_sudo_required" && target.UseSudo {
+		prefix += "sudo -n "
+	}
+	if cmd != prefix+"env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/"+cfg.socket+"engine.sock' docker system dial-stdio" {
+		return fmt.Errorf("unexpected Engine stream command: %s", cmd)
+	}
+	fixture := &volumeEngine{}
+	session := &volumeSession{id: "fixture" + cfg.engineID}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fixture.mutationHTTP(w, r.WithContext(context.WithValue(r.Context(), volumeSessionKey{}, session)))
+	}))
+	defer s.Close()
+	return exchangeFixture(ctx, s.Listener.Addr().String(), exchange)
+}
+
+func exchangeFixture(ctx context.Context, addr string, exchange func(io.ReadWriter) error) error {
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
@@ -299,6 +327,10 @@ func (h *volumeEngine) serveMutationEngine(t *testing.T) string {
 	return s.Listener.Addr().String()
 }
 
+func fixtureVolume(name string) map[string]any {
+	return map[string]any{"Name": name, "Driver": "local", "Scope": "local", "Mountpoint": (volumeMount{Name: name}).Source(), "Options": nil}
+}
+
 func (h *volumeEngine) mutationHTTP(w http.ResponseWriter, r *http.Request) {
 	h.engineMu.Lock()
 	defer h.engineMu.Unlock()
@@ -309,28 +341,73 @@ func (h *volumeEngine) mutationHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": message})
 	}
-	if r.Method == http.MethodGet && r.RequestURI == "/v1.41/info" {
+	if r.Method == http.MethodGet && r.URL.Path == "/version" {
+		_ = json.NewEncoder(w).Encode(map[string]string{"ApiVersion": "1.45", "MinAPIVersion": "1.24"})
+		return
+	}
+	apiPath := strings.TrimPrefix(r.URL.Path, "/v1.45")
+	if apiPath == r.URL.Path {
+		apiPath = strings.TrimPrefix(apiPath, "/v1.41")
+	}
+	if r.Method == http.MethodGet && apiPath == "/info" {
 		h.infoChecks++
 		s.checked = true
 		_ = json.NewEncoder(w).Encode(map[string]string{"ID": s.id})
 		return
 	}
-	name, ok := strings.CutPrefix(r.URL.EscapedPath(), "/v1.41/volumes/")
+	name, ok := strings.CutPrefix(apiPath, "/volumes/")
 	if r.Method == http.MethodDelete && ok {
+		if !strings.HasPrefix(r.URL.Path, "/v1.41/volumes/") {
+			fail(http.StatusBadRequest, "volume mutation must pin API v1.41")
+			return
+		}
 		h.deletes = append(h.deletes, name) // record attempts even when vetoed below
 	}
 	if !s.checked || r.ContentLength != 0 {
 		fail(http.StatusBadRequest, "expected same-stream info before volume inventory")
 		return
 	}
-	if r.Method == http.MethodGet && r.RequestURI == "/v1.41/containers/json?all=1" {
+	if r.Method == http.MethodGet && apiPath == "/networks" {
+		_ = json.NewEncoder(w).Encode([]any{}) // no project networks remain after down
+		return
+	}
+	if r.Method == http.MethodGet && apiPath == "/volumes" {
+		var warnings []string
+		if h.partialVolumeList {
+			warnings = []string{"partial result"}
+		}
+		rows := make([]map[string]any, 0, len(h.volumes))
+		for name := range h.volumes {
+			rows = append(rows, fixtureVolume(name))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Volumes": rows, "Warnings": warnings})
+		return
+	}
+	if r.Method == http.MethodGet && apiPath == "/containers/json" && r.URL.Query().Get("all") == "1" {
+		type mount struct {
+			volumeMount
+			Source string
+		}
 		type summary struct {
 			ID     string `json:"Id"`
-			Mounts []volumeMount
+			Labels map[string]string
+			Mounts []mount
+		}
+		var filters map[string][]string
+		if raw := r.URL.Query().Get("filters"); raw != "" && json.Unmarshal([]byte(raw), &filters) != nil {
+			fail(http.StatusBadRequest, "malformed container filter")
+			return
 		}
 		rows := make([]summary, 0, len(h.containers))
 		for _, c := range h.containers {
-			rows = append(rows, summary{c.ID, c.Mounts})
+			if labels := filters["label"]; len(labels) != 0 && !slices.Contains(labels, "com.docker.compose.project="+c.Config.Labels["com.docker.compose.project"]) {
+				continue
+			}
+			mounts := make([]mount, 0, len(c.Mounts))
+			for _, m := range c.Mounts {
+				mounts = append(mounts, mount{m, m.Source()})
+			}
+			rows = append(rows, summary{c.ID, c.Config.Labels, mounts})
 		}
 		_ = json.NewEncoder(w).Encode(rows)
 		return
@@ -344,7 +421,7 @@ func (h *volumeEngine) mutationHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, "get "+name+": no such volume")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"Name": name})
+		_ = json.NewEncoder(w).Encode(fixtureVolume(name))
 		return
 	}
 	if r.Method != http.MethodDelete {

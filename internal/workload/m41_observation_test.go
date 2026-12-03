@@ -15,13 +15,11 @@ import (
 )
 
 func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
-	for _, scenario := range []string{task.ActionDeploy, task.ActionStart, task.ActionRemove, "unsupported candidate view", "cannot exclude automatic removal"} {
+	for _, scenario := range []string{task.ActionDeploy, task.ActionStart, task.ActionRemove, "unsupported candidate view", "cannot exclude automatic removal", "incomplete local volume list", "replaced Engine"} {
 		t.Run(scenario, func(t *testing.T) {
 			action := scenario
 			if scenario == "unsupported candidate view" {
 				action = task.ActionDeploy
-			} else if scenario == "cannot exclude automatic removal" {
-				action = task.ActionRemove
 			}
 			ctx := t.Context()
 			h := newM4Harness(t, 1)
@@ -47,6 +45,8 @@ func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := workload.ObservedStateRunning
+			wantCode := apperr.CodeValidationError
+			var requests []string // expected post-down inventory up to the veto
 			if scenario == "unsupported candidate view" {
 				if _, err := h.db.Exec(`UPDATE workloads SET spec_json=? WHERE id=?`, `{"compose_yaml":"include: [{path: extra.yaml, project_directory: outside}]\nservices: {}"}`, w.ID); err != nil {
 					t.Fatal(err)
@@ -55,23 +55,40 @@ func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
 			h.remote.mu.Lock()
 			switch scenario {
 			case "cannot exclude automatic removal":
+				action = task.ActionRemove
 				h.remote.containerList = "incomplete-id"
 			case task.ActionDeploy:
 				h.remote.candidateModel = `{"services":{"web":{"image":"example"}},"volumes":{"a":{"name":"v"},"b":{"name":"v","external":true}}}`
 			case task.ActionStart:
 				h.remote.publishedModel = `{"services":{"web":{"image":"example","volumes":[{"type":"volume","source":"v","target":"/data"}]}},"volumes":{"v":{"name":"shared","external":true}}}`
 				h.remote.containerList = "incomplete-id"
+			case "replaced Engine":
+				h.remote.engineStreamID = "replacement"
+				requests = m4BackingRequests()[:2] // version and identity only
+			case "incomplete local volume list":
+				h.remote.volumeWarnings = []string{"PRIVATE incomplete list"}
+				requests = m4BackingRequests()
 			case task.ActionRemove:
 				h.remote.globalContainerList = "incomplete-id"
+				wantCode = apperr.CodeDockerUnavailable // malformed all-container inventory
 				delete(h.remote.composeFiles, "stackpier-web")
-				want = workload.ObservedStateStopped // ordinary down ran, but survivors could not be inventoried
+				requests = m4BackingRequests()[:3] // invalid survivor ID
+			}
+			if requests != nil {
+				action, want = task.ActionRemove, workload.ObservedStateStopped
 			}
 			h.remote.mu.Unlock()
 			h.remote.clearCommands()
 			result := run(action, nil)
 			got, err := h.svc.Get(ctx, w.ID)
-			if err != nil || result.Status != task.StatusFailed || result.ErrorCode != apperr.CodeValidationError {
-				t.Fatalf("expected retained workload and rejected action: err=%v task=%s/%s", err, result.Status, result.ErrorCode)
+			if err != nil || result.Status != task.StatusFailed || result.ErrorCode != wantCode {
+				t.Fatalf("expected retained workload and failed/%s: err=%v task=%s/%s: %s", wantCode, err, result.Status, result.ErrorCode, result.ErrorMessage)
+			}
+			if requests != nil {
+				h.remote.assertDirectoryInventory(t, w.ServerID, w.Slug, false, requests)
+				if strings.Contains(result.Output+result.ErrorMessage, "PRIVATE") {
+					t.Fatal("leaked Engine warning")
+				}
 			}
 			if got.DeployedRevision != 1 || got.ObservedState != want || got.LastSyncedAt == nil || *got.LastSyncedAt == stale || !strings.Contains(strings.Join(h.remote.commandsFor("fixture"), "\n"), " ps -a --format json") {
 				t.Fatalf("after rejection: revision=%d state=%s, want v1/%s and a fresh project observation", got.DeployedRevision, got.ObservedState, want)

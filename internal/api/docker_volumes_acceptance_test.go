@@ -139,33 +139,43 @@ func TestAT11_DockerVolumeAlreadyAbsentReceipt(t *testing.T) {
 	}
 }
 
-func TestAT11_DockerComposeRemoveRetainsRecordOnPartialContainerList(t *testing.T) {
-	e, engine := newVolumeAPI(t)
-	s := e.createServer(t, "partial-list", "partial.invalid", "root", false)
-	e.probeServerOK(t, s.ID)
-	w := deployVolumeWorkload(t, e, s.ID, "writer", volumeCompose("stackpier-writer"))
-	const control = "/opt/stackpier/workloads/writer/compose.yaml"
-	engine.engineMu.Lock()
-	engine.partialContainerList = true
-	engine.engineMu.Unlock()
-	e.waitTask(t, e.enqueueAction(t, w, task.ActionRemove, "").ID, task.StatusFailed)
-	if e.getWorkload(t, w).ID != w {
-		t.Fatal("lost workload after incomplete directory check")
-	}
-	if _, ok := engine.installedFile(s.ID, control); !ok {
-		t.Fatal("cleaned directory after incomplete container list")
-	}
-	engine.engineMu.Lock()
-	down := engine.containers["stackpier-writer"] == nil
-	engine.partialContainerList = false
-	engine.engineMu.Unlock()
-	if !down {
-		t.Fatal("did not reach the post-down directory check")
-	}
-	e.waitTask(t, e.enqueueAction(t, w, task.ActionRemove, "").ID, task.StatusSucceeded)
-	decodeAPIError(t, doJSONRequest(t, e.handler, http.MethodGet, workloadsURL+"/"+w, m4TestMasterKey, ""), http.StatusNotFound, apperr.CodeNotFound)
-	if _, ok := engine.installedFile(s.ID, control); ok {
-		t.Fatal("retained directory after successful retry")
+func TestAT11_DockerComposeRemoveRetainsRecordOnIncompleteInventory(t *testing.T) {
+	for _, fault := range []string{"volume_list_warning", "replacement_engine"} {
+		t.Run(fault, func(t *testing.T) {
+			e, engine := newVolumeAPI(t)
+			s := e.createServer(t, "partial-list", "partial.invalid", "root", false)
+			e.probeServerOK(t, s.ID)
+			w := deployVolumeWorkload(t, e, s.ID, "writer", volumeCompose("stackpier-writer"))
+			const control = "/opt/stackpier/workloads/writer/compose.yaml"
+			engine.engineMu.Lock()
+			if fault == "volume_list_warning" {
+				engine.partialVolumeList = true
+			} else {
+				engine.swapAfterDown = true
+			}
+			engine.engineMu.Unlock()
+			e.waitTask(t, e.enqueueAction(t, w, task.ActionRemove, "").ID, task.StatusFailed)
+			if e.getWorkload(t, w).ID != w {
+				t.Fatal("lost workload after incomplete directory check")
+			}
+			if _, ok := engine.installedFile(s.ID, control); !ok {
+				t.Fatal("cleaned directory after incomplete container list")
+			}
+			engine.engineMu.Lock()
+			down := engine.containers["stackpier-writer"] == nil
+			engine.partialVolumeList = false
+			engine.swapAfterDown = false
+			engine.streamID = "fixture"
+			engine.engineMu.Unlock()
+			if !down {
+				t.Fatal("did not reach the post-down directory check")
+			}
+			e.waitTask(t, e.enqueueAction(t, w, task.ActionRemove, "").ID, task.StatusSucceeded)
+			decodeAPIError(t, doJSONRequest(t, e.handler, http.MethodGet, workloadsURL+"/"+w, m4TestMasterKey, ""), http.StatusNotFound, apperr.CodeNotFound)
+			if _, ok := engine.installedFile(s.ID, control); ok {
+				t.Fatal("retained directory after successful retry")
+			}
+		})
 	}
 }
 

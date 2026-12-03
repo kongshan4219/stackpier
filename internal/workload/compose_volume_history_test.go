@@ -3,6 +3,7 @@ package workload_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -182,7 +183,8 @@ func TestRemoveRetainsDirectoryForPreviouslyObservedBindDevice(t *testing.T) {
 	}
 	f.checkRevisions(t, 1, 1)
 	cmds := strings.Join(f.remote.commandsFor(f.w.ServerID), "\n")
-	if !strings.Contains(cmds, " -- 'retired-data'") || strings.Contains(cmds, "other-engine-volume") || strings.Contains(cmds, "rm -rf -- '/opt/stackpier/workloads/web'") {
+	f.remote.assertDirectoryInventory(t, f.w.ServerID, f.w.Slug, false, m4BackingRequests("retired-data"))
+	if !strings.Contains(done.ErrorMessage, "mount references the workload directory") || strings.Contains(cmds, "other-engine-volume") {
 		t.Fatal("failed to scope directory safety to observed names on the bound Engine")
 	}
 }
@@ -208,7 +210,8 @@ func TestRemoveRetainsUnrecordedLocalBindData(t *testing.T) {
 				t.Fatalf("directory check imported volume history: %+v err=%v", vs, err)
 			}
 			cmds := strings.Join(f.remote.commandsFor(f.w.ServerID), "\n")
-			if !strings.Contains(cmds, " -- '"+name+"'") || strings.Contains(cmds, "rm -rf -- '/opt/stackpier/workloads/web'") || strings.Contains(cmds, " volume rm") || strings.Contains(cmds, device) || strings.Contains(done.Output+done.ErrorMessage, device) {
+			f.remote.assertDirectoryInventory(t, f.w.ServerID, f.w.Slug, false, m4BackingRequests(name))
+			if !strings.Contains(done.ErrorMessage, "mount references the workload directory") || strings.Contains(cmds, " volume rm") || strings.Contains(cmds, "DELETE ") || strings.Contains(cmds, device) || strings.Contains(done.Output+done.ErrorMessage, device) {
 				t.Fatal("directory veto missed backing evidence, leaked the private path or attempted deletion")
 			}
 		})
@@ -228,7 +231,13 @@ func TestComposeExternalHistoryThroughActions(t *testing.T) {
 			f.checkExternalHistory(t)
 			project := "stackpier-" + f.w.Slug
 			f.remote.mu.Lock()
-			f.remote.projectVolumes = map[string]string{project: tc.labelled}
+			names := strings.Fields(tc.labelled)
+			f.remote.volumeBindDevices = map[string]string{}
+			f.remote.volumeProjects = map[string]string{}
+			for _, name := range names {
+				f.remote.volumeBindDevices[name] = ""
+				f.remote.volumeProjects[name] = project
+			}
 			f.remote.mu.Unlock()
 
 			done := f.action(t, task.ActionRemove, boolPtr(false))
@@ -236,7 +245,7 @@ func TestComposeExternalHistoryThroughActions(t *testing.T) {
 			var down bool
 			for _, cmd := range f.remote.commandsFor(f.w.ServerID) {
 				switch {
-				case strings.Contains(cmd, " volume rm"), strings.Contains(cmd, " volume remove"), strings.Contains(cmd, " prune"), strings.Contains(cmd, "--volumes"):
+				case strings.Contains(cmd, " volume rm"), strings.Contains(cmd, " volume remove"), strings.Contains(cmd, " prune"), strings.Contains(cmd, "--volumes"), strings.HasPrefix(cmd, "DELETE "):
 					t.Fatalf("attempted volume deletion: %s", cmd)
 				case strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " down"):
 					if !strings.HasSuffix(cmd, " down --remove-orphans") {
@@ -247,11 +256,17 @@ func TestComposeExternalHistoryThroughActions(t *testing.T) {
 			}
 			f.remote.mu.Lock()
 			yaml, env := f.remote.composeFiles[project], f.remote.composeEnvFiles[project]
-			listing := f.remote.projectVolumes[project]
-			f.remote.mu.Unlock()
-			if !down || listing != tc.labelled || yaml || env || done.Status != task.StatusSucceeded {
-				t.Fatalf("remove: down=%t labelled=%q YAML=%t env=%t task=%s err=%s", down, listing, yaml, env, done.Status, done.ErrorMessage)
+			for _, name := range names {
+				if _, present := f.remote.volumeBindDevices[name]; !present || f.remote.volumeProjects[name] != project {
+					t.Errorf("remove did not retain labelled volume %q", name)
+				}
 			}
+			f.remote.mu.Unlock()
+			if !down || yaml || env || done.Status != task.StatusSucceeded {
+				t.Fatalf("remove: down=%t YAML=%t env=%t task=%s err=%s", down, yaml, env, done.Status, done.ErrorMessage)
+			}
+			slices.Sort(names)
+			f.remote.assertDirectoryInventory(t, f.w.ServerID, f.w.Slug, true, m4DirectoryRequests(project, names...))
 			_, err := f.svc.Get(t.Context(), f.w.ID)
 			assertAppError(t, err, http.StatusNotFound, apperr.CodeNotFound)
 			var n int

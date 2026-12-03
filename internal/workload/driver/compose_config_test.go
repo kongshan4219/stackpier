@@ -171,7 +171,16 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			var published, destructive, recovery bool
 			var out bytes.Buffer
-			rm := &mockStreamRemote{customComposeConfig: true, customCheck: true, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+			rm := &mockStreamRemote{customComposeConfig: true, customCheck: true, directoryReply: func(uri string) (int, any) {
+				filter := directoryProjectQuery("web")
+				switch {
+				case failure == "unknown resources" && uri == allURI:
+					return 500, nil
+				case failure == "residual container" && uri == allURI+"&"+filter, failure == "residual network" && uri == directoryAPI+"/networks?"+filter:
+					return 200, []any{map[string]string{"Id": "resource-id"}}
+				}
+				return 0, nil
+			}, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
 				switch {
 				case isDockerProbeCmd(cmd):
 					return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
@@ -219,13 +228,6 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 						return remote.CommandResult{}, nil
 					}
 					return remote.CommandResult{ExitCode: 1, Stderr: "no configuration file provided"}, nil
-				case strings.Contains(cmd, "label=com.docker.compose.project=stackpier-web"):
-					if failure == "unknown resources" {
-						return remote.CommandResult{ExitCode: 1}, nil
-					}
-					if strings.Contains(cmd, strings.TrimPrefix(failure, "residual ")+" ls") {
-						return remote.CommandResult{Stdout: "resource-id"}, nil
-					}
 				case strings.Contains(cmd, "install "):
 					published = true
 				case strings.Contains(cmd, "rm -rf") && strings.Contains(cmd, "stackpier-stage-"):

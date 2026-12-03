@@ -2,8 +2,7 @@ package workload_test
 
 import (
 	"context"
-	"fmt"
-	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,26 +12,6 @@ import (
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload"
 )
-
-// The failed-update fixture models an empty global container inventory and
-// one retained local volume. Each reader is a separate HTTP response frame.
-func (f *m4FakeRemote) ExecDuplex(ctx context.Context, target remote.Target, cmd string, exchange func(io.ReadWriter) error) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if cmd != "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/engine.sock' docker system dial-stdio" || f.globalContainerList != "" || len(f.volumeBindDevices) != 1 {
-		return fmt.Errorf("unsupported simulated volume inventory")
-	}
-	ok := func(body string) io.Reader {
-		return strings.NewReader(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
-	}
-	for name := range f.volumeBindDevices {
-		return exchange(struct {
-			io.Reader
-			io.Writer
-		}{io.MultiReader(ok(`{"ID":"fixture"}`), ok(`[]`), ok(fmt.Sprintf(`{"Name":%q}`, name))), io.Discard})
-	}
-	return fmt.Errorf("missing fixture volume")
-}
 
 func TestDockerVolumeDeploymentKeepsOnlyPublishedBindings(t *testing.T) {
 	f := newComposeHistory(t, historyV1, 1)
@@ -143,11 +122,17 @@ func TestDockerVolumeFailedDirectoryCleanupRechecksReleasedVolume(t *testing.T) 
 	f.remote.volumeBindDevices = map[string]string{"retired-data": "/opt/stackpier/workloads/web/cache"}
 	f.remote.mu.Unlock()
 	done := f.action(t, "remove", nil)
-	if done.Status != "failed" {
-		t.Fatalf("remove = %v", done.Status)
+	if done.Status != task.StatusFailed || !strings.Contains(done.ErrorMessage, "mount references the workload directory") {
+		t.Fatalf("remove = %v: %s", done.Status, done.ErrorMessage)
+	}
+	tail := f.remote.assertDirectoryInventory(t, f.w.ServerID, f.w.Slug, false, m4BackingRequests("retired-data"))
+	dial := slices.Index(tail, m4Dial)
+	want := []string{"GET " + m4StateAPI + "/info", "GET " + m4StateAPI + "/containers/json?all=1", "GET " + m4StateAPI + "/volumes/retired-data"}
+	if dial < 0 || len(tail) < dial+1+len(want) || !slices.Equal(tail[dial+1:dial+1+len(want)], want) {
+		t.Fatalf("missing independent released-volume recheck after veto: %v", tail)
 	}
 	vs, err := f.ops.ListDockerVolumes(ctx, f.w.ServerID)
-	if err != nil || len(vs) != 1 || vs[0].State == "in_use" {
+	if err != nil || len(vs) != 1 || vs[0].Name != "retired-data" || vs[0].State != "unused" || len(vs[0].Mounts) != 1 || vs[0].Mounts[0].Current {
 		t.Fatalf("stale last use after partial down: %+v, %v", vs, err)
 	}
 }

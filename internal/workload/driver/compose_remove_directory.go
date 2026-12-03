@@ -2,11 +2,8 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
-	"maps"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -20,71 +17,12 @@ func directoryReferenced() error {
 	return validationError("workload_dir", "directory_referenced", "a Docker mount references the workload directory; retaining directory")
 }
 
-const directoryMountFormat = `{"ID":{{json .ID}},` + mountListStart + `,"Source":{{json $m.Source}},"Name":{{json $m.Name}}` + mountListEnd + `}`
-
-// Project only the bind device, not arbitrary driver options (e.g. credentials).
-// A local driver can also mount other filesystems; don't guess about their backing paths.
-const directoryVolumeFormat = `{"Name":{{json .Name}},"Driver":{{json .Driver}},"Scope":{{json .Scope}},"Mountpoint":{{json .Mountpoint}},"Device":` +
-	`{{if ne .Driver "local"}}null{{else if not .Options}}""{{else}}{{$bind := false}}{{range split (index .Options "o") ","}}{{if or (eq . "bind") (eq . "rbind")}}{{$bind = true}}{{end}}{{end}}` +
-	`{{if and $bind (index .Options "device")}}{{json (index .Options "device")}}{{else}}null{{end}}{{end}}}`
-
 func hostPathWithin(p, parent string) bool {
 	return p == parent || parent == "/" || strings.HasPrefix(p, parent+"/")
 }
 func hostPathsOverlap(a, b string) bool { return hostPathWithin(a, b) || hostPathWithin(b, a) }
 func cleanHostPath(p string) bool {
 	return path.IsAbs(p) && path.Clean(p) == p && !containsControlChar(p) && utf8.ValidString(p) && !strings.ContainsRune(p, utf8.RuneError)
-}
-
-// Called after down and project absence checks: everyone still attached counts,
-// including stopped containers and read-only mounts outside StackPier. This is
-// a safety check for rm -rf, never an import of Engine-wide volume inventory.
-func (d *DockerComposeDriver) checkRemoveDirectoryReferences(ctx context.Context, target remote.Target, priv dockerPrivilege, dir string, volumes map[string]bool) error {
-	sources := map[string]bool{}
-	err := d.visitMounts(ctx, target, priv, "", directoryMountFormat, directoryReferencesUnknown, func(c directMountInspect) error {
-		if c.Mounts == nil {
-			return directoryReferencesUnknown()
-		}
-		for _, m := range c.Mounts {
-			switch m.Type {
-			case "volume":
-				if !inventoryVolumeName.MatchString(m.Name) {
-					return directoryReferencesUnknown()
-				}
-				volumes[m.Name] = true
-			case "bind", "image":
-			case "tmpfs":
-				if m.Source == "" || m.Source == "tmpfs" {
-					continue
-				}
-			default:
-				return directoryReferencesUnknown()
-			}
-			if err := noteDirectorySource(dir, m.Source, sources); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	// Container history cannot exclude a detached local bind volume (including
-	// pre-inventory deployments). Its device remains data even with no users.
-	// This read is only an rm -rf veto: no discovery/import or volume mutation.
-	res, err := d.exec.Exec(ctx, target, cLocaleCmd(priv.dockerEnv()+"docker volume ls -q --filter driver=local"))
-	if err != nil || res.ExitCode != 0 || res.Stderr != "" {
-		return directoryReferencesUnknown()
-	}
-	if res.Stdout != "" {
-		for name := range strings.SplitSeq(strings.TrimSuffix(res.Stdout, "\n"), "\n") {
-			if !inventoryVolumeName.MatchString(name) {
-				return directoryReferencesUnknown()
-			}
-			volumes[name] = true // listed now: require a successful exact-name inspect
-		}
-	}
-	return d.checkVolumeBackingPaths(ctx, target, priv, dir, volumes, sources)
 }
 
 func noteDirectorySource(dir, source string, sources map[string]bool) error {
@@ -96,50 +34,6 @@ func noteDirectorySource(dir, source string, sources map[string]bool) error {
 	}
 	sources[source] = true
 	return nil
-}
-
-// A history-only name may be absent. Every currently listed or mounted
-// volume must return verifiable backing paths on the same Engine.
-func (d *DockerComposeDriver) checkVolumeBackingPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dir string, volumes map[string]bool, sources map[string]bool) error {
-	if sources == nil {
-		sources = map[string]bool{}
-	}
-	for _, n := range slices.Sorted(maps.Keys(volumes)) {
-		if !inventoryVolumeName.MatchString(n) {
-			return directoryReferencesUnknown()
-		}
-		// This is a read, not a volume deletion: negotiate the installed API
-		// and validate the returned name and local scope, including on Swarm.
-		r, err := d.exec.Exec(ctx, target, cLocaleCmd(priv.dockerEnv()+"docker volume inspect --format "+ShellQuote(directoryVolumeFormat)+" -- "+ShellQuote(n)))
-		if err != nil {
-			return directoryReferencesUnknown()
-		}
-		if r.ExitCode != 0 {
-			if !volumes[n] && (localVolumeMissing(r, n) || volumeDiagnostic(r, "Error: No such volume: "+n)) {
-				continue
-			}
-			return directoryReferencesUnknown()
-		}
-		var v struct {
-			Name, Driver, Scope, Mountpoint string
-			Device                          *string
-		}
-		if r.Stderr != "" || json.Unmarshal([]byte(r.Stdout), &v) != nil || v.Name != n || v.Scope != "local" || v.Driver != "local" || v.Device == nil {
-			return directoryReferencesUnknown()
-		}
-		if err := noteDirectorySource(dir, v.Mountpoint, sources); err != nil {
-			return err
-		}
-		if *v.Device != "" {
-			if err := noteDirectorySource(dir, *v.Device, sources); err != nil {
-				return err
-			}
-		}
-	}
-	if len(sources) == 0 {
-		return nil
-	}
-	return d.checkPhysicalDirectoryPaths(ctx, target, priv.fileSudo, dir, slices.Sorted(maps.Keys(sources)))
 }
 
 // Keep private paths out of SSH command strings. Do not normalize a symlink
