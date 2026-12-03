@@ -1,0 +1,67 @@
+export interface Envelope<T> {
+  data: T;
+  meta?: { total: number };
+}
+
+export type Api = <T>(path: string, options?: RequestInit) => Promise<Envelope<T>>;
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function jsonBody(body: object): RequestInit {
+  return {
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export function makeApi(token?: string, onUnauthorized?: () => void, sessionSignal?: AbortSignal): Api {
+  return async <T>(path: string, options: RequestInit = {}): Promise<Envelope<T>> => {
+    const headers = new Headers(options.headers);
+    headers.set("Accept", "application/json");
+    if (token) headers.set("Authorization", "Bearer " + token);
+    const signal = sessionSignal && options.signal
+      ? AbortSignal.any([sessionSignal, options.signal])
+      : sessionSignal ?? options.signal;
+
+    let response: Response;
+    try {
+      response = await fetch("/api/v1" + path, {
+        ...options,
+        headers,
+        signal,
+        cache: "no-store",
+        redirect: "error",
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new ApiError(0, "NETWORK_ERROR", "无法连接 StackPier 后端，请检查网络与代理配置。");
+    }
+
+    if (response.status === 401) onUnauthorized?.();
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const error = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
+      const code = typeof error?.code === "string" ? error.code : "HTTP_ERROR";
+      const message = typeof error?.message === "string" ? error.message : "后端请求失败（HTTP " + response.status + "）。";
+      throw new ApiError(response.status, code, message, isRecord(error?.details) ? error.details : undefined);
+    }
+    if (!isRecord(payload) || !("data" in payload)) {
+      throw new ApiError(response.status, "INVALID_RESPONSE", "接口响应格式异常，请检查 API 代理。");
+    }
+    return payload as unknown as Envelope<T>;
+  };
+}

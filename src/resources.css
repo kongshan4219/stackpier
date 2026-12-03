@@ -1,0 +1,229 @@
+.resources-page,
+.resources-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  min-width: 0;
+}
+
+.resources-panel.panel {
+  --resources-panel-inset: 19px;
+  max-width: none;
+  padding: 0 var(--resources-panel-inset) 1rem;
+}
+
+.resources-panel > .panel-header {
+  padding: 1rem 0 0;
+}
+
+.resources-panel > .resources-toolbar:not(.panel-header) {
+  padding-top: 0.75rem;
+}
+
+.resources-panel > .resources-toolbar + .panel-header {
+  padding-top: 0;
+}
+
+.resources-panel .error-notice {
+  margin-block-end: 0;
+}
+
+.resources-toolbar,
+.resources-actions,
+.resources-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+}
+
+.resources-toolbar {
+  justify-content: space-between;
+}
+
+.resources-toolbar > div:first-child,
+.resources-panel h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resources-panel h2,
+.resources-panel h3,
+.resources-panel p {
+  margin-block: 0;
+}
+
+.resources-panel .resources-count {
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.resources-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.resources-link {
+  color: var(--accent-text, #285f87);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.resources-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.resources-link:focus-visible,
+.resources-table:focus-visible,
+.resources-output:focus-visible {
+  outline: 2px solid var(--accent-text, #285f87);
+  outline-offset: 2px;
+}
+
+.resources-table:focus-visible {
+  outline-offset: -2px;
+}
+
+.resources-filter {
+  width: min(100%, 20rem);
+}
+
+.resources-table,
+.resources-output {
+  overflow: auto;
+}
+
+.resources-table {
+  margin-inline: calc(-1 * var(--resources-panel-inset));
+}
+
+.resources-table .data-table {
+  width: 100%;
+  min-width: 38rem;
+}
+
+.resources-table td {
+  overflow-wrap: anywhere;
+}
+
+.resources-nowrap {
+  white-space: nowrap;
+}
+
+.resources-cell-note {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.75rem;
+}
+
+.resources-pagination {
+  justify-content: flex-end;
+}
+
+.resources-pagination span {
+  white-space: nowrap;
+}
+
+.resources-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 0;
+}
+
+.resources-detail-wide {
+  grid-column: 1 / -1;
+}
+
+.resources-details dt {
+  font-size: 0.875rem;
+}
+
+.resources-details dd {
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.resources-upload,
+.resources-confirm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  border: 1px solid var(--border, #dbe3ea);
+  border-radius: 0.75rem;
+  padding: 1rem;
+}
+
+.resources-upload-fields.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.resources-upload-fields .field:last-child {
+  grid-column: 1 / -1;
+}
+
+.resources-upload-fields input {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.resources-error-text,
+.resources-panel .resources-danger {
+  color: var(--red, #a23636);
+}
+
+.resources-confirm {
+  border-color: color-mix(in srgb, var(--red, #a23636) 30%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.resources-feedback {
+  padding: 0.75rem;
+  border: 1px solid var(--border, #dbe3ea);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.resources-feedback ul {
+  margin: 0.4rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+
+.resources-output {
+  box-sizing: border-box;
+  max-height: min(65vh, 32rem);
+  margin: 0;
+  padding: 0.875rem 1rem;
+  border-radius: 0.65rem;
+  background: #152331;
+  color: #e3eef6;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 36rem) {
+  .resources-panel.panel {
+    --resources-panel-inset: 14px;
+  }
+
+  .resources-details,
+  .resources-upload-fields.form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .resources-pagination {
+    justify-content: center;
+  }
+}

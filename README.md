@@ -1,6 +1,6 @@
 # StackPier Web
 
-StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联调。当前初始页面用于检查后端连接。
+StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联调。初版包含运行总览、服务器与监控、工作负载、成品库和任务记录。
 
 ## 本地开发
 
@@ -11,7 +11,9 @@ npm ci --include=dev
 npm run dev
 ```
 
-打开 <http://127.0.0.1:5173>。启动同级 `stackpier` 后端后，可以在页面上重新检查连接。开发服务器将 `/api/v1/*` 转发到 `http://127.0.0.1:8080`。若后端地址不同，将 `.env.example` 复制为 `.env.local`，修改 `STACKPIER_API_TARGET` 后重启 Vite。
+打开 <http://127.0.0.1:5173> 即可浏览只读演示。使用真实数据时，点击右上角「连接后端」并输入该实例的 `master_key`。主密钥保存在当前页面的内存中，刷新页面后需重新连接。
+
+开发服务器将 `/api/v1/*` 转发到 `http://127.0.0.1:8080`。连接内网测试实例或其他地址时，将 `.env.example` 复制为 `.env.local`，修改 `STACKPIER_API_TARGET` 后重启 Vite。
 
 ## 构建
 

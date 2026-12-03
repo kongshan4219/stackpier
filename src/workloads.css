@@ -1,0 +1,201 @@
+.workloads-page {
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
+}
+
+.workloads-page > *,
+.workloads-states > *,
+.workloads-header > * {
+  min-width: 0;
+}
+
+.workloads-page .panel {
+  max-width: none;
+}
+
+.workloads-title {
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.workloads-page h3 {
+  font-size: 1rem;
+}
+
+.workloads-header,
+.workloads-controls,
+.workloads-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.workloads-header {
+  justify-content: space-between;
+}
+
+.workloads-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 0.75rem;
+  margin: 0 1.15rem 1rem;
+}
+
+.workloads-list-status {
+  margin: 0 1.15rem 1rem;
+}
+
+.workloads-page .field,
+.workloads-page :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.workloads-table {
+  overflow-x: auto;
+}
+
+.workloads-table table {
+  min-width: 36rem;
+}
+
+.workloads-table a,
+.workloads-table td,
+.workloads-task-link,
+.workloads-identity,
+.workloads-description {
+  overflow-wrap: anywhere;
+}
+
+.workloads-table small,
+.workloads-facts small {
+  display: block;
+}
+
+.workloads-detail-header,
+.workloads-states > .panel,
+.workloads-actions,
+.workloads-logs {
+  display: grid;
+  align-content: start;
+  gap: 0.65rem;
+  padding: 1rem 1.15rem;
+}
+
+.workloads-detail-header > .button {
+  justify-self: start;
+}
+
+.workloads-identity {
+  margin: 0.4rem 0 0;
+}
+
+.workloads-description {
+  white-space: pre-wrap;
+}
+
+.workloads-states {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.workloads-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.65rem 0.9rem;
+  margin: 0;
+}
+
+.workloads-facts dt {
+  color: var(--muted, inherit);
+}
+
+.workloads-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.workloads-spec,
+.workloads-notice {
+  margin-top: 0.35rem;
+}
+
+.workloads-spec summary {
+  cursor: pointer;
+}
+
+.workloads-notice p {
+  margin: 0 0 0.45rem;
+}
+
+.workloads-notice .workloads-description {
+  margin-top: 0.5rem;
+}
+
+.workloads-logs .panel-header {
+  padding: 0;
+}
+
+.workloads-logs .workloads-controls {
+  align-items: end;
+}
+
+.workloads-log-lines {
+  width: 7rem;
+}
+
+.workloads-output {
+  max-height: 24rem;
+  margin: 0.65rem 0 0;
+  padding: 0.8rem;
+  overflow: auto;
+  border: 1px solid var(--border, currentColor);
+  border-radius: 0.5rem;
+  background: var(--soft, transparent);
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.workloads-create form {
+  padding: 0 1.15rem 1rem;
+}
+
+.workloads-create fieldset {
+  min-inline-size: 0;
+  margin: 0 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.workloads-wide {
+  grid-column: 1 / -1;
+}
+
+.workloads-check {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+@media (max-width: 58rem) {
+  .workloads-states {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workloads-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 38rem) {
+  .workloads-states,
+  .workloads-create .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
