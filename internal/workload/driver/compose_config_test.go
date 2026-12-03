@@ -93,6 +93,9 @@ func TestComposeDeployPrebuiltImages(t *testing.T) {
 				PullBeforeUp: true,
 				Output:       &out,
 			}
+			if tc.image != "" {
+				req.PrepareVolumes = testEmptyVolumeJournal(t, true)
+			}
 			res, err := driver.NewDockerComposeDriver(rm, nil).Deploy(t.Context(), req)
 			var sawUp bool
 			for _, c := range rm.snapshotCmds() {
@@ -248,7 +251,11 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 					t.Fatalf("state=%q err=%v", state, err)
 				}
 			default:
-				_, err := d.Deploy(ctx, driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: "services: {}", PullBeforeUp: true, Output: &out})
+				req := driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: "services: {}", PullBeforeUp: true, Output: &out}
+				if failure == "pull" || failure == "up" {
+					req.PrepareVolumes = testEmptyVolumeJournal(t, false)
+				}
+				_, err := d.Deploy(ctx, req)
 				if failure == "mounted bind" && (err == nil || !strings.Contains(err.Error(), "host mounts")) {
 					t.Fatalf("mounted bind reached activation: %v", err)
 				}

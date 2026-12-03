@@ -9,70 +9,151 @@ import (
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
+// Bindings describe attachments, never ownership of an Engine object.
 type directBinding struct {
-	kind, source, target string
-	writable             bool
+	kind, source string
+	writable     bool
 }
 
-// Compare only what the replay model declares directly. For a named volume
-// the physical name confirms an attachment, never ownership of that object.
-func (cfg composeConfig) directBindings(volumes []composeVolume) ([]directBinding, bool) {
+func unconfirmedMounts() error {
+	return validationError("spec.compose_yaml", "container_mounts_unconfirmed", "cannot confirm the mounts of an existing Compose container")
+}
+
+func (cfg composeConfig) directBindings(volumes []composeVolume) (map[string]directBinding, error) {
 	literal := func(s string) string { return strings.ReplaceAll(s, "$$", "$") }
-	var bindings []directBinding
+	bindings := make(map[string]directBinding)
 	for _, v := range volumes {
 		source := v.Source
 		switch v.Type {
-		case "bind": // source has already passed checkBindSources
+		case "bind": // source checked by checkBindSources
 		case "volume":
-			if v.Source == "" { // anonymous volume, not a named binding
+			if source == "" { // does not authorize *any* existing volume at this target
 				continue
 			}
-			source = cfg.Volumes[v.Source].Name
+			def, ok := cfg.Volumes[source]
+			if !ok {
+				return nil, invalidComposeConfig()
+			}
+			if !def.External {
+				return nil, volumeInstanceGuardUnavailable("spec.compose_yaml")
+			}
+			source = def.Name
 		default:
 			continue
 		}
 		if source == "" || !path.IsAbs(v.Target) {
-			return nil, false // explicit binding without enough information to compare
+			return nil, unconfirmedMounts()
 		}
-		bindings = append(bindings, directBinding{v.Type, literal(source), path.Clean(literal(v.Target)), !v.ReadOnly})
+		target := path.Clean(literal(v.Target))
+		if _, duplicate := bindings[target]; duplicate {
+			return nil, unconfirmedMounts()
+		}
+		bindings[target] = directBinding{v.Type, literal(source), !v.ReadOnly}
 	}
-	return bindings, true
+	return bindings, nil
 }
 
-// Docker CLI first evaluates the template on container.InspectResponse (ID is
-// the Go field; Id is the raw JSON spelling). Do not fetch config/environment.
-const directMountFormat = `{"ID":{{json .ID}},"State":{{json .State.Status}},"Mounts":{{json .Mounts}}}`
+// Docker CLI evaluates this on the typed container.InspectResponse. Only
+// project the service label, not the entire config, environment or labels.
+const mountInspectHeader = `{"ID":{{json .ID}},"AutoRemove":{{json .HostConfig.AutoRemove}},"VolumesFrom":{{json .HostConfig.VolumesFrom}},`
+const directMountFormat = mountInspectHeader + `"State":{{json .State.Status}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},"Mounts":{{if .Mounts}}{{json .Mounts}}{{else}}[]{{end}}}`
+
+// Plain down does not need service membership, host paths or volume names.
+const downMountFormat = mountInspectHeader + `"Mounts":[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"Type":{{json $m.Type}}}{{end}}]}`
 
 type directMountInspect struct {
-	ID, State string
-	Mounts    []struct {
+	ID, State, Service string
+	AutoRemove         *bool
+	VolumesFrom        json.RawMessage // null is legitimate, absent or malformed is not
+	Mounts             []struct {
 		Type, Source, Destination, Name string
 		RW                              *bool
 	}
 }
 
-func (c directMountInspect) matches(bindings []directBinding) bool {
-	for _, b := range bindings {
-		found := false
-		for _, m := range c.Mounts {
-			if m.Destination != b.target {
-				continue
-			}
-			source := m.Source
-			if m.Type == "volume" {
-				source = m.Name
-			}
-			found = m.Type == b.kind && source == b.source && m.RW != nil && *m.RW == b.writable
-			break
-		}
-		if !found {
+type mountCheck int
+
+const (
+	controlMounts mountCheck = iota // Existing attachments must implement *all* explicit bindings.
+	deployMounts                    // The new model need not already be present on the old container.
+	purgeMounts                     // Plain down won't reuse binds. Unknown volumes contradict an empty set.
+)
+
+func (c directMountInspect) hasDirectMountInventory() bool {
+	var from []string
+	return c.Mounts != nil && json.Unmarshal(c.VolumesFrom, &from) == nil && len(from) == 0
+}
+
+// Neither the name of a volume nor a matching external declaration constrains
+// the Engine's cleanup of an auto-remove container. Check mount kinds only.
+func (c directMountInspect) excludesVolumes() bool {
+	if !c.hasDirectMountInventory() {
+		return false
+	}
+	for _, m := range c.Mounts {
+		switch m.Type {
+		case "bind", "tmpfs", "npipe", "image":
+		default: // volume, cluster, missing or unrecognized kind
 			return false
 		}
 	}
-	return true // Extra mounts are not evidence of drift in these declarations.
+	return true
 }
 
-func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project, action string, cfg composeConfig) error {
+func (c directMountInspect) checkAutoRemove() error {
+	if c.AutoRemove != nil && !*c.AutoRemove {
+		return nil // Ordinary down needs no mount provenance for this container.
+	}
+	if !c.excludesVolumes() {
+		return unconfirmedVolumePreservation()
+	}
+	return nil
+}
+
+func unconfirmedVolumePreservation() error {
+	return validationError("", "volume_auto_remove_unconfirmed", "cannot rule out automatic volume deletion when stopping or removing a project container")
+}
+
+func (c directMountInspect) matches(bindings map[string]directBinding, check mountCheck) bool {
+	if !c.hasDirectMountInventory() {
+		return false
+	}
+	seen := make(map[string]bool, len(c.Mounts))
+	for _, m := range c.Mounts {
+		if m.Type == "" || m.Destination == "" || seen[m.Destination] {
+			return false
+		}
+		seen[m.Destination] = true
+		b, declared := bindings[m.Destination]
+		// Recreate can reuse even an old bind at a new image VOLUME. For
+		// control, preserve existing handling of non-volume extras (e.g. file
+		// secrets). For every action an actual volume needs an explicit external
+		// attachment at this exact service and target, never a name allow-list.
+		mustMatch := m.Type == "volume" || (check == deployMounts && m.Type == "bind") || (check == controlMounts && declared)
+		if !mustMatch {
+			continue
+		}
+		source := m.Source
+		if m.Type == "volume" {
+			source = m.Name
+		}
+		if !declared || b.kind != m.Type || b.source != source || m.RW == nil || b.writable != *m.RW {
+			return false
+		}
+	}
+	if check == controlMounts {
+		for target := range bindings {
+			if !seen[target] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// This inventory can veto a project command, not lock its targets. A writer
+// adding/replacing a project container after this list isn't fenced by Compose.
+func (d *DockerComposeDriver) visitMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, filters, format string, unconfirmed func() error, visit func(directMountInspect) error) error {
 	read := func(args, step string) (string, error) {
 		res, err := d.exec.Exec(ctx, target, cLocaleCmd(priv.dockerEnv()+"docker container "+args))
 		if err != nil {
@@ -83,45 +164,65 @@ func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target rem
 		}
 		return res.Stdout, nil
 	}
-	unconfirmed := func() error {
-		return validationError("spec.compose_yaml", "container_mounts_unconfirmed", "cannot confirm declared direct mounts on an existing Compose container")
+	ids, err := read("ls -aq --no-trunc"+filters, "list compose containers")
+	if err != nil {
+		return err
 	}
-	for name, svc := range cfg.Services {
-		if action == "start" && svc.Deploy.Replicas != nil && *svc.Deploy.Replicas == 0 {
-			continue
+	for _, id := range strings.Fields(ids) {
+		if !sha256HexPattern.MatchString(id) {
+			return unconfirmed()
 		}
-		bindings, comparable := cfg.directBindings(svc.Volumes)
-		if comparable && len(bindings) == 0 {
-			continue
-		}
-		// Mirror Compose startService / restart selection, not the wider project
-		// inventory used for removal. Restart's getContainers requires config-hash.
-		args := "ls -aq --no-trunc --filter " + ShellQuote("label=com.docker.compose.project="+project) + " --filter " + ShellQuote("label=com.docker.compose.service="+name) + " --filter label=com.docker.compose.oneoff=False"
-		if action == "restart" {
-			args += " --filter label=com.docker.compose.config-hash"
-		}
-		ids, err := read(args, "list compose service containers")
+		raw, err := read("inspect --format "+ShellQuote(format)+" -- "+ShellQuote(id), "inspect compose container mounts")
 		if err != nil {
 			return err
 		}
-		for _, id := range strings.Fields(ids) {
-			if !sha256HexPattern.MatchString(id) {
-				return unconfirmed()
+		var c directMountInspect
+		if json.Unmarshal([]byte(raw), &c) != nil || c.ID != id {
+			return unconfirmed()
+		}
+		if err := visit(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func projectMountFilter(project string) string {
+	return " --filter " + ShellQuote("label=com.docker.compose.project="+project)
+}
+
+func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project, action string, cfg composeConfig) error {
+	for name, svc := range cfg.Services {
+		// v2.39.4 startService only short-circuits deploy.replicas == 0,
+		// not scale == 0 when containers exist. Restart skips neither.
+		if action == "start" && svc.Deploy.Replicas != nil && *svc.Deploy.Replicas == 0 {
+			continue
+		}
+		filters := projectMountFilter(project) + " --filter " + ShellQuote("label=com.docker.compose.service="+name) + " --filter label=com.docker.compose.oneoff=False"
+		if action == "restart" {
+			filters += " --filter label=com.docker.compose.config-hash"
+		}
+		err := d.visitMounts(ctx, target, priv, filters, directMountFormat, unconfirmedMounts, func(c directMountInspect) error {
+			if c.Service != name {
+				return unconfirmedMounts()
 			}
-			raw, err := read("inspect --format "+ShellQuote(directMountFormat)+" -- "+ShellQuote(id), "inspect compose container mounts")
+			if action == "start" && c.State == "running" {
+				return nil
+			}
+			if len(svc.VolumesFrom) != 0 {
+				return unconfirmedMounts()
+			}
+			bindings, err := cfg.directBindings(svc.Volumes)
 			if err != nil {
 				return err
 			}
-			var c directMountInspect
-			if json.Unmarshal([]byte(raw), &c) != nil || c.ID != id {
-				return unconfirmed()
+			if !c.matches(bindings, controlMounts) {
+				return unconfirmedMounts()
 			}
-			if action == "start" && c.State == "running" {
-				continue
-			}
-			if !comparable || !c.matches(bindings) {
-				return unconfirmed()
-			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil

@@ -15,7 +15,7 @@ import (
 
 const controlDir = "/opt/stackpier/workloads/web"
 const controlProject = "stackpier-web"
-const directModel = `{"services":{"web":{"image":"example","volumes_from":["db"],"volumes":[{"type":"bind","source":"` + controlDir + `/private$$","target":"/data/","read_only":true},{"type":"volume","source":"media","target":"/media"},{"type":"volume","target":"/anonymous"}],"secrets":[{"source":"key"}]},"db":{"image":"example"}},"secrets":{"key":{"file":"/other/file"}},"volumes":{"media":{"name":"custom-media"}}}`
+const directModel = `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"` + controlDir + `/private$$","target":"/data/","read_only":true},{"type":"volume","source":"media","target":"/media"}],"secrets":[{"source":"key"}]},"db":{"image":"example"}},"secrets":{"key":{"file":"/other/file"}},"volumes":{"media":{"name":"custom-media","external":true}}}`
 
 // Fields used by Docker CLI's typed container.InspectResponse. Its embedded
 // ContainerJSONBase.ID is named ID in Go, Id only on the JSON wire. Execute
@@ -24,9 +24,10 @@ type inspectedReplica struct {
 	ID         string `json:"Id"`
 	State      struct{ Status string }
 	Mounts     []replicaMount
+	Config     struct{ Labels map[string]string }
 	HostConfig struct {
 		VolumesFrom []string
-		Mounts      []struct{ Type, Source, Target string }
+		AutoRemove  bool
 	}
 }
 type replicaMount struct {
@@ -43,15 +44,10 @@ func replica(id, service, oneoff string, hash bool) listedReplica {
 	r := listedReplica{service: service, oneoff: oneoff, hash: hash}
 	r.ID = strings.Repeat(id, 64)
 	r.State.Status = "exited"
-	// Compose can reuse a prior anonymous volume by its Engine name when recreating a container.
-	retained := strings.Repeat(id+"0", 32)
-	r.HostConfig.Mounts = []struct{ Type, Source, Target string }{{"volume", retained, "/anonymous"}}
-	r.HostConfig.VolumesFrom = []string{"stackpier-web-db-1"}
+	r.Config.Labels = map[string]string{"com.docker.compose.service": service, "com.docker.compose.oneoff": oneoff}
 	r.Mounts = []replicaMount{
 		{Type: "bind", Source: controlDir + "/private$", Destination: "/data"},
 		{Type: "volume", Name: "custom-media", Source: "/var/lib/docker/volumes/custom-media/_data", Destination: "/media", RW: true},
-		{Type: "volume", Name: retained, Destination: "/anonymous", RW: true},
-		{Type: "volume", Name: "inherited", Destination: "/inherited", RW: true},
 		{Type: "bind", Source: "/other/file", Destination: "/run/secrets/key"},
 		{Type: "tmpfs", Destination: "/cache", RW: true},
 	}
@@ -78,24 +74,43 @@ func projectInspect(t *testing.T, cmd string, r inspectedReplica) string {
 
 func TestM41ComposeControlMountDrift(t *testing.T) {
 	for _, action := range []string{"start", "restart", "stop"} {
-		for _, scenario := range []string{"matching direct and implicit", "bind source", "target", "mode", "volume name", "type", "no direct bindings", "no config hash", "already running", "zero replicas", "missing physical name", "invalid direct target", "list failure", "inspect failure"} {
+		for _, scenario := range []string{"matching direct and non-volume extras", "unused managed declaration", "unselected managed service", "volumes_from service", "volumes_from container", "previous volumes_from", "retained anonymous", "same external name elsewhere", "bind source", "target", "mode", "volume name", "type", "no direct bindings", "no config hash", "already running", "zero replicas", "missing physical name", "invalid direct target", "managed volume without instance guard", "list failure", "inspect failure"} {
 			if action == "stop" && scenario != "bind source" {
 				continue
 			}
 			t.Run(action+"/"+scenario, func(t *testing.T) {
 				model := directModel
 				rs := []listedReplica{replica("a", "web", "False", true), replica("b", "web", "False", true), replica("c", "retired", "False", true), replica("d", "web", "True", true), replica("e", "web", "", true), replica("f", "db", "False", true)}
-				// Neither old services, unmarked/oneoff containers, nor services with no
-				// direct bindings should block the requested project action.
-				for i := 2; i < len(rs); i++ {
-					rs[i].Mounts = nil
-				}
+				// Old services and unmarked/oneoff replicas have undeclared mounts.
+				// The other active service has no direct bindings or actual mounts.
+				rs[5].Mounts = nil
 				second := &rs[1]
 				allow := false
 				enumerate := action != "stop"
 				switch scenario {
-				case "matching direct and implicit":
+				case "matching direct and non-volume extras":
 					allow = true
+				case "unused managed declaration":
+					model = strings.Replace(model, `"media":{"name":`, `"unused":{"name":"untouched"},"media":{"name":`, 1)
+					allow = true
+				case "unselected managed service":
+					model = strings.Replace(model, `"db":{"image":"example"}`, `"db":{"deploy":{"replicas":0},"image":"example","volumes":[{"type":"volume","source":"unused","target":"/db"}]}`, 1)
+					model = strings.Replace(model, `"media":{"name":`, `"unused":{"name":"untouched"},"media":{"name":`, 1)
+					rs[5].hash = false // skipped by restart; skipped by start due to deploy.replicas
+					allow = true
+				case "volumes_from service", "volumes_from container":
+					ref := "db:ro"
+					if scenario == "volumes_from container" {
+						ref = "container:foreign:ro"
+					}
+					model = strings.Replace(model, `"web":{`, `"web":{"volumes_from":["`+ref+`"],`, 1)
+				case "previous volumes_from":
+					second.HostConfig.VolumesFrom = []string{"foreign"}
+				case "retained anonymous":
+					model = strings.Replace(model, `"web":{"image":"example","volumes":[`, `"web":{"image":"example","volumes":[{"type":"volume","target":"/anonymous"},`, 1)
+					second.Mounts = append(second.Mounts, replicaMount{Type: "volume", Name: strings.Repeat("0a", 32), Destination: "/anonymous", RW: true})
+				case "same external name elsewhere":
+					second.Mounts = append(second.Mounts, replicaMount{Type: "volume", Name: "custom-media", Destination: "/other", RW: true})
 				case "bind source":
 					second.Mounts[0].Source = controlDir + "/different"
 					allow = action == "stop"
@@ -107,16 +122,17 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 					second.Mounts[1].Name = "different-media"
 				case "type":
 					second.Mounts[0].Type = "volume"
+				case "managed volume without instance guard":
+					model = strings.Replace(model, `,"external":true`, "", 1)
 				case "missing physical name", "invalid direct target":
-					model = `{"services":{"web":{"image":"example","volumes":[{"type":"volume","source":"media","target":"/media"}]}},"volumes":{"media":{}}}`
+					model = `{"services":{"web":{"image":"example","volumes":[{"type":"volume","source":"media","target":"/media"}]}},"volumes":{"media":{"external":true}}}`
 					if scenario == "invalid direct target" {
 						model = strings.Replace(model, `"/media"`, `"relative"`, 1)
-						model = strings.Replace(model, `"media":{}`, `"media":{"name":"custom-media"}`, 1)
+						model = strings.Replace(model, `"media":{"external":true}`, `"media":{"name":"custom-media","external":true}`, 1)
 					}
 				case "no direct bindings":
-					model = `{"services":{"web":{"image":"example","volumes_from":["db"],"volumes":[{"type":"volume","target":"/anonymous"},{"type":"tmpfs","target":"/cache"}],"secrets":[{"source":"key"}]},"db":{"image":"db"}},"secrets":{"key":{"file":"/outside/file"}}}`
-					allow = true
-					enumerate = false
+					model = `{"services":{"web":{"image":"example"}}}`
+					rs[0].Mounts = nil // Only the second replica has an unexplained volume.
 				case "no config hash":
 					second.hash = false
 					second.Mounts[0].Source = "/outside"
@@ -126,10 +142,9 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 					second.Mounts[0].Source = "/outside"
 					allow = action == "start"
 				case "zero replicas":
-					model = strings.Replace(model, `"volumes_from":`, `"deploy":{"replicas":0},"volumes_from":`, 1)
+					model = strings.Replace(model, `"web":{`, `"web":{"deploy":{"replicas":0},`, 1)
 					second.Mounts[0].Source = "/outside"
 					allow = action == "start"
-					enumerate = action != "start"
 				}
 				var actions, lists int
 				var checkedSecond bool
@@ -177,7 +192,7 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 							if !strings.Contains(cmd, c.ID) {
 								continue
 							}
-							if i > 1 || action == "restart" && !c.hash {
+							if (i > 1 && i != 5) || action == "restart" && !c.hash || action == "start" && (scenario == "zero replicas" && c.service == "web" || scenario == "unselected managed service" && c.service == "db") {
 								t.Fatalf("inspected non-target replica %d", i)
 							}
 							if i == 1 {
@@ -232,7 +247,7 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 				if (lists > 0) != enumerate {
 					t.Fatalf("enumerated=%v want %v", lists > 0, enumerate)
 				}
-				if !allow && scenario != "list failure" && scenario != "missing physical name" && scenario != "invalid direct target" && !checkedSecond {
+				if !allow && enumerate && scenario != "list failure" && scenario != "missing physical name" && scenario != "invalid direct target" && !strings.HasPrefix(scenario, "volumes_from") && scenario != "managed volume without instance guard" && !checkedSecond {
 					t.Fatal("failed before inspecting second replica")
 				}
 			})

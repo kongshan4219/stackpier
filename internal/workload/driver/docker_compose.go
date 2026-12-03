@@ -22,7 +22,10 @@ type ComposeEngine struct{ Endpoint, ID string }
 // DeployComposeRequest contains inputs for deploying a docker_compose workload.
 type DeployComposeRequest struct {
 	WorkloadRef
-	BindEngine       func(ComposeEngine) error
+	BindEngine func(ComposeEngine) error
+	// PrepareVolumes journals the actual model before publication or activation.
+	// Its completion function acknowledges this live attempt only after success.
+	PrepareVolumes   func(context.Context, ComposeEngine, []ComposeVolumeUse) (func(context.Context) error, error)
 	DeployedRevision int
 	BeforeMutation   func() error
 	TaskID           string
@@ -36,7 +39,8 @@ type DeployComposeRequest struct {
 // RemoveComposeRequest contains inputs for removing a docker_compose workload.
 type RemoveComposeRequest struct {
 	ControlRequest
-	PurgeVolumes bool
+	PurgeVolumes  bool
+	VolumeHistory func(context.Context, ComposeEngine) (ComposeVolumeHistory, error)
 }
 
 // DockerComposeDriver manages remote Docker Compose v2 workloads under the
@@ -143,6 +147,22 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stageDir, nil); err != nil {
 		return DeployResult{}, err
 	}
+	if err := cfg.requireInstanceBoundVolumes("spec.compose_yaml"); err != nil {
+		return DeployResult{}, err
+	}
+	if err := d.checkDeployVolumeMounts(ctx, req.Target, priv, ns.ProjectName, cfg); err != nil {
+		return DeployResult{}, err
+	}
+	if req.PrepareVolumes == nil {
+		return DeployResult{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "compose volume journal is not configured", nil)
+	}
+	confirmVolumes, err := req.PrepareVolumes(ctx, priv.engine, cfg.volumeUses())
+	if err != nil {
+		return DeployResult{}, err
+	}
+	if confirmVolumes == nil {
+		return DeployResult{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "compose volume journal did not provide a confirmation callback", nil)
+	}
 	if err := d.runAction(ctx, req.Target, managedMkdir(priv.fileSudo, ns.WorkloadDir), "create workload directory", req.Output); err != nil {
 		return DeployResult{}, err
 	}
@@ -201,6 +221,11 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 		)
 	}
 
+	// A receipt acknowledges the successful Engine action, not publication. On
+	// updates a journal failure must leave the previous control files in place.
+	if err := confirmVolumes(ctx); err != nil {
+		return DeployResult{}, err
+	}
 	if !firstPublish {
 		if err := publish(); err != nil {
 			return DeployResult{}, err
@@ -392,12 +417,16 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	}
 
 	if req.ComposeEngine.ID == "" {
+		if req.PurgeVolumes {
+			return unconfirmedPurge()
+		}
 		return d.confirmDraftEmpty(ctx, req.Target, priv, ns)
 	}
 	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
 		return err
 	}
 	var downCmd string
+	var history ComposeVolumeHistory
 	if pathInfo.composeFileExists {
 		if !pathInfo.envFileExists {
 			ns.EnvPath = ""
@@ -412,18 +441,46 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		if err != nil {
 			return err
 		}
-		downSubcmd := "down"
 		if req.PurgeVolumes {
 			if err := cfg.checkVolumeRoles(); err != nil {
 				return err
 			}
-			downSubcmd = "down -v"
+			if err := cfg.requireInstanceBoundVolumes("purge_volumes"); err != nil {
+				return err
+			}
+			if req.VolumeHistory == nil {
+				return unconfirmedPurge()
+			}
+			history, err = req.VolumeHistory(ctx, priv.engine)
+			if err != nil {
+				return err
+			}
+			if !history.Complete || history.HasManaged {
+				return unconfirmedPurge()
+			}
+			for _, v := range cfg.Volumes {
+				if !history.External[v.Name] {
+					return unconfirmedPurge()
+				}
+			}
+			if err := d.checkPurgeVolumeMounts(ctx, req.Target, priv, ns.ProjectName, cfg); err != nil {
+				return err
+			}
+			if err := d.verifyVolumeInventory(ctx, req.Target, priv, ns.ProjectName, history.External); err != nil {
+				return err
+			}
 		}
-		downCmd = cfg.model.command(priv, ns, downSubcmd+" --remove-orphans")
+		downCmd = cfg.model.command(priv, ns, "down --remove-orphans")
 	} else {
 		downCmd = composeProjectCmd(priv, ns.ProjectName, "down")
 	}
 
+	// With a purge model the project inventory above already checked AutoRemove.
+	if !req.PurgeVolumes || !pathInfo.composeFileExists {
+		if err := d.checkPlainDownMounts(ctx, req.Target, priv, ns.ProjectName, req.PurgeVolumes); err != nil {
+			return err
+		}
+	}
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] tearing down compose project %s", ns.ProjectName))
 	downOut, downCode, err := d.execComposeCommand(ctx, req.Target, downCmd, "docker compose down", req.Output)
 	if err != nil {
@@ -446,8 +503,13 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	if req.PurgeVolumes && !pathInfo.composeFileExists {
 		return validationError("purge_volumes", "volume_ownership_unconfirmed", "cannot verify volume ownership without the published Compose model")
 	}
-	if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, req.PurgeVolumes); err != nil {
+	if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, false); err != nil {
 		return err
+	}
+	if req.PurgeVolumes {
+		if err := d.verifyVolumeInventory(ctx, req.Target, priv, ns.ProjectName, history.External); err != nil {
+			return err
+		}
 	}
 	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
 		return err

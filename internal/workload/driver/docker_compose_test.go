@@ -448,6 +448,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				ManagedRoot: "/home/deploy/stackpier",
 				Slug:        "web",
 			},
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
+
 			TaskID:       "tsk-1",
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
@@ -505,6 +507,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				ManagedRoot: "/opt/stackpier",
 				Slug:        "web",
 			},
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
+
 			TaskID:       "tsk-rootdir",
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
@@ -578,6 +582,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 						ManagedRoot: "/opt/stackpier",
 						Slug:        "app",
 					},
+					PrepareVolumes: testEmptyVolumeJournal(t, !failUp),
+
 					TaskID:       "tsk-sudo",
 					DesiredState: driver.DesiredStateRunning,
 					ComposeYAML:  sampleYAML,
@@ -978,6 +984,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 						DesiredState: driver.DesiredStateRunning,
 						ComposeYAML:  sampleYAML,
 						PullBeforeUp: tc.action == "pull",
+
+						PrepareVolumes: testEmptyVolumeJournal(t, false),
 					})
 				}
 				assertAppErr(t, err, tc.wantStatus, tc.wantCode)
@@ -1159,6 +1167,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				DesiredState: driver.DesiredStateRunning,
 				ComposeYAML:  sampleYAML,
 				Env:          map[string]string{"KEY": "val"},
+
+				PrepareVolumes: testEmptyVolumeJournal(t, true),
 			})
 			if err != nil {
 				t.Fatalf("Deploy failed: %v", err)
@@ -1292,6 +1302,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 				ManagedRoot: "/opt/stackpier/",
 				Slug:        "blog",
 			},
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 			BeforeMutation: func() error {
 				beforeMutationCalled = true
 				if rm.uploadCalls != 0 || rm.streamCalls != 0 {
@@ -1404,6 +1415,8 @@ func TestDockerComposeDeploy(t *testing.T) {
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
 			PullBeforeUp: true,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 		})
 		if err != nil {
 			t.Fatalf("Deploy failed: %v", err)
@@ -1456,6 +1469,8 @@ func TestDockerComposeDeploy(t *testing.T) {
 			WorkloadRef:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			DesiredState: driver.DesiredStateStopped,
 			ComposeYAML:  sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 		})
 		if err != nil {
 			t.Fatalf("Deploy stopped failed: %v", err)
@@ -1490,6 +1505,8 @@ func TestDockerComposeDeploy(t *testing.T) {
 			TaskID:       "tsk-mismatch",
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, false),
 		})
 		assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)
 		cleaned := false
@@ -1834,7 +1851,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		}
 	})
 
-	t.Run("PurgeVolumes=true executes down -v and removes workload_dir", func(t *testing.T) {
+	t.Run("PurgeVolumes=true without volume history keeps workload_dir", func(t *testing.T) {
 		rm := &mockStreamRemote{
 			customCheck: true,
 			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
@@ -1854,21 +1871,21 @@ func TestDockerComposeRemove(t *testing.T) {
 			},
 			PurgeVolumes: true,
 		})
-		if err != nil {
-			t.Fatalf("Remove(PurgeVolumes=true) failed: %v", err)
-		}
-
-		var sawDownV, sawRmDir bool
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "docker compose") && strings.HasSuffix(c.Cmd, " down -v --remove-orphans") {
-				sawDownV = true
+			if strings.Contains(c.Cmd, "--volumes") || strings.Contains(c.Cmd, " volume rm") || strings.Contains(c.Cmd, " volume remove") || strings.Contains(c.Cmd, " prune") {
+				t.Errorf("missing history: attempted volume deletion: %s", c.Cmd)
 			}
-			if c.Cmd == "LC_ALL=C rm -rf -- '/opt/stackpier/workloads/blog'" {
-				sawRmDir = true
+			if strings.Contains(c.Cmd, "docker compose") && strings.Contains(c.Cmd, " down") {
+				t.Errorf("missing history must reject purge before down when the model is present: %s", c.Cmd)
+			}
+			if strings.Contains(c.Cmd, "rm -rf -- '/opt/stackpier/workloads/blog'") {
+				t.Errorf("missing history: deleted workload directory: %s", c.Cmd)
 			}
 		}
-		if !sawDownV || !sawRmDir {
-			t.Fatalf("missing remove steps: sawDownV=%v sawRmDir=%v", sawDownV, sawRmDir)
+		appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		details, _ := appErr.Details.(map[string]any)
+		if details["field"] != "purge_volumes" || details["reason"] != "volume_ownership_unconfirmed" {
+			t.Fatalf("expected rejection of unverified purge, got %v", details)
 		}
 	})
 
@@ -2271,6 +2288,8 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			TaskID:      "tsk-cancel",
 			ComposeYAML: sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, false),
 		})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
@@ -2309,6 +2328,8 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 		res, err := drv.Deploy(context.Background(), driver.DeployComposeRequest{
 			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			ComposeYAML: sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 		})
 		if err != nil {
 			t.Fatalf("Deploy with separate exec+uploader failed: %v", err)

@@ -17,6 +17,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/server"
+	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
@@ -265,12 +266,15 @@ func shouldRefreshAfterFailure(w Workload, err error) bool {
 	case TypeDockerCompose:
 		// The local spec decoder and remote Compose checks share a field.
 		// Refresh only for checks made on the remote model or deployed project.
-		if details["field"] == "purge_volumes" && details["reason"] == "volume_ownership_unconfirmed" {
+		if details["reason"] == "volume_auto_remove_unconfirmed" {
+			return true
+		}
+		if details["field"] == "purge_volumes" && (details["reason"] == "volume_ownership_unconfirmed" || details["reason"] == "volume_instance_guard_unavailable") {
 			return true
 		}
 		if details["field"] == "spec.compose_yaml" {
 			switch details["reason"] {
-			case "invalid_compose_config", "image_required", "unsafe_bind_source", "conflicting_volume_roles", "container_mounts_unconfirmed":
+			case "invalid_compose_config", "unsupported_candidate_input", "image_required", "unsafe_bind_source", "conflicting_volume_roles", "container_mounts_unconfirmed", "volume_instance_guard_unavailable":
 				return true
 			}
 		}
@@ -374,6 +378,20 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 			return "", cd.Remove(ctx, driver.RemoveComposeRequest{
 				ControlRequest: control,
 				PurgeVolumes:   s.PurgeVolumes,
+				VolumeHistory: func(ctx context.Context, engine driver.ComposeEngine) (driver.ComposeVolumeHistory, error) {
+					snapshot, err := o.volumeLedger(w.ID, engine).Snapshot(ctx)
+					if err != nil {
+						return driver.ComposeVolumeHistory{}, err
+					}
+					history := driver.ComposeVolumeHistory{Complete: snapshot.Complete, HasManaged: len(snapshot.Managed) != 0 || len(snapshot.Pending) != 0, External: make(map[string]bool)}
+					for _, excluded := range snapshot.External {
+						// Only a name-wide exclusion applies without a live instance check.
+						if excluded.Instance == "" {
+							history.External[excluded.ActualName] = true
+						}
+					}
+					return history, nil
+				},
 			})
 		case TypeSystemdTimer:
 			sd, err := o.requireSystemdDriver()
@@ -387,6 +405,10 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 	default:
 		return "", validationError("action", "unsupported", "unsupported workload action")
 	}
+}
+
+func (o *Operations) volumeLedger(id string, engine driver.ComposeEngine) *store.ComposeVolumeLedger {
+	return store.NewComposeVolumeLedger(o.workloads.db, id, engine.Endpoint, engine.ID)
 }
 
 func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef) (string, error) {
@@ -451,15 +473,25 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 		r, err := cd.Deploy(ctx, driver.DeployComposeRequest{
 			DeployedRevision: w.DeployedRevision,
 			BindEngine: func(engine driver.ComposeEngine) error {
-				res, err := o.workloads.db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1,compose_endpoint=?,compose_engine_id=? WHERE id=? AND remote_touched=0 AND deployed_revision=0 AND compose_endpoint='' AND compose_engine_id=''`, engine.Endpoint, engine.ID, w.ID)
-				if err != nil {
-					return err
-				}
-				n, err := res.RowsAffected()
-				if err == nil && n != 1 {
+				err := o.volumeLedger(w.ID, engine).BindFresh(ctx)
+				if errors.Is(err, store.ErrComposeBindConflict) {
 					return apperr.New(http.StatusConflict, apperr.CodeConflict, "deployment ownership changed", nil)
 				}
 				return err
+			},
+			PrepareVolumes: func(ctx context.Context, engine driver.ComposeEngine, uses []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+				ledger := o.volumeLedger(w.ID, engine)
+				intents := make([]store.ComposeVolumeIntent, 0, len(uses))
+				for _, use := range uses {
+					intents = append(intents, store.ComposeVolumeIntent{LogicalName: use.LogicalName, ActualName: use.ActualName, External: use.External})
+				}
+				if err := ledger.Prepare(ctx, e.Task.ID, w.ConfigRevision, intents); err != nil {
+					return nil, err
+				}
+				return func(ctx context.Context) error {
+					// The name-only client cannot produce managed-instance receipts.
+					return ledger.Confirm(ctx, e.Task.ID, nil)
+				}, nil
 			},
 			WorkloadRef:  ref,
 			TaskID:       e.Task.ID,

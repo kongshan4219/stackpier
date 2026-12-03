@@ -15,8 +15,14 @@ import (
 )
 
 func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
-	for _, action := range []string{task.ActionDeploy, task.ActionStart, task.ActionRemove} {
-		t.Run(action, func(t *testing.T) {
+	for _, scenario := range []string{task.ActionDeploy, task.ActionStart, task.ActionRemove, "unsupported candidate view", "cannot exclude automatic removal"} {
+		t.Run(scenario, func(t *testing.T) {
+			action := scenario
+			if scenario == "unsupported candidate view" {
+				action = task.ActionDeploy
+			} else if scenario == "cannot exclude automatic removal" {
+				action = task.ActionRemove
+			}
 			ctx := t.Context()
 			h := newM4Harness(t, 1)
 			seedM4Server(t, h.db, "fixture", server.StatusOnline)
@@ -42,8 +48,15 @@ func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
 			}
 			want := workload.ObservedStateRunning
 			var purge *bool
+			if scenario == "unsupported candidate view" {
+				if _, err := h.db.Exec(`UPDATE workloads SET spec_json=? WHERE id=?`, `{"compose_yaml":"include: [{path: extra.yaml, project_directory: outside}]\nservices: {}"}`, w.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			h.remote.mu.Lock()
-			switch action {
+			switch scenario {
+			case "cannot exclude automatic removal":
+				h.remote.containerList = "incomplete-id"
 			case task.ActionDeploy:
 				h.remote.candidateModel = `{"services":{"web":{"image":"example"}},"volumes":{"a":{"name":"v"},"b":{"name":"v","external":true}}}`
 			case task.ActionStart:

@@ -1312,21 +1312,28 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	env.host.clearCommands()
 	rm1Task := env.enqueueAction(t, w1.ID, task.ActionRemove, "")
 	rm1Done, rm1Raw := env.waitTask(t, rm1Task.ID, task.StatusSucceeded)
-	var sawDownNoV, sawRmDir1 bool
-	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "-p 'stackpier-web'") && strings.Contains(cmd, " down") {
-			if strings.Contains(cmd, " down -v") || !strings.HasSuffix(cmd, " down --remove-orphans") {
-				t.Fatalf("default compose remove unexpectedly included -v: %s", cmd)
+	assertVolumePreservingRemove := func(slug string) {
+		t.Helper()
+		var down, removedDir bool
+		for _, cmd := range env.host.commandsFor(srv.ID) {
+			if strings.Contains(cmd, "--volumes") || strings.Contains(cmd, " volume rm") || strings.Contains(cmd, " volume remove") || strings.Contains(cmd, " prune") {
+				t.Fatalf("remove %s attempted volume deletion: %s", slug, cmd)
 			}
-			sawDownNoV = true
+			if strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " down") {
+				if !strings.HasPrefix(cmd, "sudo -n env ") || !strings.Contains(cmd, "-p 'stackpier-"+slug+"'") || !strings.HasSuffix(cmd, " down --remove-orphans") {
+					t.Fatalf("unexpected compose down for %s: %s", slug, cmd)
+				}
+				down = true
+			}
+			if strings.Contains(cmd, "sudo -n rm -rf -- '/opt/stackpier/workloads/"+slug+"'") {
+				removedDir = true
+			}
 		}
-		if strings.Contains(cmd, "sudo -n rm -rf -- '/opt/stackpier/workloads/web'") {
-			sawRmDir1 = true
+		if !down || !removedDir {
+			t.Fatalf("remove %s: plain down=%t removed directory=%t", slug, down, removedDir)
 		}
 	}
-	if !sawDownNoV || !sawRmDir1 {
-		t.Fatalf("default remove commands incomplete: downNoV=%t rmDir=%t cmds=%v", sawDownNoV, sawRmDir1, env.host.commandsFor(srv.ID))
-	}
+	assertVolumePreservingRemove("web")
 	if rm1Done.WorkloadID != nil || rm1Raw["workload_id"] != nil {
 		t.Fatalf("after remove tasks.workload_id = %v, want nil", rm1Done.WorkloadID)
 	}
@@ -1350,7 +1357,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		t.Fatalf("remove task %s not found in GET /api/v1/tasks (total=%d)", rm1Task.ID, totalTasks)
 	}
 
-	// 8. Second compose workload with {"purge_volumes": true} remove -> asserts -v and payload_json purge_volumes=true.
+	// 8. Explicit purge of the deployed volume-free cache project succeeds without deleting volumes.
 	// Also verify purge_volumes on non-remove action returns 400 VALIDATION_ERROR.
 	badPurgeRec := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL+"/"+w2.ID+"/actions/stop", m4TestMasterKey, `{"purge_volumes":true}`)
 	decodeAPIError(t, badPurgeRec, http.StatusBadRequest, apperr.CodeValidationError)
@@ -1358,18 +1365,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	env.host.clearCommands()
 	rm2Task := env.enqueueAction(t, w2.ID, task.ActionRemove, `{"purge_volumes": true}`)
 	rm2Done, rm2Raw := env.waitTask(t, rm2Task.ID, task.StatusSucceeded)
-	var sawDownWithV, sawRmDir2 bool
-	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.HasPrefix(cmd, "sudo -n env ") && strings.Contains(cmd, "-p 'stackpier-cache'") && strings.Contains(cmd, "down -v") {
-			sawDownWithV = true
-		}
-		if strings.Contains(cmd, "sudo -n rm -rf -- '/opt/stackpier/workloads/cache'") {
-			sawRmDir2 = true
-		}
-	}
-	if !sawDownWithV || !sawRmDir2 {
-		t.Fatalf("purge_volumes remove commands incomplete: downWithV=%t rmDir=%t cmds=%v", sawDownWithV, sawRmDir2, env.host.commandsFor(srv.ID))
-	}
+	assertVolumePreservingRemove("cache")
 	if rm2Done.WorkloadID != nil {
 		t.Fatalf("w2 remove task workload_id = %v, want nil", rm2Done.WorkloadID)
 	}
