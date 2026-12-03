@@ -1,6 +1,6 @@
 # StackPier Web
 
-StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联调。阶段范围和当前状态见 [M5 前端交付](docs/m5.md)，开发流程和项目约定见 [文档目录](docs/README.md)。
+StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联调。当前初始页面用于检查后端连接。
 
 ## 本地开发
 
