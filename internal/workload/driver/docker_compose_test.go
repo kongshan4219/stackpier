@@ -1872,13 +1872,12 @@ func TestDockerComposeRemove(t *testing.T) {
 		}
 	})
 
-	t.Run("missing compose.yaml still cleans up via -p stackpier-<slug> down [-v] and removes workload_dir", func(t *testing.T) {
+	t.Run("missing compose.yaml falls back to project down without deleting unverified volumes", func(t *testing.T) {
 		for _, purge := range []bool{false, true} {
 			name := "keep_volumes"
 			wantDown := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' down"
 			if purge {
 				name = "purge_volumes"
-				wantDown += " -v"
 			}
 			t.Run(name, func(t *testing.T) {
 				rm := &mockStreamRemote{
@@ -1904,11 +1903,18 @@ func TestDockerComposeRemove(t *testing.T) {
 					},
 					PurgeVolumes: purge,
 				})
-				if err != nil {
+				if purge {
+					if err == nil {
+						t.Fatal("missing volume evidence: explicit purge must not report success")
+					}
+				} else if err != nil {
 					t.Fatalf("Remove with missing compose.yaml failed: %v", err)
 				}
 				var sawDown, sawRmDir bool
 				for _, c := range rm.snapshotCmds() {
+					if strings.Contains(c.Cmd, " down -v") || strings.Contains(c.Cmd, "--volumes") || strings.Contains(c.Cmd, " volume rm ") {
+						t.Fatalf("unverified volume removal: %s", c.Cmd)
+					}
 					if c.Cmd == wantDown {
 						sawDown = true
 					}
@@ -1916,8 +1922,8 @@ func TestDockerComposeRemove(t *testing.T) {
 						sawRmDir = true
 					}
 				}
-				if !sawDown || !sawRmDir {
-					t.Fatalf("expected down=%q (seen=%v) and rm -rf (seen=%v)", wantDown, sawDown, sawRmDir)
+				if !sawDown || sawRmDir == purge {
+					t.Fatalf("down=%v want true; directory removed=%v want %v", sawDown, sawRmDir, !purge)
 				}
 			})
 		}

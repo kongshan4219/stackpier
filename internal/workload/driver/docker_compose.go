@@ -357,8 +357,8 @@ func (d *DockerComposeDriver) ReadLogs(ctx context.Context, req ReadLogsRequest)
 	return truncateTailBytes(res.Stdout, maxBytes), nil
 }
 
-// Remove tears down the managed Docker Compose project (without -v unless PurgeVolumes is true)
-// and deletes <workload_dir>. If compose.yaml is missing, cleanup still runs via `-p stackpier-<slug> down [-v]`.
+// Remove tears down the project. Without the published model only a non-purging
+// project down is safe; an explicit purge then fails and retains the workload.
 func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeRequest) error {
 	ns, err := ValidateComposeNamespace(req.ManagedRoot, req.Slug, req.ProjectName, req.WorkloadDir)
 	if err != nil {
@@ -386,11 +386,6 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
 		return err
 	}
-	downSubcmd := "down"
-	if req.PurgeVolumes {
-		downSubcmd = "down -v"
-	}
-
 	var downCmd string
 	if pathInfo.composeFileExists {
 		if !pathInfo.envFileExists {
@@ -406,9 +401,13 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		if err != nil {
 			return err
 		}
+		downSubcmd := "down"
+		if req.PurgeVolumes {
+			downSubcmd = "down -v"
+		}
 		downCmd = cfg.model.command(priv, ns, downSubcmd+" --remove-orphans")
 	} else {
-		downCmd = composeProjectCmd(priv, ns.ProjectName, downSubcmd)
+		downCmd = composeProjectCmd(priv, ns.ProjectName, "down")
 	}
 
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] tearing down compose project %s", ns.ProjectName))
@@ -430,6 +429,9 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		}
 	}
 
+	if req.PurgeVolumes && !pathInfo.composeFileExists {
+		return validationError("purge_volumes", "volume_ownership_unconfirmed", "cannot verify volume ownership without the published Compose model")
+	}
 	if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, req.PurgeVolumes); err != nil {
 		return err
 	}
