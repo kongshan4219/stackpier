@@ -271,7 +271,7 @@ func (d *DockerComposeDriver) confirmProjectAbsent(ctx context.Context, target r
 		if res.ExitCode != 0 {
 			return classifyComposeError("inspect managed project resources", res.ExitCode, res.Stderr)
 		}
-		if strings.TrimSpace(res.Stdout) != "" {
+		if res.Stderr != "" || strings.TrimSpace(res.Stdout) != "" {
 			return commandFailedError("verify managed project is absent", 1, "")
 		}
 	}

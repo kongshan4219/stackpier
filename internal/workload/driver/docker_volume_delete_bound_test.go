@@ -19,8 +19,8 @@ import (
 // A second dial could land on a different Engine. Record actual HTTP requests,
 // including any sent after a veto or a lost receipt, not just the final state.
 type boundPipeFake struct {
-	remote.Executor // existing read-only CLI preflight
-	info, receipt   string
+	remote.Executor          // only the initial endpoint/privilege probe
+	replies         []string // one wire response per request, on a single connection
 	transportErr    error
 	cmds, requests  []string
 }
@@ -39,7 +39,7 @@ func (f *boundPipeFake) ExecDuplex(ctx context.Context, _ remote.Target, cmd str
 		defer close(done)
 		defer engine.Close()
 		r := bufio.NewReader(engine)
-		for _, res := range []string{f.info, f.receipt, ""} {
+		for _, res := range append(f.replies, "") {
 			req, err := http.ReadRequest(r)
 			if err != nil {
 				return
@@ -66,6 +66,36 @@ func wireReply(status int, body string) string {
 	return fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, http.StatusText(status), len(body), body)
 }
 
+// The CLI probe still reports the deployment Engine. A later CLI miss would
+// be from the replacement daemon, not an observation of the recorded volume.
+func TestBoundVolumeRejectsReplacementAbsence(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		cli := &stubPreflightExec{fn: func(cmd string) (remote.CommandResult, error) {
+			switch {
+			case strings.Contains(cmd, "probe_client DIRECT"):
+				return remote.CommandResult{Stdout: inventoryProbe}, nil
+			case strings.Contains(cmd, "docker container ls -aq"):
+				return remote.CommandResult{}, nil // empty replacement Engine
+			case strings.Contains(cmd, "docker volume inspect"):
+				return remote.CommandResult{ExitCode: 1, Stderr: "Error: No such volume: abc123"}, nil
+			default:
+				t.Fatalf("unexpected command: %s", cmd)
+				return remote.CommandResult{}, nil
+			}
+		}}
+		duplex := &boundPipeFake{Executor: cli, replies: []string{wireReply(200, `{"ID":"replacement"}`), wireReply(200, `[]`), wireReply(404, `{"message":"get abc123: no such volume"}`)}}
+		d := NewDockerComposeDriver(duplex, nil)
+		check := d.VolumeState
+		if remove {
+			check = d.DeleteVolume
+		}
+		state, err := check(t.Context(), inventoryRef(), "abc123")
+		if state != "unknown" || err == nil || !slices.Equal(duplex.requests, []string{"GET /v1.41/info"}) {
+			t.Errorf("remove=%t: state=%s error=%v requests=%v", remove, state, err, duplex.requests)
+		}
+	}
+}
+
 func TestBoundVolumeDelete(t *testing.T) {
 	info := wireReply(200, `{"ID":"fixture","Other":"PRIVATE"}`)
 	ok := "HTTP/1.1 204 No Content\r\n\r\n"
@@ -88,7 +118,7 @@ func TestBoundVolumeDelete(t *testing.T) {
 		{"info connection cannot persist", strings.Replace(info, "Content-Type:", "Connection: close\r\nContent-Type:", 1), ok, "unknown", false},
 		{"no redirect", wireReply(307, ""), ok, "unknown", false},
 		{"local miss on manager", info, missing, "absent", true},
-		{"occupied since CLI inspect", info, busy, "in_use", true},
+		{"occupied since bound GET", info, busy, "in_use", true},
 		{"foreign missing", info, wireReply(404, `{"message":"get PRIVATE: no such volume"}`), "unknown", true},
 		{"ambiguous absence", info, wireReply(404, `{"message":"PRIVATE","message":"get abc123: no such volume"}`), "unknown", true},
 		{"daemon rejects DELETE", info, wireReply(500, `{"message":"PRIVATE"}`), "failed", true},
@@ -101,16 +131,15 @@ func TestBoundVolumeDelete(t *testing.T) {
 		{"truncated receipt", info, "HTTP/1.1 204 No Content\r\n", "unknown", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newVolumeFixture()
-			duplex := &boundPipeFake{Executor: f.driver(t).exec, info: tc.info, receipt: tc.receipt}
+			duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{tc.info, wireReply(200, `[]`), wireReply(200, `{"Name":"abc123"}`), tc.receipt}}
 			d := NewDockerComposeDriver(duplex, nil)
 			got, err := d.DeleteVolume(t.Context(), inventoryRef(), "abc123")
 			want := []string{"GET /v1.41/info"}
 			if tc.deleteSent {
-				want = append(want, "DELETE /v1.41/volumes/abc123")
+				want = append(want, "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123", "DELETE /v1.41/volumes/abc123")
 			}
-			if got != tc.state || (err == nil) != (got == "deleted" || got == "absent") || f.removeCalls != 0 {
-				t.Fatalf("got %q, %v; CLI rm calls %d", got, err, f.removeCalls)
+			if got != tc.state || (err == nil) != (got == "deleted" || got == "absent") {
+				t.Fatalf("got %q, %v", got, err)
 			}
 			if !slices.Equal(duplex.requests, want) || !slices.Equal(duplex.cmds, []string{"LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) {
 				t.Fatalf("commands %q, requests %q", duplex.cmds, duplex.requests)
@@ -124,22 +153,39 @@ func TestBoundVolumeDelete(t *testing.T) {
 }
 
 func TestBoundVolumeDeleteSudoAndLostSSHReceipt(t *testing.T) {
-	f := newVolumeFixture()
-	f.probe = "UID=1000\nCAP_SUDO=true\n" + strings.ReplaceAll(strings.TrimPrefix(inventoryProbe, "UID=0\n"), "DIRECT_", "SUDO_")
+	probe := "UID=1000\nCAP_SUDO=true\n" + strings.ReplaceAll(strings.TrimPrefix(inventoryProbe, "UID=0\n"), "DIRECT_", "SUDO_")
 	ref := inventoryRef()
 	ref.Target.UseSudo = true
-	duplex := &boundPipeFake{Executor: f.driver(t).exec, info: wireReply(200, `{"ID":"fixture"}`), receipt: wireReply(204, ""), transportErr: errors.New("PRIVATE")}
+	duplex := &boundPipeFake{Executor: volumeProbeExec(t, probe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, `[]`), wireReply(200, `{"Name":"abc123"}`), wireReply(204, "")}, transportErr: errors.New("PRIVATE")}
 	state, err := NewDockerComposeDriver(duplex, nil).DeleteVolume(t.Context(), ref, "abc123")
-	if state != "unknown" || err == nil || !slices.Equal(duplex.cmds, []string{"LC_ALL=C sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "DELETE /v1.41/volumes/abc123"}) {
+	if state != "unknown" || err == nil || !slices.Equal(duplex.cmds, []string{"LC_ALL=C sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123", "DELETE /v1.41/volumes/abc123"}) {
 		t.Fatalf("state=%s err=%v commands=%q requests=%q", state, err, duplex.cmds, duplex.requests)
 	}
 	assertInventorySafeError(t, err)
 }
 
+// Even an exact GET miss cannot be published when the enclosing SSH command
+// fails. The same rule applies whether this was a refresh or a delete request.
+func TestBoundVolumeLostAbsence(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, `[]`), wireReply(404, `{"message":"get abc123: no such volume"}`)}, transportErr: errors.New("PRIVATE")}
+		d := NewDockerComposeDriver(duplex, nil)
+		check := d.VolumeState
+		if remove {
+			check = d.DeleteVolume
+		}
+		state, err := check(t.Context(), inventoryRef(), "abc123")
+		if state != "unknown" || err == nil || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123"}) {
+			t.Fatalf("remove=%t: state=%s err=%v requests=%v", remove, state, err, duplex.requests)
+		}
+		assertInventorySafeError(t, err)
+	}
+}
+
 func TestBoundVolumeDeleteRequiresDuplex(t *testing.T) {
-	f := newVolumeFixture()
-	state, err := f.driver(t).DeleteVolume(t.Context(), inventoryRef(), "abc123")
-	if state != "unknown" || err == nil || f.removeCalls != 0 {
-		t.Fatalf("%s, %v; unsafe CLI removals: %d", state, err, f.removeCalls)
+	d := NewDockerComposeDriver(volumeProbeExec(t, inventoryProbe), nil)
+	state, err := d.DeleteVolume(t.Context(), inventoryRef(), "abc123")
+	if state != "unknown" || err == nil {
+		t.Fatalf("%s, %v", state, err)
 	}
 }

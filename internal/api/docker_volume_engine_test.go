@@ -36,16 +36,17 @@ import (
 // Nothing writes the SQLite inventory other than the real workload operations.
 type volumeEngine struct {
 	*m4DualDriverHost
-	engineMu     sync.Mutex
-	containers   map[string]*volumeContainer
-	volumes      map[string]bool
-	deletes      []string
-	calls        int
-	offline      bool
-	busyAtDelete bool   // another client acquired a reference after the final scan
-	streamID     string // ID reported by /info on the actual mutation connection
-	streamAddr   string // loopback test Engine, never a real Docker socket
-	infoChecks   int
+	engineMu             sync.Mutex
+	containers           map[string]*volumeContainer
+	volumes              map[string]bool
+	deletes              []string
+	calls                int
+	offline              bool
+	partialContainerList bool   // global directory precheck returned only a partial list
+	busyAtDelete         bool   // another client acquired a reference after the final scan
+	streamID             string // ID reported by /info on the actual mutation connection
+	streamAddr           string // loopback test Engine, never a real Docker socket
+	infoChecks           int
 }
 
 type volumeMount struct {
@@ -162,6 +163,9 @@ func (h *volumeEngine) Exec(ctx context.Context, target remote.Target, cmd strin
 		}
 		return remote.CommandResult{ExitCode: 1, Stderr: "fixture expects an uploaded, resolved-form compose file"}, nil
 	case strings.Contains(cmd, "docker container ls"):
+		if h.partialContainerList && strings.HasSuffix(cmd, "docker container ls -aq --no-trunc") {
+			return remote.CommandResult{Stderr: "partial container list"}, nil
+		}
 		var ids []string
 		for _, c := range h.containers {
 			if c.State.Status != "running" && !strings.Contains(cmd, "docker container ls -aq") {
@@ -312,13 +316,39 @@ func (h *volumeEngine) mutationHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, ok := strings.CutPrefix(r.URL.EscapedPath(), "/v1.41/volumes/")
-	if r.Method != http.MethodDelete || !ok {
+	if r.Method == http.MethodDelete && ok {
+		h.deletes = append(h.deletes, name) // record attempts even when vetoed below
+	}
+	if !s.checked || r.ContentLength != 0 {
+		fail(http.StatusBadRequest, "expected same-stream info before volume inventory")
+		return
+	}
+	if r.Method == http.MethodGet && r.RequestURI == "/v1.41/containers/json?all=1" {
+		type summary struct {
+			ID     string `json:"Id"`
+			Mounts []volumeMount
+		}
+		rows := make([]summary, 0, len(h.containers))
+		for _, c := range h.containers {
+			rows = append(rows, summary{c.ID, c.Mounts})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+		return
+	}
+	if !ok || r.URL.RawQuery != "" {
 		fail(http.StatusBadRequest, "unexpected Engine request")
 		return
 	}
-	h.deletes = append(h.deletes, name)
-	if !s.checked || r.URL.RawQuery != "" || r.ContentLength != 0 {
-		fail(http.StatusBadRequest, "expected same-stream info and exact non-forced delete")
+	if r.Method == http.MethodGet {
+		if !h.volumes[name] {
+			fail(http.StatusNotFound, "get "+name+": no such volume")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"Name": name})
+		return
+	}
+	if r.Method != http.MethodDelete {
+		fail(http.StatusBadRequest, "expected exact non-forced delete")
 		return
 	}
 	busy := h.busyAtDelete

@@ -83,9 +83,6 @@ func volumeExecutor(host string, afterDelete func()) *volumeEngine {
 		switch {
 		case strings.Contains(cmd, "probe_client DIRECT"):
 			out = "UID=0\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\nDIRECT_ENDPOINT=unix:///run/docker.sock\nDIRECT_ENGINE=fixture\n"
-		case strings.HasSuffix(cmd, "docker container ls -aq --no-trunc"):
-		case strings.Contains(cmd, "docker volume inspect --format"):
-			out = "data\n"
 		default:
 			return remote.CommandResult{}, fmt.Errorf("unexpected command: %s", cmd)
 		}
@@ -94,12 +91,14 @@ func volumeExecutor(host string, afterDelete func()) *volumeEngine {
 }
 
 func (e *volumeEngine) ExecDuplex(ctx context.Context, target remote.Target, cmd string, exchange func(io.ReadWriter) error) error {
-	const info = `{"ID":"fixture"}`
+	ok := func(body string) io.Reader {
+		return strings.NewReader(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+	}
 	stream := struct {
 		io.Reader
 		io.Writer
 	}{
-		io.MultiReader(strings.NewReader(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(info), info)), strings.NewReader("HTTP/1.1 204 No Content\r\n\r\n")), io.Discard,
+		io.MultiReader(ok(`{"ID":"fixture"}`), ok(`[]`), ok(`{"Name":"data"}`), strings.NewReader("HTTP/1.1 204 No Content\r\n\r\n")), io.Discard,
 	}
 	if err := exchange(stream); err != nil {
 		return err

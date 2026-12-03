@@ -2,9 +2,7 @@ package driver
 
 import (
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,64 +65,15 @@ func TestVolumeInventoryPreservesHostKeyVeto(t *testing.T) {
 	assertInventorySafeError(t, err)
 }
 
-// With no local volume, a new API on a manager could select a cluster object.
-// Exercise the effective CLI version override (including its position after sudo).
+// A missing local volume must not trigger a lookup at a newer API version
+// or any DELETE (on a manager the same prefix could identify a cluster volume).
 func TestVolumeInventorySudoLocalInspect(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("requires POSIX sh")
-	}
-	dir := t.TempDir()
-	for name, body := range map[string]string{
-		"sudo": `#!/bin/sh
-[ "$1" = -n ] || exit 1
-shift
-unset DOCKER_API_VERSION DOCKER_HOST
-exec "$@"`,
-		"docker": `#!/bin/sh
-[ "$DOCKER_HOST" = unix:///run/test-engine.sock ] && [ -z "$DOCKER_CONTEXT" ] || exit 11
-case "$*" in
- 'container ls -aq --no-trunc') exit 0;;
- 'volume inspect --format {{.Name}} -- abc123')
-  if [ "$DOCKER_API_VERSION" = 1.41 ]; then
-   echo 'Error: No such volume: abc123' >&2; exit 1
-  fi
-  echo abc123-different;;
- 'volume rm '*) rm cluster-volume; exit 10;;
- *) exit 12;;
-esac`,
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, "cluster-volume"), []byte("abc123-different"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	probe := "UID=1000\nCAP_SUDO=true\n" + strings.ReplaceAll(strings.TrimPrefix(inventoryProbe, "UID=0\n"), "DIRECT_", "SUDO_")
+	duplex := &boundPipeFake{Executor: volumeProbeExec(t, probe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, `[]`), wireReply(404, `{"message":"get abc123: no such volume"}`)}}
 	ref := inventoryRef()
 	ref.Target.UseSudo = true
-	d := NewDockerComposeDriver(&stubPreflightExec{fn: func(cmd string) (remote.CommandResult, error) {
-		if strings.Contains(cmd, "probe_client DIRECT") {
-			return remote.CommandResult{Stdout: "UID=1000\nCAP_SUDO=true\n" + strings.ReplaceAll(strings.TrimPrefix(inventoryProbe, "UID=0\n"), "DIRECT_", "SUDO_")}, nil
-		}
-		c := exec.Command(sh, "-c", `export PATH="$PWD:$PATH" DOCKER_CONTEXT=foreign DOCKER_API_VERSION=1.50; `+cmd)
-		c.Dir = dir
-		var stderr strings.Builder
-		c.Stderr = &stderr
-		out, err := c.Output()
-		r := remote.CommandResult{Stdout: string(out), Stderr: stderr.String()}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			r.ExitCode = exit.ExitCode()
-			err = nil
-		}
-		return r, err
-	}}, nil)
-	got, err := d.DeleteVolume(t.Context(), ref, "abc123")
-	if got != "absent" || err != nil {
-		t.Fatalf("got %q, %v", got, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "cluster-volume")); err != nil {
-		t.Fatal("deleted a different cluster volume")
+	state, err := NewDockerComposeDriver(duplex, nil).DeleteVolume(t.Context(), ref, "abc123")
+	if state != "absent" || err != nil || !slices.Equal(duplex.cmds, []string{"LC_ALL=C sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123"}) {
+		t.Fatalf("state=%s err=%v commands=%q requests=%q", state, err, duplex.cmds, duplex.requests)
 	}
 }

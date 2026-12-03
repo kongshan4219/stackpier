@@ -43,15 +43,6 @@ type inventoryContainer struct {
 	}
 }
 
-// In Moby's volumeRouter, GET and non-forced DELETE below v1.42 go only
-// to the local volume backend. Starting with v1.42 a local miss on a manager
-// can fall through to a *different* cluster volume by ID prefix. Pin the
-// request itself (Docker CLI's manual API override disables negotiation).
-// Verified against cli v28.5.1 cli/command/volume/remove.go (one VolumeRemove
-// per name) and Moby v28.5.2 client/volume_remove.go and volume_routes.go.
-// Never retry without this constraint, even on an incompatible Engine.
-const localVolumeClient = "DOCKER_API_VERSION=1.41 docker volume "
-
 var inventoryVolumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 func incompleteVolumeInventory() error {
@@ -257,42 +248,7 @@ func (d *DockerComposeDriver) projectVolumeInventory(ctx context.Context, ref Wo
 // VolumeState revalidates an inventory name on its original Engine. The caller
 // supplies an already recorded name, not a request to discover Engine assets.
 func (d *DockerComposeDriver) VolumeState(ctx context.Context, ref WorkloadRef, name string) (string, error) {
-	state, _, err := d.checkedVolume(ctx, ref, name)
-	return state, err
-}
-
-func (d *DockerComposeDriver) checkedVolume(ctx context.Context, ref WorkloadRef, name string) (string, dockerPrivilege, error) {
-	if !inventoryVolumeName.MatchString(name) {
-		return "unknown", dockerPrivilege{}, validationError("name", "invalid_volume_name", "invalid Docker volume name")
-	}
-	priv, err := d.inventoryEngine(ctx, ref)
-	if err != nil {
-		return "unknown", priv, err
-	}
-	used := false
-	err = d.inventoryContainers(ctx, ref.Target, priv, "", inventoryMountFormat, nil, func(c inventoryContainer) error {
-		return inventoryAttachments(c, func(m VolumeMount) { used = used || m.Name == name })
-	})
-	if err != nil {
-		return "unknown", priv, err
-	}
-	res, err := d.exec.Exec(ctx, ref.Target, cLocaleCmd(priv.dockerEnv()+localVolumeClient+"inspect --format '{{.Name}}' -- "+ShellQuote(name)))
-	if err != nil {
-		return "unknown", priv, mapRemoteError(safeComposeExecError(err))
-	}
-	if res.ExitCode != 0 {
-		if !used && (localVolumeMissing(res, name) || volumeDiagnostic(res, "Error: No such volume: "+name)) {
-			return "absent", priv, nil
-		}
-		return "unknown", priv, incompleteVolumeInventory()
-	}
-	if strings.TrimRight(res.Stdout, "\r\n") != name || res.Stderr != "" {
-		return "unknown", priv, incompleteVolumeInventory()
-	}
-	if used {
-		return "in_use", priv, nil
-	}
-	return "unused", priv, nil
+	return d.checkedVolume(ctx, ref, name, false)
 }
 
 // Match only the requested local object's missing response. A missing plugin,
@@ -313,18 +269,5 @@ func volumeInUse() (string, error) {
 // deployment history is the caller's responsibility. Never force, retry or
 // infer an acknowledgement from a subsequent absence.
 func (d *DockerComposeDriver) DeleteVolume(ctx context.Context, ref WorkloadRef, name string) (string, error) {
-	state, priv, err := d.checkedVolume(ctx, ref, name)
-	if err != nil {
-		return "unknown", err
-	}
-	switch state {
-	case "absent":
-		return state, nil
-	case "in_use":
-		return volumeInUse()
-	case "unused": // Only an exact, present, completely checked name can reach rm.
-	default:
-		return "unknown", incompleteVolumeInventory()
-	}
-	return d.deleteBoundVolume(ctx, ref.Target, priv, name)
+	return d.checkedVolume(ctx, ref, name, true)
 }

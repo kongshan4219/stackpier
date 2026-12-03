@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -23,59 +24,14 @@ var inventoryID = strings.Repeat("a", 64)
 
 const volumeRow = `{"Type":"volume","Destination":"/data","Name":"abc123","RW":false}`
 
-type volumeFixture struct {
-	probe, list, listWarning string
-	containers               map[string]string
-	inspect, remove          remote.CommandResult
-	removeErr                error
-	removeCalls              int
-}
-
-func newVolumeFixture() *volumeFixture {
-	return &volumeFixture{probe: inventoryProbe, list: inventoryID, containers: map[string]string{inventoryID: `{"ID":"` + inventoryID + `","Mounts":[]}`}, inspect: remote.CommandResult{Stdout: "abc123\n"}, remove: remote.CommandResult{Stdout: "abc123\n"}}
-}
-
-func (f *volumeFixture) driver(t *testing.T) *DockerComposeDriver {
+func volumeProbeExec(t *testing.T, probe string) remote.Executor {
 	t.Helper()
-	return NewDockerComposeDriver(&stubPreflightExec{fn: func(cmd string) (remote.CommandResult, error) {
-		if strings.Contains(cmd, "probe_client DIRECT") {
-			return remote.CommandResult{Stdout: f.probe}, nil
+	return &stubPreflightExec{fn: func(cmd string) (remote.CommandResult, error) {
+		if !strings.Contains(cmd, "probe_client DIRECT") {
+			t.Fatalf("unexpected independent CLI call: %s", cmd)
 		}
-		if !strings.Contains(cmd, "env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock'") {
-			t.Fatalf("query left bound Engine: %s", cmd)
-		}
-		switch {
-		case strings.HasSuffix(cmd, "docker container ls -aq --no-trunc"):
-			return remote.CommandResult{Stdout: f.list, Stderr: f.listWarning}, nil
-		case strings.Contains(cmd, "docker container inspect --format"):
-			for id, raw := range f.containers {
-				if strings.HasSuffix(cmd, " -- '"+id+"'") {
-					return remote.CommandResult{Stdout: raw}, nil
-				}
-			}
-			return remote.CommandResult{ExitCode: 1, Stderr: "disappeared PRIVATE"}, nil
-		case strings.Contains(cmd, "DOCKER_API_VERSION=1.41 docker volume inspect --format") && strings.HasSuffix(cmd, " -- 'abc123'"):
-			return f.inspect, nil
-		case strings.HasSuffix(cmd, "DOCKER_API_VERSION=1.41 docker volume rm -- 'abc123'"):
-			f.removeCalls++
-			return f.remove, f.removeErr
-		default:
-			t.Fatalf("unsafe or unexpected operation: %s", cmd)
-			return remote.CommandResult{}, nil
-		}
-	}}, nil)
-}
-
-// The attachment and absence are individually valid observations, but they
-// cannot both describe one complete state. Never authorize a delete on this basis.
-func TestVolumeInventoryContradictoryAbsence(t *testing.T) {
-	f := newVolumeFixture()
-	f.containers[inventoryID] = `{"ID":"` + inventoryID + `","Mounts":[` + volumeRow + `]}`
-	f.inspect = remote.CommandResult{ExitCode: 1, Stderr: "Error: No such volume: abc123"}
-	got, err := f.driver(t).DeleteVolume(t.Context(), inventoryRef(), "abc123")
-	if got != "unknown" || err == nil || f.removeCalls != 0 {
-		t.Fatalf("contradictory check: %s, %v", got, err)
-	}
+		return remote.CommandResult{Stdout: probe}, nil
+	}}
 }
 
 func assertInventorySafeError(t *testing.T, err error) {
@@ -93,99 +49,66 @@ func assertVolumeConflict(t *testing.T, err error) {
 	}
 }
 
-func TestVolumeInventoryRechecksAllContainers(t *testing.T) {
-	f := newVolumeFixture()
-	d := f.driver(t)
-	ref := inventoryRef()
-	if got, err := d.VolumeState(t.Context(), ref, "abc123"); got != "unused" || err != nil {
-		t.Fatalf("initial state: %q, %v", got, err)
-	}
-	// Outside, stopped, one-off, read-only; none of those narrow occupancy.
-	other := strings.Repeat("b", 64)
-	f.list += "\n" + other
-	f.containers[other] = `{"ID":"` + other + `","Mounts":[` + volumeRow + `]}`
-	if got, err := d.VolumeState(t.Context(), ref, "abc123"); got != "in_use" || err != nil {
-		t.Fatalf("occupied state: %q, %v", got, err)
-	}
-	got, err := d.DeleteVolume(t.Context(), ref, "abc123")
-	if got != "in_use" || f.removeCalls != 0 {
-		t.Fatalf("occupied: %q; deletes=%d", got, f.removeCalls)
-	}
-	assertVolumeConflict(t, err)
-	delete(f.containers, inventoryID)
-	f.list = other + "\n" + inventoryID // incomplete even after a positive match
-	if _, err := d.VolumeState(t.Context(), ref, "abc123"); err == nil {
-		t.Fatal("partial container scan reported as complete")
-	}
-}
-
-func TestVolumeInventoryRefusesIncompleteMounts(t *testing.T) {
-	for _, fields := range []string{
-		"", `,"Mounts":null`, `,"Mounts":{}`, `,"Mounts":[null]`, `,"Mounts":[{}]`,
-		`,"Mounts":[{"Type":"new-driver","Destination":"/v","RW":true}]`,
-		`,"Mounts":[{"Type":"volume","Destination":"/v","RW":true}]`,
-		`,"Mounts":[{"Type":"volume","Name":"known","Destination":"relative","RW":true}]`,
-		`,"Mounts":[{"Type":"volume","Name":"known","Destination":"/v"}]`,
-		`,"Mounts":[` + volumeRow + `,` + volumeRow + `]`,
+func TestVolumeInventoryExactExistence(t *testing.T) {
+	present := wireReply(200, `{"Name":"abc123","Mountpoint":"PRIVATE"}`)
+	missing := wireReply(404, `{"message":"get abc123: no such volume"}`)
+	unused := `{"Id":"` + inventoryID + `","Mounts":[]}`
+	used := `{"Id":"` + strings.Repeat("b", 64) + `","State":"exited","Mounts":[` + volumeRow + `]}`
+	for _, tc := range []struct{ name, list, inspect, state string }{
+		{"present", `[` + unused + `]`, present, "unused"},
+		{"absent", `[]`, missing, "absent"},
+		{"third-party stopped read-only mount", `[` + unused + `,` + used + `]`, present, "in_use"},
+		{"contradictory absence", `[` + used + `]`, missing, "unknown"},
+		{"wrong volume", `[]`, wireReply(200, `{"Name":"abc123-other"}`), "unknown"},
+		{"ambiguous volume", `[]`, wireReply(200, `{"Name":"PRIVATE","Name":"abc123"}`), "unknown"},
+		{"foreign missing", `[]`, wireReply(404, `{"message":"get PRIVATE: no such volume"}`), "unknown"},
+		{"driver error", `[]`, wireReply(500, `{"message":"get abc123: no such volume"}`), "unknown"},
+		{"missing receipt", `[]`, "", "unknown"},
 	} {
-		t.Run(fields, func(t *testing.T) {
-			f := newVolumeFixture()
-			f.containers[inventoryID] = `{"ID":"` + inventoryID + `"` + fields + `}`
-			got, err := f.driver(t).DeleteVolume(t.Context(), inventoryRef(), "abc123")
-			if got != "unknown" || err == nil || f.removeCalls != 0 {
-				t.Fatalf("got %q, %v; deletes=%d", got, err, f.removeCalls)
+		t.Run(tc.name, func(t *testing.T) {
+			for _, remove := range []bool{false, true} {
+				duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, tc.list), tc.inspect, wireReply(204, "")}}
+				d := NewDockerComposeDriver(duplex, nil)
+				check, want := d.VolumeState, tc.state
+				requests := []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123"}
+				if remove {
+					check = d.DeleteVolume
+					if want == "unused" {
+						want = "deleted"
+						requests = append(requests, "DELETE /v1.41/volumes/abc123")
+					}
+				}
+				state, err := check(t.Context(), inventoryRef(), "abc123")
+				if state != want || (err != nil) != (want == "unknown" || remove && want == "in_use") || !slices.Equal(duplex.requests, requests) {
+					t.Fatalf("remove=%t: state=%q error=%v requests=%v", remove, state, err, duplex.requests)
+				}
+				assertInventorySafeError(t, err)
+				if remove && want == "in_use" {
+					assertVolumeConflict(t, err)
+				}
 			}
 		})
 	}
 }
 
 func TestVolumeInventoryDoesNotTrustPartialList(t *testing.T) {
-	for _, change := range []func(*volumeFixture){
-		func(f *volumeFixture) { f.listWarning = "partial results PRIVATE" },
-		func(f *volumeFixture) { f.list += "\n" + inventoryID },
-		func(f *volumeFixture) { f.list += "\ntruncated" },
-		func(f *volumeFixture) { f.containers[inventoryID] = `{"ID":"other","Mounts":[]}` },
+	id := `"Id":"` + inventoryID + `"`
+	for _, body := range []string{
+		`null`, `{}`, `[`, `[null]`, `[{"Id":"truncated","Mounts":[]}]`,
+		`[{` + id + `,"Mounts":[]},{` + id + `,"Mounts":[]}]`,
+		`[{` + id + `,"Mounts":[` + volumeRow + `]},{}]`, // incomplete even after a positive match
+		`[{` + id + `}]`, `[{` + id + `,"Mounts":null}]`, `[{` + id + `,"Mounts":{}}]`, `[{` + id + `,"Mounts":[null]}]`,
+		`[{` + id + `,"Mounts":[{"Type":"new-driver","Destination":"/v","RW":true}]}]`,
+		`[{` + id + `,"Mounts":[{"Type":"volume","Destination":"/v","RW":true}]}]`,
+		`[{` + id + `,"Mounts":[{"Type":"volume","Destination":"relative","Name":"abc123","RW":true}]}]`,
+		`[{` + id + `,"Mounts":[{"Type":"volume","Destination":"/v","Name":"abc123"}]}]`,
+		`[{` + id + `,"Mounts":[` + volumeRow + `,` + volumeRow + `]}]`,
 	} {
-		f := newVolumeFixture()
-		change(f)
-		got, err := f.driver(t).DeleteVolume(t.Context(), inventoryRef(), "abc123")
-		if got != "unknown" || err == nil || f.removeCalls != 0 {
-			t.Fatalf("partial scan authorized removal: %s, %v", got, err)
+		duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, body)}}
+		state, err := NewDockerComposeDriver(duplex, nil).DeleteVolume(t.Context(), inventoryRef(), "abc123")
+		if state != "unknown" || err == nil || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1"}) {
+			t.Fatalf("list %s: state=%s error=%v requests=%v", body, state, err, duplex.requests)
 		}
-		assertInventorySafeError(t, err)
-	}
-}
-
-func TestVolumeInventoryExactExistence(t *testing.T) {
-	for _, tc := range []struct {
-		name, stdout, stderr, state string
-		exit                        int
-	}{
-		{"exact name", "abc123\n", "", "unused", 0},
-		{"authoritative absence", "\n", "Error response from daemon: get abc123: no such volume", "absent", 1},
-		{"CLI not found response", "\n", "Error: No such volume: abc123", "absent", 1},
-		{"prefix match", "abc123-other", "", "unknown", 0},
-		{"unexpected missing name", "", "Error response from daemon: get PRIVATE: no such volume", "unknown", 1},
-		{"driver error", "", "failed to read PRIVATE: no such volume", "unknown", 1},
-		{"incompatible minimum API", "", "Error response from daemon: client version 1.41 is too old", "unknown", 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newVolumeFixture()
-			f.inspect = remote.CommandResult{Stdout: tc.stdout, Stderr: tc.stderr, ExitCode: tc.exit}
-			d := f.driver(t)
-			ref := inventoryRef()
-			got, err := d.VolumeState(t.Context(), ref, "abc123")
-			if got != tc.state || (err != nil) != (got == "unknown") {
-				t.Fatalf("state=%q, err=%v", got, err)
-			}
-			assertInventorySafeError(t, err)
-			if got != "unused" {
-				got, err = d.DeleteVolume(t.Context(), ref, "abc123")
-				if got != tc.state || (err != nil) != (got == "unknown") || f.removeCalls != 0 {
-					t.Fatalf("delete=%q, err=%v; attempts=%d", got, err, f.removeCalls)
-				}
-			}
-		})
 	}
 }
 

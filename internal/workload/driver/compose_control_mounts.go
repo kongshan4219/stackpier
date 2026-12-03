@@ -202,16 +202,22 @@ func (d *DockerComposeDriver) visitMounts(ctx context.Context, target remote.Tar
 		if res.ExitCode != 0 {
 			return "", classifyComposeError(step, res.ExitCode, res.Stderr)
 		}
+		// A successful but partial Docker response cannot clear a mount check.
+		if res.Stderr != "" {
+			return "", unconfirmed()
+		}
 		return res.Stdout, nil
 	}
 	ids, err := read("ls -aq --no-trunc"+filters, "list compose containers")
 	if err != nil {
 		return err
 	}
-	for _, id := range strings.Fields(ids) {
-		if !sha256HexPattern.MatchString(id) {
+	seen := make(map[string]bool)
+	for id := range strings.FieldsSeq(ids) {
+		if seen[id] || !sha256HexPattern.MatchString(id) {
 			return unconfirmed()
 		}
+		seen[id] = true
 		raw, err := read("inspect --format "+ShellQuote(format)+" -- "+ShellQuote(id), "inspect compose container mounts")
 		if err != nil {
 			return err

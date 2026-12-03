@@ -46,6 +46,10 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 		{"unreadable idle volume backing", "idle-local", "", "", "", "", "denied", true, false},
 		{"listed volume disappeared before inspect", "idle-local", "", "", "", "", "absent", true, false},
 		{"third-party idle plugin not inspected", "idle", "", "", "", "", "", true, true},
+		{"unconfirmed project absence", "survivor", "bind", "/private", "", "", "project-list-warning", true, false},
+		{"duplicate container in global list", "survivor", "bind", "/private", "", "", "list-duplicate", true, false},
+		{"partial global list with warning", "survivor", "bind", "/private", "", "", "list-warning", true, false},
+		{"partial container inspection with warning", "survivor", "bind", "/private", "", "", "inspect-warning", true, false},
 		{"failed global list", "survivor", "bind", "/private", "", "", "list", true, false},
 		{"unreadable host path", "survivor", "bind", "/private", "", "", "realpath", true, false},
 		{"unverifiable symbolic path", "survivor", "bind", "/private", "", "", "symlink", true, false},
@@ -87,13 +91,23 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 						r.ExitCode = 1
 					} else if tc.phase == "survivor" {
 						r.Stdout = c.ID
+						if tc.fault == "list-warning" {
+							r.Stderr = "partial list"
+						} else if tc.fault == "list-duplicate" {
+							r.Stdout += "\n" + c.ID
+						}
 					}
+				case strings.Contains(cmd, "docker container ls -aq --filter ") && tc.fault == "project-list-warning":
+					r.Stderr = "partial list"
 				case strings.Contains(cmd, "docker container ls -aq --no-trunc --filter "):
 					if tc.phase == "project" && !down {
 						r.Stdout = c.ID
 					}
 				case strings.Contains(cmd, "docker container inspect"):
 					r.Stdout = projectInspect(t, cmd, c.inspectedReplica)
+					if tc.fault == "inspect-warning" {
+						r.Stderr = "partial inspection"
+					}
 				case strings.Contains(cmd, "docker volume ls"):
 					if !down || !strings.HasSuffix(cmd, "docker volume ls -q --filter driver=local") {
 						t.Fatal("directory check must read only local volume names on the bound Engine after down")

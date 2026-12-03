@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/task"
@@ -15,17 +17,25 @@ import (
 // The wire representation is intentionally separate from the store model so a
 // missing field or accidental JSON tag change fails at the API boundary.
 type volumeResponse struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	State            string `json:"state"`
-	LastCheckedAt    string `json:"last_checked_at"`
-	LastDeleteResult string `json:"last_delete_result"`
-	LastDeleteAt     string `json:"last_delete_at"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	State            string    `json:"state"`
+	FirstSeenAt      time.Time `json:"first_seen_at"`
+	LastSeenAt       time.Time `json:"last_seen_at"`
+	Managed          bool      `json:"managed"`
+	External         bool      `json:"external"`
+	LastCheckedState string    `json:"last_checked_state"`
+	LastCheckedAt    string    `json:"last_checked_at"`
+	LastDeleteResult string    `json:"last_delete_result"`
+	LastDeleteAt     string    `json:"last_delete_at"`
 	Mounts           []struct {
-		WorkloadID  string `json:"workload_id"`
-		Destination string `json:"destination"`
-		ReadOnly    bool   `json:"read_only"`
-		Current     bool   `json:"current"`
+		WorkloadID  string    `json:"workload_id"`
+		ContainerID string    `json:"container_id"`
+		FirstSeenAt time.Time `json:"first_seen_at"`
+		LastSeenAt  time.Time `json:"last_seen_at"`
+		Destination string    `json:"destination"`
+		ReadOnly    bool      `json:"read_only"`
+		Current     bool      `json:"current"`
 	} `json:"mounts"`
 }
 
@@ -44,43 +54,16 @@ func TestAT11_DockerVolumeLifecycle(t *testing.T) {
 	}
 	deploy := func(slug string) string {
 		t.Helper()
-		w := e.createWorkload(t, fmt.Sprintf(`{"server_id":%q,"slug":%q,"name":%q,"type":"docker_compose","spec_json":{"compose_yaml":%q}}`, s.ID, slug, slug, volumeCompose("stackpier-"+slug)))
-		action(w.ID, task.ActionDeploy)
-		return w.ID
+		return deployVolumeWorkload(t, e, s.ID, slug, volumeCompose("stackpier-"+slug))
 	}
 	writer, reader := deploy("writer"), deploy("reader")
 	list := func(refresh bool) map[string]volumeResponse {
 		t.Helper()
-		method, url := http.MethodGet, base
-		if refresh {
-			method, url = http.MethodPost, base+"/refresh"
+		vs := readVolumeInventory(t, e, engine, base, refresh)
+		if len(vs) != 2 || vs[sharedVolume].ID == "" || vs[externalVolume].ID == "" {
+			t.Fatalf("want only the two actual project volumes, got %+v", vs)
 		}
-		before := engine.remoteCalls()
-		rec := doJSONRequest(t, e.handler, method, url, m4TestMasterKey, "")
-		if !refresh && engine.remoteCalls() != before {
-			t.Fatal("GET contacted the Engine instead of reading the persisted inventory")
-		}
-		assertJSONContentType(t, rec)
-		var resp struct {
-			Data []volumeResponse
-			Meta struct{ Total int }
-		}
-		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.Meta.Total != 2 || len(resp.Data) != 2 {
-			t.Fatalf("%s %s = %d %s; want two actual volumes", method, url, rec.Code, rec.Body.String())
-		}
-		for _, hidden := range []string{outsideVolume, "never-mounted", "/private", "outside-app-1"} {
-			if strings.Contains(rec.Body.String(), hidden) {
-				t.Fatalf("returned third-party detail or unmounted declaration: %s", rec.Body.String())
-			}
-		}
-		out := map[string]volumeResponse{}
-		for _, v := range resp.Data {
-			out[v.Name] = v
-		}
-		if out[sharedVolume].ID == "" || out[externalVolume].ID == "" {
-			t.Fatalf("missing volume IDs: %s", rec.Body.String())
-		}
-		return out
+		return vs
 	}
 	deleteVolume := func(id string, status int, code string) volumeResponse {
 		t.Helper()
@@ -96,15 +79,31 @@ func TestAT11_DockerVolumeLifecycle(t *testing.T) {
 		}
 		return resp.Data
 	}
+	engine.engineMu.Lock()
+	containerIDs := map[string]string{writer: engine.containers["stackpier-writer"].ID, reader: engine.containers["stackpier-reader"].ID}
+	engine.engineMu.Unlock()
+	if containerIDs[writer] == "" || containerIDs[reader] == "" || containerIDs[writer] == containerIDs[reader] {
+		t.Fatal("expected distinct writer and reader containers")
+	}
 	checkUses := func(v volumeResponse, writerCurrent, readerCurrent bool) {
 		t.Helper()
 		if len(v.Mounts) != 2 {
 			t.Fatalf("volume %s: want writer and reader histories; got %+v", v.ID, v.Mounts)
 		}
+		var first, last time.Time
 		for id, current := range map[string]bool{writer: writerCurrent, reader: readerCurrent} {
 			found := false
 			for _, u := range v.Mounts {
-				if u.WorkloadID == id && u.Destination == "/data" && u.ReadOnly == (id == reader) && u.Current == current {
+				if u.WorkloadID == id && u.ContainerID == containerIDs[id] && u.Destination == "/data" && u.ReadOnly == (id == reader) && u.Current == current {
+					if u.FirstSeenAt.IsZero() || u.LastSeenAt.Before(u.FirstSeenAt) {
+						t.Fatalf("invalid observation interval: %+v", u)
+					}
+					if first.IsZero() || u.FirstSeenAt.Before(first) {
+						first = u.FirstSeenAt
+					}
+					if u.LastSeenAt.After(last) {
+						last = u.LastSeenAt
+					}
 					found = true
 				}
 			}
@@ -112,8 +111,12 @@ func TestAT11_DockerVolumeLifecycle(t *testing.T) {
 				t.Fatalf("missing use for %s current=%t: %+v", id, current, v.Mounts)
 			}
 		}
+		if !v.FirstSeenAt.Equal(first) || !v.LastSeenAt.Equal(last) {
+			t.Fatalf("shared volume observation interval differs from its actual mounts: %+v", v)
+		}
 	}
-	checkUses(list(false)[sharedVolume], true, true) // sampling comes from deploy, not just explicit refresh
+	deployed := list(false)[sharedVolume]
+	checkUses(deployed, true, true) // sampling comes from deploy, not just explicit refresh
 	// A matching project label without a matching successful deploy model
 	// must not let an unrelated container introduce another volume.
 	engine.engineMu.Lock()
@@ -134,6 +137,13 @@ func TestAT11_DockerVolumeLifecycle(t *testing.T) {
 	engine.engineMu.Unlock()
 	shared, external := vols[sharedVolume], vols[externalVolume]
 	checkUses(shared, true, true)
+	for _, before := range deployed.Mounts {
+		for _, after := range shared.Mounts {
+			if before.ContainerID == after.ContainerID && (!before.FirstSeenAt.Equal(after.FirstSeenAt) || !after.LastSeenAt.After(before.LastSeenAt)) {
+				t.Fatalf("refresh must preserve first and advance last observation: before=%+v after=%+v", before, after)
+			}
+		}
+	}
 	action(reader, task.ActionStop)
 	action(writer, task.ActionRemove)
 	shared = list(true)[sharedVolume]
@@ -208,6 +218,9 @@ func TestAT11_DockerVolumeLifecycle(t *testing.T) {
 	if removed.State != "absent" || removed.LastDeleteResult != "deleted" || removed.LastDeleteAt == "" {
 		t.Fatalf("successful DELETE returned %+v", removed)
 	}
+	if got := list(false)[sharedVolume]; !reflect.DeepEqual(got, removed) {
+		t.Fatalf("immediate GET differs from DELETE: GET=%+v DELETE=%+v", got, removed)
+	}
 	persisted := list(true)[sharedVolume] // a later absence observation must not overwrite the receipt
 	if persisted.ID != shared.ID || persisted.State != removed.State || persisted.LastDeleteResult != removed.LastDeleteResult {
 		t.Fatalf("manual delete result not persisted: %+v", persisted)
@@ -237,21 +250,35 @@ func TestAT11_DockerVolumeMutationConnection(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &volumes) != nil {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
-	var id string
+	var idle volumeResponse
 	for _, v := range volumes.Data {
 		if v.Name == sharedVolume && v.State == "unused" {
-			id = v.ID
+			idle = v
 		}
 	}
-	if id == "" {
+	id := idle.ID
+	if id == "" || idle.LastCheckedState != "unused" || idle.LastCheckedAt == "" {
 		t.Fatalf("no idle managed volume after remove: %s", rec.Body.String())
 	}
 	engine.engineMu.Lock()
-	checks := engine.infoChecks
 	engine.streamID = "replacement-after-probe"
+	engine.engineMu.Unlock()
+	assertUnknown := func(wantResult string) {
+		t.Helper()
+		got := readVolumeInventory(t, e, engine, base, false)[sharedVolume]
+		if got.State != "unknown" || got.LastDeleteResult != wantResult || got.LastCheckedState != idle.LastCheckedState || got.LastCheckedAt != idle.LastCheckedAt || !reflect.DeepEqual(got.Mounts, idle.Mounts) {
+			t.Fatalf("Engine change overwrote last complete observation: before=%+v after=%+v", idle, got)
+		}
+	}
+	rec = doJSONRequest(t, e.handler, http.MethodPost, base+"/refresh", m4TestMasterKey, "")
+	decodeAPIError(t, rec, http.StatusUnprocessableEntity, apperr.CodeDockerUnavailable)
+	assertUnknown("")
+	engine.engineMu.Lock()
+	checks := engine.infoChecks
 	engine.engineMu.Unlock()
 	rec = doJSONRequest(t, e.handler, http.MethodDelete, base+"/"+id, m4TestMasterKey, "")
 	decodeAPIError(t, rec, http.StatusUnprocessableEntity, apperr.CodeDockerUnavailable)
+	assertUnknown("unknown")
 	engine.engineMu.Lock()
 	if engine.infoChecks != checks+1 || len(engine.deletes) != 0 || !engine.volumes[sharedVolume] {
 		t.Errorf("Engine switch: identity checks=%d deletes=%v remaining=%v", engine.infoChecks-checks, engine.deletes, engine.volumes)

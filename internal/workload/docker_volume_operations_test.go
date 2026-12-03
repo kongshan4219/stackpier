@@ -2,6 +2,8 @@ package workload_test
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -11,6 +13,26 @@ import (
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload"
 )
+
+// The failed-update fixture models an empty global container inventory and
+// one retained local volume. Each reader is a separate HTTP response frame.
+func (f *m4FakeRemote) ExecDuplex(ctx context.Context, target remote.Target, cmd string, exchange func(io.ReadWriter) error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if cmd != "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/engine.sock' docker system dial-stdio" || f.globalContainerList != "" || len(f.volumeBindDevices) != 1 {
+		return fmt.Errorf("unsupported simulated volume inventory")
+	}
+	ok := func(body string) io.Reader {
+		return strings.NewReader(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+	}
+	for name := range f.volumeBindDevices {
+		return exchange(struct {
+			io.Reader
+			io.Writer
+		}{io.MultiReader(ok(`{"ID":"fixture"}`), ok(`[]`), ok(fmt.Sprintf(`{"Name":%q}`, name))), io.Discard})
+	}
+	return fmt.Errorf("missing fixture volume")
+}
 
 func TestDockerVolumeDeploymentKeepsOnlyPublishedBindings(t *testing.T) {
 	f := newComposeHistory(t, historyV1, 1)

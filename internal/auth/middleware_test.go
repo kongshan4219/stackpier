@@ -62,30 +62,37 @@ func TestRouter_HealthExemptOnlyForExactGET(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
 	router := api.NewRouter(testMasterKey, logger, nil)
 
-	t.Run("GET /api/v1/health succeeds without token", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
-		router.ServeHTTP(rec, req)
+	for _, tc := range []struct{ name, token string }{
+		{"missing token", ""}, {"wrong token", testWrongToken}, {"valid token", testMasterKey},
+	} {
+		t.Run("GET health/"+tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			router.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-		}
-		if got := rec.Header().Get("Content-Type"); got != wantContentTypeJSON {
-			t.Fatalf("Content-Type = %q, want %q", got, wantContentTypeJSON)
-		}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get("Content-Type"); got != wantContentTypeJSON {
+				t.Fatalf("Content-Type = %q, want %q", got, wantContentTypeJSON)
+			}
 
-		var body struct {
-			Data struct {
-				Status string `json:"status"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("unmarshal health response: %v (body=%s)", err, rec.Body.String())
-		}
-		if body.Data.Status != "ok" {
-			t.Fatalf("data.status = %q, want %q", body.Data.Status, "ok")
-		}
-	})
+			var body struct {
+				Data struct {
+					Status string `json:"status"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("unmarshal health response: %v (body=%s)", err, rec.Body.String())
+			}
+			if body.Data.Status != "ok" {
+				t.Fatalf("data.status = %q, want %q", body.Data.Status, "ok")
+			}
+		})
+	}
 
 	t.Run("non-GET methods and non-exact health paths require auth", func(t *testing.T) {
 		cases := []struct {
