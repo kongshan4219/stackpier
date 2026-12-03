@@ -274,7 +274,7 @@ func shouldRefreshAfterFailure(w Workload, err error) bool {
 		}
 		if details["field"] == "spec.compose_yaml" {
 			switch details["reason"] {
-			case "invalid_compose_config", "unsupported_candidate_input", "image_required", "unsafe_bind_source", "conflicting_volume_roles", "container_mounts_unconfirmed", "volume_instance_guard_unavailable":
+			case "invalid_compose_config", "unsupported_candidate_input", "image_required", "unsafe_bind_source", "conflicting_volume_roles", "container_mounts_unconfirmed":
 				return true
 			}
 		}
@@ -489,8 +489,7 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 					return nil, err
 				}
 				return func(ctx context.Context) error {
-					// The name-only client cannot produce managed-instance receipts.
-					return ledger.Confirm(ctx, e.Task.ID, nil)
+					return ledger.ConfirmByName(ctx, e.Task.ID)
 				}, nil
 			},
 			WorkloadRef:  ref,

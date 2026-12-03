@@ -147,9 +147,6 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stageDir, nil); err != nil {
 		return DeployResult{}, err
 	}
-	if err := cfg.requireInstanceBoundVolumes("spec.compose_yaml"); err != nil {
-		return DeployResult{}, err
-	}
 	if err := d.checkDeployVolumeMounts(ctx, req.Target, priv, ns.ProjectName, cfg); err != nil {
 		return DeployResult{}, err
 	}

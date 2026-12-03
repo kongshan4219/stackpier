@@ -45,14 +45,14 @@ func TestComposeVolumeInheritance(t *testing.T) {
 				}
 				old.Mounts = []replicaMount{{Type: "volume", Name: tc.source, Destination: tc.destination, RW: true}}
 				if tc.name == "run --rm without mounts" {
-					old.Mounts = nil
+					old.Mounts = []replicaMount{}
 				}
 				if tc.source == "/private-old-bind" {
 					old.Mounts = []replicaMount{{Type: "bind", Source: tc.source, Destination: tc.destination, RW: true}}
 				}
 				if tc.name == "old donor absent from model" {
 					old.HostConfig.VolumesFrom = []string{"private-donor"}
-					old.Mounts = nil
+					old.Mounts = []replicaMount{}
 				}
 				var action, journal, published bool
 				host := &mockStreamRemote{customComposeConfig: true, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
@@ -131,6 +131,8 @@ func TestComposeUpdateRetiredExternalStillAttached(t *testing.T) {
 				return remote.CommandResult{Stdout: attached.ID + "\n"}, nil
 			}
 			return remote.CommandResult{}, nil
+		case strings.Contains(cmd, " config --format json") && strings.Contains(cmd, " -f '"+rvDir+"/compose.yaml'"):
+			t.Fatal("must not read unverified published inputs to excuse an unexpected attachment")
 		case strings.Contains(cmd, "docker container inspect"):
 			if attached == nil || !strings.Contains(cmd, attached.ID) {
 				t.Fatal("inspect did not address existing replica")

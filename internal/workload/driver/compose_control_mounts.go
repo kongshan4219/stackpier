@@ -34,9 +34,6 @@ func (cfg composeConfig) directBindings(volumes []composeVolume) (map[string]dir
 			if !ok {
 				return nil, invalidComposeConfig()
 			}
-			if !def.External {
-				return nil, volumeInstanceGuardUnavailable("spec.compose_yaml")
-			}
 			source = def.Name
 		default:
 			continue
@@ -56,10 +53,17 @@ func (cfg composeConfig) directBindings(volumes []composeVolume) (map[string]dir
 // Docker CLI evaluates this on the typed container.InspectResponse. Only
 // project the service label, not the entire config, environment or labels.
 const mountInspectHeader = `{"ID":{{json .ID}},"AutoRemove":{{json .HostConfig.AutoRemove}},"VolumesFrom":{{json .HostConfig.VolumesFrom}},`
-const directMountFormat = mountInspectHeader + `"State":{{json .State.Status}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},"Mounts":{{if .Mounts}}{{json .Mounts}}{{else}}[]{{end}}}`
+
+// A missing or null Mounts decodes to a nil slice in the CLI; [] does not.
+// A bare range (or a truthiness check) would erase this distinction.
+const mountListStart = `"Mounts":{{if eq .Mounts nil}}null{{else}}[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"Type":{{json $m.Type}}`
+const mountListEnd = `}{{end}}]{{end}}`
+
+const directMountFormat = mountInspectHeader + `"State":{{json .State.Status}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},` + mountListStart +
+	`,"Source":{{json $m.Source}},"Name":{{json $m.Name}},"Destination":{{json $m.Destination}},"RW":{{json $m.RW}}` + mountListEnd + `}`
 
 // Plain down does not need service membership, host paths or volume names.
-const downMountFormat = mountInspectHeader + `"Mounts":[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"Type":{{json $m.Type}}}{{end}}]}`
+const downMountFormat = mountInspectHeader + mountListStart + mountListEnd + `}`
 
 type directMountInspect struct {
 	ID, State, Service string
@@ -127,9 +131,10 @@ func (c directMountInspect) matches(bindings map[string]directBinding, check mou
 		b, declared := bindings[m.Destination]
 		// Recreate can reuse even an old bind at a new image VOLUME. For
 		// control, preserve existing handling of non-volume extras (e.g. file
-		// secrets). For every action an actual volume needs an explicit external
-		// attachment at this exact service and target, never a name allow-list.
-		mustMatch := m.Type == "volume" || (check == deployMounts && m.Type == "bind") || (check == controlMounts && declared)
+		// secrets). Match volumes by resolved name at this service and target,
+		// never by a name allow-list. Purge only needs to match actual volumes;
+		// its caller has already excluded all managed declarations.
+		mustMatch := m.Type == "volume" || (check == deployMounts && m.Type == "bind") || (check != purgeMounts && declared)
 		if !mustMatch {
 			continue
 		}
@@ -192,6 +197,9 @@ func projectMountFilter(project string) string {
 }
 
 func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project, action string, cfg composeConfig) error {
+	if err := cfg.checkVolumeRoles(); err != nil {
+		return err
+	}
 	for name, svc := range cfg.Services {
 		// v2.39.4 startService only short-circuits deploy.replicas == 0,
 		// not scale == 0 when containers exist. Restart skips neither.

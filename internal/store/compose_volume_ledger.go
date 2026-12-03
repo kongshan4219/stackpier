@@ -167,6 +167,17 @@ func (l *ComposeVolumeLedger) Prepare(ctx context.Context, attemptID string, rev
 // Confirm takes receipts for ALL managed items of a successful, live action
 // only after same-Engine provenance and instance verification, not name/label matching.
 func (l *ComposeVolumeLedger) Confirm(ctx context.Context, attemptID string, receipts []ComposeVolumeReceipt) error {
+	return l.confirm(ctx, attemptID, receipts, false)
+}
+
+// ConfirmByName acknowledges a successful Engine action, not publication or
+// ownership of a volume instance. Managed items without receipts stay pending
+// in Snapshot even after this confirmation.
+func (l *ComposeVolumeLedger) ConfirmByName(ctx context.Context, attemptID string) error {
+	return l.confirm(ctx, attemptID, nil, true)
+}
+
+func (l *ComposeVolumeLedger) confirm(ctx context.Context, attemptID string, receipts []ComposeVolumeReceipt, byName bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if attemptID == "" || attemptID != l.prepared {
@@ -195,7 +206,7 @@ func (l *ComposeVolumeLedger) Confirm(ctx context.Context, attemptID string, rec
 			}
 		}
 		r, err := tx.ExecContext(ctx, `UPDATE compose_volume_attempts SET confirmed=1 WHERE workload_id=? AND attempt_id=? AND endpoint=? AND engine_id=? AND confirmed=0
-			AND NOT EXISTS(SELECT 1 FROM compose_volume_items WHERE workload_id=? AND attempt_id=? AND role='managed' AND instance='')`, l.workloadID, attemptID, l.endpoint, l.engineID, l.workloadID, attemptID)
+			AND (? OR NOT EXISTS(SELECT 1 FROM compose_volume_items WHERE workload_id=? AND attempt_id=? AND role='managed' AND instance=''))`, l.workloadID, attemptID, l.endpoint, l.engineID, byName, l.workloadID, attemptID)
 		if err != nil {
 			return err
 		}

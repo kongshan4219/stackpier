@@ -26,32 +26,44 @@ type composeHistoryFixture struct {
 }
 
 // Each case owns its worker, fake Engine, data directory and SQLite database.
-func newPatchedComposeHistory(t *testing.T) *composeHistoryFixture {
+func newComposeHistory(t *testing.T, model string, items int) *composeHistoryFixture {
 	t.Helper()
 	ctx := t.Context()
 	h := newM4Harness(t, 1)
 	seedM4Server(t, h.db, "fixture", server.StatusOnline)
-	spec := func(model string) json.RawMessage {
-		t.Helper()
-		b, err := json.Marshal(workload.DockerComposeSpec{ComposeYAML: model, PullBeforeUp: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	w, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "fixture", Slug: "web", Name: "Web", Type: workload.TypeDockerCompose, Spec: spec(historyV1)})
+	w, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "fixture", Slug: "web", Name: "Web", Type: workload.TypeDockerCompose, Spec: composeHistorySpec(t, model)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &composeHistoryFixture{m4TestHarness: h, w: w}
-	f.deployConfirmed(t, historyV1, 1, 1)
-	f.checkExternalHistory(t)
+	f.deployConfirmed(t, model, 1, items)
+	return f
+}
 
-	v2 := spec(historyV2)
-	f.w, err = h.svc.Patch(ctx, w.ID, workload.PatchInput{Spec: &v2})
-	if err != nil || f.w.ConfigRevision != 2 || f.w.DeployedRevision != 1 {
-		t.Fatalf("patch: config=%d deployed=%d err=%v", f.w.ConfigRevision, f.w.DeployedRevision, err)
+func composeHistorySpec(t *testing.T, model string) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(workload.DockerComposeSpec{ComposeYAML: model, PullBeforeUp: true})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return b
+}
+
+func (f *composeHistoryFixture) patch(t *testing.T, model string) {
+	t.Helper()
+	spec := composeHistorySpec(t, model)
+	w, err := f.svc.Patch(t.Context(), f.w.ID, workload.PatchInput{Spec: &spec})
+	if err != nil || w.ConfigRevision != 2 || w.DeployedRevision != 1 {
+		t.Fatalf("patch: config=%d deployed=%d err=%v", w.ConfigRevision, w.DeployedRevision, err)
+	}
+	f.w = w
+}
+
+func newPatchedComposeHistory(t *testing.T) *composeHistoryFixture {
+	t.Helper()
+	f := newComposeHistory(t, historyV1, 1)
+	f.checkExternalHistory(t)
+	f.patch(t, historyV2)
 	return f
 }
 
@@ -119,6 +131,24 @@ func (f *composeHistoryFixture) checkExternalHistory(t *testing.T) {
 	s, err := ledger.Snapshot(t.Context())
 	if err != nil || !s.Complete || len(s.Managed) != 0 || len(s.External) != 1 || s.External[0] != (store.ComposeVolumeInstance{ActualName: "custom-shared"}) {
 		t.Fatalf("expected complete external-only history: snapshot=%+v err=%v", s, err)
+	}
+}
+
+func TestComposeRetiredNameOnlyHistoryBlocksLegacyPurge(t *testing.T) {
+	managed := strings.Replace(historyV1, `,"external":true`, "", 1)
+	f := newComposeHistory(t, managed, 1)
+	f.patch(t, historyV2)
+	f.deployConfirmed(t, historyV2, 2, 0)
+	// v2 itself has no managed declaration. Only the v1 history veto remains.
+	done := f.action(t, task.ActionRemove, boolPtr(true))
+	if done.Status != task.StatusFailed || done.ErrorCode != apperr.CodeValidationError {
+		t.Fatalf("expected unconfirmed purge: %s/%s: %s", done.Status, done.ErrorCode, done.ErrorMessage)
+	}
+	f.checkRevisions(t, 2, 2)
+	for _, cmd := range f.remote.commandsFor(f.w.ServerID) {
+		if strings.Contains(cmd, " down") || strings.Contains(cmd, " volume rm") || strings.HasSuffix(cmd, "rm -rf -- '/opt/stackpier/workloads/web'") {
+			t.Fatalf("retired name-only intent allowed cleanup: %s", cmd)
+		}
 	}
 }
 

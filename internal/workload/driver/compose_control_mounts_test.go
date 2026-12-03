@@ -55,26 +55,32 @@ func replica(id, service, oneoff string, hash bool) listedReplica {
 }
 func projectInspect(t *testing.T, cmd string, r inspectedReplica) string {
 	t.Helper()
+	out, err := renderProjectInspect(cmd, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func renderProjectInspect(cmd string, r inspectedReplica) (string, error) {
 	_, format, ok := strings.Cut(cmd, "--format '")
 	if !ok {
-		t.Fatal("expected limited inspect projection")
+		return "", fmt.Errorf("expected limited inspect projection")
 	}
 	format, _, _ = strings.Cut(format, "'")
 	encode := func(v any) (string, error) { b, err := json.Marshal(v); return string(b), err }
 	tmpl, err := template.New("inspect").Funcs(template.FuncMap{"json": encode}).Parse(format)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	var b bytes.Buffer
-	if err := tmpl.Execute(&b, r); err != nil {
-		t.Fatal(err)
-	}
-	return b.String()
+	err = tmpl.Execute(&b, r)
+	return b.String(), err
 }
 
 func TestM41ComposeControlMountDrift(t *testing.T) {
 	for _, action := range []string{"start", "restart", "stop"} {
-		for _, scenario := range []string{"matching direct and non-volume extras", "unused managed declaration", "unselected managed service", "volumes_from service", "volumes_from container", "previous volumes_from", "retained anonymous", "same external name elsewhere", "bind source", "target", "mode", "volume name", "type", "no direct bindings", "no config hash", "already running", "zero replicas", "missing physical name", "invalid direct target", "managed volume without instance guard", "list failure", "inspect failure"} {
+		for _, scenario := range []string{"matching direct and non-volume extras", "unused managed declaration", "unselected managed service", "volumes_from service", "volumes_from container", "previous volumes_from", "retained anonymous", "same external name elsewhere", "bind source", "target", "mode", "volume name", "type", "no direct bindings", "no config hash", "already running", "zero replicas", "missing physical name", "invalid direct target", "matching managed name", "drifted managed name", "conflicting volume roles", "list failure", "inspect failure"} {
 			if action == "stop" && scenario != "bind source" {
 				continue
 			}
@@ -83,7 +89,7 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 				rs := []listedReplica{replica("a", "web", "False", true), replica("b", "web", "False", true), replica("c", "retired", "False", true), replica("d", "web", "True", true), replica("e", "web", "", true), replica("f", "db", "False", true)}
 				// Old services and unmarked/oneoff replicas have undeclared mounts.
 				// The other active service has no direct bindings or actual mounts.
-				rs[5].Mounts = nil
+				rs[5].Mounts = []replicaMount{}
 				second := &rs[1]
 				allow := false
 				enumerate := action != "stop"
@@ -122,9 +128,17 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 					second.Mounts[1].Name = "different-media"
 				case "type":
 					second.Mounts[0].Type = "volume"
-				case "managed volume without instance guard":
+				case "matching managed name", "drifted managed name":
 					model = strings.Replace(model, `,"external":true`, "", 1)
+					allow = scenario == "matching managed name"
+					if !allow {
+						second.Mounts[1].Name = "different-media"
+					}
+				case "conflicting volume roles":
+					model = strings.Replace(model, `"media":{"name":`, `"alias":{"name":"custom-media"},"media":{"name":`, 1)
+					enumerate = false
 				case "missing physical name", "invalid direct target":
+					enumerate = scenario != "missing physical name"
 					model = `{"services":{"web":{"image":"example","volumes":[{"type":"volume","source":"media","target":"/media"}]}},"volumes":{"media":{"external":true}}}`
 					if scenario == "invalid direct target" {
 						model = strings.Replace(model, `"/media"`, `"relative"`, 1)
@@ -132,7 +146,7 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 					}
 				case "no direct bindings":
 					model = `{"services":{"web":{"image":"example"}}}`
-					rs[0].Mounts = nil // Only the second replica has an unexplained volume.
+					rs[0].Mounts = []replicaMount{} // Only the second replica has an unexplained volume.
 				case "no config hash":
 					second.hash = false
 					second.Mounts[0].Source = "/outside"
@@ -247,7 +261,7 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 				if (lists > 0) != enumerate {
 					t.Fatalf("enumerated=%v want %v", lists > 0, enumerate)
 				}
-				if !allow && enumerate && scenario != "list failure" && scenario != "missing physical name" && scenario != "invalid direct target" && !strings.HasPrefix(scenario, "volumes_from") && scenario != "managed volume without instance guard" && !checkedSecond {
+				if !allow && enumerate && scenario != "list failure" && scenario != "missing physical name" && scenario != "invalid direct target" && !strings.HasPrefix(scenario, "volumes_from") && !checkedSecond {
 					t.Fatal("failed before inspecting second replica")
 				}
 			})

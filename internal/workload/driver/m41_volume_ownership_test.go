@@ -3,7 +3,9 @@ package driver_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,17 +46,37 @@ func TestM4ComposeConflictingVolumeRoles(t *testing.T) {
 	}
 }
 
-// Ordinary Compose resolves managed volume names again during the action. Even
-// when no object exists at preflight, the name is not an exclusive reservation.
-func TestSharedEngineCannotReserveManagedVolume(t *testing.T) {
+func assertVolumeJournal(t *testing.T, want ...driver.ComposeVolumeUse) func(context.Context, driver.ComposeEngine, []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+	t.Helper()
+	var prepares, confirms int
+	t.Cleanup(func() {
+		if prepares != 1 || confirms != 1 {
+			t.Errorf("journal prepares=%d confirms=%d, want one of each", prepares, confirms)
+		}
+	})
+	return func(_ context.Context, engine driver.ComposeEngine, uses []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+		t.Helper()
+		if engine != *testComposeEngine() || !slices.Equal(uses, want) {
+			t.Fatalf("journal engine=%v uses=%v, want bound engine and %v", engine, uses, want)
+		}
+		prepares++
+		return func(context.Context) error { confirms++; return nil }, nil
+	}
+}
+
+func TestSharedEngineDeployMixedVolumeRoles(t *testing.T) {
 	f := &rvFixture{files: map[string]string{}, owners: map[string]string{rvExternal: "neighbor"}}
 	d := driver.NewDockerComposeDriver(f, f)
 	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
-	_, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: rvRevision(t, true)})
-	appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
-	details, _ := appErr.Details.(map[string]any)
-	if details["reason"] != "volume_instance_guard_unavailable" || f.running || f.files[rvDir+"/compose.yaml"] != "" || len(f.owners) != 1 {
-		t.Fatalf("unconstrained volume creation: details=%v running=%t inventory=%v", details, f.running, f.owners)
+	model := rvRevision(t, true)
+	res, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: model, PrepareVolumes: assertVolumeJournal(t,
+		driver.ComposeVolumeUse{LogicalName: "archive", ActualName: rvOld},
+		driver.ComposeVolumeUse{LogicalName: "data", ActualName: rvCurrent},
+		driver.ComposeVolumeUse{LogicalName: "media", ActualName: rvExternal, External: true},
+	)})
+	want := map[string]string{rvOld: rvProject, rvCurrent: rvProject, rvExternal: "neighbor"}
+	if err != nil || res.ObservedState != driver.ObservedStateRunning || f.files[rvDir+"/compose.yaml"] != model || !maps.Equal(f.owners, want) {
+		t.Fatalf("deploy: err=%v observed=%s inventory=%v, want running with %v", err, res.ObservedState, f.owners, want)
 	}
 }
 
@@ -126,55 +148,46 @@ func TestSharedEngineEmptyPurgeSet(t *testing.T) {
 	}
 }
 
-// A bound Engine and a matching physical name do not establish ownership of
-// an existing non-external volume. Reject before Compose can mount it.
+// Compose creates or reuses the model's actual name, not a label-derived
+// name. Reuse does not require relabelling an existing object.
 func TestM41ComposeVolumeOwnership(t *testing.T) {
-	for _, tc := range []struct{ name, physical, labels string }{
-		{"name_only", "stackpier-web_data", `{}`},
-		{"project_label_only", "custom-data", `{"com.docker.compose.project":"stackpier-web"}`},
+	const name = "custom-data"
+	const model = `{"name":"stackpier-blog","services":{"web":{"image":"example","volumes":[{"type":"volume","source":"db","target":"/data"}]}},"volumes":{"db":{"name":"custom-data"}}}`
+	for _, tc := range []struct {
+		scenario string
+		present  bool
+		label    string
+	}{
+		{"create by name", false, ""},
+		{"reuse without labels", true, ""},
+		{"reuse with project label", true, rvProject},
+		{"reuse with other label", true, "other-project"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Normalized JSON is also valid Compose YAML. The volume object below
-			// is independent fixture state; none of these commands reaches Docker.
-			model := fmt.Sprintf(`{"services":{"web":{"image":"example","volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":%q}}}`, tc.physical)
-			object := fmt.Sprintf(`{"Name":%q,"Labels":%s}`, tc.physical, tc.labels)
-			var up bool
-			host := &mockStreamRemote{customComposeConfig: true, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
-				var out string
-				switch {
-				case isDockerProbeCmd(cmd):
-					return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
-				case isComposePathCheckCmd(cmd):
-					out = "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n"
-				case strings.Contains(cmd, " config --format json"):
-					out = model
-				case strings.Contains(cmd, "docker volume ls"):
-					// Only the second object appears in a project-label query;
-					// neither has the logical-volume label.
-					if !strings.Contains(cmd, "com.docker.compose.volume") && (!strings.Contains(cmd, "com.docker.compose.project") || tc.labels != `{}`) {
-						out = tc.physical
-					}
-				case strings.Contains(cmd, "docker volume inspect"):
-					if !strings.Contains(cmd, tc.physical) {
-						t.Fatalf("inspection missed fixture volume %q", tc.physical)
-					}
-					out = object
-					if !strings.Contains(cmd, "--format") {
-						out = "[" + object + "]"
-					}
-				case strings.Contains(cmd, "docker info --format"):
-					out = "fixture"
-				case strings.Contains(cmd, " up "):
-					up = true
-				case strings.Contains(cmd, " ps -a --format json"):
-					out = `[{"Service":"web","State":"running","Labels":"com.docker.compose.oneoff=False"}]`
+		t.Run(tc.scenario, func(t *testing.T) {
+			f := &rvFixture{files: map[string]string{}, owners: map[string]string{rvForeign: "neighbor"}}
+			want := map[string]string{name: rvProject, rvForeign: "neighbor"}
+			if tc.present {
+				f.owners[name], want[name] = tc.label, tc.label
+			}
+			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			d := driver.NewDockerComposeDriver(f, f)
+			deploy := func(revision int) {
+				t.Helper()
+				res, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: model, DeployedRevision: revision, PrepareVolumes: assertVolumeJournal(t, driver.ComposeVolumeUse{LogicalName: "db", ActualName: name})})
+				if err != nil || res.ObservedState != driver.ObservedStateRunning || !maps.Equal(f.owners, want) || f.files[rvDir+"/compose.yaml"] != model {
+					t.Fatalf("deploy: observed=%s err=%v inventory=%v, want running with %v", res.ObservedState, err, f.owners, want)
 				}
-				return remote.CommandResult{Stdout: out}, nil
-			}}
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}
-			_, err := driver.NewDockerComposeDriver(host, nil).Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: model, DeployedRevision: 1})
-			if err == nil || up {
-				t.Fatalf("existing volume %q without ownership proof: err=%v, compose up=%t; want rejection before up", tc.physical, err, up)
+				if f.project == nil || len(f.project.Mounts) != 1 || f.project.Mounts[0].Name != name || f.project.Mounts[0].Destination != "/data" {
+					t.Fatal("up did not mount the resolved name at its declared target")
+				}
+			}
+			deploy(0)
+			if !tc.present {
+				// Another writer removes the container, then replaces the volume.
+				// v2 reuses the name, without claiming the replacement's labels.
+				f.running, f.project = false, nil
+				f.owners[name], want[name] = "replacement", "replacement"
+				deploy(1)
 			}
 		})
 	}

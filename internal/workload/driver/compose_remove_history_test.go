@@ -84,7 +84,7 @@ func publishedVolumeHost(t *testing.T, f *rvFixture) remote.Executor {
 func TestMissingComposePurgePreservesMountEvidenceAcrossRetries(t *testing.T) {
 	const model = `{"services":{"web":{"image":"example"}}}`
 	first := replica("a", "web", "False", true)
-	first.Mounts = nil
+	first.Mounts = []replicaMount{}
 	orphan := replica("b", "retired", "True", false)
 	// Deliberately no project label. The hex name does not identify an owner.
 	name := strings.Repeat("ab", 32)
@@ -149,7 +149,7 @@ func TestComposeDownAutoRemove(t *testing.T) {
 					c.Mounts[0].Source = "/outside"
 				case "donor":
 					c.HostConfig.VolumesFrom = []string{"other"}
-					c.Mounts = nil
+					c.Mounts = []replicaMount{}
 				}
 				d := driver.NewDockerComposeDriver(removalHost(t, f, c), f)
 				ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}

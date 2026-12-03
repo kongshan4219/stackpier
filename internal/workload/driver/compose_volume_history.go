@@ -32,9 +32,8 @@ func (cfg composeConfig) volumeUses() []ComposeVolumeUse {
 	return uses
 }
 
-// The ordinary Engine volume API takes names, not expected instance IDs. A
-// preceding inspect (including 'not found') does not constrain a later up or
-// rm. Never issue those operations on the strength of a snapshot or a label.
+// The legacy purge path cannot constrain volume removal to an instance.
+// Neither a preceding inspect nor a successful deployment by name changes that.
 func (cfg composeConfig) requireInstanceBoundVolumes(field string) error {
 	for _, v := range cfg.Volumes {
 		if !v.External {
@@ -57,10 +56,40 @@ func volumeInstanceGuardUnavailable(field string) error {
 	return validationError(field, "volume_instance_guard_unavailable", "this Docker Engine client cannot constrain a managed volume operation to the verified instance")
 }
 
-// These are vetoes before recording an attempt or losing container evidence in
-// down --remove-orphans. Neither container nor volume labels confer ownership.
+// Resolve even services with no existing container: a dangling logical name
+// must not disappear from the journal just because up would be the first user.
+func (cfg composeConfig) deployBindings() (map[string]map[string]directBinding, error) {
+	services := make(map[string]map[string]directBinding, len(cfg.Services))
+	for name, svc := range cfg.Services {
+		if len(svc.VolumesFrom) != 0 {
+			return nil, unconfirmedMounts()
+		}
+		bindings, err := cfg.directBindings(svc.Volumes)
+		if err != nil {
+			return nil, err
+		}
+		services[name] = bindings
+	}
+	return services, nil
+}
+
+// up may inherit old mount sources at VOLUME targets of the replacement
+// image. Do not treat removing an attachment from YAML as proof that the
+// replacement will drop it, or parse another file to excuse a mismatch.
 func (d *DockerComposeDriver) checkDeployVolumeMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, cfg composeConfig) error {
-	return d.checkProjectVolumeMounts(ctx, target, priv, project, cfg, deployMounts)
+	candidate, err := cfg.deployBindings()
+	if err != nil {
+		return err
+	}
+	return d.visitMounts(ctx, target, priv, projectMountFilter(project), directMountFormat, unconfirmedMounts, func(c directMountInspect) error {
+		if err := c.checkAutoRemove(); err != nil {
+			return err
+		}
+		if !c.matches(candidate[c.Service], deployMounts) {
+			return unconfirmedMounts()
+		}
+		return nil
+	})
 }
 
 func (d *DockerComposeDriver) checkPurgeVolumeMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, cfg composeConfig) error {

@@ -64,6 +64,7 @@ type rvFixture struct {
 	files       map[string]string // candidate uploads, published YAML and resolved snapshots
 	owners      map[string]string // synthetic daemon inventory; never derived from the Remove request
 	running     bool
+	project     *listedReplica // actual attachments from the last resolved up model
 	down        []string
 	volumeQuery []string
 }
@@ -113,6 +114,9 @@ func (f *rvFixture) Exec(_ context.Context, _ remote.Target, cmd string) (remote
 				f.files[dest[1]] = body
 			}
 		case strings.Contains(cmd, " up -d "):
+			c := replica("a", "web", "False", true)
+			c.State.Status = "running"
+			c.Mounts = []replicaMount{}
 			for _, mount := range m.Services["web"].Volumes {
 				def := m.Volumes[mount.Source]
 				if _, exists := f.owners[def.Name]; !exists {
@@ -121,11 +125,12 @@ func (f *rvFixture) Exec(_ context.Context, _ remote.Target, cmd string) (remote
 					}
 					f.owners[def.Name] = m.Name
 				}
+				c.Mounts = append(c.Mounts, replicaMount{Type: "volume", Name: def.Name, Destination: mount.Target, RW: true})
 			}
-			f.running = true
+			f.running, f.project = true, &c
 		case strings.Contains(cmd, " down "):
 			f.down = append(f.down, cmd[strings.LastIndex(cmd, " down ")+1:])
-			f.running = false
+			f.running, f.project = false, nil
 			if strings.Contains(cmd, " down -v ") {
 				for _, def := range m.Volumes {
 					if !def.External {
@@ -140,6 +145,9 @@ func (f *rvFixture) Exec(_ context.Context, _ remote.Target, cmd string) (remote
 		if f.running {
 			result.Stdout = `[{"Service":"web","State":"running","Labels":"com.docker.compose.oneoff=False"}]`
 		}
+	case strings.Contains(cmd, "docker container inspect --format ") && f.project != nil && strings.HasSuffix(cmd, " -- '"+f.project.ID+"'"):
+		out, err := renderProjectInspect(cmd, f.project.inspectedReplica)
+		return remote.CommandResult{Stdout: out}, err
 	case strings.HasSuffix(cmd, " --filter 'label=com.docker.compose.project="+rvProject+"'"):
 		switch {
 		case strings.Contains(cmd, " volume ls -q "):
@@ -152,6 +160,8 @@ func (f *rvFixture) Exec(_ context.Context, _ remote.Target, cmd string) (remote
 			slices.Sort(names)
 			f.volumeQuery = names
 			result.Stdout = strings.Join(names, "\n")
+		case strings.Contains(cmd, " container ls -aq --no-trunc ") && f.project != nil:
+			result.Stdout = f.project.ID
 		case strings.Contains(cmd, " container ls -aq "), strings.Contains(cmd, " network ls -q "):
 			if f.running {
 				result.Stdout = "present"
@@ -176,7 +186,11 @@ func TestM41ComposeRetiredVolume(t *testing.T) {
 			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			for i := 0; i < 2; i++ {
 				body := rvRevision(t, i == 0)
-				res, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, TaskID: fmt.Sprintf("m41-v%d", i+1), DeployedRevision: i, DesiredState: driver.DesiredStateRunning, ComposeYAML: body})
+				want := []driver.ComposeVolumeUse{{LogicalName: "data", ActualName: rvCurrent}, {LogicalName: "media", ActualName: rvExternal, External: true}}
+				if i == 0 {
+					want = append([]driver.ComposeVolumeUse{{LogicalName: "archive", ActualName: rvOld}}, want...)
+				}
+				res, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, TaskID: fmt.Sprintf("m41-v%d", i+1), DeployedRevision: i, DesiredState: driver.DesiredStateRunning, ComposeYAML: body, PrepareVolumes: assertVolumeJournal(t, want...)})
 				if err != nil || res.ObservedState != driver.ObservedStateRunning || f.files[rvDir+"/compose.yaml"] != body || f.owners[rvOld] != rvProject || f.owners[rvCurrent] != rvProject {
 					t.Fatalf("v%d setup: observed=%q err=%v inventory=%v", i+1, res.ObservedState, err, f.owners)
 				}
