@@ -29,7 +29,7 @@
 | 文档 | 归属层 | 内容 |
 | --- | --- | --- |
 | [术语表](glossary.md) | 术语 | 核心领域概念、状态/版本术语、远端边界词汇与中英文唯一用词表。 |
-| [产品设计](product/product-design.md) | 产品 | 定位与不可退回约束、目标/非目标/反目标、工作流 `WF-01`–`WF-04`、需求清单、里程碑 `M0`–`M5`。 |
+| [产品设计](product/product-design.md) | 产品 | 定位与不可退回约束、目标/非目标/反目标、工作流 `WF-01`–`WF-04`、需求清单、后端里程碑与独立前端项目衔接。 |
 | [系统架构设计](architecture/architecture-design.md) | 架构 | 模块边界与状态所有权、进程生命周期、远端执行与隔离、存储、任务调度、安全边界、代码组织、架构决定 `D01`–`D12`。 |
 | [API 协议规范](spec/api-protocol-spec.md) | 规范 | HTTP `/api/v1` 协议、Bearer Token 鉴权、统一响应/错误封包、错误码表与全部端点 DTO。 |
 | [数据模型规范](spec/data-model-spec.md) | 规范 | JSON 配置文件、SQLite 参数与迁移、数据表 Schema、状态枚举与流转、本地成品存储布局。 |
@@ -61,7 +61,7 @@
 | --- | --- | --- |
 | `WF-01`–`WF-04` | 核心端到端工作流 | [产品设计 §3](product/product-design.md#3-核心闭环与端到端使用场景) |
 | `SYS` `SRV` `MON` `ART` `WKL` `TSK` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
-| `M0`–`M5` | 交付里程碑（`M0` 为步行骨架） | [产品设计 §6](product/product-design.md#6-交付路线) |
+| `M0`–`M4`、`M4.1` | 后端交付里程碑及复验 | [产品设计 §6](product/product-design.md#6-交付路线) |
 | `D01`–`D12` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
 | `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 

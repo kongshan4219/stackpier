@@ -24,7 +24,7 @@
 技术栈：Go（模块要求 1.26.0）、标准库 `net/http` / `database/sql` / `log/slog` / `crypto/subtle` / `embed`、`modernc.org/sqlite`、`golang.org/x/crypto/ssh`。
 
 ```text
-HTTP 客户端 / 未来 Web 前端
+HTTP 客户端（包括独立项目的 Web 前端）
              |
        HTTP JSON API (/api/v1)
              |
