@@ -13,141 +13,6 @@ import (
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
-// An env_file is a service input, independent of Compose's --env-file. Keep
-// its list order and options, redirecting only the managed .env in a private
-// override. All other paths are still resolved by Compose in --project-directory.
-func (d *DockerComposeDriver) candidateConfigInput(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace) (ComposeNamespace, error) {
-	// In v2.39.4 --no-env-resolution alone still opens required env files.
-	// --no-interpolate selects the native model loader before file resolution.
-	cmd := composeConfigCmd(priv, ns, "") + " --no-interpolate --no-normalize --no-path-resolution"
-	res, err := d.exec.Exec(ctx, target, cmd)
-	if err != nil {
-		return ns, mapRemoteError(err)
-	}
-	if res.ExitCode != 0 {
-		return d.resolveCandidateInView(ctx, target, priv, ns)
-	}
-	var project struct {
-		Services map[string]struct {
-			EnvFile []map[string]any `json:"env_file"`
-		}
-	}
-	if json.Unmarshal([]byte(res.Stdout), &project) != nil || project.Services == nil {
-		return ns, invalidComposeConfig()
-	}
-	// Resolve path expressions with the same Compose CLI and workload env. A
-	// scratch service carries just the expressions, so no env file is opened.
-	expressions := map[string]string{}
-	for _, svc := range project.Services {
-		for _, file := range svc.EnvFile {
-			if p, ok := file["path"].(string); ok && strings.Contains(p, "$") {
-				expressions[p] = ""
-			}
-		}
-	}
-	if len(expressions) > 0 {
-		if err := d.resolveEnvFilePaths(ctx, target, priv, ns, expressions); err != nil {
-			return ns, err
-		}
-	}
-	var entries strings.Builder
-	for name, svc := range project.Services {
-		changed := false
-		for _, file := range svc.EnvFile {
-			p, ok := file["path"].(string)
-			if !ok {
-				return ns, invalidComposeConfig()
-			}
-			if resolved, ok := expressions[p]; ok {
-				p = resolved
-			}
-			if path.Clean(p) == ".env" || path.Clean(p) == path.Join(ns.WorkloadDir, ".env") {
-				file["path"] = ns.EnvPath
-				changed = true
-			}
-		}
-		if changed {
-			key, _ := json.Marshal(name)
-			list, err := json.Marshal(svc.EnvFile)
-			if err != nil {
-				return ns, invalidComposeConfig()
-			}
-			fmt.Fprintf(&entries, "  %s:\n    env_file: !override %s\n", key, list)
-		}
-	}
-	if entries.Len() == 0 {
-		return ns, nil
-	}
-	ns.configOverride = path.Join(path.Dir(ns.ComposePath), "candidate.override.yaml")
-	return ns, d.uploadFile(ctx, target, ns.configOverride, strings.NewReader("services:\n"+entries.String()))
-}
-
-// Some projects require interpolation even to identify the services they extend.
-// Read relative env and label files in a private view, letting Compose flatten the
-// selected services. The subsequent config resolves paths against the workload.
-func (d *DockerComposeDriver) resolveCandidateInView(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace) (ComposeNamespace, error) {
-	stage := path.Dir(ns.ComposePath)
-	view := path.Join(stage, "project")
-	input := path.Join(stage, "candidate.json")
-	// The SSH identity owns the directory so stage cleanup also works after sudo.
-	// Only links are created in it. Keep Compose's private outputs outside the view.
-	resolver := priv
-	resolver.dockerSudo = false // The whole script runs as the Compose identity.
-	script := `set -eu
-cd "$1"
-ln -s -- "$2" .env
-ln -s -- "$3" compose.yaml
-if [ -d "$4" ]; then
- [ -r "$4" ] && [ -x "$4" ] || exit 1
- for file in "$4"/* "$4"/.[!.]* "$4"/..?*; do
-  [ -e "$file" ] || [ -L "$file" ] || continue
-  case ${file##*/} in .env|compose.yaml) continue;; esac
-  ln -s -- "$file" .
- done
-fi
-` + composeConfigCmd(resolver, ns, input) + " --no-path-resolution > /dev/null"
-	cmd := "umask 077 && mkdir -- " + ShellQuote(view) + " && " + sudoPrefix(priv.dockerSudo) + "sh -c " + ShellQuote(script) + " sh " + ShellQuote(view) + " " + ShellQuote(ns.EnvPath) + " " + ShellQuote(ns.ComposePath) + " " + ShellQuote(ns.WorkloadDir)
-	res, err := d.exec.Exec(ctx, target, cmd)
-	if err != nil {
-		return ns, mapRemoteError(err)
-	}
-	if res.ExitCode != 0 {
-		return ns, invalidComposeConfig()
-	}
-	ns.ComposePath = input
-	return ns, nil
-}
-
-func (d *DockerComposeDriver) resolveEnvFilePaths(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, expressions map[string]string) error {
-	var paths []string
-	for expr := range expressions {
-		paths = append(paths, expr)
-	}
-	// An exec-form command preserves paths as separate interpolated strings.
-	body, err := json.Marshal(map[string]any{"services": map[string]any{"paths": map[string]any{"image": "scratch", "command": paths}}})
-	if err != nil {
-		return invalidComposeConfig()
-	}
-	ns.ComposePath = path.Join(path.Dir(ns.ComposePath), "env-file-paths.json")
-	if err := d.uploadFile(ctx, target, ns.ComposePath, bytes.NewReader(body)); err != nil {
-		return err
-	}
-	res, err := d.exec.Exec(ctx, target, composeConfigCmd(priv, ns, ""))
-	if err != nil {
-		return mapRemoteError(err)
-	}
-	var cfg struct {
-		Services struct{ Paths struct{ Command []string } }
-	}
-	if res.ExitCode != 0 || json.Unmarshal([]byte(res.Stdout), &cfg) != nil || len(cfg.Services.Paths.Command) != len(paths) {
-		return invalidComposeConfig()
-	}
-	for i, p := range paths {
-		expressions[p] = strings.ReplaceAll(cfg.Services.Paths.Command[i], "$$", "$")
-	}
-	return nil
-}
-
 func invalidComposeConfig() error {
 	return validationError("spec.compose_yaml", "invalid_compose_config", "cannot resolve managed Compose configuration")
 }
@@ -168,11 +33,12 @@ type composeConfig struct {
 	Configs  map[string]composeResource `json:"configs"`
 	model    composeModel
 	Services map[string]struct {
-		Image   string          `json:"image"`
-		Build   *struct{}       `json:"build"`
-		Volumes []composeVolume `json:"volumes"`
-		Scale   *int            `json:"scale"`
-		Deploy  struct {
+		Image       string          `json:"image"`
+		Build       *struct{}       `json:"build"`
+		Volumes     []composeVolume `json:"volumes"`
+		VolumesFrom []string        `json:"volumes_from"`
+		Scale       *int            `json:"scale"`
+		Deploy      struct {
 			Replicas *int `json:"replicas"`
 		} `json:"deploy"`
 	} `json:"services"`
@@ -189,7 +55,7 @@ func (d *DockerComposeDriver) effectiveConfig(ctx context.Context, target remote
 	// Read its bytes through Exec without forwarding either stream to task output.
 	res, err := d.exec.Exec(ctx, target, composeConfigCmd(priv, ns, modelPath))
 	if err != nil {
-		return cfg, mapRemoteError(err)
+		return cfg, mapRemoteError(safeComposeExecError(err))
 	}
 	if res.ExitCode != 0 || json.Unmarshal([]byte(res.Stdout), &cfg) != nil || cfg.Services == nil {
 		return cfg, invalidComposeConfig()
@@ -233,7 +99,7 @@ func (d *DockerComposeDriver) prepareResourceEnv(ctx context.Context, target rem
 	}
 	res, err := d.exec.Exec(ctx, target, sudoPrefix(priv.dockerSudo)+"cat -- "+ShellQuote(envPath))
 	if err != nil {
-		return mapRemoteError(err)
+		return mapRemoteError(safeComposeExecError(err))
 	}
 	if res.ExitCode != 0 {
 		return invalidResourceEnv()

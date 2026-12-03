@@ -125,7 +125,7 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	}
 	candidate := ns
 	candidate.ComposePath, candidate.EnvPath = stageCompose, stageEnv
-	input, err := d.candidateConfigInput(ctx, req.Target, priv, candidate)
+	input, err := d.candidateConfigYAML(ctx, req.Target, priv, candidate, req.ComposeYAML)
 	if err != nil {
 		return DeployResult{}, err
 	}
@@ -1219,9 +1219,6 @@ umask 077
 set -C
 env "$@" > "$model" && cat -- "$model"`
 	files := "-f " + ShellQuote(ns.ComposePath)
-	if ns.configOverride != "" {
-		files += " -f " + ShellQuote(ns.configOverride)
-	}
 	return fmt.Sprintf("%ssh -c %s sh %s %s %s compose --project-directory %s -p %s %s --env-file %s config --format json", sudoPrefix(priv.dockerSudo), ShellQuote(script), ShellQuote(modelPath), ShellQuote(envPath), ShellQuote(priv.engine.Endpoint), ShellQuote(ns.WorkloadDir), ShellQuote(ns.ProjectName), files, ShellQuote(envPath))
 }
 

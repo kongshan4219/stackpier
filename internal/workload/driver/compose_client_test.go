@@ -144,8 +144,12 @@ func testOfflineComposeCandidateReplay(t *testing.T, published, interpolatedBase
 	if absolute {
 		envFile = local("published/.env")
 	}
+	profileEnv := envFile
+	if !absolute {
+		profileEnv = "../published/.env" // resolves to the same managed file
+	}
 	values := map[string]string{
-		"BASE_SERVICE": "base", "TENANT_ENV_FILE": envFile, "ORDER": "candidate", "BASE_ONLY": "from-base-env",
+		"BASE_SERVICE": "base", "TENANT_ENV_FILE": profileEnv, "ORDER": "candidate", "BASE_ONLY": "from-base-env",
 		"HOME": "tenant", "LC_ALL": "tenant-locale", "DOCKER_CONFIG": "tenant-config",
 		"DOCKER_HOST": "unix:///tenant.sock", "DOCKER_CONTEXT": "tenant-context",
 		"VOL": "./tenant-data", "COMPOSE_PROFILES": "chosen", "SECRET": `argv-sentinel-a'\"\\$LC_ALL`,
@@ -174,16 +178,16 @@ check_config "$@" || exit 2
 exec "$COMPOSE_TEST_BIN" "$@"`, "stage/env": env, "stage/compose.yaml": `services:
   base: {image: example, env_file: "` + envFile + `"}
   web:
-    extends: &base-ref {service: "${BASE_SERVICE:?missing base}"}
+    extends: &base-ref {service: &base-name "${BASE_SERVICE:?missing base}"}
     labels: {literal-path: "` + envFile + `"}
     secrets: [token]
     configs: [settings]
     volumes: ["${VOL}:/data"]
     environment: ["VALUE=${SECRET}", "LOCALE=${LC_ALL}", "CLIENT=${HOME}", "CFG=${DOCKER_CONFIG}", "HOST=${DOCKER_HOST}", "CTX=${DOCKER_CONTEXT}"]
   reset: {extends: *base-ref, env_file: !reset []}
-  replaced: {extends: *base-ref, env_file: !override [.extra.env]}
+  replaced: {extends: *base-name, env_file: !override [.extra.env]}
   chosen: {image: example, profiles: [chosen], env_file: ["${TENANT_ENV_FILE:-.env}", {path: .extra.env, format: raw}, {path: .missing.env, required: false}]}
-  omitted: {image: example, profiles: [other]}
+  omitted: {extends: *base-ref, profiles: [other], env_file: !override [.required-but-not-selected.env]}
 secrets: {token: {environment: DOCKER_HOST}}
 configs: {settings: {environment: HOME}}
 `}
@@ -195,7 +199,10 @@ configs: {settings: {environment: HOME}}
 	}
 	files["published/.extra.env"] = "EXTRA=$HOME\nORDER=last\n"
 	if published {
-		files["published/.env"] = "SECRET='previous'\nPUBLISHED_ONLY='previous-only'\n"
+		// A stale read must fail even if an intermediate config discards its output.
+		// Enable this file only for the published control replay below.
+		t.Setenv("STACKPIER_TEST_CONTROL_REPLAY", "")
+		files["published/.env"] = "SECRET='previous'\nPUBLISHED_ONLY='previous-only'\nGUARD=${STACKPIER_TEST_CONTROL_REPLAY:?unexpected published env read}\n"
 		files["published/compose.yaml"] = `services: {app: {image: example, configs: [settings]}}
 configs: {settings: {environment: SECRET}}`
 	}
@@ -217,7 +224,7 @@ configs: {settings: {environment: SECRET}}`
 		out, err := cmd.Output()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			t.Logf("offline command exited %d: %s", exit.ExitCode(), exit.Stderr)
+			t.Logf("offline command exited %d", exit.ExitCode())
 			return remote.CommandResult{ExitCode: exit.ExitCode(), Stderr: string(exit.Stderr)}, nil
 		}
 		return remote.CommandResult{Stdout: string(out)}, err
@@ -291,8 +298,8 @@ configs: {settings: {environment: SECRET}}`
 		if cfg.Services["replaced"].Environment["ORDER"] != "last" {
 			t.Errorf("%s: !override lost .extra.env", phase)
 		}
-		if len(cfg.Services) != 5 {
-			t.Fatal("unexpected selected services")
+		if _, found := cfg.Services["omitted"]; found || len(cfg.Services) != 5 {
+			t.Fatalf("%s: unexpected profile selection", phase)
 		}
 		for name, svc := range cfg.Services {
 			if _, stale := svc.Environment["PUBLISHED_ONLY"]; stale {
@@ -321,7 +328,7 @@ configs: {settings: {environment: SECRET}}`
 	// Reject a separate candidate before checking the published files and replaying them.
 	if published {
 		bad := ns
-		bad.ComposePath, bad.configOverride = local("rejected/compose.yaml"), ""
+		bad.ComposePath = local("rejected/compose.yaml")
 		if err := os.Mkdir(local("rejected"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -348,7 +355,8 @@ configs: {settings: {environment: SECRET}}`
 		}
 	}
 	if published {
-		ns.ComposePath, ns.EnvPath, ns.configOverride = local("published/compose.yaml"), local("published/.env"), ""
+		t.Setenv("STACKPIER_TEST_CONTROL_REPLAY", "enabled")
+		ns.ComposePath, ns.EnvPath = local("published/compose.yaml"), local("published/.env")
 		control, err := d.effectiveConfig(t.Context(), remote.Target{}, priv, ns, local("stage/control.json"))
 		if err != nil {
 			t.Fatal(err)

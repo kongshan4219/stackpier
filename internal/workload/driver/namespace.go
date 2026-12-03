@@ -131,13 +131,12 @@ type TimerNamespace struct {
 
 // ComposeNamespace describes the canonical validated StackPier-managed docker_compose namespace.
 type ComposeNamespace struct {
-	ManagedRoot    string
-	Slug           string
-	ProjectName    string
-	WorkloadDir    string
-	ComposePath    string
-	EnvPath        string
-	configOverride string
+	ManagedRoot string
+	Slug        string
+	ProjectName string
+	WorkloadDir string
+	ComposePath string
+	EnvPath     string
 }
 
 // ManagedUnitName returns the canonical StackPier-managed systemd service unit name.
