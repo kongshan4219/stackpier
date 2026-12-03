@@ -38,7 +38,7 @@ func noteDirectorySource(dir, source string, sources map[string]bool) error {
 
 // Keep private paths out of SSH command strings. Do not normalize a symlink
 // lexically: even an intermediate link in a path can be broken by deletion.
-func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, target remote.Target, sudo bool, dir string, sources []string) error {
+func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dir string, sources []string) error {
 	if d.uploader == nil {
 		return directoryReferencesUnknown()
 	}
@@ -52,7 +52,14 @@ func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, t
 	if err := d.uploadFile(ctx, target, manifest, strings.NewReader(records)); err != nil {
 		return directoryReferencesUnknown()
 	}
-	r, err := d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(sudo)+"xargs -0 -r realpath -e -P -z -- < "+ShellQuote(manifest)))
+	resolve := "realpath -e -P -z -- < " + ShellQuote(manifest)
+	r, err := d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(priv.fileSudo)+"xargs -0 -r "+resolve))
+	// Docker backing directories may require traversal privileges even when
+	// the managed tree does not. Only retry a failed direct command; a
+	// successful but inconclusive read is a veto, not an escalation trigger.
+	if err == nil && r.ExitCode != 0 && !priv.fileSudo && target.UseSudo && priv.hasSudo && priv.uid > 0 {
+		r, err = d.exec.Exec(ctx, target, cLocaleCmd("xargs -0 -r sudo -n "+resolve))
+	}
 	if err != nil || r.ExitCode != 0 || r.Stderr != "" || r.Stdout != records {
 		return directoryReferencesUnknown()
 	}
@@ -66,7 +73,7 @@ func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, t
 	const table = `awk 'NF < 10 || $(NF-3) != "-" {exit 1}
 		$(NF-2) == "nsfs" && $4 ~ /^net:\[[0-9]+\]$/ {print $3, "/" $4, $5; next}
 		{print $3, $4, $5}' /proc/self/mountinfo`
-	r, err = d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(sudo)+table))
+	r, err = d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(priv.fileSudo)+table))
 	if err != nil || r.ExitCode != 0 || r.Stderr != "" {
 		return directoryReferencesUnknown()
 	}

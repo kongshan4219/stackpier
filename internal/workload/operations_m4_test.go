@@ -54,6 +54,7 @@ type m4FakeRemote struct {
 	candidateModel      string            // resolved stage input (optional)
 	publishedModel      string            // resolved published input (optional)
 	containerList       string            // project inventory for control preflight
+	containerInspect    string            // projected inspect response for listed replica
 	volumeBindDevices   map[string]string // Engine-local bind devices, independent of DB mount history.
 	globalContainerList string            // survivor IDs in Engine summaries after down
 	volumeProjects      map[string]string // local volume name -> Compose project label
@@ -177,6 +178,9 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 
 	if strings.Contains(cmd, "docker container ls -aq --no-trunc") {
 		return remote.CommandResult{Stdout: f.containerList}, nil
+	}
+	if strings.Contains(cmd, "docker container inspect --format ") && f.containerInspect != "" {
+		return remote.CommandResult{Stdout: f.containerInspect}, nil
 	}
 	if _, manifest, ok := strings.Cut(cmd, "xargs -0 -r realpath -e -P -z -- < "); ok {
 		if records, found := f.uploads[target.ServerID+":"+strings.Trim(manifest, "'")]; found {

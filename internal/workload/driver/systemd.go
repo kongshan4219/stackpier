@@ -97,7 +97,10 @@ type DeploySystemdServiceRequest struct {
 // ControlRequest contains inputs for Start, Stop, Restart, and Remove operations.
 type ControlRequest struct {
 	WorkloadRef
-	Output io.Writer
+	// Non-named volume attachments from the last successful deployment sample
+	// on this binding. For Compose start/restart only, never deletion or up.
+	DeployedAnonymousMounts []VolumeMount
+	Output                  io.Writer
 }
 
 // SyncStatusRequest contains inputs for SyncStatus.
@@ -936,7 +939,10 @@ func (d *remoteDriver) createStageDirUsing(ctx context.Context, target remote.Ta
 		return err
 	}
 	marker := ShellQuote(path.Join(stageDir, ".owner-"+token))
-	cmd := cLocaleCompoundCmd(fmt.Sprintf("umask 077 && mkdir -m 0700 -- %s && : > %s", ShellQuote(stageDir), marker))
+	// Roll back only after exclusive mkdir succeeds. Isolate the redirection:
+	// a failed redirection on ':' can terminate a non-interactive POSIX shell.
+	// Without a marker we may only remove the newly created, empty directory.
+	cmd := cLocaleCompoundCmd(fmt.Sprintf("umask 077 && mkdir -m 0700 -- %[1]s || exit 1; (: > %[2]s) || { rmdir -- %[1]s; exit 1; }", ShellQuote(stageDir), marker))
 	text, code, err := run(cmd)
 	if err != nil {
 		// A lost acknowledgement can also hide EEXIST. Only our marker proves creation.

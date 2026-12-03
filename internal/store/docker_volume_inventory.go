@@ -110,6 +110,11 @@ func RecordDeployedVolumeSampleTx(ctx context.Context, tx *sql.Tx, p VolumeProje
 			return err
 		}
 	}
+	for _, m := range mounts {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO compose_deployed_mounts(workload_id,server_id,endpoint,engine_id,container_id,destination,name,read_only) VALUES(?,?,?,?,?,?,?,?)`, p.WorkloadID, p.ServerID, p.Endpoint, p.EngineID, m.ContainerID, m.Destination, m.Name, m.ReadOnly); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

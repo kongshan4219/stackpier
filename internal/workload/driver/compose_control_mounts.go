@@ -52,6 +52,17 @@ func (cfg composeConfig) directBindings(volumes []composeVolume) (map[string]dir
 	return bindings, nil
 }
 
+func (ref composeResourceRef) targetPath(base string) string {
+	dst := composeLiteral(ref.Target)
+	if dst == "" {
+		dst = composeLiteral(ref.Source)
+	}
+	if !path.IsAbs(dst) {
+		dst = base + dst
+	}
+	return dst
+}
+
 // Effective file-backed attachments in the resolved Linux service model.
 // At a given destination volumes override secrets, which override configs;
 // within each resource kind the last file mount wins.
@@ -67,14 +78,7 @@ func (cfg composeConfig) fileBindings(service string) map[string]directBinding {
 			if source == "" {
 				continue // content/environment resources are not binds
 			}
-			dst := composeLiteral(ref.Target)
-			if dst == "" {
-				dst = composeLiteral(ref.Source)
-			}
-			if !path.IsAbs(dst) {
-				dst = base + dst
-			}
-			files[dst] = directBinding{kind: "bind", source: source, writable: false}
+			files[ref.targetPath(base)] = directBinding{kind: "bind", source: source, writable: false}
 		}
 	}
 	add("/", svc.Configs, cfg.Configs)
@@ -237,9 +241,62 @@ func projectMountFilter(project string) string {
 	return " --filter " + ShellQuote("label=com.docker.compose.project="+project)
 }
 
-func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, action string, cfg composeConfig) error {
+// Receipts add exact required bindings; they never override a named volume,
+// bind, or file declaration. A target-only declaration isn't a receipt either.
+func (cfg composeConfig) addAnonymousBindings(service string, bindings map[string]directBinding, receipts []VolumeMount) bool {
+	svc := cfg.Services[service]
+	anonymous := make(map[string]directBinding, len(receipts))
+	for _, m := range receipts {
+		dst := m.Destination
+		if !sha256HexPattern.MatchString(m.Name) || !path.IsAbs(dst) || dst != path.Clean(dst) || containsControlChar(dst) {
+			return false
+		}
+		if _, conflict := bindings[dst]; conflict {
+			return false
+		}
+		b := directBinding{"volume", m.Name, !m.ReadOnly}
+		anonymous[dst], bindings[dst] = b, b
+	}
+	for _, spec := range svc.Tmpfs {
+		dst, _, _ := strings.Cut(composeLiteral(spec), ":")
+		if _, conflict := anonymous[path.Clean(dst)]; conflict {
+			return false
+		}
+	}
+	for _, v := range svc.Volumes {
+		dst := path.Clean(composeLiteral(v.Target))
+		b, recorded := anonymous[dst]
+		if v.Type == "volume" && v.Source == "" {
+			if !recorded || b.writable == v.ReadOnly {
+				return false
+			}
+			delete(anonymous, dst) // explicit volumes take precedence over configs and secrets
+		} else if recorded {
+			return false // includes non-bind/volume declarations such as tmpfs
+		}
+	}
+	// An implicit image volume must not stand in for an inline resource,
+	// either: those don't appear in the file-backed binding map.
+	for _, ref := range svc.Configs {
+		if _, conflict := anonymous[path.Clean(ref.targetPath("/"))]; conflict {
+			return false
+		}
+	}
+	for _, ref := range svc.Secrets {
+		if _, conflict := anonymous[path.Clean(ref.targetPath("/run/secrets/"))]; conflict {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, action string, cfg composeConfig, receipts []VolumeMount) error {
 	if err := cfg.checkVolumeRoles(); err != nil {
 		return err
+	}
+	byContainer := make(map[string][]VolumeMount)
+	for _, m := range receipts {
+		byContainer[m.ContainerID] = append(byContainer[m.ContainerID], m)
 	}
 	// Fresh evidence per action; replicas sharing a file need only one live check.
 	inputs := candidateView{d: d, ctx: ctx, target: target, ns: ns, stage: path.Dir(cfg.model.file), sources: make(map[[2]string]string)}
@@ -276,7 +333,11 @@ func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target rem
 				}
 				bindings[dst] = file
 			}
-			if !c.matches(bindings, controlMounts) {
+			recorded := byContainer[c.ID]
+			if len(recorded) > 0 && (c.AutoRemove == nil || *c.AutoRemove) {
+				return unconfirmedMounts()
+			}
+			if !cfg.addAnonymousBindings(name, bindings, recorded) || !c.matches(bindings, controlMounts) {
 				return unconfirmedMounts()
 			}
 			// A matching RO bind names a path, not the file it resolves to now.

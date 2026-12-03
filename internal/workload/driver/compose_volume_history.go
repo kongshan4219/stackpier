@@ -108,6 +108,14 @@ func (p previousDeployment) namedBindings() (deployServiceBindings, error) {
 func (d *DockerComposeDriver) checkDeployVolumeMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, candidate deployServiceBindings, previous *previousDeployment) ([]string, error) {
 	var retire []string
 	var prior deployServiceBindings
+	loadPrior := func() error {
+		if prior == nil {
+			var err error
+			prior, err = previous.namedBindings()
+			return err
+		}
+		return nil
+	}
 	format := directMountFormat
 	if previous != nil {
 		format = deployMountFormat
@@ -117,20 +125,25 @@ func (d *DockerComposeDriver) checkDeployVolumeMounts(ctx context.Context, targe
 			return err
 		}
 		current := candidate[c.Service]
-		if c.matches(current, deployMounts) {
+		// Check the old service before the ordinary --remove-orphans path:
+		// matches(nil, deployMounts) cannot detect missing prior volumes.
+		removedNamedService := false
+		if current == nil && previous != nil {
+			if err := loadPrior(); err != nil {
+				return err
+			}
+			removedNamedService = len(prior[c.Service]) > 0
+		}
+		if !removedNamedService && c.matches(current, deployMounts) {
 			return nil
 		}
 		// A lookalike can copy every source label and direct mount. Only an
 		// exact ID from the committed post-deploy sample may be stopped by ID.
-		if previous == nil || !previous.containers[c.ID] || current == nil || !c.fromDeployment(ns, previous.tasks) || !c.hasDirectMountInventory() {
+		if previous == nil || !previous.containers[c.ID] || !c.fromDeployment(ns, previous.tasks) || !c.hasDirectMountInventory() {
 			return unconfirmedMounts()
 		}
-		if prior == nil {
-			var err error
-			prior, err = previous.namedBindings()
-			if err != nil {
-				return err
-			}
+		if err := loadPrior(); err != nil {
+			return err
 		}
 		if !canRetireNamedMounts(c, current, prior[c.Service]) {
 			return unconfirmedMounts()
@@ -150,6 +163,11 @@ func (d *DockerComposeDriver) checkDeployVolumeMounts(ctx context.Context, targe
 func canRetireNamedMounts(c directMountInspect, candidate, prior map[string]directBinding) bool {
 	if len(prior) == 0 {
 		return false
+	}
+	if candidate == nil {
+		// Removed service: no candidate can vouch for additional mounts. The
+		// actual inventory must be exactly the old service's named volume set.
+		return len(c.Mounts) == len(prior) && c.matches(prior, controlMounts)
 	}
 	bindings := maps.Clone(candidate)
 	count := 0

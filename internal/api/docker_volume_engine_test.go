@@ -113,7 +113,7 @@ func newVolumeAPI(t *testing.T) (*m4APIEnv, *volumeEngine) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &m4APIEnv{handler: httputil.NewSingleHostReverseProxy(u), host: h.m4DualDriverHost}, h
+	return &m4APIEnv{db: db, handler: httputil.NewSingleHostReverseProxy(u), host: h.m4DualDriverHost}, h
 }
 
 // Rendering actual CLI Go templates keeps a query for only Type (used by

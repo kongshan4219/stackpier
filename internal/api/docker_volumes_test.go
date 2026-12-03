@@ -174,24 +174,40 @@ func TestAT11_DockerVolumeLifecycle(t *testing.T) {
 	engine.engineMu.Lock()
 	engine.containers["outside"].Mounts = engine.containers["outside"].Mounts[:1]
 	engine.engineMu.Unlock()
-	shared = list(true)[sharedVolume]
-	if shared.State != "unused" {
-		t.Fatalf("expected complete idle scan, got %+v", shared)
-	}
-	lastComplete := shared.LastCheckedAt
-	engine.engineMu.Lock()
-	engine.offline = true
-	engine.engineMu.Unlock()
-	deleteVolume(shared.ID, 422, apperr.CodeDockerUnavailable)
-	shared = list(false)[sharedVolume]
-	if shared.State != "unknown" || shared.LastDeleteResult != "unknown" || lastComplete == "" || shared.LastCheckedAt != lastComplete {
-		t.Fatalf("failed recheck must invalidate idle status but retain the last complete check: %+v", shared)
+	for _, ep := range []struct{ method, path string }{{http.MethodPost, base + "/refresh"}, {http.MethodDelete, base + "/" + shared.ID}} {
+		t.Run("SSH failure on "+ep.method, func(t *testing.T) {
+			// Each failure must invalidate a complete, idle observation on its own.
+			idle := readVolumeInventory(t, e, engine, base, true)[sharedVolume]
+			if idle.State != "unused" || idle.LastCheckedState != "unused" || idle.LastCheckedAt == "" {
+				t.Fatalf("expected complete idle scan, got %+v", idle)
+			}
+			engine.engineMu.Lock()
+			engine.offline = true
+			engine.engineMu.Unlock()
+			t.Cleanup(func() {
+				engine.engineMu.Lock()
+				defer engine.engineMu.Unlock()
+				engine.offline = false
+			})
+			rec := doJSONRequest(t, e.handler, ep.method, ep.path, m4TestMasterKey, "")
+			decodeAPIError(t, rec, http.StatusBadGateway, apperr.CodeSSHConnectFailed)
+			if strings.Contains(rec.Body.String(), "offline test engine") {
+				t.Error("response contains raw SSH diagnostic")
+			}
+			v := readVolumeInventory(t, e, engine, base, false)[sharedVolume]
+			wantReceipt := idle.LastDeleteResult
+			if ep.method == http.MethodDelete {
+				wantReceipt = "unknown"
+			}
+			if v.State != "unknown" || v.LastDeleteResult != wantReceipt || v.LastCheckedState != idle.LastCheckedState || v.LastCheckedAt != idle.LastCheckedAt {
+				t.Errorf("after SSH failure: before=%+v after=%+v", idle, v)
+			}
+		})
 	}
 	engine.engineMu.Lock()
 	if len(engine.deletes) != 0 || !engine.volumes[sharedVolume] {
 		t.Errorf("unsafe delete before fresh successful recheck: %v", engine.deletes)
 	}
-	engine.offline = false
 	engine.engineMu.Unlock()
 	// A matching name on a replacement Engine is not the recorded target.
 	engine.configureServer(s.ID, m4ServerConfig{engineID: "-replacement"})
@@ -296,6 +312,31 @@ func TestAT11_DockerVolumeMutationConnection(t *testing.T) {
 	defer engine.engineMu.Unlock()
 	if engine.infoChecks != checks+2 || !slices.Equal(engine.deletes, []string{sharedVolume}) || engine.volumes[sharedVolume] {
 		t.Fatalf("retry: identity checks=%d deletes=%v remaining=%v", engine.infoChecks-checks, engine.deletes, engine.volumes)
+	}
+}
+
+func TestAT11_DockerVolumeBusyPrecedence(t *testing.T) {
+	e, engine := newVolumeAPI(t)
+	s := e.createServer(t, "busy", "busy.invalid", "root", false)
+	e.probeServerOK(t, s.ID)
+	w := deployVolumeWorkload(t, e, s.ID, "writer", volumeCompose("stackpier-writer"))
+	base := "/api/v1/servers/" + s.ID + "/docker-volumes"
+	vs := readVolumeInventory(t, e, engine, base, false)
+	if _, err := e.db.Exec(`INSERT INTO tasks(id,server_id,workload_id,action,status,created_at) VALUES('inflight',?,?,'remove','running','now')`, s.ID, w); err != nil {
+		t.Fatal(err)
+	}
+	before := engine.remoteCalls()
+	for _, name := range []string{sharedVolume, externalVolume} {
+		rec := doJSONRequest(t, e.handler, http.MethodDelete, base+"/"+vs[name].ID, m4TestMasterKey, "")
+		details := decodeAPIError(t, rec, http.StatusConflict, apperr.CodeConflict)
+		if details["reason"] != "workload_busy" {
+			t.Errorf("busy DELETE %s: reason=%v", name, details["reason"])
+		}
+	}
+	rec := doJSONRequest(t, e.handler, http.MethodDelete, base+"/missing-id", m4TestMasterKey, "")
+	decodeAPIError(t, rec, http.StatusNotFound, apperr.CodeNotFound)
+	if engine.remoteCalls() != before {
+		t.Fatal("busy or out-of-scope DELETE contacted the Engine")
 	}
 }
 

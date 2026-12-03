@@ -291,11 +291,11 @@ func (o *Operations) DeleteDockerVolume(ctx context.Context, serverID, volumeID 
 	if err != nil {
 		return empty, err
 	}
-	if !v.Managed || v.External {
-		return empty, apperr.New(http.StatusConflict, apperr.CodeConflict, "volume is not eligible for deletion", map[string]any{"reason": "volume_protected"})
-	}
 	if err := o.requireIdleVolumeWriters(ctx, serverID); err != nil {
 		return empty, err
+	}
+	if !v.Managed || v.External {
+		return empty, apperr.New(http.StatusConflict, apperr.CodeConflict, "volume is not eligible for deletion", map[string]any{"reason": "volume_protected"})
 	}
 	cd, err := o.requireComposeDriver()
 	if err != nil {

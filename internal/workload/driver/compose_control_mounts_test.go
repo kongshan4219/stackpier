@@ -406,7 +406,8 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 				if (lists > 0) != enumerate {
 					t.Fatalf("enumerated=%v want %v", lists > 0, enumerate)
 				}
-				if !allow && enumerate && scenario != "list failure" && scenario != "missing physical name" && scenario != "invalid direct target" && !strings.HasPrefix(scenario, "volumes_from") && !checkedSecond {
+				// The first replica already lacks the required anonymous target and receipt.
+				if !allow && enumerate && scenario != "retained anonymous" && scenario != "list failure" && scenario != "missing physical name" && scenario != "invalid direct target" && !strings.HasPrefix(scenario, "volumes_from") && !checkedSecond {
 					t.Fatal("failed before inspecting second replica")
 				}
 			})

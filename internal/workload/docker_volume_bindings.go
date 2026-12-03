@@ -7,6 +7,34 @@ import (
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
+// Read the same successful sample as the container receipt. A refresh, an
+// older deployment, or a named declaration (even a generated-looking name)
+// cannot explain an undeclared mount on this control action.
+func (o *Operations) controlVolumeMounts(ctx context.Context, w Workload, ref driver.WorkloadRef) ([]driver.VolumeMount, error) {
+	if w.DeployedRevision == 0 || ref.ComposeEngine == nil {
+		return nil, nil
+	}
+	rows, err := o.workloads.db.QueryContext(ctx, `SELECT m.container_id,m.name,m.destination,m.read_only
+		FROM compose_deployed_mounts m JOIN compose_deployed_containers c USING(workload_id,server_id,endpoint,engine_id,container_id)
+		JOIN workloads w ON w.id=c.workload_id AND w.server_id=c.server_id AND w.compose_endpoint=c.endpoint AND w.compose_engine_id=c.engine_id
+		JOIN compose_volume_attempts a ON a.workload_id=c.workload_id AND a.attempt_id=c.sample_task_id AND a.endpoint=c.endpoint AND a.engine_id=c.engine_id AND a.revision=w.deployed_revision AND a.confirmed=1
+		WHERE w.id=? AND w.server_id=? AND c.endpoint=? AND c.engine_id=? AND w.deployed_revision=?
+		AND NOT EXISTS (SELECT 1 FROM compose_volume_items i WHERE i.workload_id=c.workload_id AND i.attempt_id=c.sample_task_id AND i.actual_name=m.name)`, w.ID, w.ServerID, ref.ComposeEngine.Endpoint, ref.ComposeEngine.ID, w.DeployedRevision)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var mounts []driver.VolumeMount
+	for rows.Next() {
+		var m driver.VolumeMount
+		if err := rows.Scan(&m.ContainerID, &m.Name, &m.Destination, &m.ReadOnly); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, m)
+	}
+	return mounts, rows.Err()
+}
+
 // This is the last successful resolved model, not a union across attempts or
 // a substitute for actually observing the containers. A failed transaction
 // leaves the old revision and all of its bindings intact.

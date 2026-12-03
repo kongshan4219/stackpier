@@ -38,7 +38,7 @@ func (d *DockerComposeDriver) checkDirectoryInventory(ctx context.Context, targe
 	if len(sources) == 0 {
 		return nil
 	}
-	return d.checkPhysicalDirectoryPaths(ctx, target, priv.fileSudo, dir, slices.Sorted(maps.Keys(sources)))
+	return d.checkPhysicalDirectoryPaths(ctx, target, priv, dir, slices.Sorted(maps.Keys(sources)))
 }
 
 type directorySession struct {

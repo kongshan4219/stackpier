@@ -50,6 +50,7 @@ type composeConfig struct {
 		Build       *struct{}            `json:"build"`
 		Volumes     []composeVolume      `json:"volumes"`
 		VolumesFrom []string             `json:"volumes_from"`
+		Tmpfs       []string             `json:"tmpfs"`
 		Configs     []composeResourceRef `json:"configs"`
 		Secrets     []composeResourceRef `json:"secrets"`
 		Scale       *int                 `json:"scale"`

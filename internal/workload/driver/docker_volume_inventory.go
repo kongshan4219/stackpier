@@ -3,7 +3,6 @@ package driver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"path"
 	"regexp"
@@ -52,10 +51,6 @@ type inventoryProbeExecutor struct{ remote.Executor }
 
 func (e inventoryProbeExecutor) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 	res, err := e.Executor.Exec(ctx, target, cmd)
-	var offline *remote.ConnectError
-	if errors.As(err, &offline) {
-		return remote.CommandResult{}, dockerUnavailableError("docker_engine_unconfirmed", "cannot reach the bound Docker Engine")
-	}
 	if err != nil {
 		return remote.CommandResult{}, safeComposeExecError(err)
 	}

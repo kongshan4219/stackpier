@@ -267,20 +267,28 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	failureState := ObservedStateUnknown
 	var failureSyncedAt *string
 	observeFailure := func(ctx context.Context) {
-		if offline || ref.Target.ServerID == "" || ctx.Err() != nil {
+		if ref.Target.ServerID == "" || ctx.Err() != nil {
 			return
 		}
 		probe, cancel := o.queryContext(ctx)
 		defer cancel()
+		// A probe may change server status during the action or restoration.
+		var status string
+		if err := o.workloads.db.QueryRowContext(probe, `SELECT status FROM servers WHERE id=?`, w.ServerID).Scan(&status); err != nil {
+			return
+		}
+		if status == server.StatusOffline {
+			failureState = ObservedStateServerOffline
+			return
+		}
 		req := driver.SyncStatusRequest{WorkloadRef: ref, RequireComposeFiles: composeDeploy}
 		if observed, probeErr := o.syncByType(probe, w.Type, req); probeErr == nil {
 			at := clock.FormatRFC3339(clock.Now())
 			failureState, failureSyncedAt = observed, &at
 		}
 	}
+	observedAt := clock.FormatRFC3339(clock.Now())
 	switch {
-	case offline:
-		state, failureState = ObservedStateServerOffline, ObservedStateServerOffline
 	case !success:
 		// With a pending publication, only the external finalizer knows when
 		// it is safe to read the previous model. A draft has no such model.
@@ -288,9 +296,10 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 			observeFailure(ctx)
 		}
 	case !composeDeploy && action != task.ActionRemove:
-		failureState = state
+		// The action observed the unit/project itself. Rolling back its SQL
+		// receipt does not roll back that observation.
+		failureState, failureSyncedAt = state, &observedAt
 	}
-	now := clock.FormatRFC3339(clock.Now())
 	result := task.ExecutionResult{OnCompleteTx: func(ctx context.Context, tx *sql.Tx) error {
 		if success {
 			switch action {
@@ -304,7 +313,7 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 				}
 				return o.workloads.DeleteTx(ctx, tx, w.ID)
 			case task.ActionDeploy:
-				if err := o.workloads.ApplyDeploySuccessTx(ctx, tx, w.ID, w.ConfigRevision, state, now); err != nil {
+				if err := o.workloads.ApplyDeploySuccessTx(ctx, tx, w.ID, w.ConfigRevision, state, observedAt); err != nil {
 					return err
 				}
 				if w.Type == TypeDockerCompose {
@@ -315,7 +324,7 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 				}
 				return nil
 			default: // successful control action
-				return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, state, &now)
+				return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, state, &observedAt)
 			}
 		}
 		return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, failureState, failureSyncedAt)
@@ -341,9 +350,9 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 		return result, err
 	}
 	result.OnCompletionFailureTx = func(ctx context.Context, tx *sql.Tx) error {
-		// A rejected completion releases only its transition. Preserve the last
-		// committed sync timestamp and deployed revision, even on fallback retry.
-		_, err := tx.ExecContext(ctx, `UPDATE workloads SET observed_state=?,updated_at=? WHERE id=? AND observed_state=?`, failureState, now, w.ID, transition)
+		// Release only this transition. Advance the sync time only with its
+		// observation, never with a rejected Compose candidate's timestamp.
+		_, err := tx.ExecContext(ctx, `UPDATE workloads SET observed_state=?,last_synced_at=COALESCE(?,last_synced_at),updated_at=? WHERE id=? AND observed_state=?`, failureState, failureSyncedAt, clock.FormatRFC3339(clock.Now()), w.ID, transition)
 		return err
 	}
 	return result, err
@@ -389,6 +398,13 @@ func shouldRefreshAfterFailure(w Workload, err error) bool {
 func (o *Operations) execute(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef) (string, error) {
 	control := driver.ControlRequest{WorkloadRef: ref, Output: e.Output}
 	w := s.Workload
+	if w.Type == TypeDockerCompose && (e.Task.Action == task.ActionStart || e.Task.Action == task.ActionRestart) {
+		mounts, err := o.controlVolumeMounts(ctx, Workload(w), ref)
+		if err != nil {
+			return "", err
+		}
+		control.DeployedAnonymousMounts = mounts
+	}
 	switch e.Task.Action {
 	case task.ActionStart:
 		switch w.Type {

@@ -23,7 +23,16 @@ func TestDeployedContainerIDsArePublishedWithTask(t *testing.T) {
 			t.Fatalf("container IDs = %q, want %q; err=%v", got, want, err)
 		}
 	}
+	wantMount := func(want string) {
+		t.Helper()
+		var id string
+		err := db.QueryRow(`SELECT coalesce(group_concat(container_id),'') FROM compose_deployed_mounts`).Scan(&id)
+		if err != nil || id != want {
+			t.Fatalf("committed mount IDs = %q, want %q: %v", id, want, err)
+		}
+	}
 	wantIDs(nil)
+	wantMount("")
 	volumeExec(t, db, `UPDATE workloads SET deployed_revision=1`)
 	prepare := func(taskID string) {
 		t.Helper()
@@ -49,6 +58,7 @@ func TestDeployedContainerIDsArePublishedWithTask(t *testing.T) {
 		t.Fatal("ID evidence committed without successful task")
 	}
 	wantIDs(nil)
+	wantMount("")
 	vs, err := ListDockerVolumes(ctx, db, p.ServerID)
 	volumeOK(t, err)
 	if len(vs) != 0 {
@@ -63,19 +73,49 @@ func TestDeployedContainerIDsArePublishedWithTask(t *testing.T) {
 		t.Fatal("unpublished update committed IDs")
 	}
 	wantIDs(ids)
+	wantMount(ids[0])
 	volumeOK(t, save("update", nextIDs, true))
 	volumeExec(t, db, `DELETE FROM tasks`)
 	volumeOK(t, db.Close())
 	db = openVolumeDB(t, path)
 	wantIDs(nextIDs)
+	wantMount(nextIDs[0])
 	volumeExec(t, db, `UPDATE workloads SET compose_engine_id='F'`)
 	p.EngineID = "F"
 	wantIDs(nil)
 	volumeExec(t, db, `DELETE FROM workloads`)
+	wantMount("")
 	var n int
 	volumeOK(t, db.QueryRow(`SELECT count(*) FROM compose_deployed_containers`).Scan(&n))
 	if n != 0 {
 		t.Fatalf("removed workload retained %d IDs", n)
+	}
+}
+
+// 012 had both pinned IDs and refreshable mount history, but no way to tell
+// which tuple was in the publishing sample. Upgrade must preserve, not bless, it.
+func TestDeployedMountMigrationDoesNotBackfill012History(t *testing.T) {
+	ctx := t.Context()
+	db := openMigrationTestDB(t)
+	applyThrough011(t, db)
+	volumeOK(t, applyMigrationFile(ctx, db, migrationsFS, migrationsDir, inventoryMigration))
+	insertVolumeServer(t, db)
+	volumeExec(t, db, insertVolumeDraft, "w", "app")
+	ledger := NewComposeVolumeLedger(db, "w", "unix:///a", "E")
+	volumeOK(t, ledger.BindFresh(ctx))
+	volumeExec(t, db, `UPDATE workloads SET deployed_revision=1`)
+	volumeExec(t, db, `INSERT INTO tasks(id,server_id,workload_id,action,status,created_at) VALUES('old','server','w','deploy','running','now')`)
+	volumeOK(t, ledger.Prepare(ctx, "old", 1, nil))
+	volumeOK(t, ledger.ConfirmByName(ctx, "old"))
+	volumeExec(t, db, `UPDATE tasks SET status='succeeded' WHERE id='old'`)
+	id, name := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	volumeExec(t, db, `INSERT INTO compose_deployed_containers VALUES('w','server','unix:///a','E',?,'old')`, id)
+	volumeOK(t, RecordVolumeMounts(ctx, db, fixtureProject, []VolumeMount{{id, name, "/cache", false}}, first))
+	volumeOK(t, applyMigrationFile(ctx, db, migrationsFS, migrationsDir, "013_compose_deployed_mounts.sql"))
+	var ids, history, receipts int
+	volumeOK(t, db.QueryRow(`SELECT (SELECT count(*) FROM compose_deployed_containers), (SELECT count(*) FROM docker_volume_mounts), (SELECT count(*) FROM compose_deployed_mounts)`).Scan(&ids, &history, &receipts))
+	if ids != 1 || history != 1 || receipts != 0 {
+		t.Fatalf("after upgrade: IDs=%d history=%d control receipts=%d", ids, history, receipts)
 	}
 }
 

@@ -1869,6 +1869,21 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 	// 7. remove cleans up .timer, .service, and <workload_dir>, deletes workload record, and retains task snapshot.
 	decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodDelete, workloadsURL+"/"+backupTimer.ID, m4TestMasterKey, ""), http.StatusConflict, apperr.CodeWorkloadRemoteActive)
 
+	// A dependency mentioned in the stop diagnostic is missing, not the service itself.
+	env.host.setFailure("systemctl stop -- 'stackpier-backup.service'", "Failed to stop service: No such file or directory")
+	failedRemove, _ := env.waitTask(t, env.enqueueAction(t, backupTimer.ID, task.ActionRemove, "").ID, task.StatusFailed)
+	if failedRemove.ErrorCode != apperr.CodeInternalError {
+		t.Fatalf("stop failure returned %q, want INTERNAL_ERROR", failedRemove.ErrorCode)
+	}
+	if got := env.getWorkload(t, backupTimer.ID); got.DeployedRevision != 1 {
+		t.Fatalf("failed remove changed deployed revision to %d", got.DeployedRevision)
+	}
+	for _, p := range []string{"/etc/systemd/system/stackpier-backup.service", "/etc/systemd/system/stackpier-backup.timer", "/opt/stackpier/workloads/backup/run.sh"} {
+		if _, ok := env.host.installedFile(srv.ID, p); !ok {
+			t.Fatalf("failed remove discarded %s", p)
+		}
+	}
+	env.host.setFailure("", "")
 	env.host.clearCommands()
 	rmTask := env.enqueueAction(t, backupTimer.ID, task.ActionRemove, "")
 	rmDone, rmRaw := env.waitTask(t, rmTask.ID, task.StatusSucceeded)

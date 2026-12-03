@@ -171,10 +171,13 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 		return DeployResult{}, err
 	}
 	var prior *previousDeployment
-	if req.DeployedRevision > 0 && existing.composeFileExists && existing.envFileExists && req.PreviousVolumeBindings != nil {
-		prior = &previousDeployment{tasks: req.successfulDeployTasks(), containers: req.enrolledContainers(), loadBindings: func() ([]ComposeVolumeBinding, error) {
+	if req.DeployedRevision > 0 && req.PreviousVolumeBindings != nil {
+		prior = &previousDeployment{loadBindings: func() ([]ComposeVolumeBinding, error) {
 			return req.PreviousVolumeBindings(ctx, priv.engine, req.DeployedRevision)
 		}}
+		if existing.composeFileExists && existing.envFileExists {
+			prior.tasks, prior.containers = req.successfulDeployTasks(), req.enrolledContainers()
+		}
 	}
 	retire, err := d.checkDeployVolumeMounts(ctx, req.Target, priv, ns, bindings, prior)
 	if err != nil {
@@ -229,9 +232,10 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 				}
 			}
 		}
-		// Any remaining container must pass the normal inheritance guard, with
-		// no previous declarations to excuse a still-attached mount.
-		if _, err := d.checkDeployVolumeMounts(ctx, req.Target, priv, ns, bindings, nil); err != nil {
+		// Keep the old declarations as vetoes (even for a now-mountless
+		// lookalike), but no IDs may be retired on this second pass.
+		veto := previousDeployment{loadBindings: prior.loadBindings}
+		if _, err := d.checkDeployVolumeMounts(ctx, req.Target, priv, ns, bindings, &veto); err != nil {
 			return DeployResult{}, err
 		}
 	}
@@ -345,7 +349,7 @@ func (d *DockerComposeDriver) control(ctx context.Context, req ControlRequest, s
 		return "", err
 	}
 	if checkExisting {
-		if err := d.checkControlMounts(ctx, req.Target, priv, ns, subcmd, cfg); err != nil {
+		if err := d.checkControlMounts(ctx, req.Target, priv, ns, subcmd, cfg, req.DeployedAnonymousMounts); err != nil {
 			return "", err
 		}
 	}
@@ -1195,7 +1199,7 @@ func (d *DockerComposeDriver) queryComposeState(ctx context.Context, target remo
 		if errors.As(err, &remoteErr) {
 			return "", remoteErr
 		}
-		return "", apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, fmt.Sprintf("failed to parse docker compose ps output: %v", err), nil)
+		return "", apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "failed to parse docker compose ps output", nil)
 	}
 	return state, nil
 }

@@ -75,7 +75,7 @@ HTTP 客户端 / 未来 Web 前端
 | 主机资源时间序列 | `monitor` | SQLite `metric_samples` | 内存仅保留每台主机上次 `/proc/stat` 与 `/proc/net/dev` 差值快照 |
 | 成品二进制文件与元数据 | `artifact` | 本地 `<data_dir>/artifacts/<sha256>` + SQLite `artifacts` | `workload` 只按 `artifact_id` 只读引用 |
 | 工作负载期望配置、`config_revision`、`deployed_revision`、`observed_state` | `workload` | SQLite `workloads` | 目标服务器承载实际运行态；`observed_state` 为同步投影（服务器离线时明确呈现 `server_offline`） |
-| Docker 卷使用历史、声明角色与删除结果 | `workload` 协调、经 `store` 持久化 | SQLite 独立卷清单（[数据模型 §3.5.2](../spec/data-model-spec.md#352-独立-docker-卷清单012)） | `driver` 只返回已绑定 Engine 上的限字段观测与命令结果；`api` 不接受客户端提供的 Engine 或卷名作为删除目标 |
+| Docker 卷使用历史、声明角色与删除结果 | `workload` 协调、经 `store` 持久化 | SQLite 独立卷清单（[数据模型 §3.5.2](../spec/data-model-spec.md#352-独立-docker-卷清单与部署挂载证据012013)） | `driver` 只返回已绑定 Engine 上的限字段观测与命令结果；`api` 不接受客户端提供的 Engine 或卷名作为删除目标 |
 | 异步任务队列状态与执行输出 | `task` | SQLite `tasks` | 内存仅维护正在运行任务的互斥锁与 worker 槽位 |
 
 ---

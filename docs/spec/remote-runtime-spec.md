@@ -107,10 +107,10 @@
 - **候选文件视图的实现范围**：按单个声明暂存本地输入，不复制整个工作负载目录。受管目录内的相对或绝对 `.env`、服务 `env_file` / `label_file` 和可安全解析的本地短格式 `include` 使用候选输入。递归外部文件引用、长格式 `include`、自带 `.env` 的被 include 子目录、引用正式 `compose.yaml` 的外部继承，以及外部基服务包含无法保持相对路径语义的字段，当前返回 `VALIDATION_ERROR`，不等于原生 Compose 不支持。未选中 profile 的文件声明也可能触发安全检查。文件型 `configs` / `secrets` 仅核验持久源文件，不将其重定向到任务结束即删除的暂存目录；命中受管控制文件或其别名时拒绝。引用还受文件、路径、文档数量和 YAML 展开大小上限约束。路径核验限于 SSH 可见的文件系统，不保证与 daemon 的挂载命名空间相同。
 - **部署归属**：驱动检查 Compose 插件和 Engine 访问权限，必要时按 `use_sudo` 使用 `sudo -n`。首次部署先确认受管目录和项目资源未被占用，再绑定 socket 与 Engine ID。后续操作重新核对二者。Engine 已变更或已触及远端的旧记录缺少身份时，返回 `DOCKER_UNAVAILABLE`。
 - **发布**：驱动在私有暂存目录解析候选配置，检查有效配置中的 bind 源严格位于工作负载目录内，然后用同一份解析结果执行项目命令。`pull_before_up` 为真时先 `pull`。期望 `running` 时执行 `up -d --remove-orphans --no-build`。期望 `stopped` 时执行 `up --no-start --remove-orphans --no-build` 后再 `stop`。服务声明 `build` 时必须同时指定成品 `image`。仅有构建来源的服务在发布、拉取或启动前返回 `VALIDATION_ERROR`。首次发布保留已校验的控制文件，供部分启动失败后卸载。更新时，驱动在操作、状态校验和本次卷账本确认均通过后才发布新文件；更新发布在受管文件系统私有目录保留旧 `compose.yaml` 和 `.env`，用 `flock` 串行替换与恢复；要求目标支持文件硬链接。若任务成功事务不能提交，核验文件身份与摘要后恢复旧文件，不重跑容器动作。SSH 发布/恢复回执丢失、目标已替换或进程中断时不声称自动恢复，应检查错误提示的备份位置。失败时保留上次成功修订，已发生的容器变更仍需同步观测。
-- **更新退休挂载**：从 v1 到 v2，不能把从 YAML 删除卷声明等同于旧挂载消失。允许安全移除旧挂载并保留卷本身；新容器不得通过镜像 `VOLUME`、匿名目标或 `volumes_from` 继承已退休的旧卷或 bind 源。依据隔离解析的候选配置与绑定 Engine 上各副本的实际挂载决定能否变更；不直接加载未经核验的旧配置/引用文件为漂移放行。需要先拆除旧容器以防继承时，只能选择已绑定项目内能核对完整 ID 的常驻副本：原直接命名卷的服务、目标、实际名及读写方式须与上次成功发布修订的可信声明相符，其他实际挂载仍须通过候选检查。不能把单独的卷名/使用历史当作更新授权。只停/移除核验过的容器，不删卷；应用候选前复查余下副本。不能排除继承时在风险动作前拒绝，不发布 v2、不推进 `deployed_revision`。若退休旧副本后后续动作失败，不承诺容器自动回滚，回查已发布项目的实际状态。
+- **更新退休挂载**：从 v1 到 v2，不能把从 YAML 删除卷声明等同于旧挂载消失。允许安全移除旧挂载并保留卷本身；新容器不得通过镜像 `VOLUME`、匿名目标或 `volumes_from` 继承已退休的旧卷或 bind 源。依据隔离解析的候选配置与绑定 Engine 上各副本的实际挂载决定能否变更；不直接加载未经核验的旧配置/引用文件为漂移放行。需要先拆除旧容器以防继承时，只能选择已绑定项目内能核对完整 ID 的常驻副本：原直接命名卷的服务、目标、实际名及读写方式须与上次成功发布修订的可信声明相符，其他实际挂载仍须通过候选检查。不能把单独的卷名/使用历史当作更新授权。这一规则也适用于从候选中移除整个服务：服务不再出现不能代替对旧容器及其挂载的核验。只停/移除核验过的容器，不删卷；应用候选前复查余下副本。不能排除继承时在风险动作前拒绝，不发布 v2、不推进 `deployed_revision`。若退休旧副本后后续动作失败，不承诺容器自动回滚，回查已发布项目的实际状态。
 - **状态**：在绑定的 Engine 上按 `-p stackpier-<slug> ps -a --format json` 查询，接受 JSON 数组、逐行 JSON 对象和空输出。观测排除 `compose run` 的一次性容器。有运行容器时，要求常驻容器全部运行且预期服务均存在，才记 `running`。部署时从候选配置取得预期服务，独立同步时从已发布的 YAML 取得。异常退出或部分运行记 `failed`，空项目或全部正常停止记 `stopped`。正式 YAML 缺失时仍可按项目查询现存容器。
 - **控制、日志与卸载**：
-  - `start` / `stop` / `restart`：`docker compose -p stackpier-<slug> start|stop|restart`。启动或重启前逐副本核验已发布模型的显式挂载（来源、类型、容器内目标与读写方式），漂移时不执行项目动作。
+  - `start` / `stop` / `restart`：`docker compose -p stackpier-<slug> start|stop|restart`。启动或重启前逐副本核验已发布模型的显式挂载（来源、类型、容器内目标与读写方式），漂移时不执行项目动作。对没有显式源名称的卷（包括镜像声明的 `VOLUME`），只有当前容器的完整 ID 和实际卷名、目标、读写方式与该次成功部署的挂载证据相符时，才允许启动或重启原容器。这项核验不授权重建时继承匿名卷，也不授予删卷资格。
   - 日志：`docker compose -p stackpier-<slug> logs --tail <lines> --no-color`
   - **卷和目录的身份**：在该工作负载已绑定的 Engine 上，按有效 Compose 模型的实际卷名（包括自定义 `name:`）创建或复用命名卷；不验证它是不是上次部署时的卷实例。目录只认该工作负载完整的受管路径，不按目录末级名称或项目名前缀搜索。external 卷不清理，不从项目标签或匿名挂载推导清理对象。
   - **卸载始终保卷**：只对绑定的项目执行普通 `down`，即使正式 YAML 缺失也不扩大范围。不传 `-v`，不执行卷删除或 prune。若移除目标容器可能因 `AutoRemove` 等行为间接删卷，须在变更前拒绝。旧 `purge_volumes: true` 是不支持的请求，不能降级为一次普通卸载。
@@ -138,7 +138,7 @@
   - `start` / `stop`：`systemctl enable --now` / `disable --now stackpier-<slug>.timer`（`observed_state` 为 `enabled` / `disabled`）
   - `trigger`：`systemctl start stackpier-<slug>.service` 立即执行一次受管服务。动作结束后和单独同步时均查询 `.timer`，已启用的计划在 oneshot 退出后仍显示 `enabled`。
   - 日志：`journalctl -u stackpier-<slug>.service -n <lines> --no-pager`
-  - 卸载（`remove`）：停用并删除 `.timer` 与 `.service` → `systemctl daemon-reload` → 删除 `<workload_dir>`。
+  - 卸载（`remove`）：停用 `.timer`、停止 `.service`，再删除两个单元文件 → `systemctl daemon-reload` → 删除 `<workload_dir>`。停用或停止失败时，缺失类诊断不等于目标单元不存在；只有按准确单元名回查，确认 `Id` 匹配、`LoadState=not-found` 且 `FragmentPath` 为空，才可按已不存在继续。否则保留文件、目录和工作负载记录，报告失败。
 
 ---
 

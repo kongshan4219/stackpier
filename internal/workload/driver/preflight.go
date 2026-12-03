@@ -140,51 +140,61 @@ func (d *SystemdDriver) checkManagedTimer(ctx context.Context, target remote.Tar
 }
 
 func validateManagedUnit(res remote.CommandResult, ns Namespace, allowAbsent bool) error {
-	return validateManagedSingleUnit(res, ns.UnitName, ns.UnitPath, "unit_name", allowAbsent)
+	_, err := validateManagedSingleUnit(res, ns.UnitName, ns.UnitPath, "unit_name", allowAbsent)
+	return err
 }
 
-func validateManagedSingleUnit(res remote.CommandResult, unitName, unitPath, field string, allowAbsent bool) error {
-	if res.ExitCode != 0 && res.ExitCode != 4 {
-		combined := res.Stderr + "\n" + res.Stdout
-		if isPermissionDeniedOutput(combined) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed namespace")
-		}
-		if isSystemdMissingOutput(combined) {
-			return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
-		}
-		return commandFailedError("check managed namespace", res.ExitCode, res.Stderr)
+// Returns absent only for a single, validated not-found identity.
+func validateManagedSingleUnit(res remote.CommandResult, unitName, unitPath, field string, allowAbsent bool) (bool, error) {
+	if err := managedShowError(res); err != nil {
+		return false, err
 	}
+	// A one-unit status query can contain blank lines or repeat an identical
+	// property. Never merge conflicting identities or infer absence from parts
+	// of separate blocks.
 	props := map[string]string{}
-	for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
+	for line := range strings.SplitSeq(res.Stdout, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
 		if !ok {
 			continue
 		}
 		if prev, exists := props[k]; exists && prev != v {
-			return validationError(field, "unmanaged_unit", "conflicting systemd unit properties in preflight output")
+			return false, validationError(field, "unmanaged_unit", "conflicting systemd unit properties")
 		}
 		props[k] = v
 	}
+	if props["LoadState"] == "not-found" {
+		if blocks, ok := parseSystemdShowBlocks(res.Stdout); !ok || len(blocks) != 1 {
+			return false, validationError(field, "unmanaged_unit", "expected a single absent unit identity")
+		}
+	}
 	absent, err := validateManagedUnitProps(props, unitName, unitPath, field, allowAbsent)
-	if err != nil {
-		return err
+	if err == nil && res.ExitCode == 4 && !absent {
+		return false, validationError(field, "unmanaged_unit", "systemd unit identity does not match the managed namespace")
 	}
-	if res.ExitCode == 4 && !absent {
-		return validationError(field, "unmanaged_unit", "systemd unit identity does not match the managed namespace")
+	return absent, err
+}
+
+func managedShowError(res remote.CommandResult) error {
+	if res.ExitCode == 0 {
+		return nil
 	}
-	return nil
+	combined := res.Stderr + "\n" + res.Stdout
+	if isHostPermissionDeniedOutput(combined) {
+		return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed namespace")
+	}
+	if isSystemdMissingOutput(combined) {
+		return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
+	}
+	if res.ExitCode != 4 {
+		return commandFailedError("check managed namespace", res.ExitCode, res.Stderr)
+	}
+	return nil // Only structural evidence below can confirm not-found.
 }
 
 func validateManagedTimerUnits(res remote.CommandResult, tns TimerNamespace, allowAbsent bool) error {
-	if res.ExitCode != 0 && res.ExitCode != 4 {
-		combined := res.Stderr + "\n" + res.Stdout
-		if isPermissionDeniedOutput(combined) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed namespace")
-		}
-		if isSystemdMissingOutput(combined) {
-			return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
-		}
-		return commandFailedError("check managed namespace", res.ExitCode, res.Stderr)
+	if err := managedShowError(res); err != nil {
+		return err
 	}
 	blocks, ok := parseSystemdShowBlocks(res.Stdout)
 	if !ok || len(blocks) != 2 {

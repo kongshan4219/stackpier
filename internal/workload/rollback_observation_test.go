@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/config"
@@ -64,6 +65,61 @@ func (h *rollbackObservationHost) Exec(ctx context.Context, target remote.Target
 	return r, nil
 }
 
+// Simulate a successful server probe while the task is observing the project.
+func setOnlineDuringComposeObservation(t *testing.T, f *composeHistoryFixture) {
+	t.Helper()
+	if _, err := f.db.Exec(`UPDATE servers SET status='offline' WHERE id=?`, f.w.ServerID); err != nil {
+		t.Fatal(err)
+	}
+	f.remote.mu.Lock()
+	defer f.remote.mu.Unlock()
+	f.remote.onSyncHook = func(ctx context.Context, target remote.Target, _ string) {
+		if _, err := f.db.ExecContext(ctx, `UPDATE servers SET status='online' WHERE id=?`, target.ServerID); err != nil {
+			t.Errorf("set server online: %v", err)
+		}
+	}
+}
+
+func TestAT13ComposeSuccessAfterServerRecovery(t *testing.T) {
+	f := newComposeHistory(t, historyV1, 1)
+	f.patch(t, historyV2)
+	setOnlineDuringComposeObservation(t, f)
+	f.deployConfirmed(t, historyV2, 2, 0)
+	got, err := f.svc.Get(t.Context(), f.w.ID)
+	if err != nil || got.ObservedState != workload.ObservedStateRunning {
+		t.Fatalf("online after successful observation: state=%s err=%v", got.ObservedState, err)
+	}
+	if _, err := f.db.Exec(`UPDATE servers SET status='offline' WHERE id=?`, f.w.ServerID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.svc.Get(t.Context(), f.w.ID)
+	if err != nil || got.ObservedState != workload.ObservedStateServerOffline {
+		t.Fatalf("offline after successful observation: state=%s err=%v", got.ObservedState, err)
+	}
+}
+
+// Persisted timestamps have second precision. Put the restored-model check in
+// different seconds from both the rejected success and the failed transaction.
+func isolateRollbackTime(h *m4TestHarness) <-chan [2]time.Time {
+	window := make(chan [2]time.Time, 1)
+	h.tasks.SetRunner(task.RunnerFunc(func(ctx context.Context, e *task.Execution) (task.ExecutionResult, error) {
+		result, err := h.ops.Run(ctx, e)
+		if finish := result.FinalizeExternal; finish != nil {
+			result.FinalizeExternal = func(ctx context.Context, committed bool) error {
+				start := time.Now().Truncate(time.Second).Add(time.Second)
+				time.Sleep(time.Until(start))
+				err := finish(ctx, committed)
+				end := time.Now().Truncate(time.Second)
+				window <- [2]time.Time{start, end}
+				time.Sleep(time.Until(end.Add(time.Second)))
+				return err
+			}
+		}
+		return result, err
+	}))
+	return window
+}
+
 func TestAT13ComposeRollbackObservation(t *testing.T) {
 	const stale = "2001-01-01T00:00:00+08:00"
 	for _, tc := range []struct {
@@ -74,6 +130,8 @@ func TestAT13ComposeRollbackObservation(t *testing.T) {
 		{"post-sample fails and restored probe fails", "probe", false},
 		{"post-sample fails and restore is unconfirmed", "restore", false},
 		{"success write rejected", "", true},
+		{"server recovered before success write rejected", "recovered", true},
+		{"success write rejected and restored probe fails", "probe", true},
 		{"success write rejected and restore is unconfirmed", "restore", true},
 		{"previous control file was absent", "missing file", true},
 		{"update publication not acknowledged", "publish ack", false},
@@ -110,6 +168,13 @@ func TestAT13ComposeRollbackObservation(t *testing.T) {
 				}
 				wantCode, wantMessage = apperr.CodeInternalError, "fixture terminal write rejected"
 			}
+			if tc.fault == "recovered" {
+				setOnlineDuringComposeObservation(t, f)
+			}
+			var window <-chan [2]time.Time
+			if tc.rejectSuccess && tc.fault == "" {
+				window = isolateRollbackTime(h)
+			}
 			done := f.deploy(t, historyV2)
 			if done.Status != task.StatusFailed || done.ErrorCode != wantCode || !strings.Contains(done.ErrorMessage, wantMessage) {
 				t.Fatalf("task=%s/%s: %s", done.Status, done.ErrorCode, done.ErrorMessage)
@@ -120,18 +185,29 @@ func TestAT13ComposeRollbackObservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantState := workload.ObservedStateFailed
-			if tc.fault != "" {
+			wantFresh := tc.fault == "" || tc.fault == "recovered"
+			if !wantFresh {
 				wantState = workload.ObservedStateUnknown
 			}
-			wantFresh := !tc.rejectSuccess && tc.fault == ""
 			if got.LastSyncedAt == nil {
 				t.Fatal("lost previous sync time")
 			}
 			if got.ObservedState != wantState || (*got.LastSyncedAt != stale) != wantFresh {
 				t.Errorf("state=%s, want %s; last_synced_at=%s want fresh=%t", got.ObservedState, wantState, *got.LastSyncedAt, wantFresh)
 			}
+			if window != nil {
+				select {
+				case bounds := <-window:
+					at, err := time.Parse(time.RFC3339, *got.LastSyncedAt)
+					if err != nil || at.Before(bounds[0]) || at.After(bounds[1]) {
+						t.Errorf("last_synced_at=%s outside rollback observation [%s, %s]", *got.LastSyncedAt, bounds[0], bounds[1])
+					}
+				default:
+					t.Fatal("missing rollback confirmation")
+				}
+			}
 			var wantProbes []string
-			if tc.fault == "" || tc.fault == "probe" {
+			if wantFresh || tc.fault == "probe" {
 				wantProbes = []string{oldComposeModel}
 			}
 			if !slices.Equal(host.probeModels, wantProbes) {

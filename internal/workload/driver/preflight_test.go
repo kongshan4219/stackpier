@@ -314,6 +314,18 @@ func TestCheckManagedTimer(t *testing.T) {
 	}
 }
 
+func TestTimerPermissionErrorIsNotAnAbsentUnit(t *testing.T) {
+	tns, err := ValidateTimerNamespace("/opt/stackpier", "demo", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := remote.CommandResult{ExitCode: 4, Stderr: "sudo: user is not allowed to execute systemctl show", Stdout: "Id=stackpier-demo.service\nFragmentPath=\nLoadState=not-found\n\nId=stackpier-demo.timer\nFragmentPath=\nLoadState=not-found\n"}
+	app, ok := validateManagedTimerUnits(res, tns, true).(*apperr.AppError)
+	if !ok || app.Code != apperr.CodeRemotePermissionDenied {
+		t.Fatalf("permission failure reported as %+v", app)
+	}
+}
+
 func TestComposeUserPathChecks(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {

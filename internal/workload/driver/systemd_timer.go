@@ -262,7 +262,7 @@ func (d *SystemdDriver) SyncTimerStatus(ctx context.Context, req SyncStatusReque
 	if err != nil {
 		return "", mapRemoteError(err)
 	}
-	if err := validateManagedSingleUnit(res, tns.TimerUnitName, tns.TimerUnitPath, "timer_unit_name", true); err != nil {
+	if _, err := validateManagedSingleUnit(res, tns.TimerUnitName, tns.TimerUnitPath, "timer_unit_name", true); err != nil {
 		return "", err
 	}
 	return ParseSystemdTimerShow(res.Stdout), nil
@@ -297,42 +297,14 @@ func (d *SystemdDriver) RemoveTimer(ctx context.Context, req ControlRequest) err
 
 	// Step 1: disable --now .timer (tolerate already-absent unit, never swallow permission/transport errors).
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] disabling %s", tns.TimerUnitName))
-	disableCmd := cLocaleCmd(sp + fmt.Sprintf("systemctl disable --now -- %s", ShellQuote(tns.TimerUnitName)))
-	disableOut, disableCode, err := d.execStreaming(ctx, req.Target, disableCmd, req.Output)
-	if err != nil {
-		return mapRemoteError(err)
-	}
-	if disableCode != 0 {
-		if isPermissionDeniedOutput(disableOut) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while disabling systemd timer unit")
-		}
-		if isSystemdMissingOutput(disableOut) {
-			return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
-		}
-		if !isUnitNotFoundOutput(disableOut) {
-			return commandFailedError("systemctl disable --now", disableCode, disableOut)
-		}
-		writeOutputLine(req.Output, fmt.Sprintf("[remove] timer unit %s already absent, continuing cleanup", tns.TimerUnitName))
+	if err := d.timerRemovalAction(ctx, req, needSudo, "systemctl disable --now", tns.TimerUnitName, tns.TimerUnitPath, "timer_unit_name"); err != nil {
+		return err
 	}
 
 	// Step 2: stop .service (tolerate already-absent unit, never swallow permission/transport errors).
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] stopping %s", tns.UnitName))
-	stopCmd := cLocaleCmd(sp + fmt.Sprintf("systemctl stop -- %s", ShellQuote(tns.UnitName)))
-	stopOut, stopCode, err := d.execStreaming(ctx, req.Target, stopCmd, req.Output)
-	if err != nil {
-		return mapRemoteError(err)
-	}
-	if stopCode != 0 {
-		if isPermissionDeniedOutput(stopOut) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while stopping systemd service unit")
-		}
-		if isSystemdMissingOutput(stopOut) {
-			return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
-		}
-		if !isUnitNotFoundOutput(stopOut) {
-			return commandFailedError("systemctl stop", stopCode, stopOut)
-		}
-		writeOutputLine(req.Output, fmt.Sprintf("[remove] service unit %s already absent, continuing cleanup", tns.UnitName))
+	if err := d.timerRemovalAction(ctx, req, needSudo, "systemctl stop", tns.UnitName, tns.UnitPath, "unit_name"); err != nil {
+		return err
 	}
 
 	// Step 3: remove the validated .timer and .service unit files.
@@ -359,6 +331,44 @@ func (d *SystemdDriver) RemoveTimer(ctx context.Context, req ControlRequest) err
 		return err
 	}
 
+	return nil
+}
+
+func (d *SystemdDriver) timerRemovalAction(ctx context.Context, req ControlRequest, sudo bool, action, unitName, unitPath, field string) error {
+	unit := ShellQuote(unitName)
+	cmd := cLocaleCmd(sudoPrefix(sudo) + action + " -- " + unit)
+	out, code, err := d.execStreaming(ctx, req.Target, cmd, req.Output)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	if code == 0 {
+		return nil
+	}
+	if isHostPermissionDeniedOutput(out) {
+		return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied during "+action)
+	}
+	if isSystemdMissingOutput(out) {
+		return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
+	}
+	if code == 126 || code == 127 || !isUnitNotFoundOutput(out) {
+		return commandFailedError(action, code, out)
+	}
+
+	// The diagnostic may refer to a missing dependency. Only the manager's
+	// current identity for the action's own unit can authorize cleanup.
+	show := cLocaleCmd(sudoPrefix(sudo) + "systemctl show --all -p Id -p FragmentPath -p LoadState -- " + unit)
+	res, err := d.exec.Exec(ctx, req.Target, show)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	absent, err := validateManagedSingleUnit(res, unitName, unitPath, field, true)
+	if err != nil {
+		return err
+	}
+	if !absent {
+		return commandFailedError(action, code, out)
+	}
+	writeOutputLine(req.Output, fmt.Sprintf("[remove] unit %s already absent, continuing cleanup", unitName))
 	return nil
 }
 

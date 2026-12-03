@@ -1480,6 +1480,7 @@ func TestRemoveTimer(t *testing.T) {
 
 	t.Run("tolerates already-absent timer and service units", func(t *testing.T) {
 		var removedDir bool
+		var checked []string
 		rm := &mockStreamRemote{
 			customCheck: true,
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
@@ -1496,6 +1497,14 @@ func TestRemoveTimer(t *testing.T) {
 					return remote.CommandResult{Stderr: "Failed to disable unit: Unit file stackpier-demo.timer does not exist.", ExitCode: 1}, nil
 				case strings.Contains(cmd, "systemctl stop -- 'stackpier-demo.service'"):
 					return remote.CommandResult{Stderr: "Failed to stop stackpier-demo.service: Unit stackpier-demo.service not loaded.", ExitCode: 5}, nil
+				case strings.HasPrefix(cmd, "LC_ALL=C sudo -n systemctl show --all -p Id -p FragmentPath -p LoadState -- "):
+					for _, unit := range []string{"stackpier-demo.timer", "stackpier-demo.service"} {
+						if strings.HasSuffix(cmd, " -- '"+unit+"'") {
+							checked = append(checked, unit)
+							return remote.CommandResult{ExitCode: 4, Stdout: "Id=" + unit + "\nFragmentPath=\nLoadState=not-found\n"}, nil
+						}
+					}
+					return remote.CommandResult{}, fmt.Errorf("unexpected identity query: %s", cmd)
 				case strings.Contains(cmd, "rm -rf -- '/opt/stackpier/workloads/demo'"):
 					removedDir = true
 					return remote.CommandResult{}, nil
@@ -1509,8 +1518,55 @@ func TestRemoveTimer(t *testing.T) {
 		if err := drv.RemoveTimer(ctx, driver.ControlRequest{WorkloadRef: ref}); err != nil {
 			t.Fatalf("RemoveTimer on absent units failed: %v", err)
 		}
+		if got := strings.Join(checked, ","); got != "stackpier-demo.timer,stackpier-demo.service" {
+			t.Fatalf("confirmed units = %q, want timer then service", got)
+		}
 		if !removedDir {
 			t.Fatal("expected workload directory to still be removed")
+		}
+	})
+
+	t.Run("disable failure requires current evidence for this timer", func(t *testing.T) {
+		const absent = "Id=stackpier-demo.timer\nFragmentPath=\nLoadState=not-found\n"
+		cases := map[string]remote.CommandResult{
+			"still loaded":              {Stdout: "Id=stackpier-demo.timer\nFragmentPath=/etc/systemd/system/stackpier-demo.timer\nLoadState=loaded\n"},
+			"other unit":                {ExitCode: 4, Stdout: strings.Replace(absent, ".timer", ".service", 1)},
+			"missing fragment property": {ExitCode: 4, Stdout: strings.Replace(absent, "FragmentPath=\n", "", 1)},
+			"nonempty fragment":         {ExitCode: 4, Stdout: strings.Replace(absent, "FragmentPath=", "FragmentPath=/etc/systemd/system/stackpier-demo.timer", 1)},
+			"conflicting identities":    {ExitCode: 4, Stdout: absent + "\n" + strings.Replace(absent, ".timer", ".service", 1)},
+			"show permission denied":    {ExitCode: 4, Stdout: absent, Stderr: "Access denied"},
+			"sudo command denied":       {ExitCode: 4, Stdout: absent, Stderr: "sudo: user is not allowed to execute systemctl show"},
+			"unexpected show status":    {ExitCode: 1, Stdout: absent},
+			"unreadable manager":        {ExitCode: 1, Stderr: "Failed to connect to bus"},
+		}
+		for name, result := range cases {
+			t.Run(name, func(t *testing.T) {
+				rm := &mockStreamRemote{customCheck: true, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					switch {
+					case strings.Contains(cmd, "CAP_SYSTEMD="):
+						return preflightResponse(true, 1000, true), nil
+					case isTimerPreflightCheckCmd(cmd):
+						return managedTimerIdentity(cmd), nil
+					case strings.Contains(cmd, "systemctl disable --now --"):
+						return remote.CommandResult{ExitCode: 1, Stderr: "No such file or directory"}, nil
+					case strings.Contains(cmd, "systemctl show"):
+						return result, nil
+					}
+					return remote.CommandResult{}, nil
+				}}
+				err := driver.NewSystemdDriver(rm, nil).RemoveTimer(ctx, driver.ControlRequest{WorkloadRef: ref})
+				if err == nil {
+					t.Error("expected remove to fail")
+				}
+				if name == "sudo command denied" || name == "show permission denied" {
+					assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
+				}
+				for _, c := range rm.snapshotCmds() {
+					if strings.Contains(c.Cmd, "systemctl stop") || strings.Contains(c.Cmd, "rm -") || strings.Contains(c.Cmd, "daemon-reload") {
+						t.Fatalf("unexpected command after disable failure: %s", c.Cmd)
+					}
+				}
+			})
 		}
 	})
 
