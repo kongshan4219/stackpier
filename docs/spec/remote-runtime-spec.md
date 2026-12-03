@@ -19,7 +19,7 @@
 ### 1.1 目标机前提
 
 - 目标服务器为可通过纯 SSH 直连的 Linux 主机，托管 `binary` / `systemd_service` / `systemd_timer` 时需运行 `systemd`（已确认）。
-- 托管 `docker_compose` 时目标机需运行 Docker Engine，并安装支持 `config --format json` 的 `docker compose` v2 插件。驱动只接受指向该主机的绝对 Unix socket。对于 `env_file: .env`，常规候选解析使用 Compose 的 `!override` 指向待发布的环境文件。遇到需先插值才能解析的 `extends.service` 时，驱动改在私有目录解析，目录中的 `.env` 链接指向候选文件。
+- 托管 `docker_compose` 时目标机需运行 Docker Engine，并安装支持 `config --format json` 的 `docker compose` v2 插件。驱动只接受指向该主机的绝对 Unix socket。候选解析不能把正式 `.env` 或 `compose.yaml` 当作候选输入。驱动在私有暂存区解析受管文件引用；文件名插值、服务继承、profiles 和最终模型由 Compose 执行。无法建立一致文件视图时拒绝部署，不改正式文件，也不回退到先读正式配置再检查结果。
 - 目标机不安装 StackPier Agent 或第三方监控工具（已确认）。
 
 ### 1.2 能力探测（`Probe`）输出合同
@@ -60,7 +60,7 @@
   - 服务单元：`/etc/systemd/system/stackpier-<slug>.service`
   - 定时单元：`/etc/systemd/system/stackpier-<slug>.timer`
 - **受管 Docker Compose 项目名**：`-p stackpier-<slug>`。
-- **驱动防御断言**：写入、启停、读取日志或删除前校验目标单元或项目名称及受管路径。三种 systemd 负载和已绑定 Engine 的 Compose 负载在卸载变更前检查 `/proc/self/mountinfo`，递归删除目录前再次检查。工作负载目录本身或其下存在挂载点，或无法完成检查时，任务失败并保留记录供重试。未绑定的 Compose 草稿只读确认目录及该项目的容器、网络和卷均不存在后，即可完成卸载。
+- **驱动防御断言**：写入、启停、读取日志或删除前校验目标单元或项目名称及受管路径。三种 systemd 负载和已绑定 Engine 的 Compose 负载在卸载变更前检查 `/proc/self/mountinfo`，递归删除目录前再次检查。工作负载目录本身或其下存在挂载点，或无法完成检查时，任务失败并保留记录供重试。未绑定的 Compose 草稿只读确认目录及该项目的容器、网络和卷均不存在后，可完成默认保卷卸载；显式清卷因无绑定 Engine 和可信历史而失败，不删除记录。
 
 ### 2.3 环境变量文件合同
 
@@ -104,14 +104,17 @@
 
 - **`spec_json` 字段**：`compose_yaml`（必填，Compose YAML 原文）、`pull_before_up`（布尔，默认 `false`）。
 - **目录与环境变量**：发布文件为 `<workload_dir>/compose.yaml`（原始 YAML，`0644`）和 `.env`（`0600`）。`RenderComposeEnvFile` 按键排序，通常用单引号保留值。值中有单引号或末尾有奇数个反斜杠时，改用双引号并转义反斜杠、双引号和 `$`。Compose 插值与服务的 `env_file: .env` 均使用本次工作负载配置的值。
+- **候选文件视图的实现范围**：按单个声明暂存本地输入，不复制整个工作负载目录。受管目录内的相对或绝对 `.env`、服务 `env_file` / `label_file` 和可安全解析的本地短格式 `include` 使用候选输入。递归外部文件引用、长格式 `include`、自带 `.env` 的被 include 子目录、引用正式 `compose.yaml` 的外部继承，以及外部基服务包含无法保持相对路径语义的字段，当前返回 `VALIDATION_ERROR`，不等于原生 Compose 不支持。未选中 profile 的文件声明也可能触发安全检查。文件型 `configs` / `secrets` 仅核验持久源文件，不将其重定向到任务结束即删除的暂存目录；命中受管控制文件或其别名时拒绝。引用还受文件、路径、文档数量和 YAML 展开大小上限约束。路径核验限于 SSH 可见的文件系统，不保证与 daemon 的挂载命名空间相同。
 - **部署归属**：驱动检查 Compose 插件和 Engine 访问权限，必要时按 `use_sudo` 使用 `sudo -n`。首次部署先确认受管目录和项目资源未被占用，再绑定 socket 与 Engine ID。后续操作重新核对二者。Engine 已变更或已触及远端的旧记录缺少身份时，返回 `DOCKER_UNAVAILABLE`。
-- **发布**：驱动在私有暂存目录解析候选配置，检查有效配置中的 bind 源严格位于工作负载目录内，然后用同一份解析结果执行项目命令。`pull_before_up` 为真时先 `pull`。期望 `running` 时执行 `up -d --remove-orphans --no-build`。期望 `stopped` 时执行 `up --no-start --remove-orphans --no-build` 后再 `stop`。服务声明 `build` 时必须同时指定成品 `image`。仅有构建来源的服务在发布、拉取或启动前返回 `VALIDATION_ERROR`。首次发布保留已校验的控制文件，供部分启动失败后卸载。更新时，驱动在操作与状态校验通过后发布新文件。失败时保留上次成功修订，已发生的容器变更仍需同步观测。
+- **发布**：驱动在私有暂存目录解析候选配置，检查有效配置中的 bind 源严格位于工作负载目录内，然后用同一份解析结果执行项目命令。`pull_before_up` 为真时先 `pull`。期望 `running` 时执行 `up -d --remove-orphans --no-build`。期望 `stopped` 时执行 `up --no-start --remove-orphans --no-build` 后再 `stop`。服务声明 `build` 时必须同时指定成品 `image`。仅有构建来源的服务在发布、拉取或启动前返回 `VALIDATION_ERROR`。首次发布保留已校验的控制文件，供部分启动失败后卸载。更新时，驱动在操作、状态校验和本次卷账本确认均通过后才发布新文件；回执落库失败不覆盖旧控制文件。失败时保留上次成功修订，已发生的容器变更仍需同步观测。
 - **状态**：在绑定的 Engine 上按 `-p stackpier-<slug> ps -a --format json` 查询，接受 JSON 数组、逐行 JSON 对象和空输出。观测排除 `compose run` 的一次性容器。有运行容器时，要求常驻容器全部运行且预期服务均存在，才记 `running`。部署时从候选配置取得预期服务，独立同步时从已发布的 YAML 取得。异常退出或部分运行记 `failed`，空项目或全部正常停止记 `stopped`。正式 YAML 缺失时仍可按项目查询现存容器。
 - **控制、日志与卸载**：
   - `start` / `stop` / `restart`：`docker compose -p stackpier-<slug> start|stop|restart`
   - 日志：`docker compose -p stackpier-<slug> logs --tail <lines> --no-color`
   - 卷归属：保留自定义卷名。首次部署、更新及显式清卷均须在所选且绑定一致的 Engine 上核对实际卷。卷不存在时可按模型创建；既有非 external 卷不得仅凭名称、前缀或单个项目标签接管。不能证明属于该工作负载时，在可能修改或删除该卷的动作前拒绝。external 卷不纳管、永不清理。同一有效模型若用不同逻辑键把同一实际卷同时声明为受管和 external，拒绝部署和显式清卷，仍允许默认保卷卸载。
-  - 卸载（`remove`）：在绑定的 Engine 上执行 `down`，默认保留卷，只有显式 `purge_volumes: true` 才清理经重新取证的当前及已退出配置的受管卷。按项目标签确认容器和网络已清零，清卷时也检查卷。正式 YAML 缺失时仍按项目名尝试普通 `down`，不得回退到 `down -v`。显式清卷缺少可信逐卷证据或无法确认清理结果时，任务失败并保留记录和工作负载目录。确认后复检目录挂载点，再移除工作负载目录。
+  - 逐卷记录从新草稿首次确认空项目并绑定 Engine 开始，以动作实际使用的有效模型记账。待确认记录、历史不完整的旧记录、项目标签或卷名均不授予删除权；同一实例转为 external 后不得凭旧受管记录删除。受管卷的创建、挂载和清理须在动作执行时约束原实例，或由覆盖该 Engine 所有相关写入者的排他条件保护。没有这类保证时拒绝风险动作，不能用两次检查或 StackPier 自身任务锁代替。
+  - 现有普通 Docker 客户端的边界：共享 Engine 的命名卷 API 按名称操作，不提供预期实例条件。因此部署不能创建或接管非 external 命名卷，显式清卷也不能删除非空受管集合。`up` 重建时可能从旧容器继承挂载；不把旧容器的匿名目标、镜像 `VOLUME` 或 `volumes_from` 推断为可信的零卷模型。变更或移除既有挂载声明时，若旧容器仍有无法匹配的挂载，部署可能被拒绝。对既有容器的检查是拒绝已观察到的矛盾，不是锁定所有并发写者。
+  - 卸载（`remove`）：在绑定的 Engine 上执行不带 `-v` 的 `down`，默认保留卷，只有显式 `purge_volumes: true` 才清理经重新取证的当前及已退出配置的受管卷。按项目标签确认容器和网络已清零，显式清卷还要核对历史及现场卷；项目标签只用于发现矛盾，已记账的 external 卷不计为残留受管卷。普通 `down` 也可能触发 Engine 自动删除一次性容器及其匿名卷；含此类风险时在 `down` 或部署的 `up --remove-orphans` 前拒绝。正式 YAML 缺失时，安全条件允许则按项目名尝试普通 `down`，不得回退到 `down -v`；若显式清卷且无法排除现存卷挂载，在 `down` 前失败，避免丢失唯一的现场挂载证据。显式清卷缺少可信逐卷证据或无法确认清理结果时，任务失败并保留记录和工作负载目录。确认后复检目录挂载点，再移除工作负载目录。
 
 ### 3.4 `systemd_timer`（本机定时任务）
 
