@@ -55,9 +55,9 @@
   }
 }
 ```
-  - 一期 `servers`、`artifacts`、`workloads` 列表全量返回并附 `meta.total`（不强制分页）；仅监控历史（时间范围 + 降采样 `step`）与 `tasks` 列表（`limit`/`offset`）分页。
-- **删除成功响应**：所有 `DELETE` 端点统一返回 HTTP `200 OK`，正文为 `{"data": {"deleted": true}}`。
-- **异步任务受理**：变更类动作端点返回 HTTP `202 Accepted`，`data` 为新创建的 `Task` 对象。
+  - 一期 `servers`、`artifacts`、`workloads`、服务器下的 `docker-volumes` 列表全量返回并附 `meta.total`（不强制分页）；仅监控历史（时间范围 + 降采样 `step`）与 `tasks` 列表（`limit`/`offset`）分页。
+- **删除成功响应**：删除本地资源记录返回 HTTP `200 OK`，正文为 `{"data": {"deleted": true}}`。手动删除 Docker 卷只删除远端对象，本地历史保留，响应为更新后的卷记录（§4.2.1）。
+- **异步任务受理**：工作负载 `actions/{action}` 端点返回 HTTP `202 Accepted`，`data` 为新创建的 `Task` 对象。
 
 ### 3.2 错误响应封包
 
@@ -80,8 +80,8 @@
 | --- | --- | --- | --- |
 | `400` | `VALIDATION_ERROR` | 请求体格式非法、字段缺失或参数越界（含非法 `managed_root` / `slug` / 定时规则） | `field`, `reason` |
 | `401` | `UNAUTHORIZED` | 缺少或无效的 Bearer Token | — |
-| `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载或任务不存在 | `resource`, `id` |
-| `409` | `CONFLICT` | 资源唯一约束冲突、试图更改已绑定的部署目的地，或在途探测及指纹确认时服务器端点已改变 | `field` 或 `server_id` |
+| `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载、任务或该服务器下的卷记录不存在 | `resource`, `id` |
+| `409` | `CONFLICT` | 资源唯一约束冲突、试图更改已绑定的部署目的地，在途探测及指纹确认时服务器端点已改变，或手动删除的历史卷仍被引用或受角色保护 | `field` 或 `server_id` |
 | `409` | `SERVER_HAS_WORKLOADS` | 删除服务器时其下仍存在工作负载记录 | `server_id`, `workload_count` |
 | `409` | `ARTIFACT_IN_USE` | 删除成品时仍有工作负载期望配置或活跃异步任务引用该成品 | `artifact_id`, `workload_ids` |
 | `409` | `WORKLOAD_BUSY` | 目标工作负载已有进行中的 `pending`/`running` 异步任务 | `workload_id`, `active_task_id` |
@@ -124,6 +124,32 @@
 - 局部更新（`PATCH`）保留省略字段的原值。服务器上有已部署、已触及远端的工作负载，或有 `pending` / `running` 任务时，更改 `host`、`port` 或 `managed_root` 返回 `409 CONFLICT`。允许更改 `host` 或 `port` 时，清空指纹并将状态重置为 `unknown`，下次连接重新学习指纹。
 - 响应 DTO 明文回显：鉴权通过后的服务器查询接口全部明文返回 `ssh_secret`、`ssh_passphrase` 及完整元数据与 `capabilities`（但运行日志与错误详情仍严禁打印明文）。
 
+#### 4.2.1 独立 Docker 卷（里程碑 `M4`）
+
+三个端点均须管理员 Bearer Token；鉴权不通过返回 `401 UNAUTHORIZED`，不盘点、不执行删除。请求无需正文；客户端只选择服务器及列表返回的记录 ID，不能指定 Engine、宿主路径、任意卷名、批次或强制选项。
+
+| 方法与路径 | 同步语义 | 成功响应 |
+| --- | --- | --- |
+| `GET /api/v1/servers/{id}/docker-volumes` | 读取本地清单，不触发远端发现 | `200`，`data` 为卷记录数组，`meta.total` 为记录数 |
+| `POST /api/v1/servers/{id}/docker-volumes/refresh` | 对已部署项目采集实际挂载，对已有历史卷核对存在性与所有引用；无项目无历史时不访问 Engine | `200`，与列表相同；空清单为 `{"data":[],"meta":{"total":0}}` |
+| `DELETE /api/v1/servers/{id}/docker-volumes/{volume_id}` | 管理员确认删除所选的**一个**远端卷；按持久化绑定现场复查，只执行非强制精确本地名称删除 | `200`，`data` 为该条卷记录（含删除结果），不是 `Task` 或 `deleted: true` |
+
+同服务器存在尚未结束的 Compose 部署或卸载时，刷新和手动删除返回 `409 CONFLICT`（`details.reason=workload_busy`）；读取本地清单不受影响。客户端应在任务结束后重新确认目标。
+
+**卷记录 DTO**（一个绑定下多个使用者不重复列卷）：
+
+| 字段 | 读取方式 |
+| --- | --- |
+| `id`, `server_id`, `endpoint`, `engine_id`, `name` | `id` 是平台记录 ID（用于 `{volume_id}`），`name` 是该绑定下的实际卷名；绑定字段只读，不是操作参数。 |
+| `state`, `state_at` | `in_use` 有引用、`unused` 卷存在且完整盘点无引用、`absent` 已确认不存在、`unknown` 当前无法核实。`state_at` 是持久化状态时间；服务器离线时对外显示 `unknown`。 |
+| `first_seen_at`, `last_seen_at`, `last_checked_state`, `last_checked_at` | 前两项是看到实际挂载的时间，不是创建时间；后两项是最近一次完整检查（从未完成则省略），当前未知时仅作历史参考。 |
+| `managed`, `external` | 布尔。`managed` 表示有成功受管证据且未被 external 否决，不表示当前无人使用；两者都为假表示没有删除授权。 |
+| `mounts` | 平台使用者数组：`workload_id`, `workload_slug`, `workload_name`, `project_name`, `container_id`, `name`, `destination`, `read_only`, `first_seen_at`, `last_seen_at`, `current`。`destination` 是容器内挂载点；`read_only: true` 为只读；`current` 区分项目最近一次采样中的挂载与历史挂载。不公开外部容器详情、宿主源路径或完整 inspect。 |
+| `last_delete_result`, `last_delete_at` | 可选；有操作记录才返回。`deleted` 是确认删除，`in_use` 是占用，`absent` 是目标已不存在，`unknown` 是无法核实，`failed` 是执行失败。刷新本身不产生删除记录。 |
+
+- 服务器不存在或 `volume_id` 不属于该服务器时返回 `404 NOT_FOUND`，不按该字符串当 Docker 名称重试。**本地记录不存在**不同于**记录所指的远端卷已不存在**：若复查或删除时 Engine 明确报告该本地卷不存在，`DELETE` 返回 `200` 与 `state: "absent", last_delete_result: "absent"`；只有收到本次删除的明确回执才是 `state: "absent", last_delete_result: "deleted"`。两种结果均保留历史。
+- 有引用（包括点击后才新增的引用及 Engine 执行时的占用拒绝）、external 或无成功受管证据不能删。现场占用、角色受保护（`details.reason = volume_protected`）、同服务器有在途 Compose 部署/卸载（`workload_busy`）、服务器已标离线而需核验（`server_offline`）均返回 `409 CONFLICT`。无法核实 Engine/完整盘点时返回 `422 DOCKER_UNAVAILABLE`；传输或执行失败按相应结构化错误返回，不自动重发。刷新或删除失败后仍可 `GET` 查看历史与最后一次完整观测。
+
 ### 4.3 监控指标（里程碑 `M2`）
 
 | 方法与路径 | 说明 | 成功状态码 |
@@ -153,7 +179,7 @@
 | `POST /api/v1/workloads/{id}/sync` | 同步刷新单个工作负载的远端 `observed_state`（所属服务器离线时置为 `server_offline`） | `200` |
 | `GET /api/v1/workloads/{id}/logs?lines=200` | 读取目标机近期日志（默认 `200` 行，单次上限 `2000` 行） | `200` |
 
-四类工作负载都支持 `deploy`、`start`、`stop` 和 `remove`。`restart` 仅适用于常驻类，`trigger` 仅适用于 `systemd_timer`。尚未成功部署的工作负载只能受理 `deploy` 或 `remove`。动作名和请求体合法后，若同一工作负载已有活跃任务，返回 `409 WORKLOAD_BUSY`。通过互斥检查后，对该负载不适用的动作或参数在入队前返回 `400 VALIDATION_ERROR`。只有 `remove` 接受 `purge_volumes` 参数，且只有 `docker_compose` 允许取 `true`。Compose 卸载任务的 `payload_json` 始终记录该值，默认 `false`。`true` 并不强制删除：被其他容器占用的卷或目录会跳过，继续清理其余项，跳过原因可在任务输出中查看。
+四类工作负载都支持 `deploy`、`start`、`stop` 和 `remove`。`restart` 仅适用于常驻类，`trigger` 仅适用于 `systemd_timer`。尚未成功部署的工作负载只能受理 `deploy` 或 `remove`。动作名和请求体合法后，若同一工作负载已有活跃任务，返回 `409 WORKLOAD_BUSY`。通过互斥检查后，对该负载不适用的动作或参数在入队前返回 `400 VALIDATION_ERROR`。`remove` 接受省略或 `false` 的 `purge_volumes`；`true` 在入队前返回 `400 VALIDATION_ERROR`。Compose 卸载始终保卷。管理员经服务器下的独立 `docker-volumes` 资源列出、刷新及手动删除单卷，不在工作负载动作中清卷。
 
 五段 Cron 的字段之间仅允许 ASCII 空格（U+0020）；以 Tab（U+0009）分隔等非法五段 Cron 在创建或 PATCH 时返回 `400 VALIDATION_ERROR`。需要目标机判断的原生 `OnCalendar` 在部署时校验。动作已受理后，客户端通过任务终态 `failed` 和 `error_code = VALIDATION_ERROR` 取得校验失败的结果。
 
