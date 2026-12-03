@@ -54,6 +54,7 @@
   - 迁移文件存放于 `internal/store/migrations/`（如 `001_init.sql`、`002_metrics.sql`），经 `//go:embed` 嵌入二进制；
   - 由 `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)` 跟踪已执行版本；
   - 启动时按文件名升序在事务内幂等应用未执行脚本，重复打开数据库不报错。
+  - 自 `011_compose_volume_evidence.sql` 起，每条新版写连接（含重连）须声明连接私有的 `temp.stackpier_writer_011` 标记。库内触发器拒绝无该标记的连接创建、修改、删除 Compose 工作负载，以及受理或领取其任务（包括升级前已排队的任务）。旧程序不知道新版迁移号，单靠 `schema_migrations` 不能提供降级写保护。标记用于版本兼容，不是抵抗拥有数据库写权限者的安全边界；降级运行应恢复升级前一致备份。
 
 ---
 
@@ -162,6 +163,19 @@
 - 唯一约束：`UNIQUE(server_id, slug)`；索引：`idx_workloads_server_id(server_id)`、`idx_workloads_type(type)`。
 - `workload_artifact_refs(workload_id TEXT PRIMARY KEY REFERENCES workloads(id) ON DELETE CASCADE, artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE RESTRICT)`（索引 `idx_workload_artifact_refs_artifact(artifact_id)`）：维护工作负载期望配置到成品的外键引用保护。
 - `workload_env_history(server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE, slug TEXT NOT NULL, workload_id TEXT NOT NULL, revision INTEGER NOT NULL, sealed_values BLOB NOT NULL, PRIMARY KEY (workload_id, revision))`（索引 `workload_env_namespace(server_id, slug)`）：按 `(server_id, slug)` 保存历次已受理部署的环境变量值 AES-GCM 密文，用于环境轮换及同 `slug` 重建后的任务与日志输出脱敏。
+
+#### 3.5.1 Compose 逐卷证据（`011`，后端私有）
+
+| 表 | 键与证据 | 写入时机 |
+| --- | --- | --- |
+| `compose_volume_origins` | `workload_id` 主键，`complete`（0/1）、`endpoint`、`engine_id` | 迁移时对所有已有 Compose 记录保守登记不完整，不回填任何卷。仅新草稿通过原有空项目检查后，可在首次绑定 Engine、置 `remote_touched` 的同一事务登记完整起点。起点缺失按不完整处理，后续部署成功不提升可信度。 |
+| `compose_volume_attempts` | 主键 `(workload_id, attempt_id)`；`endpoint`、`engine_id`、`revision`、`confirmed`（0/1） | 在可能变更卷的远端动作前，以唯一尝试 ID（如任务 ID）登记实际使用的有效模型修订。同修订重试不覆盖旧尝试；不依赖任务保留期。 |
+| `compose_volume_items` | 主键 `(workload_id, attempt_id, logical_name)`；`actual_name`、`role`（`managed` / `external`）、`instance` | 与尝试同事务登记所有逻辑卷。受管项初始无实例；external 排除从提交起立即生效，可记录已复核的实例，未知时按实际名保守排除。 |
+
+- 起点与尝试外键引用 `workloads(id)`，卷项以复合外键引用尝试，均 `ON DELETE CASCADE`。以工作负载 ID、绑定端点和 Engine ID 隔离，不以项目名或 slug 继承。账本不保存 `.env`、完整模型或 inspect 文本，不改变 HTTP 合同。
+- 只有本次动作成功且运行时在同一 Engine 验证**归属及实例**后，才以单个事务核对全部受管逻辑名、实际名并写入非空实例标记，确认该尝试。崩溃、部分成功或落库失败均保留待确认项，不从后续同名对象补认。同名不同实例分别保留；模型不再声明的历史项不丢弃。
+- 清理对账须读取完整起点和所有尝试。零卷动作也必须登记尝试；仅绑定、尚无尝试记录不能证明清理集为空。存在 Engine 不匹配的尝试或未确认的受管项时，清单不完整；external 与历史受管证据相交时，按 `(actual_name, instance)` 排除，即使该 external 尝试未成功也不恢复旧权利。未知实例的 external 对该实际名全部实例行使否决，不能据此正向确认现场对象；若与不能逐实例排除的受管回执同名，清单不完整，不能将否决误报为完整空集。清单不完整不得返回可清理的受管候选；具备完整起点且只尝试过零卷或 external 时，可得到完整的空受管集合。
+- 清单只供重新现场复核。名字、项目标签、修订号、未占用或新鲜 inspect 均不是按实例删除的原语；无法在动作时约束实例则拒绝，不退回 `down -v` 或按名重试。默认保卷卸载不要求完整账本。
 
 ### 3.6 `tasks`（里程碑 `M3`）
 
