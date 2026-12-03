@@ -165,7 +165,13 @@ func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, t
 	// realpath cannot distinguish bind aliases. Compare filesystem-relative
 	// paths in mountinfo (major:minor, mount root, mount point). Project only
 	// these fields, never mount options. checkComposePaths verified dir has no links.
-	const table = `awk 'NF < 10 || $0 !~ / - / {exit 1} {print $3, $4, $5}' /proc/self/mountinfo`
+	// nsfs names a pinned network namespace by inode (net:[N]), not a host
+	// path. Give it a filesystem-relative coordinate so two binds of the same
+	// namespace still compare equal. Never reinterpret a relative root on any
+	// other filesystem, or discard unrelated records from the table.
+	const table = `awk 'NF < 10 || $(NF-3) != "-" {exit 1}
+		$(NF-2) == "nsfs" && $4 ~ /^net:\[[0-9]+\]$/ {print $3, "/" $4, $5; next}
+		{print $3, $4, $5}' /proc/self/mountinfo`
 	r, err = d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(sudo)+table))
 	if err != nil || r.ExitCode != 0 || r.Stderr != "" {
 		return directoryReferencesUnknown()

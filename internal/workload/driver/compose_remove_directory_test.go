@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"text/template"
@@ -49,6 +50,10 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 		{"unreadable host path", "survivor", "bind", "/private", "", "", "realpath", true, false},
 		{"unverifiable symbolic path", "survivor", "bind", "/private", "", "", "symlink", true, false},
 		{"mountinfo unavailable", "survivor", "bind", "/private", "", "", "mountinfo", true, false},
+		{"unrelated Docker network namespace", "survivor", "bind", "/private", "", "net:[4026532695] /run/docker/netns/fixture rw shared:2 - nsfs nsfs rw", "raw-mountinfo", true, true},
+		{"namespace does not mask directory alias", "survivor", "bind", "/private", "", "net:[4026532695] /run/docker/netns/fixture rw - nsfs nsfs rw\n42 1 8:1 " + rvDir + " /private rw - ext4 /dev/root rw", "raw-mountinfo", true, false},
+		{"namespace-like root on another filesystem", "survivor", "bind", "/private", "", "net:[4026532695] /run/docker/netns/fixture rw - ext4 /dev/root rw", "raw-mountinfo", true, false},
+		{"malformed namespace identity", "survivor", "bind", "/private", "", "net:[x] /run/docker/netns/fixture rw - nsfs nsfs rw", "raw-mountinfo", true, false},
 		{"invalid mountinfo", "survivor", "bind", "/private", "", "garbled\n", "", true, false},
 		{"bind alias to directory", "survivor", "bind", "/alias/file", "", "8:1 " + rvDir + " /alias\n", "", true, false},
 		{"alias of directory ancestor", "survivor", "bind", "/alias", "", "8:1 /opt/stackpier /alias\n", "", true, false},
@@ -156,7 +161,24 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 						r.Stdout = rvDir + "\x00"
 					}
 				case strings.Contains(cmd, "print $3, $4, $5"):
-					r.Stdout = "8:1 / /\n" + tc.mountTable
+					if tc.fault == "raw-mountinfo" {
+						sh, err := exec.LookPath("sh")
+						if err != nil {
+							t.Skip("requires POSIX sh and awk")
+						}
+						probe := exec.Command(sh, "-c", strings.TrimSuffix(cmd, " /proc/self/mountinfo"))
+						probe.Stdin = strings.NewReader("30 1 8:1 / / rw - ext4 /dev/root rw\n41 1 0:4 " + tc.mountTable + "\n")
+						b, err := probe.CombinedOutput()
+						if err != nil {
+							t.Fatalf("mountinfo projection: %s: %v", b, err)
+						}
+						r.Stdout = string(b)
+						if tc.name == "unrelated Docker network namespace" && !strings.Contains(r.Stdout, "0:4 /net:[4026532695] /run/docker/netns/fixture\n") {
+							t.Fatal("lost the network namespace identity or mount point")
+						}
+					} else {
+						r.Stdout = "8:1 / /\n" + tc.mountTable
+					}
 					if tc.fault == "mountinfo" {
 						r.ExitCode = 1
 					}
