@@ -22,7 +22,19 @@ type ComposeEngine struct{ Endpoint, ID string }
 // DeployComposeRequest contains inputs for deploying a docker_compose workload.
 type DeployComposeRequest struct {
 	WorkloadRef
-	BindEngine       func(ComposeEngine) error
+	BindEngine func(ComposeEngine) error
+	// PrepareVolumes journals the actual model before publication or activation.
+	// Its completion function acknowledges this live attempt only after success.
+	PrepareVolumes func(context.Context, ComposeEngine, []ComposeVolumeUse) (func(context.Context) error, error)
+	// PreviousVolumeBindings supplies the direct named mounts from this workload's
+	// last successfully published revision on this Engine, never a history union.
+	PreviousVolumeBindings func(context.Context, ComposeEngine, int) ([]ComposeVolumeBinding, error)
+	// PublishedVolumeBindings lets the caller save the declarations with the
+	// successful revision. These are not actual mount observations or ownership.
+	PublishedVolumeBindings func([]ComposeVolumeBinding)
+	// For updates, retain the previous controls until the task's durable
+	// completion decision. First-deploy controls remain available for remove.
+	OnPublication    func(finish func(context.Context, bool) error)
 	DeployedRevision int
 	BeforeMutation   func() error
 	TaskID           string
@@ -36,7 +48,10 @@ type DeployComposeRequest struct {
 // RemoveComposeRequest contains inputs for removing a docker_compose workload.
 type RemoveComposeRequest struct {
 	ControlRequest
-	PurgeVolumes bool
+	PurgeVolumes bool // Legacy callers must receive an explicit rejection for true.
+	// Previously observed actual volume names on this server and bound Engine.
+	// Used only to protect backing paths during directory removal.
+	ObservedVolumes []string
 }
 
 // DockerComposeDriver manages remote Docker Compose v2 workloads under the
@@ -90,6 +105,14 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 		return DeployResult{}, err
 	}
 
+	if req.DeployedRevision > 0 && req.OnPublication != nil {
+		// A tracked update needs a directory lock and content check at publish
+		// and restore. Detect missing tools before changing any containers.
+		cmd := cLocaleCompoundCmd(sudoPrefix(priv.fileSudo) + "sh -c 'command -v flock >/dev/null && command -v sha256sum >/dev/null'")
+		if err := d.runAction(ctx, req.Target, cmd, "check compose publication tools", nil); err != nil {
+			return DeployResult{}, err
+		}
+	}
 	if req.ComposeEngine.ID == "" {
 		if err := d.confirmDraftEmpty(ctx, req.Target, priv, ns); err != nil {
 			return DeployResult{}, err
@@ -125,23 +148,47 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	}
 	candidate := ns
 	candidate.ComposePath, candidate.EnvPath = stageCompose, stageEnv
-	input, err := d.candidateConfigInput(ctx, req.Target, priv, candidate)
+	input, err := d.prepareCandidate(ctx, req.Target, priv, candidate, req.ComposeYAML)
 	if err != nil {
 		return DeployResult{}, err
 	}
 	modelPath := path.Join(stageDir, "resolved.json")
-	cfg, err := d.effectiveConfig(ctx, req.Target, priv, input, modelPath)
+	cfg, err := d.effectiveConfig(ctx, req.Target, priv, input.ns, modelPath)
 	if err != nil {
 		return DeployResult{}, err
 	}
-	// Validate the resolved services so interpolation and inherited images work.
-	for _, svc := range cfg.Services {
-		if svc.Build != nil && strings.TrimSpace(svc.Image) == "" {
-			return DeployResult{}, validationError("spec.compose_yaml", "image_required", "Compose services with build must specify a prebuilt image")
-		}
+	if err := cfg.requirePrebuiltImages(); err != nil {
+		return DeployResult{}, err
+	}
+	if err := cfg.checkVolumeRoles(); err != nil {
+		return DeployResult{}, err
 	}
 	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stageDir, nil); err != nil {
 		return DeployResult{}, err
+	}
+	bindings, err := cfg.deployBindings(input.checkedResourceFile)
+	if err != nil {
+		return DeployResult{}, err
+	}
+	var prior *previousDeployment
+	if req.DeployedRevision > 0 && existing.composeFileExists && existing.envFileExists && req.PreviousVolumeBindings != nil {
+		prior = &previousDeployment{tasks: req.successfulDeployTasks(), containers: req.enrolledContainers(), loadBindings: func() ([]ComposeVolumeBinding, error) {
+			return req.PreviousVolumeBindings(ctx, priv.engine, req.DeployedRevision)
+		}}
+	}
+	retire, err := d.checkDeployVolumeMounts(ctx, req.Target, priv, ns, bindings, prior)
+	if err != nil {
+		return DeployResult{}, err
+	}
+	if req.PrepareVolumes == nil {
+		return DeployResult{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "compose volume journal is not configured", nil)
+	}
+	confirmVolumes, err := req.PrepareVolumes(ctx, priv.engine, cfg.volumeUses())
+	if err != nil {
+		return DeployResult{}, err
+	}
+	if confirmVolumes == nil {
+		return DeployResult{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "compose volume journal did not provide a confirmation callback", nil)
 	}
 	if err := d.runAction(ctx, req.Target, managedMkdir(priv.fileSudo, ns.WorkloadDir), "create workload directory", req.Output); err != nil {
 		return DeployResult{}, err
@@ -167,6 +214,24 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 		writeOutputLine(req.Output, fmt.Sprintf("[deploy] pulling images for %s", ns.ProjectName))
 		pullCmd := cfg.model.command(priv, ns, "pull")
 		if err := d.runComposeAction(ctx, req.Target, pullCmd, "docker compose pull", req.Output); err != nil {
+			return DeployResult{}, err
+		}
+	}
+
+	// Pull and journal failures must not stop the old service. Retire only
+	// inspected full IDs, without volume removal or loading old control files.
+	if len(retire) != 0 {
+		for _, id := range retire {
+			for _, action := range []string{"stop", "rm"} {
+				cmd := cLocaleCmd(priv.dockerEnv() + "docker container " + action + " -- " + ShellQuote(id))
+				if err := d.runComposeAction(ctx, req.Target, cmd, "docker container "+action, req.Output); err != nil {
+					return DeployResult{}, err
+				}
+			}
+		}
+		// Any remaining container must pass the normal inheritance guard, with
+		// no previous declarations to excuse a still-attached mount.
+		if _, err := d.checkDeployVolumeMounts(ctx, req.Target, priv, ns, bindings, nil); err != nil {
 			return DeployResult{}, err
 		}
 	}
@@ -201,10 +266,18 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 		)
 	}
 
+	// A receipt acknowledges the successful Engine action, not publication. On
+	// updates a journal failure must leave the previous control files in place.
+	if err := confirmVolumes(ctx); err != nil {
+		return DeployResult{}, err
+	}
 	if !firstPublish {
 		if err := publish(); err != nil {
 			return DeployResult{}, err
 		}
+	}
+	if req.PublishedVolumeBindings != nil {
+		req.PublishedVolumeBindings(bindings.namedVolumes())
 	}
 	return DeployResult{
 		ObservedState: observed,
@@ -262,8 +335,19 @@ func (d *DockerComposeDriver) control(ctx context.Context, req ControlRequest, s
 	if err != nil {
 		return "", err
 	}
+	checkExisting := subcmd == "start" || subcmd == "restart"
+	if checkExisting {
+		if err := cfg.requirePrebuiltImages(); err != nil {
+			return "", err
+		}
+	}
 	if err := d.checkBindSources(ctx, req.Target, priv, ns, cfg, stage, nil); err != nil {
 		return "", err
+	}
+	if checkExisting {
+		if err := d.checkControlMounts(ctx, req.Target, priv, ns, subcmd, cfg); err != nil {
+			return "", err
+		}
 	}
 	cmd := cfg.model.command(priv, ns, subcmd)
 	if err := d.runComposeAction(ctx, req.Target, cmd, stepName, req.Output); err != nil {
@@ -290,6 +374,9 @@ func (d *DockerComposeDriver) SyncStatus(ctx context.Context, req SyncStatusRequ
 	priv, info, err := d.checkComposePaths(ctx, req.Target, priv, ns, false, false, false)
 	if err != nil {
 		return "", err
+	}
+	if req.RequireComposeFiles && (req.ComposeEngine.ID == "" || !info.composeFileExists || !info.envFileExists) {
+		return "", validationError("workload_dir", "published_model_unconfirmed", "cannot observe the restored Compose model")
 	}
 	if req.ComposeEngine.ID == "" {
 		return ObservedStateStopped, d.confirmDraftEmpty(ctx, req.Target, priv, ns)
@@ -357,9 +444,11 @@ func (d *DockerComposeDriver) ReadLogs(ctx context.Context, req ReadLogsRequest)
 	return truncateTailBytes(res.Stdout, maxBytes), nil
 }
 
-// Remove tears down the managed Docker Compose project (without -v unless PurgeVolumes is true)
-// and deletes <workload_dir>. If compose.yaml is missing, cleanup still runs via `-p stackpier-<slug> down [-v]`.
+// Remove tears down the project, never its volumes.
 func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeRequest) error {
+	if req.PurgeVolumes {
+		return validationError("purge_volumes", "unsupported", "uninstall preserves volumes; use the server's docker-volumes resource")
+	}
 	ns, err := ValidateComposeNamespace(req.ManagedRoot, req.Slug, req.ProjectName, req.WorkloadDir)
 	if err != nil {
 		return err
@@ -386,11 +475,6 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
 		return err
 	}
-	downSubcmd := "down"
-	if req.PurgeVolumes {
-		downSubcmd = "down -v"
-	}
-
 	var downCmd string
 	if pathInfo.composeFileExists {
 		if !pathInfo.envFileExists {
@@ -406,11 +490,27 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		if err != nil {
 			return err
 		}
-		downCmd = cfg.model.command(priv, ns, downSubcmd+" --remove-orphans")
+		downCmd = cfg.model.command(priv, ns, "down --remove-orphans")
 	} else {
-		downCmd = composeProjectCmd(priv, ns.ProjectName, downSubcmd)
+		// Keep name-only down narrow. It can leave a one-off; the project
+		// absence check below (including stopped containers) must then veto rm.
+		downCmd = composeProjectCmd(priv, ns.ProjectName, "down")
 	}
 
+	attached := make(map[string]bool)
+	if err := d.checkPlainDownMounts(ctx, req.Target, priv, ns.ProjectName, attached); err != nil {
+		return err
+	}
+	// Do not discard the last mount evidence for a volume whose bind device
+	// would prevent directory cleanup, even if a later retry has no YAML.
+	if err := d.checkVolumeBackingPaths(ctx, req.Target, priv, ns.WorkloadDir, attached, nil); err != nil {
+		return err
+	}
+	for _, name := range req.ObservedVolumes {
+		if _, live := attached[name]; !live {
+			attached[name] = false
+		}
+	}
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] tearing down compose project %s", ns.ProjectName))
 	downOut, downCode, err := d.execComposeCommand(ctx, req.Target, downCmd, "docker compose down", req.Output)
 	if err != nil {
@@ -430,7 +530,10 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		}
 	}
 
-	if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, req.PurgeVolumes); err != nil {
+	if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, false); err != nil {
+		return err
+	}
+	if err := d.checkRemoveDirectoryReferences(ctx, req.Target, priv, ns.WorkloadDir, attached); err != nil {
 		return err
 	}
 	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
@@ -1103,7 +1206,25 @@ func (d *DockerComposeDriver) publishCompose(ctx context.Context, req DeployComp
 	if err != nil {
 		return apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "failed to generate temp install token", nil)
 	}
-	base := ShellQuote(path.Join(ns.WorkloadDir, ".stackpier.tmp."+suffix))
+	token := ".stackpier.tmp." + suffix
+	if req.DeployedRevision > 0 && req.OnPublication != nil {
+		p := publication{d, req.Target, priv, ns.WorkloadDir, token}
+		cmd := p.command(publishUpdate, candidate.ComposePath, candidate.EnvPath, owner)
+		if err := d.runAction(ctx, req.Target, cmd, "publish compose configuration", req.Output); err != nil {
+			// A lost SSH acknowledgement is not proof that the rename failed.
+			msg := fmt.Sprintf("compose publication or restoration unconfirmed; inspect %s: %s", path.Join(p.dir, token), err)
+			var app *apperr.AppError
+			if errors.As(err, &app) {
+				copy := *app
+				copy.Message = msg
+				return &UnconfirmedPublicationError{&copy}
+			}
+			return &UnconfirmedPublicationError{errors.New(msg)}
+		}
+		req.OnPublication(p.finish)
+		return nil
+	}
+	base := ShellQuote(path.Join(ns.WorkloadDir, token))
 	sp := sudoPrefix(priv.fileSudo)
 	ownerFlag := ""
 	if owner != "" {
@@ -1187,26 +1308,38 @@ func composeConfigCmd(priv dockerPrivilege, ns ComposeNamespace, modelPath strin
 	if envPath == "" {
 		envPath = "/dev/null"
 	}
-	// Keep the Docker client environment (plugins, credential helpers, HOME, PATH).
-	// Only the model resolver masks inherited keys declared by the managed env file.
+	// v2.39.4 injects Getwd() before loading dotenv. Compare native service
+	// env_file resolution with an explicit ${PWD} override, in the resolver's
+	// own privilege/cwd. Never cd to a workload value or source its dotenv.
+	probeFile, _ := json.Marshal(strings.ReplaceAll(envPath, "$", "$$"))
+	probe := "services:\n  probe:\n    image: scratch\n    env_file: [" + string(probeFile) + "]"
+	project := "compose --project-directory " + ShellQuote(ns.WorkloadDir) + " -p " + ShellQuote(ns.ProjectName)
 	script := `set -eu
 model=$1; envfile=$2; endpoint=$3; shift 3
 config=${DOCKER_CONFIG:-${HOME:+$HOME/.docker}}
-if [ -n "$config" ]; then set -- --config "$config" "$@"; fi
-set -- "$(command -v docker)" --host "$endpoint" "$@"
-while IFS='=' read -r key rest; do
- case "$key" in ''|[0-9]*|*[!a-zA-Z0-9_]*) continue;; esac
- set -- -u "$key" "$@"
-done < "$envfile"
-if [ -z "$model" ]; then exec env "$@"; fi
+resolve() (
+ if [ -n "$config" ]; then set -- --config "$config" "$@"; fi
+ set -- "$(command -v docker)" --host "$endpoint" "$@"
+ while IFS='=' read -r key rest; do
+  case "$key" in ''|[0-9]*|*[!a-zA-Z0-9_]*) continue;; esac
+  set -- -u "$key" "$@"
+ done < "$envfile"
+ exec env "$@"
+)
+check_pwd() (
+ probe() { printf '%s\n' ` + ShellQuote(probe) + ` "$@" | resolve ` + project + ` -f - --env-file "$envfile" config --format json; }
+ unset literal resolved
+ literal=$(probe)
+ resolved=$(probe '    environment: {PWD: "${PWD}"}')
+ case "$literal" in '') exit 1;; "$resolved") ;; *) printf 'STACKPIER_PWD_MISMATCH\n'; exit 78;; esac
+)
+if grep -q '^PWD=' "$envfile"; then check_pwd; elif [ "$?" -ne 1 ]; then exit 1; fi
+if [ -z "$model" ]; then resolve "$@"; exit; fi
 umask 077
 set -C
-env "$@" > "$model" && cat -- "$model"`
+resolve "$@" > "$model" && cat -- "$model"`
 	files := "-f " + ShellQuote(ns.ComposePath)
-	if ns.configOverride != "" {
-		files += " -f " + ShellQuote(ns.configOverride)
-	}
-	return fmt.Sprintf("%ssh -c %s sh %s %s %s compose --project-directory %s -p %s %s --env-file %s config --format json", sudoPrefix(priv.dockerSudo), ShellQuote(script), ShellQuote(modelPath), ShellQuote(envPath), ShellQuote(priv.engine.Endpoint), ShellQuote(ns.WorkloadDir), ShellQuote(ns.ProjectName), files, ShellQuote(envPath))
+	return fmt.Sprintf("%ssh -c %s sh %s %s %s %s %s --env-file %s config --format json", sudoPrefix(priv.dockerSudo), ShellQuote(script), ShellQuote(modelPath), ShellQuote(envPath), ShellQuote(priv.engine.Endpoint), project, files, ShellQuote(envPath))
 }
 
 type composeModel struct {
@@ -1217,7 +1350,10 @@ type composeModel struct {
 func (m composeModel) command(priv dockerPrivilege, ns ComposeNamespace, subcmd string) string {
 	files := "-f " + ShellQuote(m.file)
 	envFile := "/dev/null"
-	client := priv.dockerEnv()
+	// Compose v2 projectOrName can fall back to this environment variable
+	// when loading -f fails, despite the explicit -p. Set it empty (rather
+	// than unset) so even Compose's dotenv import cannot re-enable fallback.
+	client := priv.dockerEnv() + "COMPOSE_PROJECT_NAME= "
 	if m.override != "" {
 		files += " -f " + ShellQuote(m.override)
 		envFile = ShellQuote(m.env)
@@ -1227,9 +1363,13 @@ func (m composeModel) command(priv dockerPrivilege, ns ComposeNamespace, subcmd 
 }
 
 func composeProjectCmd(priv dockerPrivilege, projectName, subcmd string) string {
+	client := priv.dockerEnv()
+	if subcmd == "down" {
+		client += "COMPOSE_REMOVE_ORPHANS=false "
+	}
 	return cLocaleCmd(fmt.Sprintf(
 		"%sdocker compose -p %s %s",
-		priv.dockerEnv(),
+		client,
 		ShellQuote(projectName),
 		subcmd,
 	))

@@ -448,6 +448,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				ManagedRoot: "/home/deploy/stackpier",
 				Slug:        "web",
 			},
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
+
 			TaskID:       "tsk-1",
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
@@ -505,6 +507,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				ManagedRoot: "/opt/stackpier",
 				Slug:        "web",
 			},
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
+
 			TaskID:       "tsk-rootdir",
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
@@ -578,6 +582,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 						ManagedRoot: "/opt/stackpier",
 						Slug:        "app",
 					},
+					PrepareVolumes: testEmptyVolumeJournal(t, !failUp),
+
 					TaskID:       "tsk-sudo",
 					DesiredState: driver.DesiredStateRunning,
 					ComposeYAML:  sampleYAML,
@@ -978,6 +984,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 						DesiredState: driver.DesiredStateRunning,
 						ComposeYAML:  sampleYAML,
 						PullBeforeUp: tc.action == "pull",
+
+						PrepareVolumes: testEmptyVolumeJournal(t, false),
 					})
 				}
 				assertAppErr(t, err, tc.wantStatus, tc.wantCode)
@@ -1159,6 +1167,8 @@ func TestDockerComposeProbeAndPrivileges(t *testing.T) {
 				DesiredState: driver.DesiredStateRunning,
 				ComposeYAML:  sampleYAML,
 				Env:          map[string]string{"KEY": "val"},
+
+				PrepareVolumes: testEmptyVolumeJournal(t, true),
 			})
 			if err != nil {
 				t.Fatalf("Deploy failed: %v", err)
@@ -1292,6 +1302,7 @@ func TestDockerComposeDeploy(t *testing.T) {
 				ManagedRoot: "/opt/stackpier/",
 				Slug:        "blog",
 			},
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 			BeforeMutation: func() error {
 				beforeMutationCalled = true
 				if rm.uploadCalls != 0 || rm.streamCalls != 0 {
@@ -1404,6 +1415,8 @@ func TestDockerComposeDeploy(t *testing.T) {
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
 			PullBeforeUp: true,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 		})
 		if err != nil {
 			t.Fatalf("Deploy failed: %v", err)
@@ -1456,6 +1469,8 @@ func TestDockerComposeDeploy(t *testing.T) {
 			WorkloadRef:  driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			DesiredState: driver.DesiredStateStopped,
 			ComposeYAML:  sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 		})
 		if err != nil {
 			t.Fatalf("Deploy stopped failed: %v", err)
@@ -1490,6 +1505,8 @@ func TestDockerComposeDeploy(t *testing.T) {
 			TaskID:       "tsk-mismatch",
 			DesiredState: driver.DesiredStateRunning,
 			ComposeYAML:  sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, false),
 		})
 		assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)
 		cleaned := false
@@ -1834,7 +1851,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		}
 	})
 
-	t.Run("PurgeVolumes=true executes down -v and removes workload_dir", func(t *testing.T) {
+	t.Run("PurgeVolumes=true is rejected without remote access", func(t *testing.T) {
 		rm := &mockStreamRemote{
 			customCheck: true,
 			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
@@ -1854,31 +1871,22 @@ func TestDockerComposeRemove(t *testing.T) {
 			},
 			PurgeVolumes: true,
 		})
-		if err != nil {
-			t.Fatalf("Remove(PurgeVolumes=true) failed: %v", err)
+		if calls := rm.totalRemoteCalls(); calls != 0 {
+			t.Errorf("unsupported purge made %d remote calls", calls)
 		}
-
-		var sawDownV, sawRmDir bool
-		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "docker compose") && strings.HasSuffix(c.Cmd, " down -v --remove-orphans") {
-				sawDownV = true
-			}
-			if c.Cmd == "LC_ALL=C rm -rf -- '/opt/stackpier/workloads/blog'" {
-				sawRmDir = true
-			}
-		}
-		if !sawDownV || !sawRmDir {
-			t.Fatalf("missing remove steps: sawDownV=%v sawRmDir=%v", sawDownV, sawRmDir)
+		appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		details, _ := appErr.Details.(map[string]any)
+		if details["field"] != "purge_volumes" || details["reason"] != "unsupported" {
+			t.Fatalf("expected rejection of unverified purge, got %v", details)
 		}
 	})
 
-	t.Run("missing compose.yaml still cleans up via -p stackpier-<slug> down [-v] and removes workload_dir", func(t *testing.T) {
+	t.Run("missing compose.yaml falls back to project down without deleting unverified volumes", func(t *testing.T) {
 		for _, purge := range []bool{false, true} {
 			name := "keep_volumes"
-			wantDown := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' down"
+			wantDown := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' COMPOSE_REMOVE_ORPHANS=false docker compose -p 'stackpier-blog' down"
 			if purge {
 				name = "purge_volumes"
-				wantDown += " -v"
 			}
 			t.Run(name, func(t *testing.T) {
 				rm := &mockStreamRemote{
@@ -1904,11 +1912,18 @@ func TestDockerComposeRemove(t *testing.T) {
 					},
 					PurgeVolumes: purge,
 				})
-				if err != nil {
+				if purge {
+					if err == nil {
+						t.Fatal("missing volume evidence: explicit purge must not report success")
+					}
+				} else if err != nil {
 					t.Fatalf("Remove with missing compose.yaml failed: %v", err)
 				}
 				var sawDown, sawRmDir bool
 				for _, c := range rm.snapshotCmds() {
+					if strings.Contains(c.Cmd, " down -v") || strings.Contains(c.Cmd, "--volumes") || strings.Contains(c.Cmd, " volume rm ") {
+						t.Fatalf("unverified volume removal: %s", c.Cmd)
+					}
 					if c.Cmd == wantDown {
 						sawDown = true
 					}
@@ -1916,8 +1931,8 @@ func TestDockerComposeRemove(t *testing.T) {
 						sawRmDir = true
 					}
 				}
-				if !sawDown || !sawRmDir {
-					t.Fatalf("expected down=%q (seen=%v) and rm -rf (seen=%v)", wantDown, sawDown, sawRmDir)
+				if sawDown == purge || sawRmDir == purge {
+					t.Fatalf("down=%v directory removed=%v, want both %v", sawDown, sawRmDir, !purge)
 				}
 			})
 		}
@@ -2106,7 +2121,7 @@ func TestDockerComposeRemove(t *testing.T) {
 			if strings.Contains(c.Cmd, "sudo -n") {
 				t.Fatalf("unexpected sudo -n when compose.yaml is absent: %s", c.Cmd)
 			}
-			if c.Cmd == "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' down" {
+			if c.Cmd == "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' COMPOSE_REMOVE_ORPHANS=false docker compose -p 'stackpier-blog' down" {
 				sawDown = true
 			}
 			if c.Cmd == "LC_ALL=C rm -rf -- '/home/deploy/stackpier/workloads/blog'" {
@@ -2265,6 +2280,8 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			TaskID:      "tsk-cancel",
 			ComposeYAML: sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, false),
 		})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
@@ -2303,6 +2320,8 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 		res, err := drv.Deploy(context.Background(), driver.DeployComposeRequest{
 			WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 			ComposeYAML: sampleYAML,
+
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
 		})
 		if err != nil {
 			t.Fatalf("Deploy with separate exec+uploader failed: %v", err)

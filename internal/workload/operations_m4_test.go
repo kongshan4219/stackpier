@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +52,13 @@ type m4FakeRemote struct {
 	composeFiles    map[string]bool   // project -> compose.yaml exists
 	composeEnvFiles map[string]bool   // project -> .env exists
 	composeLogs     map[string]string // project -> logs output
+
+	candidateModel      string            // resolved stage input (optional)
+	publishedModel      string            // resolved published input (optional)
+	containerList       string            // project inventory for control preflight
+	volumeBindDevices   map[string]string // Engine-local bind devices, independent of DB mount history.
+	globalContainerList string            // survivors at directory removal
+	projectVolumes      map[string]string // project label -> volume-name listing at the time of inspection
 
 	serviceState map[string]string // unit -> active|inactive|failed
 	timerState   map[string]string // timerUnit -> active|inactive|failed
@@ -165,7 +174,40 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 		return remote.CommandResult{Stdout: "Normalized form: ok\n"}, nil
 	}
 
+	if strings.Contains(cmd, "docker volume inspect") && f.volumeBindDevices != nil {
+		for name, device := range f.volumeBindDevices {
+			if strings.HasSuffix(cmd, " -- '"+name+"'") {
+				if strings.Contains(cmd, "inspect --format '{{.Name}}'") {
+					return remote.CommandResult{Stdout: name}, nil
+				}
+				return remote.CommandResult{Stdout: fmt.Sprintf(`{"Name":%q,"Driver":"local","Scope":"local","Mountpoint":%q,"Device":%q}`, name, "/var/lib/docker/volumes/"+name+"/_data", device)}, nil
+			}
+		}
+		return remote.CommandResult{ExitCode: 1, Stderr: "unexpected volume query"}, nil
+	}
+	if strings.HasSuffix(cmd, "docker volume ls -q --filter driver=local") {
+		return remote.CommandResult{Stdout: strings.Join(slices.Sorted(maps.Keys(f.volumeBindDevices)), "\n")}, nil
+	}
+	if strings.Contains(cmd, "docker volume ls -q --filter ") {
+		for project, listing := range f.projectVolumes {
+			if strings.Contains(cmd, "'label=com.docker.compose.project="+project+"'") {
+				return remote.CommandResult{Stdout: listing}, nil
+			}
+		}
+	}
+	if strings.HasSuffix(cmd, "docker container ls -aq --no-trunc") {
+		return remote.CommandResult{Stdout: f.globalContainerList}, nil
+	}
+	if strings.Contains(cmd, "docker container ls -aq --no-trunc") {
+		return remote.CommandResult{Stdout: f.containerList}, nil
+	}
 	if strings.Contains(cmd, " config --format json") {
+		if f.publishedModel != "" && strings.Contains(cmd, "-f '/opt/stackpier/workloads/") {
+			return remote.CommandResult{Stdout: f.publishedModel}, nil
+		}
+		if f.candidateModel != "" && strings.Contains(cmd, "-f '/tmp/stackpier-stage-") {
+			return remote.CommandResult{Stdout: f.candidateModel}, nil
+		}
 		return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"}}}`}, nil
 	}
 	// 5. Docker compose commands
@@ -615,7 +657,7 @@ func TestOperationsM4_ActionValidationMatrix(t *testing.T) {
 		{workload.TypeDockerCompose, task.ActionRestart, nil, true, ""},
 		{workload.TypeDockerCompose, task.ActionRemove, nil, true, ""},
 		{workload.TypeDockerCompose, task.ActionRemove, boolPtr(false), true, ""},
-		{workload.TypeDockerCompose, task.ActionRemove, boolPtr(true), true, ""},
+		{workload.TypeDockerCompose, task.ActionRemove, boolPtr(true), false, "purge_volumes"},
 		{workload.TypeDockerCompose, task.ActionDeploy, boolPtr(false), false, "purge_volumes"},
 		{workload.TypeDockerCompose, task.ActionStop, boolPtr(true), false, "purge_volumes"},
 		{workload.TypeDockerCompose, task.ActionTrigger, nil, false, "action"},
@@ -1001,14 +1043,17 @@ func TestOperationsM4_DockerComposeLifecycleAndFailureSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Enqueue default remove: %v", err)
 	}
-	var defaultPayload map[string]any
-	if err := json.Unmarshal(rmDefaultTask.Payload, &defaultPayload); err != nil {
-		t.Fatalf("unmarshal default remove payload: %v", err)
+	assertSnapshot := func(snapshot task.Task, w workload.Workload, purge bool) {
+		t.Helper()
+		var payload map[string]any
+		if err := json.Unmarshal(snapshot.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal remove payload: %v", err)
+		}
+		if payload["workload_slug"] != w.Slug || payload["workload_name"] != w.Name || payload["purge_volumes"] != purge {
+			t.Fatalf("wrong remove snapshot for %s (purge=%t): %s", w.Slug, purge, snapshot.Payload)
+		}
 	}
-	pv, hasPV := defaultPayload["purge_volumes"]
-	if !hasPV || pv != false {
-		t.Fatalf("default remove payload_json purge_volumes = (%v, %v), want (false, true); payload=%s", pv, hasPV, rmDefaultTask.Payload)
-	}
+	assertSnapshot(rmDefaultTask, w, false)
 	rmDefaultDone := waitM4Task(t, h.tasks, rmDefaultTask.ID)
 	if rmDefaultDone.Status != task.StatusSucceeded {
 		t.Fatalf("default remove failed: %s %s", rmDefaultDone.ErrorCode, rmDefaultDone.ErrorMessage)
@@ -1016,25 +1061,56 @@ func TestOperationsM4_DockerComposeLifecycleAndFailureSync(t *testing.T) {
 	if rmDefaultDone.WorkloadID != nil {
 		t.Fatalf("after remove task.WorkloadID = %v, want nil", rmDefaultDone.WorkloadID)
 	}
-	var sawDownNoV, sawDownWithV bool
-	for _, c := range h.remote.commandsFor("srv-1") {
-		if strings.Contains(c, " down -v") {
-			sawDownWithV = true
-		} else if strings.Contains(c, " down") {
-			sawDownNoV = true
+	assertSnapshot(rmDefaultDone, w, false)
+	assertRemove := func(slug string) {
+		t.Helper()
+		project := "stackpier-" + slug
+		dir := "/opt/stackpier/workloads/" + slug
+		var published, down, containers, networks, allContainers, removedDir bool
+		for _, cmd := range h.remote.commandsFor("srv-1") {
+			if strings.Contains(cmd, "--volumes") || strings.Contains(cmd, " volume rm") || strings.Contains(cmd, " volume remove") || strings.Contains(cmd, " prune") {
+				t.Fatalf("remove %s attempted volume deletion: %s", slug, cmd)
+			}
+			switch {
+			case strings.Contains(cmd, " config --format json") && strings.Contains(cmd, "-f '"+dir+"/compose.yaml'"):
+				published = true
+			case strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " down"):
+				if !published || !strings.Contains(cmd, "-p '"+project+"'") || !strings.HasSuffix(cmd, " down --remove-orphans") {
+					t.Fatalf("remove %s: unexpected down (published model read=%t): %s", slug, published, cmd)
+				}
+				down = true
+			case down && strings.Contains(cmd, "label=com.docker.compose.project="+project+"'"):
+				containers = containers || strings.Contains(cmd, "docker container ls ")
+				networks = networks || strings.Contains(cmd, "docker network ls ")
+			case down && strings.HasSuffix(cmd, "docker container ls -aq --no-trunc"):
+				allContainers = true
+			case strings.HasSuffix(cmd, "rm -rf -- '"+dir+"'"):
+				if !containers || !networks || !allContainers {
+					t.Fatalf("remove %s cleared directory before post-down inventory: project containers=%t networks=%t all containers=%t", slug, containers, networks, allContainers)
+				}
+				removedDir = true
+			}
+		}
+		h.remote.mu.Lock()
+		defer h.remote.mu.Unlock()
+		if !removedDir || h.remote.composeFiles[project] || h.remote.composeEnvFiles[project] {
+			t.Fatalf("remove %s did not clear published workload directory", slug)
 		}
 	}
-	if !sawDownNoV || sawDownWithV {
-		t.Fatalf("default remove down flags wrong: noV=%v withV=%v cmds=%v", sawDownNoV, sawDownWithV, h.remote.commandsFor("srv-1"))
-	}
+	assertRemove(w.Slug)
 
-	// 8. Second compose workload remove with explicit purge_volumes: true
+	// 8. The second project mounts only an external volume. Use the same normalized
+	// model for the Compose input (JSON is valid YAML), candidate and published config.
+	const externalModel = `{"services":{"web":{"image":"postgres:16","volumes":[{"type":"volume","source":"db","target":"/var/lib/postgresql/data"}]}},"volumes":{"db":{"name":"shared-db","external":true}}}`
+	h.remote.mu.Lock()
+	h.remote.candidateModel, h.remote.publishedModel = externalModel, externalModel
+	h.remote.mu.Unlock()
 	w2, err := h.svc.Create(ctx, workload.CreateInput{
 		ServerID: "srv-1",
 		Slug:     "webapp-purge",
 		Name:     "Web App Purge",
 		Type:     workload.TypeDockerCompose,
-		Spec:     json.RawMessage(`{"compose_yaml":"services:\n  db:\n    image: postgres:16\n"}`),
+		Spec:     json.RawMessage(fmt.Sprintf(`{"compose_yaml":%q}`, externalModel)),
 	})
 	if err != nil {
 		t.Fatalf("Create second compose: %v", err)
@@ -1047,30 +1123,27 @@ func TestOperationsM4_DockerComposeLifecycleAndFailureSync(t *testing.T) {
 		t.Fatalf("second deploy failed: %s %s", done.ErrorCode, done.ErrorMessage)
 	}
 
+	// The live inventory at remove time includes the external volume: a project
+	// label alone does not turn it into a managed volume or require it to vanish.
+	h.remote.mu.Lock()
+	h.remote.projectVolumes = map[string]string{"stackpier-webapp-purge": "shared-db\n"}
+	h.remote.mu.Unlock()
 	h.remote.clearCommands()
-	rmPurgeTask, err := h.ops.Enqueue(ctx, w2.ID, task.ActionRemove, boolPtr(true))
+	_, err = h.ops.Enqueue(ctx, w2.ID, task.ActionRemove, boolPtr(true))
+	assertAppError(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+	rmKeepTask, err := h.ops.Enqueue(ctx, w2.ID, task.ActionRemove, boolPtr(false))
 	if err != nil {
-		t.Fatalf("Enqueue purge remove: %v", err)
+		t.Fatalf("Enqueue volume-preserving remove: %v", err)
 	}
-	var purgePayload map[string]any
-	if err := json.Unmarshal(rmPurgeTask.Payload, &purgePayload); err != nil {
-		t.Fatalf("unmarshal purge remove payload: %v", err)
+	assertSnapshot(rmKeepTask, w2, false)
+	done := waitM4Task(t, h.tasks, rmKeepTask.ID)
+	if done.Status != task.StatusSucceeded || done.WorkloadID != nil {
+		t.Fatalf("external-only remove: status=%s workload_id=%v err=%s %s", done.Status, done.WorkloadID, done.ErrorCode, done.ErrorMessage)
 	}
-	if purgePayload["purge_volumes"] != true {
-		t.Fatalf("purge remove payload_json purge_volumes = %#v, want true; payload=%s", purgePayload["purge_volumes"], rmPurgeTask.Payload)
-	}
-	if done := waitM4Task(t, h.tasks, rmPurgeTask.ID); done.Status != task.StatusSucceeded {
-		t.Fatalf("purge remove failed: %s %s", done.ErrorCode, done.ErrorMessage)
-	}
-	sawDownWithV = false
-	for _, c := range h.remote.commandsFor("srv-1") {
-		if strings.Contains(c, " down -v") {
-			sawDownWithV = true
-		}
-	}
-	if !sawDownWithV {
-		t.Fatalf("expected 'down -v' for purge_volumes=true, cmds=%v", h.remote.commandsFor("srv-1"))
-	}
+	assertSnapshot(done, w2, false)
+	_, err = h.svc.Get(ctx, w2.ID)
+	assertAppError(t, err, http.StatusNotFound, apperr.CodeNotFound)
+	assertRemove(w2.Slug)
 }
 
 func TestOperationsM4_SystemdTimerLifecycleAndTriggerState(t *testing.T) {

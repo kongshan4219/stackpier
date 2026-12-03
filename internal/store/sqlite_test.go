@@ -76,13 +76,13 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 
 	assertSQLitePragmas(t, ctx, db)
 
-	// Verify schema_migrations contains embedded migrations through 010_compose_engine.sql with +08:00 applied_at.
+	// Verify schema_migrations contains embedded migrations through 012_docker_volume_inventory.sql with +08:00 applied_at.
 	var migrationCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations failed: %v", err)
 	}
-	if migrationCount != 10 {
-		t.Fatalf("schema_migrations count = %d, want 10", migrationCount)
+	if migrationCount != 12 {
+		t.Fatalf("schema_migrations count = %d, want 12", migrationCount)
 	}
 
 	var appliedAt string
@@ -168,7 +168,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	wantTables := []string{"artifact_pending_deletes", "artifacts", "metric_samples", "schema_migrations", "servers", "system_settings", "task_executions", "tasks", "workload_artifact_refs", "workload_env_history", "workloads"}
+	wantTables := []string{"artifact_pending_deletes", "artifacts", "compose_deployed_containers", "compose_deployed_volume_bindings", "compose_volume_attempts", "compose_volume_deploy_sources", "compose_volume_items", "compose_volume_origins", "docker_volume_delete_results", "docker_volume_mount_scans", "docker_volume_mounts", "docker_volume_roles", "docker_volumes", "metric_samples", "schema_migrations", "servers", "system_settings", "task_executions", "tasks", "workload_artifact_refs", "workload_env_history", "workloads"}
 	if !slices.Equal(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
 	}
@@ -290,8 +290,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
 		t.Fatalf("count schema_migrations after reopen failed: %v", err)
 	}
-	if reopenedMigrationCount != 10 {
-		t.Fatalf("schema_migrations count after reopen = %d, want 10", reopenedMigrationCount)
+	if reopenedMigrationCount != 12 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 12", reopenedMigrationCount)
 	}
 
 	var reopenedAppliedAt string

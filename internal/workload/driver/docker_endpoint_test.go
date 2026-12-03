@@ -73,11 +73,12 @@ while [ $# -gt 0 ]; do
  shift 2
 done
 case "$*" in
- 'compose version') op=version;; 'info --format {{.ID}}') op=info;; *' config --format json') op=config;; *' down -v --remove-orphans') op=down;;
- 'compose '*logs*) op=logs;; 'container ls '*) op=containers;; 'network ls '*) op=networks;; 'volume ls '*) op=volumes;; *) exit 2;;
+ 'compose version') op=version;; 'info --format {{.ID}}') op=info;; *' config --format json') op=config;; *' down --remove-orphans') op=down;;
+ 'compose '*logs*) op=logs;; 'container ls '*) op=containers;; 'network ls '*) op=networks;; 'volume ls '*) op=volumes;; *) op="unexpected: $*";;
 esac
 printf '%s|%s|%s|%s\n' "$CLIENT" "$host" "$config" "$op" >> calls
 case "$op" in
+ unexpected:*) exit 2;;
  info) [ "$CLIENT" = sudo ] || [ "$DENY_DIRECT" != yes ] || exit 1; echo fixture;;
  config) printf '%s\n' '{"services":{"web":{"image":"example"}}}';;
 esac`,
@@ -145,7 +146,7 @@ esac`,
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = d.Remove(t.Context(), RemoveComposeRequest{ControlRequest: ControlRequest{WorkloadRef: ref}, PurgeVolumes: true})
+			err = d.Remove(t.Context(), RemoveComposeRequest{ControlRequest: ControlRequest{WorkloadRef: ref}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,12 +155,16 @@ esac`,
 				t.Fatal(err)
 			}
 			seen := map[string]bool{}
+			var checkedContainersAfterDown bool
 			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 				fields := strings.Split(line, "|")
 				if len(fields) != 4 {
 					t.Fatalf("malformed CLI call %q", line)
 				}
 				client, host, config, op := fields[0], fields[1], fields[2], fields[3]
+				if strings.HasPrefix(op, "unexpected:") {
+					t.Errorf("unexpected Engine operation: %s", op)
+				}
 				wantHost := tc.want
 				if tc.denyDirect && client == "user" && (op == "version" || op == "info") {
 					wantHost = tc.host
@@ -170,9 +175,15 @@ esac`,
 				if tc.escalate && op == "down" && client != "sudo" {
 					t.Error("down did not escalate")
 				}
+				if op == "containers" && seen["down"] {
+					checkedContainersAfterDown = true
+				}
 				seen[op] = true
 			}
-			for _, op := range []string{"version", "info", "logs", "config", "down", "containers", "networks", "volumes"} {
+			if !checkedContainersAfterDown {
+				t.Error("directory cleanup skipped survivor inventory after down")
+			}
+			for _, op := range []string{"version", "info", "logs", "config", "down", "containers", "networks"} {
 				if !seen[op] {
 					t.Errorf("missing %s", op)
 				}

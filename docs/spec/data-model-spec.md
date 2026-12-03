@@ -54,6 +54,8 @@
   - 迁移文件存放于 `internal/store/migrations/`（如 `001_init.sql`、`002_metrics.sql`），经 `//go:embed` 嵌入二进制；
   - 由 `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)` 跟踪已执行版本；
   - 启动时按文件名升序在事务内幂等应用未执行脚本，重复打开数据库不报错。
+  - 自 `011_compose_volume_evidence.sql` 起，每条新版写连接（含重连）须声明连接私有的 `temp.stackpier_writer_011` 标记。库内触发器拒绝无该标记的连接创建、修改、删除 Compose 工作负载，以及受理或领取其任务（包括升级前已排队的任务）。旧程序不知道新版迁移号，单靠 `schema_migrations` 不能提供降级写保护。标记用于版本兼容，不是抵抗拥有数据库写权限者的安全边界；降级运行应恢复升级前一致备份。
+  - `012_docker_volume_inventory.sql` 顺序追加，不修改 `011`。新版物理写连接同时设置 `temp.stackpier_writer_011` 与 `temp.stackpier_writer_012`（含重连）。只有 `011` 标记的旧连接即使升级前已准备好语句，升级后也不能增改删 Compose 工作负载、受理或领取其任务、准备或确认其部署尝试，或删除仍有卷历史/角色的服务器。升级不创建挂载观测，不恢复任何旧卸载清单。
 
 ---
 
@@ -163,6 +165,35 @@
 - `workload_artifact_refs(workload_id TEXT PRIMARY KEY REFERENCES workloads(id) ON DELETE CASCADE, artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE RESTRICT)`（索引 `idx_workload_artifact_refs_artifact(artifact_id)`）：维护工作负载期望配置到成品的外键引用保护。
 - `workload_env_history(server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE, slug TEXT NOT NULL, workload_id TEXT NOT NULL, revision INTEGER NOT NULL, sealed_values BLOB NOT NULL, PRIMARY KEY (workload_id, revision))`（索引 `workload_env_namespace(server_id, slug)`）：按 `(server_id, slug)` 保存历次已受理部署的环境变量值 AES-GCM 密文，用于环境轮换及同 `slug` 重建后的任务与日志输出脱敏。
 
+#### 3.5.1 Compose 逐卷证据（`011`，后端私有）
+
+| 表 | 键与证据 | 写入时机 |
+| --- | --- | --- |
+| `compose_volume_origins` | `workload_id` 主键，`complete`（0/1）、`endpoint`、`engine_id` | 迁移时对所有已有 Compose 记录保守登记不完整，不回填任何卷。仅新草稿通过原有空项目检查后，可在首次绑定 Engine、置 `remote_touched` 的同一事务登记完整起点。起点缺失按不完整处理，后续部署成功不提升可信度。 |
+| `compose_volume_attempts` | 主键 `(workload_id, attempt_id)`；`endpoint`、`engine_id`、`revision`、`confirmed`（0/1） | 在可能变更卷的远端动作前，以唯一尝试 ID（如任务 ID）登记实际使用的有效模型修订。同修订重试不覆盖旧尝试；不依赖任务保留期。 |
+| `compose_volume_items` | 主键 `(workload_id, attempt_id, logical_name)`；`actual_name`、`role`（`managed` / `external`）、`instance` | 与尝试同事务登记逻辑卷及实际名称。external 排除按实际名生效；`instance` 是 `011` 的兼容字段，不作为新部署或清理的前提。 |
+
+- 起点与尝试外键引用 `workloads(id)`，卷项以复合外键引用尝试，均 `ON DELETE CASCADE`。按工作负载 ID、绑定端点和 Engine ID 隔离，不以 slug 继承，不保存环境变量或完整 inspect 输出。
+- `011` 回答“部署尝试的有效模型声明过哪些实际名称”，不是卷实例凭证，也不能证明卷曾实际挂载。部署尝试状态与受管 / external 角色分别记录；不构造实例 ID 去填充旧字段，不从不存在的历史中猜卷名。同名替换不改变名称的含义。
+- 工作负载卸载不读声明来生成卷删除集。独立卷资源的声明证据、实际观测、删除回执分别保存如下。
+
+#### 3.5.2 独立 Docker 卷清单（`012`）
+
+| 表 | 数据来源与作用 | 不能据此推断 |
+| --- | --- | --- |
+| `compose_deployed_volume_bindings` | 主键 `(workload_id,service,target)`；在成功发布修订上保存 `endpoint`, `engine_id`, `revision`, `name`, `read_only`。只存该工作负载最近成功模型的直接命名卷绑定，供更新时逐项核验退休挂载，随工作负载删除。 | 不是卷资产或现场使用者；升级时为空，不能从 `011` 补造旧服务的挂载目标/方式，也不能读不可信的旧 YAML 补齐。 |
+| `docker_volumes` | 仅观察到 StackPier 已部署容器的实际卷挂载才建档。`id` 为主键，`UNIQUE(server_id,endpoint,engine_id,name)`。`first_seen_at` / `last_seen_at` 是挂载观测时间；`state` / `state_at` 是当前观测及其时间；`last_checked_state` / `last_checked_at` 是最后完整核查的结果及时间（尚无则为空串）。 | YAML 未使用的声明、第三方独有卷、bind/tmpfs 不是资产。同名重建按名管理，不是同一卷实例的证明。 |
+| `docker_volume_mount_scans` | 以 `(workload_id,endpoint,engine_id)` 保存该项目最近成功采样时间 `scanned_at`，包括完整空集。随工作负载删除。 | 单个项目的空集不能证明整个 Engine 无引用。 |
+| `docker_volume_mounts` | 主键 `(volume_id,workload_id,project_name,container_id,destination,read_only)`，保存 `workload_slug`、`workload_name` 快照及 `first_seen_at` / `last_seen_at`。`read_only=1` 为只读，`0` 为读写；与最近项目扫描比对区分当前与历史使用者。重复采样不重复建使用者。 | 平台外占用只影响卷状态，不把外部容器详情或它的其他卷写成使用者。挂载只读仍是引用；读写方式不决定受管角色。 |
+| `compose_volume_deploy_sources` | 保存已确认且成功的部署任务 ID 及其 Engine 绑定，不依赖任务日志保留期限。 | 可依据 `011` 中可信的成功部署回填来源，不能回填容器身份。 |
+| `compose_deployed_containers` | 在成功部署事务保存现场核实的容器完整 ID，供刷新过滤使用。 | 随工作负载删除；标签类似而 ID 不同的容器不成为历史使用者。 |
+| `docker_volume_roles` | 主键 `(server_id,endpoint,engine_id,name,role)`，可先有角色而没有卷记录。`managed` 只来自已确认且部署成功的对应尝试；未确认、失败、回滚或缺失部署证明不能授权。任何已知 `external` 声明（含未成功尝试）优先否决，不因后来同名受管声明或删除工作负载而解除。 | 没有角色证据只是未知，不是默认受管。匿名卷有挂载历史也不自动可删。仅有 `011` 回执或工作负载有非零 `deployed_revision`，不能证明每次声明对应的部署成功。 |
+| `docker_volume_delete_results` | `id` 整数主键；`volume_id`、`result`、`recorded_at` 追加记录进入执行路径的单卷删除结果。`deleted` / `in_use` / `absent` / `unknown` / `failed` 分别表示回执确认删除、占用、已不存在、无法核实和执行失败。由 `(volume_id,recorded_at DESC,id DESC)` 取最近一条。 | 盘点发现卷消失不能伪造成功删除回执；结果不是待后台重试的任务。 |
+
+- **升级与持久性**：`011 → 012` 可带入原绑定上已知的 external 否决；受管声明只有能关联到同一工作负载、同次已确认尝试和成功 `deploy` 时才可作证。没有实际容器挂载前，清单仍为空。成功角色与成功部署的终态一起生效，事务回滚不授权。
+- **状态与时间**：卷的 `state` 为 `in_use`、`unused`、`absent` 或 `unknown`。卷时间戳统一为 `+08:00` 且固定九位小数，以时间而不是请求完成顺序比较。区分卷被挂载的时间、最后完整检查时间及删除尝试时间。扫描不完整不将未看到的使用者改作无引用；保留上次完整结果并标状态未知。迟到的盘点或失败不能覆盖较新的观测。仅保存投影字段，不留原始 inspect、环境变量、驱动选项或凭据。
+- **生命周期**：同一绑定、实际名可跨工作负载共享记录与角色。工作负载卸载或仅删本地记录不得级联删除该卷及其历史，不能把相同 slug 的新工作负载当作旧使用者。显式删除服务器才级联清理该服务器的卷历史、角色及结果，不触碰远端卷。
+
 ### 3.6 `tasks`（里程碑 `M3`）
 
 | 列名 | 类型与约束 | 说明 |
@@ -172,7 +203,7 @@
 | `workload_id` | `TEXT REFERENCES workloads(id) ON DELETE SET NULL` | 关联工作负载（可空；`remove` 成功删除工作负载后置为 `NULL`，任务记录与 `payload_json` 中的 `workload_slug`/`workload_name` 快照保留可查） |
 | `action` | `TEXT NOT NULL CHECK(action IN ('deploy','start','stop','restart','remove','trigger'))` | 异步动作类型 |
 | `status` | `TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed'))` | 见 §4.3 |
-| `payload_json` | `TEXT NOT NULL DEFAULT '{}'` | 动作附加参数（如 `{"purge_volumes": true}`） |
+| `payload_json` | `TEXT NOT NULL DEFAULT '{}'` | 动作快照及兼容参数（`remove` 可省略 `purge_volumes` 或传 `false`，不再受理 `true`） |
 | `output` | `TEXT NOT NULL DEFAULT ''` | 远端命令输出日志（受最大长度上限截断保护） |
 | `error_code` | `TEXT NOT NULL DEFAULT ''` | 失败时的标准错误码 |
 | `error_message` | `TEXT NOT NULL DEFAULT ''` | 失败时的脱敏错误摘要 |

@@ -93,6 +93,9 @@ func TestComposeDeployPrebuiltImages(t *testing.T) {
 				PullBeforeUp: true,
 				Output:       &out,
 			}
+			if tc.image != "" {
+				req.PrepareVolumes = testEmptyVolumeJournal(t, true)
+			}
 			res, err := driver.NewDockerComposeDriver(rm, nil).Deploy(t.Context(), req)
 			var sawUp bool
 			for _, c := range rm.snapshotCmds() {
@@ -119,9 +122,52 @@ func TestComposeDeployPrebuiltImages(t *testing.T) {
 	}
 }
 
+func TestComposeControlLegacyBuildOnly(t *testing.T) {
+	for _, action := range []string{"start", "restart", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			host := m41RestartHost()
+			base := host.execFn
+			var acted bool
+			host.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, " config --format json") {
+					return remote.CommandResult{Stdout: `{"services":{"web":{"build":{"context":"/legacy"}}}}`}, nil
+				}
+				if strings.HasSuffix(cmd, " "+action) {
+					acted = true
+				}
+				if acted && action == "stop" && strings.Contains(cmd, " ps -a --format json") {
+					return remote.CommandResult{Stdout: `[{"Service":"web","State":"exited","ExitCode":0,"Labels":"com.docker.compose.oneoff=False"}]`}, nil
+				}
+				return base(ctx, target, cmd)
+			}
+			d := driver.NewDockerComposeDriver(host, nil)
+			control := d.Start
+			if action == "restart" {
+				control = d.Restart
+			} else if action == "stop" {
+				control = d.Stop
+			}
+			state, err := control(t.Context(), driver.ControlRequest{WorkloadRef: driver.WorkloadRef{
+				Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web", ComposeEngine: testComposeEngine(),
+			}})
+			if action == "stop" {
+				if err != nil || !acted || state != driver.ObservedStateStopped {
+					t.Fatalf("stop must remain available: acted=%t state=%q err=%v", acted, state, err)
+				}
+				return
+			}
+			appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+			details, _ := appErr.Details.(map[string]any)
+			if acted || details["reason"] != "image_required" {
+				t.Fatalf("expected image_required before %s: acted=%t err=%v", action, acted, err)
+			}
+		})
+	}
+}
+
 func TestComposeCandidateAndProjectChecks(t *testing.T) {
 	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}
-	for _, failure := range []string{"unconfirmed paths", "bad yaml", "outside bind", "outside default", "outside recursive", "outside writable", "bind ownership", "mounted bind", "nested mount", "pull", "up", "missing service", "residual container", "residual network", "residual volume", "unknown resources", "mkdir unconfirmed", "mkdir collision"} {
+	for _, failure := range []string{"unconfirmed paths", "bad yaml", "outside bind", "outside default", "outside recursive", "outside writable", "bind ownership", "mounted bind", "nested mount", "pull", "up", "missing service", "residual container", "residual network", "unknown resources", "mkdir unconfirmed", "mkdir collision"} {
 		t.Run(failure, func(t *testing.T) {
 			var published, destructive, recovery bool
 			var out bytes.Buffer
@@ -196,7 +242,7 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 			ctx := t.Context()
 			switch {
 			case strings.HasPrefix(failure, "residual") || failure == "unknown resources" || failure == "nested mount":
-				if err := d.Remove(ctx, driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: true}); err == nil || destructive {
+				if err := d.Remove(ctx, driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}}); err == nil || destructive {
 					t.Error("unconfirmed removal discarded project")
 				}
 			case failure == "missing service":
@@ -205,7 +251,11 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 					t.Fatalf("state=%q err=%v", state, err)
 				}
 			default:
-				_, err := d.Deploy(ctx, driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: "services: {}", PullBeforeUp: true, Output: &out})
+				req := driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: "services: {}", PullBeforeUp: true, Output: &out}
+				if failure == "pull" || failure == "up" {
+					req.PrepareVolumes = testEmptyVolumeJournal(t, false)
+				}
+				_, err := d.Deploy(ctx, req)
 				if failure == "mounted bind" && (err == nil || !strings.Contains(err.Error(), "host mounts")) {
 					t.Fatalf("mounted bind reached activation: %v", err)
 				}

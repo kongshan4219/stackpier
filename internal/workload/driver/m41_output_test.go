@@ -106,7 +106,7 @@ func TestM41ComposeActionOutput(t *testing.T) {
 			drv := driver.NewDockerComposeDriver(exec, host)
 			ref := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web", ComposeEngine: testComposeEngine()}
 			var out bytes.Buffer
-			if _, err := drv.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: "services: {}", Output: &out}); err != nil {
+			if _, err := drv.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: "services: {}", Output: &out, PrepareVolumes: testEmptyVolumeJournal(t, true)}); err != nil {
 				t.Fatal(err)
 			}
 			if err := drv.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref, Output: &out}}); err != nil {

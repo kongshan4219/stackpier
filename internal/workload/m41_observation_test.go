@@ -14,6 +14,72 @@ import (
 	"github.com/kongshan4219/stackpier/internal/workload"
 )
 
+func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
+	for _, scenario := range []string{task.ActionDeploy, task.ActionStart, task.ActionRemove, "unsupported candidate view", "cannot exclude automatic removal"} {
+		t.Run(scenario, func(t *testing.T) {
+			action := scenario
+			if scenario == "unsupported candidate view" {
+				action = task.ActionDeploy
+			} else if scenario == "cannot exclude automatic removal" {
+				action = task.ActionRemove
+			}
+			ctx := t.Context()
+			h := newM4Harness(t, 1)
+			seedM4Server(t, h.db, "fixture", server.StatusOnline)
+			w, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "fixture", Slug: "web", Name: "Web", Type: workload.TypeDockerCompose,
+				Spec: json.RawMessage(`{"compose_yaml":"services: {web: {image: example}}"}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := func(action string, purge *bool) task.Task {
+				t.Helper()
+				q, err := h.ops.Enqueue(ctx, w.ID, action, purge)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waitM4Task(t, h.tasks, q.ID)
+			}
+			if first := run(task.ActionDeploy, nil); first.Status != task.StatusSucceeded {
+				t.Fatalf("fixture deployment: %s/%s", first.Status, first.ErrorCode)
+			}
+			const stale = "2001-01-01T00:00:00+08:00"
+			if _, err := h.db.Exec(`UPDATE workloads SET config_revision=2,last_synced_at=? WHERE id=?`, stale, w.ID); err != nil {
+				t.Fatal(err)
+			}
+			want := workload.ObservedStateRunning
+			if scenario == "unsupported candidate view" {
+				if _, err := h.db.Exec(`UPDATE workloads SET spec_json=? WHERE id=?`, `{"compose_yaml":"include: [{path: extra.yaml, project_directory: outside}]\nservices: {}"}`, w.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.remote.mu.Lock()
+			switch scenario {
+			case "cannot exclude automatic removal":
+				h.remote.containerList = "incomplete-id"
+			case task.ActionDeploy:
+				h.remote.candidateModel = `{"services":{"web":{"image":"example"}},"volumes":{"a":{"name":"v"},"b":{"name":"v","external":true}}}`
+			case task.ActionStart:
+				h.remote.publishedModel = `{"services":{"web":{"image":"example","volumes":[{"type":"volume","source":"v","target":"/data"}]}},"volumes":{"v":{"name":"shared","external":true}}}`
+				h.remote.containerList = "incomplete-id"
+			case task.ActionRemove:
+				h.remote.globalContainerList = "incomplete-id"
+				delete(h.remote.composeFiles, "stackpier-web")
+				want = workload.ObservedStateStopped // ordinary down ran, but survivors could not be inventoried
+			}
+			h.remote.mu.Unlock()
+			h.remote.clearCommands()
+			result := run(action, nil)
+			got, err := h.svc.Get(ctx, w.ID)
+			if err != nil || result.Status != task.StatusFailed || result.ErrorCode != apperr.CodeValidationError {
+				t.Fatalf("expected retained workload and rejected action: err=%v task=%s/%s", err, result.Status, result.ErrorCode)
+			}
+			if got.DeployedRevision != 1 || got.ObservedState != want || got.LastSyncedAt == nil || *got.LastSyncedAt == stale || !strings.Contains(strings.Join(h.remote.commandsFor("fixture"), "\n"), " ps -a --format json") {
+				t.Fatalf("after rejection: revision=%d state=%s, want v1/%s and a fresh project observation", got.DeployedRevision, got.ObservedState, want)
+			}
+		})
+	}
+}
+
 func TestM41RejectedUpdateObservation(t *testing.T) {
 	t.Run("rejected first candidate has no published project to observe", func(t *testing.T) {
 		ctx := context.Background()

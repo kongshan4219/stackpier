@@ -27,6 +27,58 @@ func TestMissingEngineContextFailsClosed(t *testing.T) {
 	}
 }
 
+// Exercise the generated argv/environment against a stand-in for Compose
+// v2.39.4 projectOrName: with -f it loads the model even when -p is explicit;
+// on a load error a nonempty COMPOSE_PROJECT_NAME silently selects name-only down.
+func TestModelDownRejectsProjectNameFallback(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires sh")
+	}
+	dir := t.TempDir()
+	const cli = `#!/bin/sh
+[ "$1" = compose ] || exit 2
+shift
+project=; model=
+while [ "$#" -gt 0 ]; do
+ case "$1" in -p) project=$2; shift 2;; -f) model=$2; shift 2;; *) shift;; esac
+done
+[ -n "$model" ] || exit 3
+if [ ! -f "$model" ]; then
+ project=${COMPOSE_PROJECT_NAME:-}; [ -n "$project" ] || exit 17
+fi
+printf 'down %s\n' "$project"`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(cli), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"resolved.json", "resources.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []composeModel{{file: "resolved.json"}, {file: "resolved.json", override: "resources.json", env: "resources.env", mask: []string{"STACKPIER_REPLAY_SECRET"}}} {
+		run := func() (string, error) {
+			cmd := exec.Command(sh, "-c", `export PATH="$PWD:$PATH" COMPOSE_PROJECT_NAME=neighbor; `+m.command(dockerPrivilege{}, ComposeNamespace{ProjectName: "stackpier-blog", WorkloadDir: "."}, "down --remove-orphans"))
+			cmd.Dir = dir
+			b, err := cmd.CombinedOutput()
+			return strings.TrimSpace(string(b)), err
+		}
+		if out, err := run(); err != nil || out != "down stackpier-blog" {
+			t.Fatalf("valid model: output=%q err=%v", out, err)
+		}
+		if m.override == "" {
+			m.file = "missing.json"
+		} else {
+			m.override = "missing.json"
+		}
+		out, err := run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 17 || out != "" {
+			t.Errorf("failed model: output=%q err=%v, want a model error without down", out, err)
+		}
+	}
+}
+
 func TestComposePSLabelMap(t *testing.T) {
 	state, err := ParseComposePSJSON(`[{"Service":"db","State":"running","Labels":{"com.docker.compose.oneoff":"True"}}]`)
 	if err != nil || state != ObservedStateStopped {
@@ -144,8 +196,12 @@ func testOfflineComposeCandidateReplay(t *testing.T, published, interpolatedBase
 	if absolute {
 		envFile = local("published/.env")
 	}
+	profileEnv := envFile
+	if !absolute {
+		profileEnv = "../published/.env" // resolves to the same managed file
+	}
 	values := map[string]string{
-		"BASE_SERVICE": "base", "TENANT_ENV_FILE": envFile, "ORDER": "candidate", "BASE_ONLY": "from-base-env",
+		"BASE_SERVICE": "base", "TENANT_ENV_FILE": profileEnv, "ORDER": "candidate", "BASE_ONLY": "from-base-env",
 		"HOME": "tenant", "LC_ALL": "tenant-locale", "DOCKER_CONFIG": "tenant-config",
 		"DOCKER_HOST": "unix:///tenant.sock", "DOCKER_CONTEXT": "tenant-context",
 		"VOL": "./tenant-data", "COMPOSE_PROFILES": "chosen", "SECRET": `argv-sentinel-a'\"\\$LC_ALL`,
@@ -174,16 +230,16 @@ check_config "$@" || exit 2
 exec "$COMPOSE_TEST_BIN" "$@"`, "stage/env": env, "stage/compose.yaml": `services:
   base: {image: example, env_file: "` + envFile + `"}
   web:
-    extends: {service: "${BASE_SERVICE:?missing base}"}
+    extends: &base-ref {service: &base-name "${BASE_SERVICE:?missing base}"}
     labels: {literal-path: "` + envFile + `"}
     secrets: [token]
     configs: [settings]
     volumes: ["${VOL}:/data"]
     environment: ["VALUE=${SECRET}", "LOCALE=${LC_ALL}", "CLIENT=${HOME}", "CFG=${DOCKER_CONFIG}", "HOST=${DOCKER_HOST}", "CTX=${DOCKER_CONTEXT}"]
-  reset: {extends: {service: "${BASE_SERVICE:?missing base}"}, env_file: !reset []}
-  replaced: {extends: {service: "${BASE_SERVICE:?missing base}"}, env_file: !override [.extra.env]}
+  reset: {extends: *base-ref, env_file: !reset []}
+  replaced: {extends: *base-name, env_file: !override [.extra.env]}
   chosen: {image: example, profiles: [chosen], env_file: ["${TENANT_ENV_FILE:-.env}", {path: .extra.env, format: raw}, {path: .missing.env, required: false}]}
-  omitted: {image: example, profiles: [other]}
+  omitted: {extends: *base-ref, profiles: [other], env_file: !override [.required-but-not-selected.env]}
 secrets: {token: {environment: DOCKER_HOST}}
 configs: {settings: {environment: HOME}}
 `}
@@ -195,7 +251,10 @@ configs: {settings: {environment: HOME}}
 	}
 	files["published/.extra.env"] = "EXTRA=$HOME\nORDER=last\n"
 	if published {
-		files["published/.env"] = "SECRET='previous'\n"
+		// A stale read must fail even if an intermediate config discards its output.
+		// Enable this file only for the published control replay below.
+		t.Setenv("STACKPIER_TEST_CONTROL_REPLAY", "")
+		files["published/.env"] = "SECRET='previous'\nPUBLISHED_ONLY='previous-only'\nGUARD=${STACKPIER_TEST_CONTROL_REPLAY:?unexpected published env read}\n"
 		files["published/compose.yaml"] = `services: {app: {image: example, configs: [settings]}}
 configs: {settings: {environment: SECRET}}`
 	}
@@ -217,7 +276,7 @@ configs: {settings: {environment: SECRET}}`
 		out, err := cmd.Output()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			t.Logf("offline command exited %d: %s", exit.ExitCode(), exit.Stderr)
+			t.Logf("offline command exited %d", exit.ExitCode())
 			return remote.CommandResult{ExitCode: exit.ExitCode(), Stderr: string(exit.Stderr)}, nil
 		}
 		return remote.CommandResult{Stdout: string(out)}, err
@@ -291,11 +350,16 @@ configs: {settings: {environment: SECRET}}`
 		if cfg.Services["replaced"].Environment["ORDER"] != "last" {
 			t.Errorf("%s: !override lost .extra.env", phase)
 		}
-		if len(cfg.Services) != 5 {
-			t.Fatal("unexpected selected services")
+		if _, found := cfg.Services["omitted"]; found || len(cfg.Services) != 5 {
+			t.Fatalf("%s: unexpected profile selection", phase)
+		}
+		for name, svc := range cfg.Services {
+			if _, stale := svc.Environment["PUBLISHED_ONLY"]; stale {
+				t.Errorf("%s: %s read the published env_file", phase, name)
+			}
 		}
 		if got := cfg.Services["chosen"].Environment["SECRET"]; got != strings.ReplaceAll(values["SECRET"], "$", "$$") {
-			t.Fatal("selected profile did not read candidate env_file through interpolated path")
+			t.Errorf("%s: selected profile did not read candidate env_file through interpolated path", phase)
 		}
 		if cfg.Services["chosen"].Environment["EXTRA"] != "$$HOME" || cfg.Services["chosen"].Environment["ORDER"] != "last" {
 			t.Fatal("second env_file lost its raw format or precedence")
@@ -309,14 +373,14 @@ configs: {settings: {environment: SECRET}}`
 		want := map[string]string{"SECRET": strings.ReplaceAll(values["SECRET"], "$", "$$"), "LOCALE": values["LC_ALL"], "VALUE": strings.ReplaceAll(values["SECRET"], "$", "$$"), "CLIENT": values["HOME"], "CFG": values["DOCKER_CONFIG"], "HOST": values["DOCKER_HOST"], "CTX": values["DOCKER_CONTEXT"]}
 		for k, v := range want {
 			if web.Environment[k] != v {
-				t.Errorf("incorrect round trip for %s", k)
+				t.Errorf("%s: incorrect round trip for %s", phase, k)
 			}
 		}
 	}
 	// Reject a separate candidate before checking the published files and replaying them.
 	if published {
 		bad := ns
-		bad.ComposePath, bad.configOverride = local("rejected/compose.yaml"), ""
+		bad.ComposePath = local("rejected/compose.yaml")
 		if err := os.Mkdir(local("rejected"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -343,7 +407,8 @@ configs: {settings: {environment: SECRET}}`
 		}
 	}
 	if published {
-		ns.ComposePath, ns.EnvPath, ns.configOverride = local("published/compose.yaml"), local("published/.env"), ""
+		t.Setenv("STACKPIER_TEST_CONTROL_REPLAY", "enabled")
+		ns.ComposePath, ns.EnvPath = local("published/compose.yaml"), local("published/.env")
 		control, err := d.effectiveConfig(t.Context(), remote.Target{}, priv, ns, local("stage/control.json"))
 		if err != nil {
 			t.Fatal(err)

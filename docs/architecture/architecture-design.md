@@ -75,6 +75,7 @@ HTTP 客户端 / 未来 Web 前端
 | 主机资源时间序列 | `monitor` | SQLite `metric_samples` | 内存仅保留每台主机上次 `/proc/stat` 与 `/proc/net/dev` 差值快照 |
 | 成品二进制文件与元数据 | `artifact` | 本地 `<data_dir>/artifacts/<sha256>` + SQLite `artifacts` | `workload` 只按 `artifact_id` 只读引用 |
 | 工作负载期望配置、`config_revision`、`deployed_revision`、`observed_state` | `workload` | SQLite `workloads` | 目标服务器承载实际运行态；`observed_state` 为同步投影（服务器离线时明确呈现 `server_offline`） |
+| Docker 卷使用历史、声明角色与删除结果 | `workload` 协调、经 `store` 持久化 | SQLite 独立卷清单（[数据模型 §3.5.2](../spec/data-model-spec.md#352-独立-docker-卷清单012)） | `driver` 只返回已绑定 Engine 上的限字段观测与命令结果；`api` 不接受客户端提供的 Engine 或卷名作为删除目标 |
 | 异步任务队列状态与执行输出 | `task` | SQLite `tasks` | 内存仅维护正在运行任务的互斥锁与 worker 槽位 |
 
 ---
@@ -130,7 +131,13 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 
 ### 4.5 受管命名空间强隔离
 
-驱动在执行任意写入、启停、日志或卸载命令前，必须先通过公共命名空间校验辅助函数确认目标路径严格位于 `<managed_root>/workloads/<slug>/` 内、单元名严格匹配 `stackpier-<slug>.(service|timer)`、Compose 项目名严格匹配 `stackpier-<slug>`（细则见[远端运行时规范](../spec/remote-runtime-spec.md#2-受管命名空间与路径约束)）。
+驱动在执行工作负载的写入、启停、日志或卸载命令前，必须先通过公共命名空间校验辅助函数确认目标路径严格位于 `<managed_root>/workloads/<slug>/` 内、单元名严格匹配 `stackpier-<slug>.(service|timer)`、Compose 项目名严格匹配 `stackpier-<slug>`（细则见[远端运行时规范](../spec/remote-runtime-spec.md#2-受管命名空间与路径约束)）。
+
+### 4.6 卷的发现范围与引用检查
+
+卷清单属于服务器，不是 Compose 项目的卸载清单。`workload` 从部署记录定位绑定的项目，`driver` 检查这些容器的实际挂载；已有历史卷即使项目已卸载也可以复查。全 Engine 的容器检查只为判定已知卷或受管目录是否被引用，不将平台外的容器或它的其他卷纳管。声明用来说明角色，不能代替实际挂载观测；列表快照用来展示，不能代替执行前的复查。
+
+远端调用不能与本地事务一起提交。项目挂载按完整项目快照记账，卷状态按单卷现场检查写入；刷新出错可返回错误，不要求回滚已确认的其他卷。失败保留最后成功观测，旧盘点不能覆盖新结果。平台内须协调同服务器的刷新、角色变更和单卷删除，避免在执行中使用失效的删除资格。单卷删除绑定持久化记录中的 Engine 与实际名，不能依赖工作负载互斥锁排除其他 Docker 客户端。删除中遇占用、身份无法确认或回执丢失时不得宣告成功，也不由后台重试。具体远端约束见[运行时 §3.3](../spec/remote-runtime-spec.md#33-docker_composedocker-compose-项目)。
 
 ---
 
@@ -145,7 +152,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 
 ## 6. 异步任务调度与并发控制
 
-- **异步边界**：所有会改变目标机运行状态的动作（`deploy`、`start`、`stop`、`restart`、`trigger`、`remove`）一律先在 SQLite 创建 `pending` 状态 `Task` 后立即返回 HTTP `202`，由后台 worker 异步执行并实时落盘结果。
+- **异步边界**：工作负载的变更动作（`deploy`、`start`、`stop`、`restart`、`trigger`、`remove`）一律先在 SQLite 创建 `pending` 状态 `Task` 后立即返回 HTTP `202`，由后台 worker 异步执行并实时落盘结果。服务器级卷刷新和手动单卷删除是独立的同步请求，不复用 `remove`、不返回工作负载任务。
 - **部署修订**：受理 `deploy` 时固定 `config_revision`、该版完整配置及其引用的成品。排队和执行期间允许编辑期望配置，活跃任务引用的成品受删除保护。部署成功仅将 `deployed_revision` 更新为实际部署的修订，失败时保留上次成功修订。
 - **同工作负载互斥**：同一 `Workload` 同一时刻只允许存在一个 `pending` 或 `running` 状态的任务；并发提交返回 `409 Conflict`（`WORKLOAD_BUSY`）。
 - **全局并发限制**：不同服务器或同一服务器上的不同工作负载可并发执行，由固定大小的内存 worker 池控制上限（默认 `4`），避免突发大并发耗尽 SSH 连接或目标机 I/O。

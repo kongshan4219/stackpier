@@ -17,6 +17,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/server"
+	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
@@ -57,34 +58,31 @@ type executionSnapshot struct {
 	PurgeVolumes bool
 }
 
+func unsupportedPurge() error {
+	return validationError("purge_volumes", "unsupported", "uninstall preserves volumes; use the server's docker-volumes resource")
+}
+
 func validateActionForWorkload(w Workload, action string, purge *bool) error {
+	if purge != nil {
+		if *purge {
+			return unsupportedPurge()
+		}
+		if action != task.ActionRemove {
+			return validationError("purge_volumes", "unsupported", "purge_volumes is only accepted for remove")
+		}
+	}
 	switch w.Type {
-	case TypeBinary, TypeSystemdService:
+	case TypeBinary, TypeSystemdService, TypeDockerCompose:
 		switch action {
 		case task.ActionDeploy, task.ActionStart, task.ActionStop, task.ActionRestart, task.ActionRemove:
 		default:
 			return validationError("action", "unsupported", "unsupported workload action")
-		}
-		if purge != nil && (action != task.ActionRemove || *purge) {
-			return validationError("purge_volumes", "unsupported", "volume removal is only supported for compose workloads")
-		}
-	case TypeDockerCompose:
-		switch action {
-		case task.ActionDeploy, task.ActionStart, task.ActionStop, task.ActionRestart, task.ActionRemove:
-		default:
-			return validationError("action", "unsupported", "unsupported workload action")
-		}
-		if purge != nil && action != task.ActionRemove {
-			return validationError("purge_volumes", "unsupported", "purge_volumes is only supported for remove action")
 		}
 	case TypeSystemdTimer:
 		switch action {
 		case task.ActionDeploy, task.ActionStart, task.ActionStop, task.ActionTrigger, task.ActionRemove:
 		default:
 			return validationError("action", "unsupported", "unsupported workload action")
-		}
-		if purge != nil && (action != task.ActionRemove || *purge) {
-			return validationError("purge_volumes", "unsupported", "volume removal is only supported for compose workloads")
 		}
 	default:
 		return validationError("type", "unsupported", "unsupported workload type")
@@ -208,49 +206,154 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	}
 	state := ObservedStateUnknown
 	action := e.Task.Action
+	var postMounts *projectVolumeSample
+	var publication composeDeployCompletion
 	if err == nil {
 		remoteCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		state, err = o.execute(remoteCtx, e, snap, ref)
-		cancel()
-	}
-	// Deploy and control already query remote state after their last remote mutation.
-	// Refresh on failure as well, but preserve the original action error and revision.
-	hasObservation := err == nil && action != task.ActionRemove
-	if err != nil {
-		state = ObservedStateUnknown
-		if shouldRefreshAfterFailure(w, err) && ref.Target.ServerID != "" && !offline && ctx.Err() == nil {
-			refreshCtx, cancel := o.queryContext(ctx)
-			observed, refreshErr := o.syncByType(refreshCtx, w.Type, ref)
-			cancel()
-			if refreshErr == nil {
-				state = observed
-				hasObservation = true
+		composeChange := w.Type == TypeDockerCompose && (action == task.ActionDeploy || action == task.ActionRemove && !snap.PurgeVolumes)
+		if composeChange && action == task.ActionRemove {
+			// Wait for any manual scan/delete admitted before this task became
+			// visible. Later manual operations see the active task until commit.
+			var unlock func()
+			unlock, err = o.servers.AcquireOperation(remoteCtx, w.ServerID)
+			if err == nil {
+				unlock()
 			}
 		}
+		if err == nil && composeChange && action == task.ActionRemove && w.DeployedRevision > 0 && !offline {
+			// Capture the attachments that down could retire. A failed scan is
+			// never recorded as empty; it cannot confer deletion authority.
+			if prior, scanErr := o.sampleProjectVolumes(remoteCtx, w.ID, ref, ""); scanErr == nil {
+				err = prior.record(remoteCtx, o.workloads.db)
+			}
+		}
+		if err == nil {
+			if action == task.ActionDeploy {
+				state, err = o.deploy(remoteCtx, e, snap, ref, &publication)
+			} else {
+				state, err = o.execute(remoteCtx, e, snap, ref)
+			}
+		}
+		if err == nil && composeChange {
+			if action == task.ActionDeploy {
+				sample, scanErr := o.sampleProjectVolumes(remoteCtx, w.ID, ref, e.Task.ID)
+				if scanErr != nil {
+					err = scanErr // never publish a revision without its complete container sample
+				} else {
+					postMounts = &sample
+				}
+			}
+			if err == nil {
+				err = o.observeReleasedVolumes(remoteCtx, w, ref, postMounts)
+			}
+		}
+		if err != nil && composeChange && !offline && (publication.prepared || action == task.ActionRemove && shouldRefreshAfterFailure(w, err)) {
+			// Retiring containers or down may succeed before a later step fails.
+			// Refresh only already enrolled IDs, never publish the failed revision.
+			var remaining *projectVolumeSample
+			if w.DeployedRevision > 0 {
+				if sample, scanErr := o.sampleProjectVolumes(remoteCtx, w.ID, ref, ""); scanErr == nil && sample.record(remoteCtx, o.workloads.db) == nil {
+					remaining = &sample
+				}
+			}
+			_ = o.observeReleasedVolumes(remoteCtx, w, ref, remaining)
+		}
+		cancel()
 	}
-	if offline {
-		state = ObservedStateServerOffline
-	}
+	// Keep failure evidence separate: a successful Compose ps describes the
+	// candidate's required services, not those of the last committed revision.
 	success := err == nil
+	composeDeploy := w.Type == TypeDockerCompose && action == task.ActionDeploy
+	failureState := ObservedStateUnknown
+	var failureSyncedAt *string
+	observeFailure := func(ctx context.Context) {
+		if offline || ref.Target.ServerID == "" || ctx.Err() != nil {
+			return
+		}
+		probe, cancel := o.queryContext(ctx)
+		defer cancel()
+		req := driver.SyncStatusRequest{WorkloadRef: ref, RequireComposeFiles: composeDeploy}
+		if observed, probeErr := o.syncByType(probe, w.Type, req); probeErr == nil {
+			at := clock.FormatRFC3339(clock.Now())
+			failureState, failureSyncedAt = observed, &at
+		}
+	}
+	switch {
+	case offline:
+		state, failureState = ObservedStateServerOffline, ObservedStateServerOffline
+	case !success:
+		// With a pending publication, only the external finalizer knows when
+		// it is safe to read the previous model. A draft has no such model.
+		if publication.finish == nil && (!composeDeploy || w.DeployedRevision > 0) && shouldRefreshAfterFailure(w, err) {
+			observeFailure(ctx)
+		}
+	case !composeDeploy && action != task.ActionRemove:
+		failureState = state
+	}
 	now := clock.FormatRFC3339(clock.Now())
-	return task.ExecutionResult{OnCompleteTx: func(ctx context.Context, tx *sql.Tx) error {
+	result := task.ExecutionResult{OnCompleteTx: func(ctx context.Context, tx *sql.Tx) error {
 		if success {
 			switch action {
 			case task.ActionRemove:
+				if w.Type == TypeDockerCompose && ref.ComposeEngine != nil && ref.ComposeEngine.ID != "" && w.DeployedRevision > 0 {
+					// down was verified. End this project's current references before
+					// removing the workload, retaining the server-scoped history.
+					if err := store.RecordVolumeMountsTx(ctx, tx, projectVolumeScope(w.ID, ref), nil, volumeTimestamp()); err != nil {
+						return err
+					}
+				}
 				return o.workloads.DeleteTx(ctx, tx, w.ID)
 			case task.ActionDeploy:
-				return o.workloads.ApplyDeploySuccessTx(ctx, tx, w.ID, w.ConfigRevision, state, now)
+				if err := o.workloads.ApplyDeploySuccessTx(ctx, tx, w.ID, w.ConfigRevision, state, now); err != nil {
+					return err
+				}
+				if w.Type == TypeDockerCompose {
+					if err := replacePublishedVolumeBindings(ctx, tx, w.ID, *ref.ComposeEngine, w.ConfigRevision, publication.bindings); err != nil {
+						return err
+					}
+					return postMounts.publish(ctx, tx, e.Task.ID)
+				}
+				return nil
+			default: // successful control action
+				return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, state, &now)
 			}
 		}
-		var syncedAt *string
-		if hasObservation {
-			syncedAt = &now
+		return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, failureState, failureSyncedAt)
+	}}
+	if publication.finish != nil {
+		result.FinalizeExternal = func(ctx context.Context, committed bool) error {
+			if err := publication.finish(ctx, committed); err != nil || committed {
+				return err
+			}
+			// Restore and probe once, while the task still owns the claim. SQL
+			// retries below only consume this result; they never repeat SSH.
+			observeFailure(ctx)
+			return nil
 		}
-		return o.workloads.UpdateObservedStateTx(ctx, tx, w.ID, state, syncedAt)
-	}}, err
+	}
+	var transition string
+	switch action {
+	case task.ActionDeploy:
+		transition = ObservedStateDeploying
+	case task.ActionRemove:
+		transition = ObservedStateRemoving
+	default:
+		return result, err
+	}
+	result.OnCompletionFailureTx = func(ctx context.Context, tx *sql.Tx) error {
+		// A rejected completion releases only its transition. Preserve the last
+		// committed sync timestamp and deployed revision, even on fallback retry.
+		_, err := tx.ExecContext(ctx, `UPDATE workloads SET observed_state=?,updated_at=? WHERE id=? AND observed_state=?`, failureState, now, w.ID, transition)
+		return err
+	}
+	return result, err
 }
 
 func shouldRefreshAfterFailure(w Workload, err error) bool {
+	var publicationErr *driver.UnconfirmedPublicationError
+	if errors.As(err, &publicationErr) {
+		return false // Lost acknowledgement: the files may already be v2.
+	}
 	var actionError *apperr.AppError
 	if !errors.As(err, &actionError) || actionError.Code != apperr.CodeValidationError {
 		return true
@@ -264,10 +367,16 @@ func shouldRefreshAfterFailure(w Workload, err error) bool {
 	switch w.Type {
 	case TypeDockerCompose:
 		// The local spec decoder and remote Compose checks share a field.
-		// Only validation performed on the candidate warrants SSH.
+		// Refresh only for checks made on the remote model or deployed project.
+		if details["reason"] == "volume_auto_remove_unconfirmed" {
+			return true
+		}
+		if details["field"] == "workload_dir" && (details["reason"] == "directory_referenced" || details["reason"] == "directory_references_unconfirmed") {
+			return true
+		}
 		if details["field"] == "spec.compose_yaml" {
 			switch details["reason"] {
-			case "invalid_compose_config", "image_required", "unsafe_bind_source":
+			case "invalid_compose_config", "unsupported_candidate_input", "image_required", "unsafe_bind_source", "conflicting_volume_roles", "container_mounts_unconfirmed":
 				return true
 			}
 		}
@@ -281,8 +390,6 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 	control := driver.ControlRequest{WorkloadRef: ref, Output: e.Output}
 	w := s.Workload
 	switch e.Task.Action {
-	case task.ActionDeploy:
-		return o.deploy(ctx, e, s, ref)
 	case task.ActionStart:
 		switch w.Type {
 		case TypeBinary, TypeSystemdService:
@@ -356,6 +463,10 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 		}
 		return sd.TriggerTimer(ctx, control)
 	case task.ActionRemove:
+		// Tasks admitted by an older server can still carry a purge request.
+		if s.PurgeVolumes {
+			return "", unsupportedPurge()
+		}
 		switch w.Type {
 		case TypeBinary, TypeSystemdService:
 			sd, err := o.requireSystemdDriver()
@@ -368,10 +479,26 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 			if err != nil {
 				return "", err
 			}
-			return "", cd.Remove(ctx, driver.RemoveComposeRequest{
-				ControlRequest: control,
-				PurgeVolumes:   s.PurgeVolumes,
-			})
+			req := driver.RemoveComposeRequest{ControlRequest: control}
+			if engine := ref.ComposeEngine; engine != nil && engine.ID != "" {
+				// Only observed names, never deployment declarations or names from another Engine.
+				rows, err := o.workloads.db.QueryContext(ctx, `SELECT name FROM docker_volumes WHERE server_id=? AND endpoint=? AND engine_id=?`, w.ServerID, engine.Endpoint, engine.ID)
+				if err != nil {
+					return "", err
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var name string
+					if err := rows.Scan(&name); err != nil {
+						return "", err
+					}
+					req.ObservedVolumes = append(req.ObservedVolumes, name)
+				}
+				if err := rows.Err(); err != nil {
+					return "", err
+				}
+			}
+			return "", cd.Remove(ctx, req)
 		case TypeSystemdTimer:
 			sd, err := o.requireSystemdDriver()
 			if err != nil {
@@ -386,7 +513,17 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 	}
 }
 
-func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef) (string, error) {
+func (o *Operations) volumeLedger(id string, engine driver.ComposeEngine) *store.ComposeVolumeLedger {
+	return store.NewComposeVolumeLedger(o.workloads.db, id, engine.Endpoint, engine.ID)
+}
+
+type composeDeployCompletion struct {
+	prepared bool // set after validation and journaling, before the first project mutation
+	bindings []driver.ComposeVolumeBinding
+	finish   func(context.Context, bool) error
+}
+
+func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef, publication *composeDeployCompletion) (string, error) {
 	w := s.Workload
 	beforeMutation := func() error {
 		_, err := o.workloads.db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID)
@@ -445,18 +582,57 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 		if err != nil {
 			return "", err
 		}
+		if w.DeployedRevision > 0 && ref.ComposeEngine != nil {
+			ref.ComposeDeployTaskIDs, err = store.VolumeDeploySources(ctx, o.workloads.db, w.ID, ref.ComposeEngine.Endpoint, ref.ComposeEngine.ID)
+			if err != nil {
+				return "", err
+			}
+			ref.ComposeVolumeContainerIDs, err = store.VolumeContainerIDs(ctx, o.workloads.db, w.ID, ref.ComposeEngine.Endpoint, ref.ComposeEngine.ID)
+			if err != nil {
+				return "", err
+			}
+		}
 		r, err := cd.Deploy(ctx, driver.DeployComposeRequest{
-			DeployedRevision: w.DeployedRevision,
+			DeployedRevision:        w.DeployedRevision,
+			PublishedVolumeBindings: func(b []driver.ComposeVolumeBinding) { publication.bindings = b },
+			OnPublication:           func(f func(context.Context, bool) error) { publication.finish = f },
+			PreviousVolumeBindings: func(ctx context.Context, engine driver.ComposeEngine, revision int) ([]driver.ComposeVolumeBinding, error) {
+				return o.publishedVolumeBindings(ctx, w.ID, engine, revision)
+			},
 			BindEngine: func(engine driver.ComposeEngine) error {
-				res, err := o.workloads.db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1,compose_endpoint=?,compose_engine_id=? WHERE id=? AND remote_touched=0 AND deployed_revision=0 AND compose_endpoint='' AND compose_engine_id=''`, engine.Endpoint, engine.ID, w.ID)
-				if err != nil {
-					return err
-				}
-				n, err := res.RowsAffected()
-				if err == nil && n != 1 {
+				err := o.volumeLedger(w.ID, engine).BindFresh(ctx)
+				if errors.Is(err, store.ErrComposeBindConflict) {
 					return apperr.New(http.StatusConflict, apperr.CodeConflict, "deployment ownership changed", nil)
 				}
 				return err
+			},
+			PrepareVolumes: func(ctx context.Context, engine driver.ComposeEngine, uses []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+				unlock, err := o.servers.AcquireOperation(ctx, w.ServerID)
+				if err != nil {
+					return nil, err
+				}
+				defer unlock()
+				// The driver invokes Prepare only after validating the candidate.
+				// Never make an SSH inventory request for locally invalid input.
+				if w.DeployedRevision > 0 {
+					if prior, scanErr := o.sampleProjectVolumes(ctx, w.ID, ref, ""); scanErr == nil {
+						if err := prior.record(ctx, o.workloads.db); err != nil {
+							return nil, err
+						}
+					}
+				}
+				ledger := o.volumeLedger(w.ID, engine)
+				intents := make([]store.ComposeVolumeIntent, 0, len(uses))
+				for _, use := range uses {
+					intents = append(intents, store.ComposeVolumeIntent{LogicalName: use.LogicalName, ActualName: use.ActualName, External: use.External})
+				}
+				if err := ledger.Prepare(ctx, e.Task.ID, w.ConfigRevision, intents); err != nil {
+					return nil, err
+				}
+				publication.prepared = true
+				return func(ctx context.Context) error {
+					return ledger.ConfirmByName(ctx, e.Task.ID)
+				}, nil
 			},
 			WorkloadRef:  ref,
 			TaskID:       e.Task.ID,
@@ -501,8 +677,7 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 	}
 }
 
-func (o *Operations) syncByType(ctx context.Context, workloadType string, ref driver.WorkloadRef) (string, error) {
-	req := driver.SyncStatusRequest{WorkloadRef: ref}
+func (o *Operations) syncByType(ctx context.Context, workloadType string, req driver.SyncStatusRequest) (string, error) {
 	switch workloadType {
 	case TypeBinary, TypeSystemdService:
 		sd, err := o.requireSystemdDriver()
@@ -582,7 +757,7 @@ func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 	if !offline {
 		probe, cancel := o.queryContext(ctx)
 		defer cancel()
-		state, err = o.syncByType(probe, w.Type, ref)
+		state, err = o.syncByType(probe, w.Type, driver.SyncStatusRequest{WorkloadRef: ref})
 		if err != nil {
 			return w, redactOperationError(err, secrets)
 		}
