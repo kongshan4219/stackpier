@@ -1,7 +1,6 @@
 package driver
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -147,29 +146,16 @@ esac`,
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkedHistory := false
-			err = d.Remove(t.Context(), RemoveComposeRequest{
-				ControlRequest: ControlRequest{WorkloadRef: ref}, PurgeVolumes: true,
-				VolumeHistory: func(_ context.Context, engine ComposeEngine) (ComposeVolumeHistory, error) {
-					if engine != *ref.ComposeEngine {
-						t.Fatalf("purge requested history for %+v, want %+v", engine, *ref.ComposeEngine)
-					}
-					checkedHistory = true
-					return ComposeVolumeHistory{Complete: true}, nil // No managed or external volumes.
-				},
-			})
+			err = d.Remove(t.Context(), RemoveComposeRequest{ControlRequest: ControlRequest{WorkloadRef: ref}})
 			if err != nil {
 				t.Fatal(err)
-			}
-			if !checkedHistory {
-				t.Fatal("explicit purge succeeded without consulting the bound Engine's history")
 			}
 			data, err := os.ReadFile(filepath.Join(dir, "calls"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			seen := map[string]bool{}
-			var checkedVolumesAfterDown bool
+			var checkedContainersAfterDown bool
 			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 				fields := strings.Split(line, "|")
 				if len(fields) != 4 {
@@ -189,18 +175,15 @@ esac`,
 				if tc.escalate && op == "down" && client != "sudo" {
 					t.Error("down did not escalate")
 				}
-				if op == "down" && !seen["volumes"] {
-					t.Error("explicit purge skipped volume inventory before down")
-				}
-				if op == "volumes" && seen["down"] {
-					checkedVolumesAfterDown = true
+				if op == "containers" && seen["down"] {
+					checkedContainersAfterDown = true
 				}
 				seen[op] = true
 			}
-			if !checkedVolumesAfterDown {
-				t.Error("explicit purge skipped volume inventory after down")
+			if !checkedContainersAfterDown {
+				t.Error("directory cleanup skipped survivor inventory after down")
 			}
-			for _, op := range []string{"version", "info", "logs", "config", "down", "containers", "networks", "volumes"} {
+			for _, op := range []string{"version", "info", "logs", "config", "down", "containers", "networks"} {
 				if !seen[op] {
 					t.Errorf("missing %s", op)
 				}

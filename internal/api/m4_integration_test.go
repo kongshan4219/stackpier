@@ -40,15 +40,16 @@ const (
 )
 
 var (
-	m4AnyUnitRe        = regexp.MustCompile(`stackpier-[a-z0-9-]+\.(?:service|timer)`)
-	m4ServiceUnitRe    = regexp.MustCompile(`stackpier-[a-z0-9-]+\.service`)
-	m4ShowRe           = regexp.MustCompile(`^systemctl show(?: --all)?(?: -p [A-Za-z]+)+ --(?: 'stackpier-[a-z0-9-]+\.(?:service|timer)')+$`)
-	m4ControlRe        = regexp.MustCompile(`^(?:sudo -n )?systemctl (start|restart|stop|enable|disable --now|enable --now) -- '(stackpier-[a-z0-9-]+\.(?:service|timer))'$`)
-	m4ComposeProjectRe = regexp.MustCompile(`-p\s+'?(stackpier-[a-z0-9-]+)'?`)
-	m4WorkloadSlugRe   = regexp.MustCompile(`/workloads/([a-z0-9][a-z0-9-]*)`)
-	m4StageDirRe       = regexp.MustCompile(`/tmp/stackpier-stage-[A-Za-z0-9._-]+`)
-	m4InstallFromRe    = regexp.MustCompile(`(sudo -n )?install (?:-o \d+ )?-m ([0-7]{4}) -T -- '([^']+)' '([^']+)' && (?:sudo -n )?mv -Tf -- '([^']+)' '([^']+)'`)
-	m4SHA256PathRe     = regexp.MustCompile(`sha256sum -- '([^']+)'`)
+	m4AnyUnitRe         = regexp.MustCompile(`stackpier-[a-z0-9-]+\.(?:service|timer)`)
+	m4ServiceUnitRe     = regexp.MustCompile(`stackpier-[a-z0-9-]+\.service`)
+	m4ShowRe            = regexp.MustCompile(`^systemctl show(?: --all)?(?: -p [A-Za-z]+)+ --(?: 'stackpier-[a-z0-9-]+\.(?:service|timer)')+$`)
+	m4ControlRe         = regexp.MustCompile(`^(?:sudo -n )?systemctl (start|restart|stop|enable|disable --now|enable --now) -- '(stackpier-[a-z0-9-]+\.(?:service|timer))'$`)
+	m4ComposeProjectRe  = regexp.MustCompile(`-p\s+'?(stackpier-[a-z0-9-]+)'?`)
+	m4WorkloadSlugRe    = regexp.MustCompile(`/workloads/([a-z0-9][a-z0-9-]*)`)
+	m4StageDirRe        = regexp.MustCompile(`/tmp/stackpier-stage-[A-Za-z0-9._-]+`)
+	m4InstallFromRe     = regexp.MustCompile(`(sudo -n )?install (?:-o \d+ )?-m ([0-7]{4}) -T -- '([^']+)' '([^']+)' && (?:sudo -n )?mv -Tf -- '([^']+)' '([^']+)'`)
+	m4UpdatePublishArgs = regexp.MustCompile(` sh '(/opt/stackpier/workloads/[a-z0-9-]+)' '(\.stackpier\.tmp\.[a-f0-9]+)' '[0-9]+' '([^']+/compose\.yaml)' '([^']+/env)' '[0-9]*'$`)
+	m4SHA256PathRe      = regexp.MustCompile(`sha256sum -- '([^']+)'`)
 )
 
 type m4RecordedCommand struct {
@@ -426,24 +427,39 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 	}
 
 	// Compose prepares the pair in a private destination directory, then renames both.
-	if strings.Contains(cmd, "/compose.yaml' || {") {
+	updatePair := strings.Contains(cmd, `mv -Tf -- "$b/next-compose.yaml" compose.yaml`)
+	if strings.Contains(cmd, "/compose.yaml' || {") || updatePair {
 		stage := m4StageDirRe.FindString(cmd)
 		slug := extractSlugFromPath(cmd)
 		key := target.ServerID + "/stackpier-" + slug
 		if h.installedFiles[target.ServerID] == nil {
 			h.installedFiles[target.ServerID] = make(map[string]m4InstalledFile)
 		}
+		dir := path.Join("/opt/stackpier/workloads", slug)
+		usedSudo := strings.Contains(cmd, "sudo -n install")
+		if updatePair {
+			args := m4UpdatePublishArgs.FindStringSubmatch(cmd)
+			if args == nil || args[1] != dir || args[3] != path.Join(stage, "compose.yaml") || args[4] != path.Join(stage, "env") || !h.activeStageDirs[target.ServerID+":"+stage] || !strings.Contains(cmd, `cd -P -- "$1"`) || !strings.Contains(cmd, `mv -Tf -- "$b/next-.env" .env`) {
+				return remote.CommandResult{ExitCode: 1, Stderr: "invalid compose publication arguments"}, nil
+			}
+			usedSudo = strings.Contains(cmd, "sudo -n sh -c ")
+		}
+		pair := make(map[string]m4InstalledFile)
 		for _, item := range []struct{ src, dst, mode string }{{"compose.yaml", "compose.yaml", "0644"}, {"env", ".env", "0600"}} {
-			src := path.Join(stage, item.src)
+			src, dst := path.Join(stage, item.src), path.Join(dir, item.dst)
 			body, ok := h.uploads[target.ServerID][src]
-			if !ok || !strings.Contains(cmd, "-m "+item.mode+" -T -- '"+src+"'") {
-				return remote.CommandResult{ExitCode: 1}, nil
+			valid := strings.Contains(cmd, "-m "+item.mode+" -T -- '"+src+"'") && strings.Contains(cmd, "'"+dst+"'")
+			if updatePair {
+				arg := map[string]string{"compose.yaml": "$1", ".env": "$env_source"}[item.dst]
+				valid = strings.Contains(cmd, `-m `+item.mode+` -T -- "`+arg+`" "$b/new-`+item.dst+`"`)
 			}
-			dst := path.Join("/opt/stackpier/workloads", slug, item.dst)
-			if !strings.Contains(cmd, "'"+dst+"'") {
-				return remote.CommandResult{ExitCode: 1}, nil
+			if !ok || !valid {
+				return remote.CommandResult{ExitCode: 1, Stderr: "invalid compose pair install"}, nil
 			}
-			h.installedFiles[target.ServerID][dst] = m4InstalledFile{Content: body, Mode: item.mode, UsedSudo: strings.Contains(cmd, "sudo -n install")}
+			pair[dst] = m4InstalledFile{Content: body, Mode: item.mode, UsedSudo: usedSudo}
+		}
+		for dst, file := range pair {
+			h.installedFiles[target.ServerID][dst] = file
 		}
 		h.composeFiles[key], h.composeEnvFiles[key] = true, true
 		return remote.CommandResult{}, nil
@@ -1357,21 +1373,26 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 		t.Fatalf("remove task %s not found in GET /api/v1/tasks (total=%d)", rm1Task.ID, totalTasks)
 	}
 
-	// 8. Explicit purge of the deployed volume-free cache project succeeds without deleting volumes.
+	// 8. Even a deployed, volume-free project must reject purge before admission.
 	// Also verify purge_volumes on non-remove action returns 400 VALIDATION_ERROR.
 	badPurgeRec := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL+"/"+w2.ID+"/actions/stop", m4TestMasterKey, `{"purge_volumes":true}`)
 	decodeAPIError(t, badPurgeRec, http.StatusBadRequest, apperr.CodeValidationError)
 
 	env.host.clearCommands()
-	rm2Task := env.enqueueAction(t, w2.ID, task.ActionRemove, `{"purge_volumes": true}`)
+	badRemove := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL+"/"+w2.ID+"/actions/remove", m4TestMasterKey, `{"purge_volumes":true}`)
+	decodeAPIError(t, badRemove, http.StatusBadRequest, apperr.CodeValidationError)
+	if len(env.host.commandsFor(srv.ID)) != 0 {
+		t.Fatal("rejected purge contacted the host")
+	}
+	rm2Task := env.enqueueAction(t, w2.ID, task.ActionRemove, `{"purge_volumes": false}`)
 	rm2Done, rm2Raw := env.waitTask(t, rm2Task.ID, task.StatusSucceeded)
 	assertVolumePreservingRemove("cache")
 	if rm2Done.WorkloadID != nil {
 		t.Fatalf("w2 remove task workload_id = %v, want nil", rm2Done.WorkloadID)
 	}
 	payload2, ok := rm2Raw["payload_json"].(map[string]any)
-	if !ok || payload2["workload_slug"] != "cache" || payload2["workload_name"] != "Cache Stack" || payload2["purge_volumes"] != true {
-		t.Fatalf("w2 remove payload_json = %v, want slug=cache name='Cache Stack' purge_volumes=true", rm2Raw["payload_json"])
+	if !ok || payload2["workload_slug"] != "cache" || payload2["workload_name"] != "Cache Stack" || payload2["purge_volumes"] != false {
+		t.Fatalf("w2 remove payload_json = %v, want slug=cache name='Cache Stack' purge_volumes=false", rm2Raw["payload_json"])
 	}
 	decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"/"+w2.ID, m4TestMasterKey, ""), http.StatusNotFound, apperr.CodeNotFound)
 

@@ -79,7 +79,7 @@ func TestSnapshotInvalidUTF8DoesNotJoinSecret(t *testing.T) {
 }
 
 func TestCompletionRecovery(t *testing.T) {
-	for _, mode := range []string{"panic", "deadline", "permanent", "connection", "terminal", "busy"} {
+	for _, mode := range []string{"panic", "deadline", "permanent", "connection", "terminal", "busy", "reject-success", "ignore-success", "superseded", "retry-fallback"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "complete.db"))
@@ -95,7 +95,7 @@ func TestCompletionRecovery(t *testing.T) {
 			s := NewService(db, nil)
 			calls := 0
 			want := StatusSucceeded
-			wantEffects, wantCalls := 1, 1
+			wantEffects, wantCalls, wantInputs := 1, 1, 0
 			var lock *sql.Tx
 			if mode == "connection" {
 				conn, err := db.Conn(context.Background())
@@ -116,6 +116,22 @@ func TestCompletionRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantCalls = 2
+			} else if mode == "superseded" {
+				// Recovery released this claim; the old callback must not run.
+				if _, err := db.Exec(`UPDATE tasks SET status='failed'; DELETE FROM task_executions;
+					INSERT INTO tasks(id,status) VALUES ('next','running'); INSERT INTO task_executions VALUES ('next','new','artifact')`); err != nil {
+					t.Fatal(err)
+				}
+				want, wantEffects, wantCalls, wantInputs = StatusFailed, 0, 0, 1
+			} else if mode == "reject-success" || mode == "ignore-success" {
+				reject := `RAISE(ABORT, 'success rejected')`
+				if mode == "ignore-success" {
+					reject = `RAISE(IGNORE)`
+				}
+				if _, err := db.Exec(`CREATE TRIGGER reject_success BEFORE UPDATE OF status ON tasks WHEN NEW.status='succeeded' BEGIN SELECT ` + reject + `; END`); err != nil {
+					t.Fatal(err)
+				}
+				want, wantEffects, wantCalls = StatusFailed, 0, 2
 			} else if mode == "terminal" {
 				wantCalls = 2
 			} else {
@@ -132,7 +148,7 @@ func TestCompletionRecovery(t *testing.T) {
 				switch mode {
 				case "panic":
 					panic("callback failed")
-				case "permanent":
+				case "permanent", "retry-fallback":
 					return errors.New("business failure")
 				case "deadline":
 					<-ctx.Done()
@@ -150,15 +166,60 @@ func TestCompletionRecovery(t *testing.T) {
 					t.Fatalf("completion panic escaped: %v", p)
 				}
 			}()
-			if err := s.completeTask("t", StatusSucceeded, "ok", "", "", callback, nil); err != nil {
+			result := ExecutionResult{OnCompleteTx: callback}
+			finishes := 0
+			if mode == "retry-fallback" || mode == "terminal" || mode == "superseded" {
+				result.FinalizeExternal = func(ctx context.Context, committed bool) error {
+					finishes++
+					// One connection: a finalizer inside a replayable tx would block.
+					var status string
+					if err := db.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id='t'`).Scan(&status); err != nil {
+						return err
+					}
+					if mode == "terminal" && (!committed || status != StatusSucceeded) || mode == "retry-fallback" && (committed || status != StatusRunning) {
+						t.Errorf("external finalizer committed=%t, task=%s", committed, status)
+					}
+					return nil
+				}
+			}
+			if mode == "retry-fallback" {
+				wantEffects = 1
+				attempt := 0
+				result.OnCompletionFailureTx = func(ctx context.Context, tx *sql.Tx) error {
+					attempt++
+					if _, err := tx.ExecContext(ctx, `INSERT INTO effects VALUES (2)`); err != nil {
+						return err
+					}
+					switch attempt {
+					case 1:
+						return errors.New("fallback callback rejected")
+					case 2:
+						// Abort the failed terminal write, rolling back both the effect and trigger.
+						_, err := tx.ExecContext(ctx, `CREATE TEMP TRIGGER reject_fallback BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'failed write rejected'); END`)
+						return err
+					}
+					return nil
+				}
+			}
+			if err := s.completeTask("t", StatusSucceeded, "ok", "", "", result, nil); err != nil {
 				t.Fatal(err)
+			}
+			if wantFinish := mode == "retry-fallback" || mode == "terminal"; wantFinish && finishes != 1 || !wantFinish && finishes != 0 {
+				t.Errorf("external finalizer calls=%d", finishes)
 			}
 			var status string
 			var inputs, effects int
-			if err := db.QueryRow(`SELECT status,(SELECT count(*) FROM task_executions),(SELECT count(*) FROM effects) FROM tasks`).Scan(&status, &inputs, &effects); err != nil {
+			if err := db.QueryRow(`SELECT status,(SELECT count(*) FROM task_executions),(SELECT count(*) FROM effects) FROM tasks WHERE id='t'`).Scan(&status, &inputs, &effects); err != nil {
 				t.Fatal(err)
 			}
-			if status != want || inputs != 0 || effects != wantEffects || calls != wantCalls {
+			if mode == "retry-fallback" {
+				var effect int
+				var message string
+				if err := db.QueryRow(`SELECT value,error_message FROM effects,tasks`).Scan(&effect, &message); err != nil || effect != 2 || message != "business failure" {
+					t.Errorf("committed effect=%d error_message=%q err=%v", effect, message, err)
+				}
+			}
+			if status != want || inputs != wantInputs || effects != wantEffects || calls != wantCalls {
 				t.Fatalf("status=%s inputs=%d effects=%d calls=%d", status, inputs, effects, calls)
 			}
 		})

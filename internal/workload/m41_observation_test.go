@@ -47,7 +47,6 @@ func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := workload.ObservedStateRunning
-			var purge *bool
 			if scenario == "unsupported candidate view" {
 				if _, err := h.db.Exec(`UPDATE workloads SET spec_json=? WHERE id=?`, `{"compose_yaml":"include: [{path: extra.yaml, project_directory: outside}]\nservices: {}"}`, w.ID); err != nil {
 					t.Fatal(err)
@@ -63,13 +62,13 @@ func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
 				h.remote.publishedModel = `{"services":{"web":{"image":"example","volumes":[{"type":"volume","source":"v","target":"/data"}]}},"volumes":{"v":{"name":"shared","external":true}}}`
 				h.remote.containerList = "incomplete-id"
 			case task.ActionRemove:
-				purge = boolPtr(true)
+				h.remote.globalContainerList = "incomplete-id"
 				delete(h.remote.composeFiles, "stackpier-web")
-				want = workload.ObservedStateStopped // ordinary down ran, but purge failed
+				want = workload.ObservedStateStopped // ordinary down ran, but survivors could not be inventoried
 			}
 			h.remote.mu.Unlock()
 			h.remote.clearCommands()
-			result := run(action, purge)
+			result := run(action, nil)
 			got, err := h.svc.Get(ctx, w.ID)
 			if err != nil || result.Status != task.StatusFailed || result.ErrorCode != apperr.CodeValidationError {
 				t.Fatalf("expected retained workload and rejected action: err=%v task=%s/%s", err, result.Status, result.ErrorCode)

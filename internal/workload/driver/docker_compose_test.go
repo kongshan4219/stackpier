@@ -1851,7 +1851,7 @@ func TestDockerComposeRemove(t *testing.T) {
 		}
 	})
 
-	t.Run("PurgeVolumes=true without volume history keeps workload_dir", func(t *testing.T) {
+	t.Run("PurgeVolumes=true is rejected without remote access", func(t *testing.T) {
 		rm := &mockStreamRemote{
 			customCheck: true,
 			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
@@ -1871,20 +1871,12 @@ func TestDockerComposeRemove(t *testing.T) {
 			},
 			PurgeVolumes: true,
 		})
-		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "--volumes") || strings.Contains(c.Cmd, " volume rm") || strings.Contains(c.Cmd, " volume remove") || strings.Contains(c.Cmd, " prune") {
-				t.Errorf("missing history: attempted volume deletion: %s", c.Cmd)
-			}
-			if strings.Contains(c.Cmd, "docker compose") && strings.Contains(c.Cmd, " down") {
-				t.Errorf("missing history must reject purge before down when the model is present: %s", c.Cmd)
-			}
-			if strings.Contains(c.Cmd, "rm -rf -- '/opt/stackpier/workloads/blog'") {
-				t.Errorf("missing history: deleted workload directory: %s", c.Cmd)
-			}
+		if calls := rm.totalRemoteCalls(); calls != 0 {
+			t.Errorf("unsupported purge made %d remote calls", calls)
 		}
 		appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
 		details, _ := appErr.Details.(map[string]any)
-		if details["field"] != "purge_volumes" || details["reason"] != "volume_ownership_unconfirmed" {
+		if details["field"] != "purge_volumes" || details["reason"] != "unsupported" {
 			t.Fatalf("expected rejection of unverified purge, got %v", details)
 		}
 	})
@@ -1892,7 +1884,7 @@ func TestDockerComposeRemove(t *testing.T) {
 	t.Run("missing compose.yaml falls back to project down without deleting unverified volumes", func(t *testing.T) {
 		for _, purge := range []bool{false, true} {
 			name := "keep_volumes"
-			wantDown := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' down"
+			wantDown := "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' COMPOSE_REMOVE_ORPHANS=false docker compose -p 'stackpier-blog' down"
 			if purge {
 				name = "purge_volumes"
 			}
@@ -1939,8 +1931,8 @@ func TestDockerComposeRemove(t *testing.T) {
 						sawRmDir = true
 					}
 				}
-				if !sawDown || sawRmDir == purge {
-					t.Fatalf("down=%v want true; directory removed=%v want %v", sawDown, sawRmDir, !purge)
+				if sawDown == purge || sawRmDir == purge {
+					t.Fatalf("down=%v directory removed=%v, want both %v", sawDown, sawRmDir, !purge)
 				}
 			})
 		}
@@ -2129,7 +2121,7 @@ func TestDockerComposeRemove(t *testing.T) {
 			if strings.Contains(c.Cmd, "sudo -n") {
 				t.Fatalf("unexpected sudo -n when compose.yaml is absent: %s", c.Cmd)
 			}
-			if c.Cmd == "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker compose -p 'stackpier-blog' down" {
+			if c.Cmd == "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' COMPOSE_REMOVE_ORPHANS=false docker compose -p 'stackpier-blog' down" {
 				sawDown = true
 			}
 			if c.Cmd == "LC_ALL=C rm -rf -- '/home/deploy/stackpier/workloads/blog'" {

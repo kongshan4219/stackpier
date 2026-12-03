@@ -42,6 +42,14 @@ type WorkloadRef struct {
 	TimerUnitName string
 	ProjectName   string
 	WorkloadDir   string
+
+	// ComposeDeployTaskIDs identifies deployment sources on this binding;
+	// a live post-deploy sample may also include the task about to commit.
+	ComposeDeployTaskIDs []string
+	// ComposeVolumeContainerIDs are full IDs recorded by this workload's last
+	// successful deployment transaction on this Engine, for refresh and
+	// retirement. Never populate them from labels or a fresh pre-update list.
+	ComposeVolumeContainerIDs []string
 }
 
 // DeployBinaryRequest contains inputs for deploying a binary workload.
@@ -95,6 +103,9 @@ type ControlRequest struct {
 // SyncStatusRequest contains inputs for SyncStatus.
 type SyncStatusRequest struct {
 	WorkloadRef
+	// RequireComposeFiles disallows a model-free project ps when the observation
+	// must be attributed to a specific published Compose revision.
+	RequireComposeFiles bool
 }
 
 // ReadLogsRequest contains inputs for ReadLogs.

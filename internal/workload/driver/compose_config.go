@@ -17,6 +17,13 @@ func invalidComposeConfig() error {
 	return validationError("spec.compose_yaml", "invalid_compose_config", "cannot resolve managed Compose configuration")
 }
 
+func composeResolverError(res remote.CommandResult) error {
+	if res.ExitCode == 78 && strings.TrimSpace(res.Stdout) == "STACKPIER_PWD_MISMATCH" {
+		return validationError("env.PWD", "compose_pwd_mismatch", "Compose cannot resolve the explicit workload PWD; use another interpolation variable")
+	}
+	return invalidComposeConfig()
+}
+
 type composeVolume struct {
 	Type     string `json:"type"`
 	Source   string `json:"source"`
@@ -26,6 +33,12 @@ type composeVolume struct {
 
 type composeResource struct {
 	Environment string `json:"environment"`
+	File        string `json:"file,omitempty"`
+}
+
+// Long form emitted by compose config --format json.
+type composeResourceRef struct {
+	Source, Target string
 }
 
 type composeConfig struct {
@@ -33,11 +46,13 @@ type composeConfig struct {
 	Configs  map[string]composeResource `json:"configs"`
 	model    composeModel
 	Services map[string]struct {
-		Image       string          `json:"image"`
-		Build       *struct{}       `json:"build"`
-		Volumes     []composeVolume `json:"volumes"`
-		VolumesFrom []string        `json:"volumes_from"`
-		Scale       *int            `json:"scale"`
+		Image       string               `json:"image"`
+		Build       *struct{}            `json:"build"`
+		Volumes     []composeVolume      `json:"volumes"`
+		VolumesFrom []string             `json:"volumes_from"`
+		Configs     []composeResourceRef `json:"configs"`
+		Secrets     []composeResourceRef `json:"secrets"`
+		Scale       *int                 `json:"scale"`
 		Deploy      struct {
 			Replicas *int `json:"replicas"`
 		} `json:"deploy"`
@@ -58,7 +73,7 @@ func (d *DockerComposeDriver) effectiveConfig(ctx context.Context, target remote
 		return cfg, mapRemoteError(safeComposeExecError(err))
 	}
 	if res.ExitCode != 0 || json.Unmarshal([]byte(res.Stdout), &cfg) != nil || cfg.Services == nil {
-		return cfg, invalidComposeConfig()
+		return cfg, composeResolverError(res)
 	}
 	cfg.model = composeModel{file: modelPath}
 	if modelPath != "" {

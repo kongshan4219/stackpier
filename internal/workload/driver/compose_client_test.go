@@ -27,6 +27,58 @@ func TestMissingEngineContextFailsClosed(t *testing.T) {
 	}
 }
 
+// Exercise the generated argv/environment against a stand-in for Compose
+// v2.39.4 projectOrName: with -f it loads the model even when -p is explicit;
+// on a load error a nonempty COMPOSE_PROJECT_NAME silently selects name-only down.
+func TestModelDownRejectsProjectNameFallback(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires sh")
+	}
+	dir := t.TempDir()
+	const cli = `#!/bin/sh
+[ "$1" = compose ] || exit 2
+shift
+project=; model=
+while [ "$#" -gt 0 ]; do
+ case "$1" in -p) project=$2; shift 2;; -f) model=$2; shift 2;; *) shift;; esac
+done
+[ -n "$model" ] || exit 3
+if [ ! -f "$model" ]; then
+ project=${COMPOSE_PROJECT_NAME:-}; [ -n "$project" ] || exit 17
+fi
+printf 'down %s\n' "$project"`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(cli), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"resolved.json", "resources.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []composeModel{{file: "resolved.json"}, {file: "resolved.json", override: "resources.json", env: "resources.env", mask: []string{"STACKPIER_REPLAY_SECRET"}}} {
+		run := func() (string, error) {
+			cmd := exec.Command(sh, "-c", `export PATH="$PWD:$PATH" COMPOSE_PROJECT_NAME=neighbor; `+m.command(dockerPrivilege{}, ComposeNamespace{ProjectName: "stackpier-blog", WorkloadDir: "."}, "down --remove-orphans"))
+			cmd.Dir = dir
+			b, err := cmd.CombinedOutput()
+			return strings.TrimSpace(string(b)), err
+		}
+		if out, err := run(); err != nil || out != "down stackpier-blog" {
+			t.Fatalf("valid model: output=%q err=%v", out, err)
+		}
+		if m.override == "" {
+			m.file = "missing.json"
+		} else {
+			m.override = "missing.json"
+		}
+		out, err := run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 17 || out != "" {
+			t.Errorf("failed model: output=%q err=%v, want a model error without down", out, err)
+		}
+	}
+}
+
 func TestComposePSLabelMap(t *testing.T) {
 	state, err := ParseComposePSJSON(`[{"Service":"db","State":"running","Labels":{"com.docker.compose.oneoff":"True"}}]`)
 	if err != nil || state != ObservedStateStopped {

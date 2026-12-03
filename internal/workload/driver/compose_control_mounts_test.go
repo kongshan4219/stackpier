@@ -5,6 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"text/template"
@@ -15,7 +19,9 @@ import (
 
 const controlDir = "/opt/stackpier/workloads/web"
 const controlProject = "stackpier-web"
-const directModel = `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"` + controlDir + `/private$$","target":"/data/","read_only":true},{"type":"volume","source":"media","target":"/media"}],"secrets":[{"source":"key"}]},"db":{"image":"example"}},"secrets":{"key":{"file":"/other/file"}},"volumes":{"media":{"name":"custom-media","external":true}}}`
+const directModel = `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"` + controlDir + `/private$$","target":"/data/","read_only":true},{"type":"volume","source":"media","target":"/media"}],
+"secrets":[{"source":"key"}],"configs":[{"source":"settings","target":"etc/settings$$"},{"source":"settings","target":"/run/secrets/key"},{"source":"settings","target":"/media"},{"source":"inline"}]},"db":{"image":"example"}},
+"secrets":{"key":{"file":"/other/file"}},"configs":{"settings":{"file":"/other/config$$"},"inline":{"content":"value"}},"volumes":{"media":{"name":"custom-media","external":true}}}`
 
 // Fields used by Docker CLI's typed container.InspectResponse. Its embedded
 // ContainerJSONBase.ID is named ID in Go, Id only on the JSON wire. Execute
@@ -78,10 +84,121 @@ func renderProjectInspect(cmd string, r inspectedReplica) (string, error) {
 	return b.String(), err
 }
 
+// Keep the published model and inspect response fixed across actions. Only the
+// backing file changes. Run the driver's metadata check on local fixture files.
+func TestComposeControlFileIdentityDrift(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX sh")
+	}
+	for _, action := range []string{"start", "restart"} {
+		for _, tc := range []struct {
+			kind, control string
+			link          func(string, string) error
+		}{
+			{"secrets", ".env", os.Link}, {"configs", "compose.yaml", os.Link},
+			{"secrets", "compose.yaml", os.Symlink}, {"configs", ".env", os.Symlink},
+		} {
+			t.Run(action+"/"+tc.kind+"/"+tc.control, func(t *testing.T) {
+				dir := t.TempDir()
+				const name = "private-resource$"
+				file := filepath.Join(dir, name)
+				for _, f := range []string{name, ".env", "compose.yaml"} {
+					if err := os.WriteFile(filepath.Join(dir, f), []byte("fixture"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(dir, "mountinfo"), []byte("21 20 8:1 / / rw - ext4 /dev/root rw\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				const source = controlDir + "/" + name
+				model := fmt.Sprintf(`{"services":{"web":{"image":"example",%[1]q:[{"source":"key","target":"/key"}]}},%[1]q:{"key":{"file":%[2]q}}}`, tc.kind, source+"$")
+				c := replica("a", "web", "False", true)
+				if action == "restart" {
+					c.State.Status = "running"
+				}
+				c.Mounts = []replicaMount{{Type: "bind", Source: source, Destination: "/key"}}
+				actions := 0
+				host := &mockStreamRemote{customComposeConfig: true}
+				host.execFn = func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+					var r remote.CommandResult
+					if strings.Contains(cmd, name) {
+						t.Fatal("private resource path in argv")
+					}
+					switch {
+					case isDockerProbeCmd(cmd):
+						return formatDockerProbeOutput(dockerProbeSpec{uid: 0, directCompose: true, directInfoOK: true}), nil
+					case isComposePathCheckCmd(cmd):
+						r.Stdout = "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n"
+					case strings.Contains(cmd, " config --format json"):
+						r.Stdout = model
+					case strings.Contains(cmd, "docker container ls"):
+						r.Stdout = c.ID
+					case strings.Contains(cmd, "docker container inspect"):
+						r.Stdout = projectInspect(t, cmd, c.inspectedReplica)
+					case strings.HasSuffix(cmd, "/candidate-path'"):
+						if len(host.uploads) == 0 {
+							t.Fatal("missing path manifest")
+						}
+						u := host.uploads[len(host.uploads)-1]
+						if !strings.HasSuffix(cmd, driver.ShellQuote(u.Path)) || string(u.Content) != source+"\n" {
+							t.Fatal("identity check did not select the mounted source")
+						}
+						// Map this action's published root and private manifest into the fixture.
+						script := strings.NewReplacer(driver.ShellQuote(controlDir), `"$PWD"`, path.Dir(u.Path)+"/", "./", "/proc/self/mountinfo", "mountinfo").Replace(cmd)
+						shell := exec.Command(sh, "-c", `IFS= read -r p; printf '%s/%s\n' "$PWD" "${p##*/}" > candidate-path; `+script)
+						shell.Stdin = bytes.NewReader(u.Content)
+						shell.Dir = dir
+						out, err := shell.Output()
+						if exit, ok := err.(*exec.ExitError); ok {
+							r.ExitCode = exit.ExitCode()
+						} else if err != nil {
+							t.Fatal(err)
+						}
+						r.Stdout = string(out)
+					case strings.HasSuffix(cmd, " "+action):
+						actions++
+					case strings.Contains(cmd, " ps -a --format json"):
+						r.Stdout = `[{"Service":"web","State":"running","Labels":"com.docker.compose.oneoff=False"}]`
+					}
+					return r, nil
+				}
+				d := driver.NewDockerComposeDriver(host, nil)
+				run := d.Start
+				if action == "restart" {
+					run = d.Restart
+				}
+				req := driver.ControlRequest{WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}}
+				if state, err := run(t.Context(), req); err != nil || state != "running" || actions != 1 {
+					t.Fatalf("regular file: state=%q actions=%d err=%v", state, actions, err)
+				}
+				if copies, err := filepath.Glob(filepath.Join(dir, "input-*")); err != nil || len(copies) != 0 {
+					t.Fatal("regular resource was copied instead of checking metadata")
+				}
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				if err := tc.link(filepath.Join(dir, tc.control), file); err != nil {
+					t.Skipf("cannot create fixture link: %v", err)
+				}
+				if _, err := run(t.Context(), req); err == nil || actions != 1 {
+					t.Fatalf("control file alias: actions=%d err=%v", actions, err)
+				}
+			})
+		}
+	}
+}
+
 func TestM41ComposeControlMountDrift(t *testing.T) {
+	scenarios := []string{"matching direct and non-volume extras", "unused managed declaration", "unselected managed service", "volumes_from service", "volumes_from container", "previous volumes_from", "retained anonymous", "same external name elsewhere", "bind source", "target", "mode", "volume name", "type", "no direct bindings", "no config hash", "already running", "zero replicas", "missing physical name", "invalid direct target", "matching managed name", "drifted managed name", "conflicting volume roles", "list failure", "inspect failure"}
+	for _, resource := range []string{"secret", "config"} {
+		for _, drift := range []string{"writable", "source", "target", "type", "missing"} {
+			scenarios = append(scenarios, resource+" "+drift)
+		}
+	}
 	for _, action := range []string{"start", "restart", "stop"} {
-		for _, scenario := range []string{"matching direct and non-volume extras", "unused managed declaration", "unselected managed service", "volumes_from service", "volumes_from container", "previous volumes_from", "retained anonymous", "same external name elsewhere", "bind source", "target", "mode", "volume name", "type", "no direct bindings", "no config hash", "already running", "zero replicas", "missing physical name", "invalid direct target", "matching managed name", "drifted managed name", "conflicting volume roles", "list failure", "inspect failure"} {
-			if action == "stop" && scenario != "bind source" {
+		for _, scenario := range scenarios {
+			if action == "stop" && scenario != "bind source" && scenario != "secret writable" {
 				continue
 			}
 			t.Run(action+"/"+scenario, func(t *testing.T) {
@@ -90,6 +207,9 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 				// Old services and unmarked/oneoff replicas have undeclared mounts.
 				// The other active service has no direct bindings or actual mounts.
 				rs[5].Mounts = []replicaMount{}
+				for i := range rs[:2] {
+					rs[i].Mounts = append(rs[i].Mounts, replicaMount{Type: "bind", Source: "/other/config$", Destination: "/etc/settings$"})
+				}
 				second := &rs[1]
 				allow := false
 				enumerate := action != "stop"
@@ -160,12 +280,31 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 					second.Mounts[0].Source = "/outside"
 					allow = action == "start"
 				}
-				var actions, lists int
+				if resource, drift, _ := strings.Cut(scenario, " "); resource == "secret" || resource == "config" {
+					i := 2 // /run/secrets/key
+					if resource == "config" {
+						i = len(second.Mounts) - 1
+					}
+					switch drift {
+					case "writable":
+						second.Mounts[i].RW = true
+					case "source":
+						second.Mounts[i].Source = "/other/unexpected"
+					case "target":
+						second.Mounts[i].Destination = "/unexpected"
+					case "type":
+						second.Mounts[i].Type = "tmpfs"
+					case "missing":
+						second.Mounts = append(second.Mounts[:i], second.Mounts[i+1:]...)
+					}
+					allow = action == "stop"
+				}
+				var actions, lists, resolves int
 				var checkedSecond bool
 				var log bytes.Buffer
 				host := &mockStreamRemote{customComposeConfig: true, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
-					if strings.Contains(cmd, "private$") {
-						t.Fatal("bind source in argv")
+					if strings.Contains(cmd, "private$") || strings.Contains(cmd, "/other/") {
+						t.Fatal("bind or file resource path in argv")
 					}
 					var r remote.CommandResult
 					switch {
@@ -174,7 +313,10 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 					case isComposePathCheckCmd(cmd):
 						r.Stdout = "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n"
 					case strings.Contains(cmd, " config --format json"):
+						resolves++
 						r.Stdout = model
+					case strings.HasSuffix(cmd, "/candidate-path'"):
+						r.Stdout = "LIVE"
 					case strings.Contains(cmd, "BIND_CHECK_OK"):
 						r.Stdout = "BIND_CHECK_OK"
 					case strings.Contains(cmd, "docker container ls"):
@@ -243,8 +385,11 @@ func TestM41ComposeControlMountDrift(t *testing.T) {
 					run = d.Stop
 				}
 				state, err := run(t.Context(), driver.ControlRequest{WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}, Output: &log})
-				if strings.Contains(log.String()+fmt.Sprint(err), "private$") {
-					t.Fatal("bind source exposed")
+				if resolves != 1 {
+					t.Fatalf("resolved %d models, want the published action snapshot only", resolves)
+				}
+				if out := log.String() + fmt.Sprint(err); strings.Contains(out, "private$") || strings.Contains(out, "/other/") {
+					t.Fatal("bind or file resource path exposed")
 				}
 				if !allow && (err == nil || actions != 0) {
 					t.Fatalf("%s: want rejection before action, err=%v actions=%d", scenario, err, actions)

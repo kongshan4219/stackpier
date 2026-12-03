@@ -167,7 +167,7 @@ func TestComposeControlLegacyBuildOnly(t *testing.T) {
 
 func TestComposeCandidateAndProjectChecks(t *testing.T) {
 	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}
-	for _, failure := range []string{"unconfirmed paths", "bad yaml", "outside bind", "outside default", "outside recursive", "outside writable", "bind ownership", "mounted bind", "nested mount", "pull", "up", "missing service", "residual container", "residual network", "residual volume", "unknown resources", "mkdir unconfirmed", "mkdir collision"} {
+	for _, failure := range []string{"unconfirmed paths", "bad yaml", "outside bind", "outside default", "outside recursive", "outside writable", "bind ownership", "mounted bind", "nested mount", "pull", "up", "missing service", "residual container", "residual network", "unknown resources", "mkdir unconfirmed", "mkdir collision"} {
 		t.Run(failure, func(t *testing.T) {
 			var published, destructive, recovery bool
 			var out bytes.Buffer
@@ -242,7 +242,7 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 			ctx := t.Context()
 			switch {
 			case strings.HasPrefix(failure, "residual") || failure == "unknown resources" || failure == "nested mount":
-				if err := d.Remove(ctx, driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: true}); err == nil || destructive {
+				if err := d.Remove(ctx, driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}}); err == nil || destructive {
 					t.Error("unconfirmed removal discarded project")
 				}
 			case failure == "missing service":

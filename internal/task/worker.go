@@ -20,7 +20,10 @@ import (
 
 const completionTxTimeout = 5 * time.Second
 
-var errPoolStopped = errors.New("task worker pool stopped")
+var (
+	errPoolStopped   = errors.New("task worker pool stopped")
+	errClaimReleased = errors.New("task is no longer running")
+)
 
 type workerPool struct {
 	stopClaim context.CancelFunc
@@ -368,7 +371,9 @@ func (s *Service) executeClaimedTask(runCtx context.Context, claimed claimedTask
 
 	if err := outBuf.Flush(); err != nil {
 		runErr = err
-		result = ExecutionResult{}
+		// Never apply success effects, but retain compensation for a runner
+		// which already published external state before the flush failed.
+		result.OnCompleteTx = result.OnCompletionFailureTx
 	}
 	finalOutput := outBuf.String()
 	secrets := outBuf.Secrets()
@@ -381,18 +386,13 @@ func (s *Service) executeClaimedTask(runCtx context.Context, claimed claimedTask
 		errorCode, errorMessage = s.classifyTaskError(runCtx, runErr, secrets)
 	}
 
-	if err := s.completeTask(claimed.task.ID, status, finalOutput, errorCode, errorMessage, result.OnCompleteTx, secrets); err != nil {
+	if err := s.completeTask(claimed.task.ID, status, finalOutput, errorCode, errorMessage, result, secrets); err != nil {
 		s.logger.Error("failed to persist terminal task state",
 			slog.String("task_id", claimed.task.ID),
 			slog.String("status", status),
 			slog.String("error_code", errorCode),
 			slog.String("error", RedactString(err.Error(), secrets...)),
 		)
-		return
-	}
-	select {
-	case s.completed <- struct{}{}:
-	default:
 	}
 }
 
@@ -475,33 +475,100 @@ func (s *Service) classifyTaskError(runCtx context.Context, err error, secrets [
 
 func (s *Service) completeTask(
 	taskID, status, output, errorCode, errorMessage string,
-	onComplete OnCompleteFunc,
+	result ExecutionResult,
 	secrets []string,
 ) error {
+	finish := func(committed bool) {
+		if result.FinalizeExternal == nil {
+			return
+		}
+		err := s.finalizeExternal(taskID, committed, result.FinalizeExternal)
+		if err != nil {
+			message := RedactString(err.Error(), secrets...)
+			s.logger.Error("external task finalization failed", "task_id", taskID, "committed", committed, "error", message)
+			if !committed {
+				errorMessage += "; " + message
+			}
+		}
+	}
+	if status == StatusFailed {
+		finish(false) // Run itself can fail after publication.
+	}
+	err := s.persistCompletion(taskID, status, output, errorCode, errorMessage, result.OnCompleteTx, false)
+	if err != nil && err != errClaimReleased {
+		_, callbackFailed := err.(*completionCallbackError)
+		if status != StatusSucceeded && !callbackFailed {
+			return err
+		}
+		if status == StatusSucceeded || errorCode == "" {
+			errorCode, errorMessage = s.classifyTaskError(context.Background(), err, secrets)
+		}
+		if status == StatusSucceeded {
+			finish(false) // No further success attempts; no open transaction.
+		}
+		status = StatusFailed
+		err = s.persistCompletion(taskID, status, output, errorCode, errorMessage, result.OnCompletionFailureTx, true)
+	}
+	if err == errClaimReleased {
+		if result.FinalizeExternal != nil {
+			s.logger.Warn("claim released during completion; not modifying external publication", "task_id", taskID)
+		}
+		return nil // Recovery or another worker already finalized this task.
+	}
+	if err != nil {
+		return fmt.Errorf("persist failed fallback (%s: %s): %w", errorCode, errorMessage, err)
+	}
+	if status == StatusSucceeded {
+		finish(true)
+	}
+	s.logger.Info("task completed", "task_id", taskID, "status", status, "error_code", errorCode)
+	select {
+	case s.completed <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (s *Service) finalizeExternal(taskID string, committed bool, finish func(context.Context, bool) error) (err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if !committed {
+		// Do not compensate on an ambiguous commit or a claim lost to recovery.
+		var running bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND status='running')`, taskID).Scan(&running); err != nil || !running {
+			return errors.New("external restoration skipped: cannot confirm running task claim")
+		}
+	}
+	defer func() {
+		if recover() != nil {
+			err = errors.New("external task finalizer panicked")
+		}
+	}()
+	return finish(ctx, committed)
+}
+
+func (s *Service) persistCompletion(taskID, status, output, errorCode, errorMessage string, callback OnCompleteFunc, fallback bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), completionTxTimeout)
 	defer cancel()
-	retrying := false
-	for {
-		err := s.runCompleteTx(ctx, taskID, status, output, errorCode, errorMessage, onComplete)
-		if err == nil {
-			s.logger.Info("task completed", "task_id", taskID, "status", status, "error_code", errorCode)
-			return nil
+	for retry := false; ; retry = true {
+		err := s.runCompleteTx(ctx, taskID, status, output, errorCode, errorMessage, callback)
+		if err == nil || err == errClaimReleased {
+			return err
 		}
-		_, callbackFailed := err.(*completionCallbackError)
-		if callbackFailed {
-			if status == StatusSucceeded || errorCode == "" {
-				errorCode, errorMessage = s.classifyTaskError(context.Background(), err, secrets)
-			}
-			status = StatusFailed
-			onComplete = nil
+		if _, callbackFailed := err.(*completionCallbackError); callbackFailed && !fallback {
+			return err
 		}
-		if !retrying || callbackFailed {
-			// Give retries (or a newly required failure fallback) their own deadline.
+		if !retry {
+			// The first attempt may have spent its entire budget awaiting the DB.
 			cancel()
 			ctx, cancel = context.WithTimeout(context.Background(), completionTxTimeout)
 			defer cancel()
-			retrying = true
 			continue
+		}
+		// Retry a rejected success once (a trigger/effect may have rolled back).
+		// Sustained rejection isn't lock contention: switch to the failed tx.
+		if status == StatusSucceeded && (sqlitePrimaryCode(err) == sqlite3.SQLITE_CONSTRAINT || errors.Is(err, sql.ErrNoRows)) {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -514,6 +581,14 @@ func (s *Service) completeTask(
 type completionCallbackError struct{ error }
 
 func (e *completionCallbackError) Unwrap() error { return e.error }
+
+func sqlitePrimaryCode(err error) int {
+	var dbErr *sqlite.Error
+	if errors.As(err, &dbErr) {
+		return dbErr.Code() & 0xff
+	}
+	return 0
+}
 
 func invokeCompletion(ctx context.Context, tx *sql.Tx, callback OnCompleteFunc) (err error) {
 	defer func() {
@@ -537,14 +612,21 @@ func (s *Service) runCompleteTx(
 		_ = tx.Rollback()
 	}()
 
+	// Recovery releases the unique active-workload claim. Fence every attempt
+	// in the same transaction as its callback, including failure fallbacks.
+	var running bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND status='running')`, taskID).Scan(&running); err != nil {
+		return err
+	}
+	if !running {
+		return errClaimReleased
+	}
+
 	if onComplete != nil {
 		if err := invokeCompletion(ctx, tx, onComplete); err != nil {
-			var dbErr *sqlite.Error
-			if errors.As(err, &dbErr) {
-				switch dbErr.Code() & 0xff { // SQLite primary result code
-				case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-					return err
-				}
+			switch sqlitePrimaryCode(err) {
+			case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+				return err
 			}
 			return &completionCallbackError{err}
 		}
@@ -555,17 +637,23 @@ func (s *Service) runCompleteTx(
 	}
 
 	finishedAt := clock.FormatRFC3339(clock.Now())
-	if _, err := tx.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE tasks
 		SET status = ?,
 			output = ?,
 			error_code = ?,
 			error_message = ?,
 			finished_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND status = 'running'`,
 		status, output, errorCode, errorMessage, finishedAt, taskID,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("update completed task %s: %w", taskID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 { // A trigger may IGNORE rather than abort the update.
+		return fmt.Errorf("update completed task %s: %w", taskID, sql.ErrNoRows)
 	}
 
 	if err := tx.Commit(); err != nil {

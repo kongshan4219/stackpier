@@ -127,6 +127,15 @@ type OnCompleteFunc func(ctx context.Context, tx *sql.Tx) error
 // when the task reaches a terminal state (succeeded or failed).
 type ExecutionResult struct {
 	OnCompleteTx OnCompleteFunc
+	// OnCompletionFailureTx is an optional alternative when OnCompleteTx fails
+	// or the succeeded transaction cannot be persisted. It runs only after
+	// rollback and commits atomically with failed status and execution cleanup.
+	// Like OnCompleteTx it may be retried; it must use only the supplied tx.
+	OnCompletionFailureTx OnCompleteFunc
+	// FinalizeExternal is a one-shot operation outside SQLite. On failure it
+	// compensates before the running claim is released; on committed success it
+	// may only discard private recovery material, never change published state.
+	FinalizeExternal func(ctx context.Context, committed bool) error
 }
 
 // Execution carries the fixed task snapshot and streaming redacted output sink

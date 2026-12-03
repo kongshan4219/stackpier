@@ -32,6 +32,7 @@ func RegisterSystemdRoutes(mux *http.ServeMux, r *systemd.Runtime) {
 	RegisterWorkloadRoutes(mux, r.Workloads)
 	RegisterTaskRoutes(mux, r.Tasks)
 	registerOperations(mux, r.Operations)
+	registerDockerVolumeRoutes(mux, r.Operations)
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

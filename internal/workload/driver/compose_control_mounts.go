@@ -19,8 +19,10 @@ func unconfirmedMounts() error {
 	return validationError("spec.compose_yaml", "container_mounts_unconfirmed", "cannot confirm the mounts of an existing Compose container")
 }
 
+// Compose escapes literal dollars when serializing the resolved action model.
+func composeLiteral(s string) string { return strings.ReplaceAll(s, "$$", "$") }
+
 func (cfg composeConfig) directBindings(volumes []composeVolume) (map[string]directBinding, error) {
-	literal := func(s string) string { return strings.ReplaceAll(s, "$$", "$") }
 	bindings := make(map[string]directBinding)
 	for _, v := range volumes {
 		source := v.Source
@@ -41,13 +43,46 @@ func (cfg composeConfig) directBindings(volumes []composeVolume) (map[string]dir
 		if source == "" || !path.IsAbs(v.Target) {
 			return nil, unconfirmedMounts()
 		}
-		target := path.Clean(literal(v.Target))
+		target := path.Clean(composeLiteral(v.Target))
 		if _, duplicate := bindings[target]; duplicate {
 			return nil, unconfirmedMounts()
 		}
-		bindings[target] = directBinding{v.Type, literal(source), !v.ReadOnly}
+		bindings[target] = directBinding{v.Type, composeLiteral(source), !v.ReadOnly}
 	}
 	return bindings, nil
+}
+
+// Effective file-backed attachments in the resolved Linux service model.
+// At a given destination volumes override secrets, which override configs;
+// within each resource kind the last file mount wins.
+func (cfg composeConfig) fileBindings(service string) map[string]directBinding {
+	svc := cfg.Services[service]
+	if len(svc.Configs) == 0 && len(svc.Secrets) == 0 {
+		return nil
+	}
+	files := make(map[string]directBinding)
+	add := func(base string, refs []composeResourceRef, defs map[string]composeResource) {
+		for _, ref := range refs {
+			source := composeLiteral(defs[ref.Source].File)
+			if source == "" {
+				continue // content/environment resources are not binds
+			}
+			dst := composeLiteral(ref.Target)
+			if dst == "" {
+				dst = composeLiteral(ref.Source)
+			}
+			if !path.IsAbs(dst) {
+				dst = base + dst
+			}
+			files[dst] = directBinding{kind: "bind", source: source, writable: false}
+		}
+	}
+	add("/", svc.Configs, cfg.Configs)
+	add("/run/secrets/", svc.Secrets, cfg.Secrets)
+	for _, v := range svc.Volumes {
+		delete(files, path.Clean(composeLiteral(v.Target))) // Includes anonymous targets.
+	}
+	return files
 }
 
 // Docker CLI evaluates this on the typed container.InspectResponse. Only
@@ -59,17 +94,21 @@ const mountInspectHeader = `{"ID":{{json .ID}},"AutoRemove":{{json .HostConfig.A
 const mountListStart = `"Mounts":{{if eq .Mounts nil}}null{{else}}[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"Type":{{json $m.Type}}`
 const mountListEnd = `}{{end}}]{{end}}`
 
-const directMountFormat = mountInspectHeader + `"State":{{json .State.Status}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},` + mountListStart +
+const directMountFields = `"State":{{json .State.Status}},` + mountListStart +
 	`,"Source":{{json $m.Source}},"Name":{{json $m.Name}},"Destination":{{json $m.Destination}},"RW":{{json $m.RW}}` + mountListEnd + `}`
 
-// Plain down does not need service membership, host paths or volume names.
-const downMountFormat = mountInspectHeader + mountListStart + mountListEnd + `}`
+const directMountFormat = mountInspectHeader + serviceLabelField + directMountFields
+const deployMountFormat = mountInspectHeader + deploymentSourceFields + directMountFields
+
+// Capture actual names for backing-path checks before down removes their containers.
+const downMountFormat = mountInspectHeader + mountListStart + `,"Name":{{json $m.Name}}` + mountListEnd + `}`
 
 type directMountInspect struct {
-	ID, State, Service string
-	AutoRemove         *bool
-	VolumesFrom        json.RawMessage // null is legitimate, absent or malformed is not
-	Mounts             []struct {
+	deploymentSource
+	ID, State   string
+	AutoRemove  *bool
+	VolumesFrom json.RawMessage // null is legitimate, absent or malformed is not
+	Mounts      []struct {
 		Type, Source, Destination, Name string
 		RW                              *bool
 	}
@@ -80,7 +119,6 @@ type mountCheck int
 const (
 	controlMounts mountCheck = iota // Existing attachments must implement *all* explicit bindings.
 	deployMounts                    // The new model need not already be present on the old container.
-	purgeMounts                     // Plain down won't reuse binds. Unknown volumes contradict an empty set.
 )
 
 func (c directMountInspect) hasDirectMountInventory() bool {
@@ -129,12 +167,9 @@ func (c directMountInspect) matches(bindings map[string]directBinding, check mou
 		}
 		seen[m.Destination] = true
 		b, declared := bindings[m.Destination]
-		// Recreate can reuse even an old bind at a new image VOLUME. For
-		// control, preserve existing handling of non-volume extras (e.g. file
-		// secrets). Match volumes by resolved name at this service and target,
-		// never by a name allow-list. Purge only needs to match actual volumes;
-		// its caller has already excluded all managed declarations.
-		mustMatch := m.Type == "volume" || (check == deployMounts && m.Type == "bind") || (check != purgeMounts && declared)
+		// Recreate can reuse even an old bind at a new image VOLUME. Control
+		// checks explicit bindings (including file resources) and all volumes.
+		mustMatch := m.Type == "volume" || (check == deployMounts && m.Type == "bind") || declared
 		if !mustMatch {
 			continue
 		}
@@ -196,17 +231,19 @@ func projectMountFilter(project string) string {
 	return " --filter " + ShellQuote("label=com.docker.compose.project="+project)
 }
 
-func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project, action string, cfg composeConfig) error {
+func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, action string, cfg composeConfig) error {
 	if err := cfg.checkVolumeRoles(); err != nil {
 		return err
 	}
+	// Fresh evidence per action; replicas sharing a file need only one live check.
+	inputs := candidateView{d: d, ctx: ctx, target: target, ns: ns, stage: path.Dir(cfg.model.file), sources: make(map[[2]string]string)}
 	for name, svc := range cfg.Services {
 		// v2.39.4 startService only short-circuits deploy.replicas == 0,
 		// not scale == 0 when containers exist. Restart skips neither.
 		if action == "start" && svc.Deploy.Replicas != nil && *svc.Deploy.Replicas == 0 {
 			continue
 		}
-		filters := projectMountFilter(project) + " --filter " + ShellQuote("label=com.docker.compose.service="+name) + " --filter label=com.docker.compose.oneoff=False"
+		filters := projectMountFilter(ns.ProjectName) + " --filter " + ShellQuote("label=com.docker.compose.service="+name) + " --filter label=com.docker.compose.oneoff=False"
 		if action == "restart" {
 			filters += " --filter label=com.docker.compose.config-hash"
 		}
@@ -224,8 +261,27 @@ func (d *DockerComposeDriver) checkControlMounts(ctx context.Context, target rem
 			if err != nil {
 				return err
 			}
+			// Compare to the published action snapshot, not a second resolution
+			// or a read of the resource (or of a path reported by inspect).
+			files := cfg.fileBindings(name)
+			for dst, file := range files {
+				if dst != path.Clean(dst) || !path.IsAbs(file.source) || file.source != path.Clean(file.source) {
+					return unconfirmedMounts()
+				}
+				bindings[dst] = file
+			}
 			if !c.matches(bindings, controlMounts) {
 				return unconfirmedMounts()
+			}
+			// A matching RO bind names a path, not the file it resolves to now.
+			for _, file := range files {
+				p, err := inputs.localPath(ns.WorkloadDir, file.source, true)
+				if err != nil {
+					return unconfirmedMounts()
+				}
+				if _, err := inputs.sourceFile(p, "live"); err != nil {
+					return err
+				}
 			}
 			return nil
 		})

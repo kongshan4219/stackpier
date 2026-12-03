@@ -24,7 +24,8 @@ var (
 
 // Repository manages SQLite persistence for the servers table.
 type Repository struct {
-	db *sql.DB
+	db         *sql.DB
+	operations operationGates
 }
 
 // NewRepository constructs a Repository backed by db.
@@ -132,6 +133,11 @@ func (r *Repository) List(ctx context.Context) ([]Server, error) {
 
 // Update saves mutable configuration, host key fingerprint, and status fields of a server record.
 func (r *Repository) Update(ctx context.Context, srv Server) error {
+	release, err := r.AcquireOperation(ctx, srv.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -209,6 +215,15 @@ func checkDeploymentDestination(ctx context.Context, tx *sql.Tx, id string, exis
 
 // Delete removes a server record by ID. Foreign key restriction failures return ErrServerHasWorkloads.
 func (r *Repository) Delete(ctx context.Context, id string) error {
+	release, err := r.AcquireOperation(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return r.deleteLocked(ctx, id)
+}
+
+func (r *Repository) deleteLocked(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
 	if err != nil {
 		if isForeignKeyConstraintError(err) {
@@ -234,6 +249,19 @@ func (r *Repository) CountWorkloads(ctx context.Context, serverID string) (int, 
 // persists configuration columns (without clobbering concurrent fingerprint/status
 // when endpointChanged is false), and returns the committed record.
 func (r *Repository) UpdateInTx(
+	ctx context.Context,
+	id string,
+	fn func(existing Server) (next Server, endpointChanged bool, err error),
+) (Server, error) {
+	release, err := r.AcquireOperation(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	defer release()
+	return r.updateInTxLocked(ctx, id, fn)
+}
+
+func (r *Repository) updateInTxLocked(
 	ctx context.Context,
 	id string,
 	fn func(existing Server) (next Server, endpointChanged bool, err error),

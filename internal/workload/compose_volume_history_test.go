@@ -139,51 +139,107 @@ func TestComposeRetiredNameOnlyHistoryBlocksLegacyPurge(t *testing.T) {
 	f := newComposeHistory(t, managed, 1)
 	f.patch(t, historyV2)
 	f.deployConfirmed(t, historyV2, 2, 0)
-	// v2 itself has no managed declaration. Only the v1 history veto remains.
-	done := f.action(t, task.ActionRemove, boolPtr(true))
+	// Bypass current admission to simulate a snapshot made by an older writer.
+	f.remote.clearCommands()
+	snapshot, err := json.Marshal(map[string]any{"Workload": f.w, "PurgeVolumes": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := f.tasks.Enqueue(t.Context(), task.EnqueueRequest{WorkloadID: f.w.ID, ServerID: f.w.ServerID, Action: task.ActionRemove, InputJSON: snapshot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitM4Task(t, f.tasks, q.ID)
 	if done.Status != task.StatusFailed || done.ErrorCode != apperr.CodeValidationError {
 		t.Fatalf("expected unconfirmed purge: %s/%s: %s", done.Status, done.ErrorCode, done.ErrorMessage)
 	}
 	f.checkRevisions(t, 2, 2)
-	for _, cmd := range f.remote.commandsFor(f.w.ServerID) {
-		if strings.Contains(cmd, " down") || strings.Contains(cmd, " volume rm") || strings.HasSuffix(cmd, "rm -rf -- '/opt/stackpier/workloads/web'") {
-			t.Fatalf("retired name-only intent allowed cleanup: %s", cmd)
+	if cmds := f.remote.commandsFor(f.w.ServerID); len(cmds) != 0 {
+		t.Fatalf("legacy purge contacted the Engine: %v", cmds)
+	}
+}
+
+// The last container was removed earlier. Directory checks on this Engine must
+// not look up names recorded only on the old Engine.
+func TestRemoveRetainsDirectoryForPreviouslyObservedBindDevice(t *testing.T) {
+	f := newComposeHistory(t, historyV2, 0)
+	ctx := t.Context()
+	for _, tc := range []struct{ engine, volume string }{{"old-engine", "other-engine-volume"}, {"fixture", "retired-data"}} {
+		if _, err := f.db.ExecContext(ctx, `UPDATE workloads SET compose_engine_id=? WHERE id=?`, tc.engine, f.w.ID); err != nil {
+			t.Fatal(err)
 		}
+		scope := store.VolumeProject{WorkloadID: f.w.ID, ServerID: f.w.ServerID, Endpoint: "unix:///run/engine.sock", EngineID: tc.engine}
+		if err := store.RecordVolumeMounts(ctx, f.db, scope, []store.VolumeMount{{ContainerID: "old-container", Name: tc.volume, Destination: "/cache"}}, "2026-12-01T10:00:00.000000000+08:00"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.remote.mu.Lock()
+	f.remote.volumeBindDevices = map[string]string{"retired-data": "/opt/stackpier/workloads/web/cache"}
+	f.remote.mu.Unlock()
+	done := f.action(t, task.ActionRemove, nil)
+	if done.Status != task.StatusFailed || done.ErrorCode != apperr.CodeValidationError {
+		t.Fatalf("remove = %s/%s: %s", done.Status, done.ErrorCode, done.ErrorMessage)
+	}
+	f.checkRevisions(t, 1, 1)
+	cmds := strings.Join(f.remote.commandsFor(f.w.ServerID), "\n")
+	if !strings.Contains(cmds, " -- 'retired-data'") || strings.Contains(cmds, "other-engine-volume") || strings.Contains(cmds, "rm -rf -- '/opt/stackpier/workloads/web'") {
+		t.Fatal("failed to scope directory safety to observed names on the bound Engine")
+	}
+}
+
+// 011 declarations are not actual mount history. Even without a backfill, a
+// real local bind device vetoes directory deletion; its name is never imported.
+func TestRemoveRetainsUnrecordedLocalBindData(t *testing.T) {
+	for _, name := range []string{"custom-shared", "never-declared"} {
+		t.Run(name, func(t *testing.T) {
+			f := newPatchedComposeHistory(t)
+			f.deployConfirmed(t, historyV2, 2, 0)
+			const device = "/opt/stackpier/workloads/web/private-backing"
+			f.remote.mu.Lock()
+			f.remote.volumeBindDevices = map[string]string{name: device}
+			f.remote.mu.Unlock()
+			done := f.action(t, task.ActionRemove, nil)
+			if done.Status != task.StatusFailed || done.ErrorCode != apperr.CodeValidationError {
+				t.Fatalf("remove: %s/%s %s", done.Status, done.ErrorCode, done.ErrorMessage)
+			}
+			f.checkRevisions(t, 2, 2)
+			vs, err := store.ListDockerVolumes(t.Context(), f.db, f.w.ServerID)
+			if err != nil || len(vs) != 0 {
+				t.Fatalf("directory check imported volume history: %+v err=%v", vs, err)
+			}
+			cmds := strings.Join(f.remote.commandsFor(f.w.ServerID), "\n")
+			if !strings.Contains(cmds, " -- '"+name+"'") || strings.Contains(cmds, "rm -rf -- '/opt/stackpier/workloads/web'") || strings.Contains(cmds, " volume rm") || strings.Contains(cmds, device) || strings.Contains(done.Output+done.ErrorMessage, device) {
+				t.Fatal("directory veto missed backing evidence, leaked the private path or attempted deletion")
+			}
+		})
 	}
 }
 
 func TestComposeExternalHistoryThroughActions(t *testing.T) {
 	for _, tc := range []struct {
 		name, labelled string
-		conflict       bool
 	}{
-		{"retired external still labelled", "custom-shared\n", false},
-		{"unknown project label", "custom-shared\nunrecorded\n", true},
+		{"retired external still labelled", "custom-shared\n"},
+		{"unknown project label", "custom-shared\nunrecorded\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPatchedComposeHistory(t)
-			v2 := f.deployConfirmed(t, historyV2, 2, 0)
+			f.deployConfirmed(t, historyV2, 2, 0)
 			f.checkExternalHistory(t)
 			project := "stackpier-" + f.w.Slug
 			f.remote.mu.Lock()
 			f.remote.projectVolumes = map[string]string{project: tc.labelled}
 			f.remote.mu.Unlock()
 
-			done := f.action(t, task.ActionRemove, boolPtr(true))
-			// A project label is inventory, not permission to remove a volume.
-			var beforeDown, down, afterDown bool
+			done := f.action(t, task.ActionRemove, boolPtr(false))
+			// A project label cannot require a volume to disappear.
+			var down bool
 			for _, cmd := range f.remote.commandsFor(f.w.ServerID) {
 				switch {
 				case strings.Contains(cmd, " volume rm"), strings.Contains(cmd, " volume remove"), strings.Contains(cmd, " prune"), strings.Contains(cmd, "--volumes"):
 					t.Fatalf("attempted volume deletion: %s", cmd)
-				case strings.Contains(cmd, "docker volume ls -q --filter 'label=com.docker.compose.project="+project+"'"):
-					if down {
-						afterDown = true
-					} else {
-						beforeDown = true
-					}
 				case strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " down"):
-					if !strings.HasSuffix(cmd, " down --remove-orphans") || !beforeDown || tc.conflict {
+					if !strings.HasSuffix(cmd, " down --remove-orphans") {
 						t.Fatalf("unexpected down: %s", cmd)
 					}
 					down = true
@@ -193,20 +249,8 @@ func TestComposeExternalHistoryThroughActions(t *testing.T) {
 			yaml, env := f.remote.composeFiles[project], f.remote.composeEnvFiles[project]
 			listing := f.remote.projectVolumes[project]
 			f.remote.mu.Unlock()
-			if !beforeDown || listing != tc.labelled || yaml != tc.conflict || env != tc.conflict {
-				t.Fatalf("remove: inventoried=%t labelled=%q compose.yaml=%t .env=%t", beforeDown, listing, yaml, env)
-			}
-			if tc.conflict {
-				if done.Status != task.StatusFailed || done.ErrorCode != apperr.CodeValidationError {
-					t.Fatalf("unexplained label: %s/%s: %s", done.Status, done.ErrorCode, done.ErrorMessage)
-				}
-				f.checkRevisions(t, 2, 2)
-				f.checkExternalHistory(t)
-				f.checkAttempt(t, v2, 2, 0, true)
-				return
-			}
-			if done.Status != task.StatusSucceeded || !afterDown {
-				t.Fatalf("remove: status=%s post-down inventory=%t err=%s", done.Status, afterDown, done.ErrorMessage)
+			if !down || listing != tc.labelled || yaml || env || done.Status != task.StatusSucceeded {
+				t.Fatalf("remove: down=%t labelled=%q YAML=%t env=%t task=%s err=%s", down, listing, yaml, env, done.Status, done.ErrorMessage)
 			}
 			_, err := f.svc.Get(t.Context(), f.w.ID)
 			assertAppError(t, err, http.StatusNotFound, apperr.CodeNotFound)

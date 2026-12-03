@@ -6,18 +6,16 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
-	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
 // A different logical key must not turn an external volume into a managed one.
 func TestM4ComposeConflictingVolumeRoles(t *testing.T) {
 	const model = `{"name":"stackpier-blog","services":{"web":{"image":"example","volumes":[{"type":"volume","source":"managed","target":"/app"},{"type":"volume","source":"shared","target":"/media"}]}},"volumes":{"managed":{"name":"shared-media"},"shared":{"name":"shared-media","external":true}}}`
-	for _, op := range []string{"deploy", "purge", "keep"} {
+	for _, op := range []string{"deploy", "keep"} {
 		t.Run(op, func(t *testing.T) {
 			f := &rvFixture{files: map[string]string{rvDir + "/compose.yaml": model}, owners: map[string]string{rvExternal: "neighbor"}}
 			d := driver.NewDockerComposeDriver(f, f)
@@ -26,7 +24,8 @@ func TestM4ComposeConflictingVolumeRoles(t *testing.T) {
 			if op == "deploy" {
 				_, err = d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, DeployedRevision: 1, ComposeYAML: model})
 			} else {
-				err = d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: op == "purge"})
+				d = driver.NewDockerComposeDriver(removalHost(t, f), f)
+				err = d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}})
 			}
 			if f.owners[rvExternal] != "neighbor" {
 				t.Fatal("external volume was removed or claimed")
@@ -90,59 +89,6 @@ func TestSharedEnginePreservesPreviouslyPublishedVolumes(t *testing.T) {
 			_, retained := f.files[rvDir+"/compose.yaml"]
 			if (err != nil) != purge || retained != purge || f.running != purge || len(f.owners) != 3 {
 				t.Fatalf("err=%v retained=%v running=%v inventory=%v", err, retained, f.running, f.owners)
-			}
-		})
-	}
-}
-
-// This project has one running web container with a declared external mount.
-// The retired-volume fixture otherwise models only project presence, not IDs.
-type externalContainerFixture struct{ *rvFixture }
-
-func (f externalContainerFixture) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-	id := strings.Repeat("a", 64)
-	if strings.Contains(cmd, "container ls -aq --no-trunc") && f.running {
-		return remote.CommandResult{Stdout: id}, nil
-	}
-	if strings.Contains(cmd, "container inspect --format") && strings.HasSuffix(cmd, " -- '"+id+"'") {
-		return remote.CommandResult{Stdout: fmt.Sprintf(`{"ID":%q,"Service":"web","State":"running","AutoRemove":false,"VolumesFrom":null,"Mounts":[{"Type":"volume","Name":"shared-media","Destination":"/media","RW":true}]}`, id)}, nil
-	}
-	return f.rvFixture.Exec(ctx, target, cmd)
-}
-
-// A project label is inventory, not a receipt. In particular, an external
-// volume can carry the project label and must neither be deleted nor counted
-// as an uncleared managed volume when the recorded purge set is empty.
-func TestSharedEngineEmptyPurgeSet(t *testing.T) {
-	const model = `{"name":"stackpier-blog","services":{"web":{"image":"example","volumes":[{"type":"volume","source":"media","target":"/media"}]}},"volumes":{"media":{"name":"shared-media","external":true}}}`
-	for _, tc := range []struct {
-		name                                   string
-		complete, managed, external, extra, ok bool
-	}{
-		{"external with project label", true, false, true, false, true},
-		{"incomplete origin", false, false, true, false, false},
-		{"history includes a retired instance", true, true, true, false, false},
-		{"model not in external history", true, false, false, false, false},
-		{"unexplained labelled object", true, false, true, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &rvFixture{files: map[string]string{rvDir + "/compose.yaml": model}, owners: map[string]string{rvExternal: rvProject}, running: true}
-			if tc.extra {
-				f.owners[rvOld] = rvProject
-			}
-			d := driver.NewDockerComposeDriver(externalContainerFixture{f}, f)
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
-			err := d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: true,
-				VolumeHistory: func(_ context.Context, engine driver.ComposeEngine) (driver.ComposeVolumeHistory, error) {
-					if engine != *ref.ComposeEngine {
-						t.Fatal("history read for different engine")
-					}
-					return driver.ComposeVolumeHistory{Complete: tc.complete, HasManaged: tc.managed, External: map[string]bool{rvExternal: tc.external}}, nil
-				},
-			})
-			_, retained := f.files[rvDir+"/compose.yaml"]
-			if (err == nil) != tc.ok || retained == tc.ok || tc.ok && (len(f.down) != 1 || f.down[0] != "down --remove-orphans") || !tc.ok && len(f.down) != 0 || f.owners[rvExternal] != rvProject {
-				t.Fatalf("err=%v retained=%v down=%v inventory=%v", err, retained, f.down, f.owners)
 			}
 		})
 	}

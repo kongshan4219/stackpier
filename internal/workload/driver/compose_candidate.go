@@ -28,17 +28,25 @@ type candidateView struct {
 }
 
 // raw is the exact content uploaded to ns.ComposePath, never the published file.
-func (d *DockerComposeDriver) candidateConfigYAML(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, raw string) (ComposeNamespace, error) {
+func (d *DockerComposeDriver) prepareCandidate(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, raw string) (candidateView, error) {
 	v := candidateView{d: d, ctx: ctx, target: target, priv: priv, ns: ns, stage: path.Dir(ns.ComposePath), sources: map[[2]string]string{}, imports: map[[2]string]string{}}
 	file, err := v.document(raw, "root", ns.WorkloadDir, ns.ComposePath)
 	if err != nil {
-		return ns, err
+		return v, err
 	}
-	ns.ComposePath = file
-	return ns, nil
+	v.ns.ComposePath = file
+	return v, nil
+}
+
+func (v *candidateView) checkedResourceFile(file string) bool {
+	_, ok := v.sources[[2]string{file, "live"}]
+	return ok
 }
 
 func (v *candidateView) put(file string, data []byte) error {
+	if err := v.d.requireExecAndUploader(); err != nil {
+		return err
+	}
 	if err := v.d.uploader.Upload(v.ctx, v.target, file, bytes.NewReader(data)); err != nil {
 		return mapRemoteError(safeComposeExecError(err))
 	}
@@ -50,7 +58,7 @@ func (v *candidateView) exec(cmd string) (string, error) {
 		return "", mapRemoteError(safeComposeExecError(err))
 	}
 	if r.ExitCode != 0 {
-		return "", invalidComposeConfig()
+		return "", composeResolverError(r)
 	}
 	return r.Stdout, nil
 }

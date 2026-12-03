@@ -2,8 +2,9 @@ package driver
 
 import (
 	"context"
+	"maps"
+	"path"
 	"sort"
-	"strings"
 
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
@@ -15,14 +16,6 @@ type ComposeVolumeUse struct {
 	External                bool
 }
 
-// ComposeVolumeHistory is a conservative projection for a client that cannot
-// condition volume mutations on an instance. It can prove an empty purge set,
-// but cannot authorize a nonempty one.
-type ComposeVolumeHistory struct {
-	Complete, HasManaged bool
-	External             map[string]bool
-}
-
 func (cfg composeConfig) volumeUses() []ComposeVolumeUse {
 	uses := make([]ComposeVolumeUse, 0, len(cfg.Volumes))
 	for logical, def := range cfg.Volumes {
@@ -32,34 +25,37 @@ func (cfg composeConfig) volumeUses() []ComposeVolumeUse {
 	return uses
 }
 
-// The legacy purge path cannot constrain volume removal to an instance.
-// Neither a preceding inspect nor a successful deployment by name changes that.
-func (cfg composeConfig) requireInstanceBoundVolumes(field string) error {
-	for _, v := range cfg.Volumes {
-		if !v.External {
-			return volumeInstanceGuardUnavailable(field)
-		}
-	}
-	for _, svc := range cfg.Services {
-		for _, mount := range svc.Volumes {
-			if mount.Type == "volume" && mount.Source != "" {
-				if _, ok := cfg.Volumes[mount.Source]; !ok {
-					return invalidComposeConfig()
-				}
+// ComposeVolumeBinding identifies a direct named volume declaration in a
+// resolved service model. Neither the actual name nor the target alone suffices.
+type ComposeVolumeBinding struct {
+	Service, Target, ActualName string
+	ReadOnly                    bool
+}
+
+type deployServiceBindings map[string]map[string]directBinding
+
+func (services deployServiceBindings) namedVolumes() []ComposeVolumeBinding {
+	var result []ComposeVolumeBinding
+	for svc, bindings := range services {
+		for dst, b := range bindings {
+			if b.kind == "volume" {
+				result = append(result, ComposeVolumeBinding{svc, dst, b.source, !b.writable})
 			}
 		}
 	}
-	return nil
-}
-
-func volumeInstanceGuardUnavailable(field string) error {
-	return validationError(field, "volume_instance_guard_unavailable", "this Docker Engine client cannot constrain a managed volume operation to the verified instance")
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Service == result[j].Service {
+			return result[i].Target < result[j].Target
+		}
+		return result[i].Service < result[j].Service
+	})
+	return result
 }
 
 // Resolve even services with no existing container: a dangling logical name
 // must not disappear from the journal just because up would be the first user.
-func (cfg composeConfig) deployBindings() (map[string]map[string]directBinding, error) {
-	services := make(map[string]map[string]directBinding, len(cfg.Services))
+func (cfg composeConfig) deployBindings(checkedFile func(string) bool) (deployServiceBindings, error) {
+	services := make(deployServiceBindings, len(cfg.Services))
 	for name, svc := range cfg.Services {
 		if len(svc.VolumesFrom) != 0 {
 			return nil, unconfirmedMounts()
@@ -68,98 +64,136 @@ func (cfg composeConfig) deployBindings() (map[string]map[string]directBinding, 
 		if err != nil {
 			return nil, err
 		}
+		// Only persistent sources checked in the candidate view can explain
+		// actual binds on an existing container during an update.
+		for dst, file := range cfg.fileBindings(name) {
+			if dst == path.Clean(dst) && checkedFile(file.source) {
+				bindings[dst] = file
+			}
+		}
 		services[name] = bindings
 	}
 	return services, nil
 }
 
+type previousDeployment struct {
+	tasks, containers map[string]bool
+	loadBindings      func() ([]ComposeVolumeBinding, error)
+}
+
+func (p previousDeployment) namedBindings() (deployServiceBindings, error) {
+	records, err := p.loadBindings()
+	if err != nil {
+		return nil, err
+	}
+	prior := make(deployServiceBindings)
+	for _, b := range records {
+		if b.Service == "" || !inventoryVolumeName.MatchString(b.ActualName) || !path.IsAbs(b.Target) || path.Clean(b.Target) != b.Target {
+			return nil, unconfirmedMounts()
+		}
+		if prior[b.Service] == nil {
+			prior[b.Service] = make(map[string]directBinding)
+		}
+		if _, duplicate := prior[b.Service][b.Target]; duplicate {
+			return nil, unconfirmedMounts()
+		}
+		prior[b.Service][b.Target] = directBinding{"volume", b.ActualName, !b.ReadOnly}
+	}
+	return prior, nil
+}
+
 // up may inherit old mount sources at VOLUME targets of the replacement
 // image. Do not treat removing an attachment from YAML as proof that the
 // replacement will drop it, or parse another file to excuse a mismatch.
-func (d *DockerComposeDriver) checkDeployVolumeMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, cfg composeConfig) error {
-	candidate, err := cfg.deployBindings()
-	if err != nil {
-		return err
+func (d *DockerComposeDriver) checkDeployVolumeMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, candidate deployServiceBindings, previous *previousDeployment) ([]string, error) {
+	var retire []string
+	var prior deployServiceBindings
+	format := directMountFormat
+	if previous != nil {
+		format = deployMountFormat
 	}
-	return d.visitMounts(ctx, target, priv, projectMountFilter(project), directMountFormat, unconfirmedMounts, func(c directMountInspect) error {
+	err := d.visitMounts(ctx, target, priv, projectMountFilter(ns.ProjectName), format, unconfirmedMounts, func(c directMountInspect) error {
 		if err := c.checkAutoRemove(); err != nil {
 			return err
 		}
-		if !c.matches(candidate[c.Service], deployMounts) {
+		current := candidate[c.Service]
+		if c.matches(current, deployMounts) {
+			return nil
+		}
+		// A lookalike can copy every source label and direct mount. Only an
+		// exact ID from the committed post-deploy sample may be stopped by ID.
+		if previous == nil || !previous.containers[c.ID] || current == nil || !c.fromDeployment(ns, previous.tasks) || !c.hasDirectMountInventory() {
 			return unconfirmedMounts()
 		}
+		if prior == nil {
+			var err error
+			prior, err = previous.namedBindings()
+			if err != nil {
+				return err
+			}
+		}
+		if !canRetireNamedMounts(c, current, prior[c.Service]) {
+			return unconfirmedMounts()
+		}
+		retire = append(retire, c.ID)
 		return nil
 	})
-}
-
-func (d *DockerComposeDriver) checkPurgeVolumeMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, cfg composeConfig) error {
-	return d.checkProjectVolumeMounts(ctx, target, priv, project, cfg, purgeMounts)
-}
-
-func (d *DockerComposeDriver) checkProjectVolumeMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, cfg composeConfig, check mountCheck) error {
-	unconfirmed := unconfirmedMounts
-	if check == purgeMounts {
-		unconfirmed = unconfirmedPurge
+	if err != nil {
+		return nil, err // never hand back a partial retirement list
 	}
-	for _, svc := range cfg.Services {
-		if len(svc.VolumesFrom) != 0 {
-			// Compose passes an Engine container reference, not a set of
-			// owned volume declarations. This also applies to :ro donors.
-			return unconfirmed()
+	return retire, nil
+}
+
+// A retirement is narrower than accepting a previous model: *all* actual
+// volumes on the selected container must be the prior direct named set, and
+// every bind still has to pass the candidate's normal inheritance checks.
+func canRetireNamedMounts(c directMountInspect, candidate, prior map[string]directBinding) bool {
+	if len(prior) == 0 {
+		return false
+	}
+	bindings := maps.Clone(candidate)
+	count := 0
+	for _, m := range c.Mounts {
+		switch m.Type {
+		case "volume":
+		case "bind", "tmpfs", "image", "npipe":
+			continue
+		default:
+			return false
 		}
+		b, ok := prior[m.Destination]
+		if !ok {
+			return false
+		}
+		bindings[m.Destination] = b
+		count++
 	}
-	// Include orphans, one-offs and containers without a config hash. Removal
-	// can discard evidence, and up's create and start select different sets.
-	return d.visitMounts(ctx, target, priv, projectMountFilter(project), directMountFormat, unconfirmed, func(c directMountInspect) error {
+	// matches checks unique destinations, kinds, sources and RW.
+	return count == len(prior) && c.matches(bindings, deployMounts)
+}
+
+// Independent of the model: even a project-only down must not trigger the
+// Engine's implicit cleanup of an auto-remove container's volumes.
+func (d *DockerComposeDriver) checkPlainDownMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, attached map[string]bool) error {
+	return d.visitMounts(ctx, target, priv, projectMountFilter(project), downMountFormat, unconfirmedVolumePreservation, func(c directMountInspect) error {
 		if err := c.checkAutoRemove(); err != nil {
 			return err
 		}
-		bindings, err := cfg.directBindings(cfg.Services[c.Service].Volumes)
-		if err != nil || !c.matches(bindings, check) {
-			return unconfirmed()
+		if c.Mounts == nil {
+			return directoryReferencesUnknown()
+		}
+		for _, m := range c.Mounts {
+			switch m.Type {
+			case "volume":
+				if !inventoryVolumeName.MatchString(m.Name) {
+					return directoryReferencesUnknown()
+				}
+				attached[m.Name] = true
+			case "tmpfs", "image", "bind", "npipe":
+			default:
+				return directoryReferencesUnknown()
+			}
 		}
 		return nil
 	})
-}
-
-// Ordinary down needs no binding or ledger proof for its AutoRemove veto. A
-// missing-model purge must additionally preserve any possible volume attachment:
-// after down an unlabelled volume may be invisible even if the YAML is restored.
-func (d *DockerComposeDriver) checkPlainDownMounts(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, missingModelPurge bool) error {
-	filter := projectMountFilter(project)
-	if !missingModelPurge {
-		return d.visitMounts(ctx, target, priv, filter, downMountFormat, unconfirmedVolumePreservation, directMountInspect.checkAutoRemove)
-	}
-	unconfirmed := func() error {
-		return validationError("purge_volumes", "volume_ownership_unconfirmed", "cannot exclude volume attachments without the published Compose model; refusing down to preserve container evidence")
-	}
-	return d.visitMounts(ctx, target, priv, filter, downMountFormat, unconfirmed, func(c directMountInspect) error {
-		if !c.excludesVolumes() {
-			return unconfirmed()
-		}
-		return nil
-	})
-}
-
-func unconfirmedPurge() error {
-	return validationError("purge_volumes", "volume_ownership_unconfirmed", "cannot establish an empty managed-volume cleanup set on the bound Docker Engine")
-}
-
-// A label search can contradict an empty deletion set; it cannot create one.
-// Never delete or adopt a discovered object. Known external names may remain.
-func (d *DockerComposeDriver) verifyVolumeInventory(ctx context.Context, target remote.Target, priv dockerPrivilege, project string, external map[string]bool) error {
-	cmd := cLocaleCmd(priv.dockerEnv() + "docker volume ls -q --filter " + ShellQuote("label=com.docker.compose.project="+project))
-	res, err := d.exec.Exec(ctx, target, cmd)
-	if err != nil {
-		return mapRemoteError(safeComposeExecError(err))
-	}
-	if res.ExitCode != 0 {
-		return classifyComposeError("inspect managed project volumes", res.ExitCode, res.Stderr)
-	}
-	for _, name := range strings.Fields(res.Stdout) {
-		if !external[name] {
-			return unconfirmedPurge()
-		}
-	}
-	return nil
 }

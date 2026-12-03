@@ -14,8 +14,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
-// A read-only empty-project check on an unbound Engine does not establish a
-// complete volume history. This matters for drafts migrated from older writers.
+// Empty drafts can be removed, but not by silently accepting legacy purge.
 func TestUnboundDraftExplicitPurge(t *testing.T) {
 	f := &rvFixture{files: map[string]string{}, owners: map[string]string{}}
 	rm := &mockStreamRemote{execFn: func(ctx context.Context, t remote.Target, cmd string) (remote.CommandResult, error) {
@@ -32,7 +31,7 @@ func TestUnboundDraftExplicitPurge(t *testing.T) {
 	}
 	r.PurgeVolumes = true
 	if err := d.Remove(t.Context(), r); err == nil {
-		t.Fatal("unbound draft reported a verified empty purge set")
+		t.Fatal("unbound draft accepted purge")
 	}
 	if len(f.down) != 0 {
 		t.Fatalf("unbound draft issued down: %v", f.down)
@@ -43,21 +42,45 @@ func TestUnboundDraftExplicitPurge(t *testing.T) {
 // container evidence; its unlabelled volumes cannot be rediscovered by label.
 func removalHost(t *testing.T, f *rvFixture, containers ...listedReplica) *mockStreamRemote {
 	t.Helper()
-	return &mockStreamRemote{customComposeConfig: true, execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+	containers = slices.Clone(containers)
+	return &mockStreamRemote{customComposeConfig: true, uploadFn: f.Upload, execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 		var r remote.CommandResult
 		switch {
+		case strings.HasSuffix(cmd, "docker container ls -aq --no-trunc"), strings.HasSuffix(cmd, "docker container ls -aq --filter 'label=com.docker.compose.project="+rvProject+"'"):
+			for _, c := range containers {
+				r.Stdout += c.ID + "\n"
+			}
+		case strings.HasSuffix(cmd, "docker volume ls -q --filter driver=local"):
+			r.Stdout = strings.Join(slices.Sorted(maps.Keys(f.owners)), "\n")
+		case strings.HasSuffix(cmd, "docker volume ls -q"):
+			t.Fatal("directory clearance must query only local-driver volumes")
+		case strings.Contains(cmd, "docker volume inspect"):
+			for name := range f.owners {
+				if strings.HasSuffix(cmd, " -- '"+name+"'") {
+					r.Stdout = fmt.Sprintf(`{"Name":%q,"Driver":"local","Scope":"local","Mountpoint":%q,"Device":""}`, name, "/var/lib/docker/volumes/"+name+"/_data")
+					return r, nil
+				}
+			}
+			t.Fatal("unknown volume")
+		case strings.Contains(cmd, "realpath -e -P -z"):
+			for p, data := range f.files {
+				if strings.HasSuffix(cmd, "< '"+p+"'") {
+					r.Stdout = data
+					break
+				}
+			}
+		case strings.Contains(cmd, "print $3, $4, $5"):
+			r.Stdout = "8:1 / /\n"
 		case strings.Contains(cmd, "docker container ls -aq --no-trunc"):
 			if !strings.HasSuffix(cmd, "docker container ls -aq --no-trunc --filter 'label=com.docker.compose.project="+rvProject+"'") || !strings.Contains(cmd, "DOCKER_HOST='unix:///run/test-engine.sock'") {
 				t.Fatal("expected all project containers on the bound Engine, including stopped one-offs and orphans")
 			}
-			if f.running {
-				for _, c := range containers {
-					r.Stdout += c.ID + "\n"
-				}
+			for _, c := range containers {
+				r.Stdout += c.ID + "\n"
 			}
 		case strings.Contains(cmd, "docker container inspect"):
 			for _, c := range containers {
-				if f.running && strings.HasSuffix(cmd, " -- '"+c.ID+"'") {
+				if strings.HasSuffix(cmd, " -- '"+c.ID+"'") {
 					r.Stdout = projectInspect(t, cmd, c.inspectedReplica)
 					return r, nil
 				}
@@ -65,7 +88,17 @@ func removalHost(t *testing.T, f *rvFixture, containers ...listedReplica) *mockS
 			t.Fatal("inspect did not address a current project container by full ID")
 		case strings.HasSuffix(cmd, "docker compose -p '"+rvProject+"' down"):
 			f.down = append(f.down, "down")
-			f.running = false
+			// The login environment may set COMPOSE_REMOVE_ORPHANS=true. Only an
+			// explicit false prevents it from widening this missing-model down.
+			removeOrphans := !strings.Contains(cmd, "COMPOSE_REMOVE_ORPHANS=false ")
+			containers = slices.DeleteFunc(containers, func(c listedReplica) bool { return removeOrphans || c.oneoff != "True" })
+			f.running = slices.ContainsFunc(containers, func(c listedReplica) bool { return c.State.Status == "running" })
+		case strings.HasSuffix(cmd, " down --remove-orphans"):
+			res, err := f.Exec(ctx, target, cmd)
+			if err == nil && res.ExitCode == 0 {
+				containers = nil
+			}
+			return res, err
 		default:
 			return f.Exec(ctx, target, cmd)
 		}
@@ -81,32 +114,40 @@ func publishedVolumeHost(t *testing.T, f *rvFixture) remote.Executor {
 	return removalHost(t, f, c)
 }
 
-func TestMissingComposePurgePreservesMountEvidenceAcrossRetries(t *testing.T) {
-	const model = `{"services":{"web":{"image":"example"}}}`
-	first := replica("a", "web", "False", true)
-	first.Mounts = []replicaMount{}
-	orphan := replica("b", "retired", "True", false)
-	// Deliberately no project label. The hex name does not identify an owner.
-	name := strings.Repeat("ab", 32)
-	orphan.Mounts = []replicaMount{{Type: "volume", Name: name, Destination: "/cache", RW: true}}
-	f := &rvFixture{files: map[string]string{}, owners: map[string]string{name: ""}, running: true}
-	d := driver.NewDockerComposeDriver(removalHost(t, f, first, orphan), f)
-	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
-	req := driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: true, VolumeHistory: func(context.Context, driver.ComposeEngine) (driver.ComposeVolumeHistory, error) {
-		return driver.ComposeVolumeHistory{Complete: true}, nil
-	}}
-	for _, attempt := range []string{"missing", "still missing", "restored"} {
-		if attempt == "restored" {
-			f.files[rvDir+"/compose.yaml"] = model
-		}
-		err := d.Remove(t.Context(), req)
-		var e *apperr.AppError
-		if !errors.As(err, &e) || e.Code != apperr.CodeValidationError || !f.running || len(f.down) != 0 {
-			t.Errorf("%s: err=%v, down=%v, container evidence present=%t", attempt, err, f.down, f.running)
-		}
-	}
-	if f.files[rvDir+"/compose.yaml"] != model {
-		t.Error("retry deleted the restored model despite the unknown attached volume")
+func TestMissingComposePlainDownPreservesVolumes(t *testing.T) {
+	for _, oneOff := range []bool{false, true} {
+		t.Run(fmt.Sprintf("one-off=%t", oneOff), func(t *testing.T) {
+			name := strings.Repeat("ab", 32) // unlabelled anonymous volume
+			service := replica("a", "web", "False", true)
+			service.State.Status = "running"
+			service.Mounts = []replicaMount{{Type: "volume", Name: name, Destination: "/cache", RW: true}}
+			containers := []listedReplica{service}
+			if oneOff {
+				c := replica("b", "retired", "True", false)
+				c.Mounts = []replicaMount{}
+				containers = append(containers, c)
+			}
+			f := &rvFixture{files: map[string]string{}, owners: map[string]string{name: ""}, running: true}
+			host := removalHost(t, f, containers...)
+			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			err := driver.NewDockerComposeDriver(host, f).Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}})
+			_, volumePresent := f.owners[name]
+			var removed, verified bool
+			for _, call := range host.snapshotCmds() {
+				if strings.Contains(call.Cmd, "docker container ls -aq --filter 'label=com.docker.compose.project="+rvProject+"'") {
+					verified = true
+				}
+				if strings.HasSuffix(call.Cmd, "rm -rf -- '"+rvDir+"'") {
+					removed = true
+				}
+			}
+			if oneOff && (err == nil || !strings.Contains(err.Error(), "verify managed project is absent")) {
+				t.Fatalf("expected residual project to veto directory deletion: %v", err)
+			}
+			if (err != nil) != oneOff || removed == oneOff || !verified || !volumePresent || !slices.Equal(f.down, []string{"down"}) {
+				t.Fatalf("err=%v removed=%t verified=%t retained volume=%t down=%v", err, removed, verified, volumePresent, f.down)
+			}
+		})
 	}
 }
 
@@ -120,13 +161,13 @@ func TestComposeDownAutoRemove(t *testing.T) {
 			down, success     bool
 		}{
 			{"run --rm with anonymous volume", false, true, "anonymous", false, false},
-			{"run --rm even matching external", true, true, "volume", false, false},
+			{"run --rm even matching external", false, true, "volume", false, false},
 			{"run --rm with donor", false, true, "donor", false, false},
 			{"run --rm unknown mount type", false, true, "unknown", false, false},
 			{"run --rm with bind only", false, true, "bind", true, true},
 			{"ordinary volume", false, false, "volume", true, true},
 			{"ordinary donor", false, false, "donor", true, true},
-			{"explicit purge bind only", true, false, "bind", true, yaml},
+			{"explicit purge bind only", true, false, "bind", false, false},
 			{"explicit purge with old donor", true, false, "donor", false, false},
 		} {
 			t.Run(fmt.Sprintf("yaml=%t/%s", yaml, tc.name), func(t *testing.T) {
@@ -134,7 +175,10 @@ func TestComposeDownAutoRemove(t *testing.T) {
 				if yaml {
 					f.files[rvDir+"/compose.yaml"] = model
 				}
-				c := replica("b", "web", "True", false)
+				c := replica("b", "web", "False", true)
+				if tc.autoRemove {
+					c = replica("b", "web", "True", false)
+				}
 				c.HostConfig.AutoRemove = tc.autoRemove
 				c.State.Status = "running"
 				c.Mounts = []replicaMount{{Type: tc.kind, Destination: "/data", RW: true}}
@@ -153,19 +197,14 @@ func TestComposeDownAutoRemove(t *testing.T) {
 				}
 				d := driver.NewDockerComposeDriver(removalHost(t, f, c), f)
 				ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
-				err := d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: tc.purge, VolumeHistory: func(context.Context, driver.ComposeEngine) (driver.ComposeVolumeHistory, error) {
-					if !tc.purge {
-						t.Fatal("ordinary uninstall depends on volume history")
-					}
-					return driver.ComposeVolumeHistory{Complete: true, External: map[string]bool{rvExternal: true}}, nil
-				}})
+				err := d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: tc.purge})
 				if !tc.success {
 					var e *apperr.AppError
 					if !errors.As(err, &e) || e.Code != apperr.CodeValidationError {
 						t.Fatalf("want volume validation failure, got %v", err)
 					}
-					wantReason := "volume_ownership_unconfirmed"
-					if tc.autoRemove && (yaml || !tc.purge) {
+					wantReason := "unsupported"
+					if !tc.purge {
 						wantReason = "volume_auto_remove_unconfirmed"
 					}
 					if details, _ := e.Details.(map[string]any); details["reason"] != wantReason {
@@ -180,8 +219,9 @@ func TestComposeDownAutoRemove(t *testing.T) {
 						wantDown = []string{"down"}
 					}
 				}
-				if (err == nil) != tc.success || f.running == tc.down || !slices.Equal(f.down, wantDown) {
-					t.Fatalf("err=%v down=%v running=%t; want success=%t down=%t", err, f.down, f.running, tc.success, tc.down)
+				residualOneOff := tc.down && !yaml && c.oneoff == "True"
+				if (err == nil) != (tc.success && !residualOneOff) || f.running != (!tc.down || residualOneOff) || !slices.Equal(f.down, wantDown) {
+					t.Fatalf("err=%v down=%v running=%t residual one-off=%t", err, f.down, f.running, residualOneOff)
 				}
 			})
 		}
@@ -216,18 +256,13 @@ func TestComposeDownRejectsIncompleteInspect(t *testing.T) {
 	}
 }
 
-// A ledger read failure is irrelevant to ordinary uninstall, even when the
-// deployed model uses volumes and the daemon still holds a retired volume.
-func TestComposeOrdinaryRemoveDoesNotReadVolumeHistory(t *testing.T) {
+// Leaving retired volumes is a successful uninstall, not a partial purge.
+func TestComposeOrdinaryRemovePreservesRetiredVolumes(t *testing.T) {
 	owners := map[string]string{rvOld: rvProject, rvCurrent: rvProject, rvExternal: "", rvForeign: "neighbor"}
 	f := &rvFixture{files: map[string]string{rvDir + "/compose.yaml": rvRevision(t, false)}, owners: maps.Clone(owners), running: true}
 	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 	err := driver.NewDockerComposeDriver(publishedVolumeHost(t, f), f).Remove(t.Context(), driver.RemoveComposeRequest{
 		ControlRequest: driver.ControlRequest{WorkloadRef: ref},
-		VolumeHistory: func(context.Context, driver.ComposeEngine) (driver.ComposeVolumeHistory, error) {
-			t.Error("ordinary remove requested volume history")
-			return driver.ComposeVolumeHistory{}, errors.New("ledger unavailable")
-		},
 	})
 	if err != nil {
 		t.Fatalf("ordinary remove: %v", err)

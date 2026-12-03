@@ -19,7 +19,7 @@ func TestComposeVolumeInheritance(t *testing.T) {
 	const empty = `{"services":{"web":{"image":"floating"}}}`
 	const anon = `{"services":{"web":{"image":"floating","volumes":[{"type":"volume","target":"/data"}]}}}`
 	const external = `{"services":{"web":{"image":"floating","volumes":[{"type":"volume","source":"media","target":"/data"}]}},"volumes":{"media":{"name":"private-volume","external":true}}}`
-	for _, op := range []string{"up", "up --no-start", "purge"} {
+	for _, op := range []string{"up", "up --no-start"} {
 		for _, tc := range []struct {
 			name, model, service, source, destination string
 			ok                                        bool
@@ -29,7 +29,7 @@ func TestComposeVolumeInheritance(t *testing.T) {
 			{"container volumes_from", `{"services":{"web":{"image":"floating","volumes_from":["container:private-donor:ro"]}}}`, "", "", "", false},
 			{"possible image VOLUME", empty, "web", "private-volume", "/data", false},
 			{"explicit anonymous no proof", anon, "web", strings.Repeat("ab", 32), "/data", false},
-			{"old bind can be inherited at image VOLUME", empty, "web", "/private-old-bind", "/data", op == "purge"},
+			{"old bind can be inherited at image VOLUME", empty, "web", "/private-old-bind", "/data", false},
 			{"old donor absent from model", empty, "web", "", "", false},
 			{"external name wrong target", external, "web", "private-volume", "/unrelated", false},
 			{"external on orphan", external, "old", "private-volume", "/data", false},
@@ -93,21 +93,14 @@ func TestComposeVolumeInheritance(t *testing.T) {
 				}}
 				d := driver.NewDockerComposeDriver(host, nil)
 				ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}
-				var err error
-				if op == "purge" {
-					err = d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: true, VolumeHistory: func(context.Context, driver.ComposeEngine) (driver.ComposeVolumeHistory, error) {
-						return driver.ComposeVolumeHistory{Complete: true, External: map[string]bool{"private-volume": true}}, nil
-					}})
-				} else {
-					state := driver.DesiredStateRunning
-					if op != "up" {
-						state = driver.DesiredStateStopped
-					}
-					_, err = d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, DeployedRevision: 1, DesiredState: state, ComposeYAML: tc.model, PrepareVolumes: func(context.Context, driver.ComposeEngine, []driver.ComposeVolumeUse) (func(context.Context) error, error) {
-						journal = true
-						return func(context.Context) error { return nil }, nil
-					}})
+				state := driver.DesiredStateRunning
+				if op != "up" {
+					state = driver.DesiredStateStopped
 				}
+				_, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, DeployedRevision: 1, DesiredState: state, ComposeYAML: tc.model, PrepareVolumes: func(context.Context, driver.ComposeEngine, []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+					journal = true
+					return func(context.Context) error { return nil }, nil
+				}})
 				if (err == nil) != tc.ok || action != tc.ok || (!tc.ok && (published || journal)) {
 					t.Fatalf("err=%v action=%t published=%t journal=%t; want permitted=%t", err, action, published, journal, tc.ok)
 				}

@@ -204,11 +204,17 @@ const dbWriteTimeout = 5 * time.Second
 // Patch partially updates a server record. Omitted pointer fields preserve their stored values.
 // Changing host or port automatically clears host_key_fingerprint and resets status to unknown.
 func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, error) {
+	// Keep connection invalidation in the same operation as the DB mutation.
+	release, err := s.repo.AcquireOperation(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	defer release()
 	var (
 		endpointChanged   bool
 		connectionChanged bool
 	)
-	updated, err := s.repo.UpdateInTx(ctx, id, func(existing Server) (Server, bool, error) {
+	updated, err := s.repo.updateInTxLocked(ctx, id, func(existing Server) (Server, bool, error) {
 		next := existing
 		changed := false
 		connChanged := false
@@ -324,7 +330,12 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 
 // Delete removes a server if no workloads reference it.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	err := s.repo.Delete(ctx, id)
+	release, err := s.repo.AcquireOperation(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = s.repo.deleteLocked(ctx, id)
 	if errors.Is(err, ErrNotFound) {
 		return notFoundError(id)
 	}
