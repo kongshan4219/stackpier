@@ -125,7 +125,7 @@ StackPier 旨在成为个人长期运行在一台 **7×24 在线 Linux 服务器
 
 - **`binary`**：引用已上传成品与可选启动参数/配置文件/环境变量，分发至受管目录并由受管 `systemd` 服务管理启停、重启与 `journalctl` 日志查看。
 - **`systemd_service`**：配置启动命令、工作目录、运行用户与环境变量，生成受管 `systemd` 服务并控制启停、重启与日志查看。
-- **`docker_compose`**：提交 Compose YAML 与可选环境变量，以隔离项目名运行 `docker compose up/start/stop/restart/logs`；卸载默认保留数据卷，仅在显式指定时清理卷。
+- **`docker_compose`**：提交 Compose YAML 与可选环境变量，以隔离项目名运行 `docker compose up/start/stop/restart/logs`；卸载默认保留数据卷，显式清卷才按实际卷名处理；被其他容器引用的卷或工作负载目录予以保留，继续卸载其余部分。
 - **`systemd_timer`**：配置命令/受管脚本、环境变量与定时规则（同时兼容 systemd 原生 `OnCalendar` 表达式与标准 5 段 Cron 表达式，后者由后端转换后统一经目标机 `systemd-analyze calendar` 校验），落地为受管 `oneshot` 服务与定时器；`start`/`stop` 控制启用/停用定时计划，`trigger` 立即执行一次，日志取自 `journalctl`。
 
 通用控制行为：

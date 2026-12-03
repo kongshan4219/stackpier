@@ -170,12 +170,11 @@
 | --- | --- | --- |
 | `compose_volume_origins` | `workload_id` 主键，`complete`（0/1）、`endpoint`、`engine_id` | 迁移时对所有已有 Compose 记录保守登记不完整，不回填任何卷。仅新草稿通过原有空项目检查后，可在首次绑定 Engine、置 `remote_touched` 的同一事务登记完整起点。起点缺失按不完整处理，后续部署成功不提升可信度。 |
 | `compose_volume_attempts` | 主键 `(workload_id, attempt_id)`；`endpoint`、`engine_id`、`revision`、`confirmed`（0/1） | 在可能变更卷的远端动作前，以唯一尝试 ID（如任务 ID）登记实际使用的有效模型修订。同修订重试不覆盖旧尝试；不依赖任务保留期。 |
-| `compose_volume_items` | 主键 `(workload_id, attempt_id, logical_name)`；`actual_name`、`role`（`managed` / `external`）、`instance` | 与尝试同事务登记所有逻辑卷。受管项初始无实例；external 排除从提交起立即生效，可记录已复核的实例，未知时按实际名保守排除。 |
+| `compose_volume_items` | 主键 `(workload_id, attempt_id, logical_name)`；`actual_name`、`role`（`managed` / `external`）、`instance` | 与尝试同事务登记逻辑卷及实际名称。external 排除按实际名生效；`instance` 是 `011` 的兼容字段，不作为新部署或清理的前提。 |
 
-- 起点与尝试外键引用 `workloads(id)`，卷项以复合外键引用尝试，均 `ON DELETE CASCADE`。以工作负载 ID、绑定端点和 Engine ID 隔离，不以项目名或 slug 继承。账本不保存 `.env`、完整模型或 inspect 文本，不改变 HTTP 合同。
-- 只有本次动作成功且运行时在同一 Engine 验证**归属及实例**后，才以单个事务核对全部受管逻辑名、实际名并写入非空实例标记，确认该尝试。崩溃、部分成功或落库失败均保留待确认项，不从后续同名对象补认。同名不同实例分别保留；模型不再声明的历史项不丢弃。
-- 清理对账须读取完整起点和所有尝试。零卷动作也必须登记尝试；仅绑定、尚无尝试记录不能证明清理集为空。存在 Engine 不匹配的尝试或未确认的受管项时，清单不完整；external 与历史受管证据相交时，按 `(actual_name, instance)` 排除，即使该 external 尝试未成功也不恢复旧权利。未知实例的 external 对该实际名全部实例行使否决，不能据此正向确认现场对象；若与不能逐实例排除的受管回执同名，清单不完整，不能将否决误报为完整空集。清单不完整不得返回可清理的受管候选；具备完整起点且只尝试过零卷或 external 时，可得到完整的空受管集合。
-- 清单只供重新现场复核。名字、项目标签、修订号、未占用或新鲜 inspect 均不是按实例删除的原语；无法在动作时约束实例则拒绝，不退回 `down -v` 或按名重试。默认保卷卸载不要求完整账本。
+- 起点与尝试外键引用 `workloads(id)`，卷项以复合外键引用尝试，均 `ON DELETE CASCADE`。按工作负载 ID、绑定端点和 Engine ID 隔离，不以 slug 继承，不保存环境变量或完整 inspect 输出。
+- 卷历史回答“当前及以前的有效部署模型使用过哪些实际名称”，不是卷实例凭证。部署尝试状态与受管 / external 角色分别记录；不构造实例 ID 去填充旧字段，不从不存在的历史中猜卷名。同名替换不改变名称的含义。
+- 显式清理按实际名去重，排除 external；来源不明的条目不能依据标签补认。占用判断读取现场容器，不从历史表推断，执行规则见[远端运行时 §3.3](remote-runtime-spec.md#33-docker_composedocker-compose-项目)。默认卸载不需要受管卷清单。
 
 ### 3.6 `tasks`（里程碑 `M3`）
 
