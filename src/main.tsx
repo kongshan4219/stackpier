@@ -8,6 +8,7 @@ import { Overview } from "./overview";
 import { ArtifactsPage, TasksPage } from "./resources";
 import { ServersPage } from "./servers";
 import { ErrorNotice, Icon } from "./ui";
+import { VolumesPage } from "./volumes";
 import { WorkloadsPage } from "./workloads";
 import "./styles.css";
 
@@ -16,6 +17,7 @@ const pages = {
   servers: { title: "服务器", detail: "服务器详情", icon: "server" },
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
   artifacts: { title: "成品库", detail: "成品详情", icon: "package" },
+  volumes: { title: "Docker 卷", detail: "Docker 卷", icon: "database" },
   tasks: { title: "任务记录", detail: "任务详情", icon: "clipboard-list" },
 } as const;
 
@@ -26,7 +28,7 @@ type Theme = "light" | "dark";
 
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
-  { label: "部署与运行", pages: ["artifacts", "tasks"] },
+  { label: "部署与运行", pages: ["artifacts", "volumes", "tasks"] },
 ];
 
 function readRoute(): Route {
@@ -197,7 +199,7 @@ function App() {
   }
 
   const viewProps = { api, refresh, selectedId: route.id, readOnly: !connected };
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, artifacts: ArtifactsPage, tasks: TasksPage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, artifacts: ArtifactsPage, volumes: VolumesPage, tasks: TasksPage };
   const View = views[route.page];
 
   return <>
@@ -209,7 +211,7 @@ function App() {
     <div className="workspace">
       <header className="topbar">
         <div className="breadcrumbs"><button type="button" className="icon-button menu-toggle" aria-label="打开导航" onClick={() => sidebar.current?.showModal()}><Icon name="menu" size={21} /></button>
-          <span className="breadcrumb-root">{route.id ? <a href={"#/" + route.page}>{current.title}</a> : "工作空间"}</span><Icon name="chevron-right" size={13} /><span>{route.id ? "详情" : current.title}</span>
+          <span className="breadcrumb-root">{route.id ? <a href={"#/" + route.page}>{current.title}</a> : "工作空间"}</span><Icon name="chevron-right" size={13} /><span>{route.id && route.page === "volumes" ? "按服务器" : route.id ? "详情" : current.title}</span>
         </div>
         <div className="top-actions">
           <span className="mode-label" data-live={connected}><i />{connected ? "后端已连接" : "演示数据"}</span>

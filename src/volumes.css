@@ -1,0 +1,18 @@
+.volumes-page { display: grid; gap: 16px; min-width: 0; }
+.volumes-toolbar, .volumes-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
+.volumes-toolbar .field { width: min(100%, 340px); }
+.volumes-toolbar .text-link { min-height: 36px; }
+.volumes-actions { align-items: center; }
+.volumes-message { margin: 0 16px 12px; }
+.volumes-message .error-notice { margin-bottom: 0; }
+.volumes-message > button { margin-top: 7px; }
+.volumes-table th, .volumes-table td { vertical-align: top; }
+.volumes-table td { overflow-wrap: anywhere; }
+.volumes-table td > small, .volumes-mounts small { display: block; margin-top: 3px; }
+.volumes-table table { min-width: 40rem; }
+.volumes-mounts summary { cursor: pointer; white-space: nowrap; }
+.volumes-mounts ul { margin: 7px 0 0; padding-left: 15px; }
+.volumes-mounts li + li { margin-top: 5px; }
+.volumes-dialog dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; }
+.volumes-dialog dt { color: var(--muted); }
+.volumes-dialog dd { margin: 0; overflow-wrap: anywhere; }

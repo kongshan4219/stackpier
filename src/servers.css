@@ -98,20 +98,17 @@
   min-width: 0;
 }
 
-.servers-list-wrap,
-.servers-volume-wrap {
+.servers-list-wrap {
   overflow-x: auto;
 }
 
-.servers-page .servers-list,
-.servers-page .servers-volume-table {
+.servers-page .servers-list {
   width: 100%;
   border-collapse: collapse;
   min-width: 0;
 }
 
-.servers-page .servers-list td,
-.servers-page .servers-volume-table td {
+.servers-page .servers-list td {
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -130,8 +127,7 @@
   background: var(--accent-soft, #efedfb);
 }
 
-.servers-host > span,
-.servers-volume-table td > small {
+.servers-host > span {
   display: block;
 }
 
@@ -307,14 +303,6 @@
   gap: 0.5rem;
   margin: 0.625rem 0 0;
   font-size: 0.75rem;
-}
-
-.servers-volume-table th:last-child {
-  white-space: nowrap;
-}
-
-.servers-volume-table td:last-child {
-  min-width: 5.5rem;
 }
 
 .servers-dialog {

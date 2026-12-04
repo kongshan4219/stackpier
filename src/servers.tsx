@@ -2,8 +2,10 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError } from "./api";
 import type { Api } from "./api";
-import type { Metric, Server, Volume } from "./types";
+import { useQuery } from "./query";
+import type { Metric, Server } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import { VolumeInventory } from "./volumes";
 import "./servers.css";
 
 interface ServersPageProps {
@@ -11,40 +13,6 @@ interface ServersPageProps {
   selectedId?: string;
   refresh: number;
   readOnly?: boolean;
-}
-
-type Query<T> = { data?: T; error?: unknown; loading: boolean };
-
-function useQuery<T>(read: (signal: AbortSignal) => Promise<T>, refresh: number | string) {
-  const [state, setState] = useState<Query<T>>({ loading: true });
-  const [revision, setRevision] = useState(0);
-  const active = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    active.current = controller;
-    setState((previous) => ({ data: previous.data, loading: true }));
-    read(controller.signal).then(
-      (data) => {
-        if (!controller.signal.aborted) setState({ data, loading: false });
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) {
-          setState((previous) => ({ data: previous.data, error, loading: false }));
-        }
-      },
-    );
-    return () => controller.abort();
-  }, [read, refresh, revision]);
-
-  return {
-    ...state,
-    reload: () => setRevision((previous) => previous + 1),
-    replace(data: T) {
-      active.current?.abort();
-      setState({ data, loading: false });
-    },
-  };
 }
 
 function withoutCredentials({ ssh_secret: _secret, ssh_passphrase: _passphrase, ...server }: Server & {
@@ -243,7 +211,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
       {server && (
         <>
           <ServerMonitoring api={api} path={path} server={server} refresh={refresh} />
-          <ServerVolumes api={api} path={path} refresh={refresh} readOnly={readOnly} />
+          <VolumeInventory api={api} server={server} refresh={refresh} readOnly={readOnly} linked />
         </>
       )}
       {editing && !readOnly && (
@@ -696,85 +664,5 @@ function Trend({ resource, points, from, to, gap }: {
         </div>
       )}
     </figure>
-  );
-}
-
-const volumeStates: Record<string, string> = {
-  in_use: "使用中", unused: "未使用", absent: "已不存在", unknown: "待核实",
-};
-
-function ServerVolumes({ api, path, refresh, readOnly }: PageContext & { path: string }) {
-  const read = useCallback(async (signal: AbortSignal) => (
-    await api<Volume[]>(`${path}/docker-volumes`, { signal })
-  ).data, [api, path]);
-  const volumes = useQuery(read, refresh);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState<unknown>();
-  const [message, setMessage] = useState("");
-
-  async function refreshVolumes() {
-    setRefreshing(true);
-    setRefreshError(undefined);
-    setMessage("");
-    try {
-      const { data } = await api<Volume[]>(`${path}/docker-volumes/refresh`, { method: "POST" });
-      volumes.replace(data);
-      setMessage("卷清单已刷新。");
-    } catch (error) {
-      setRefreshError(error);
-      volumes.reload();
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
-  const reason = refreshError instanceof ApiError ? refreshError.details?.reason : undefined;
-  const refreshHint = reason === "server_offline" ? "服务器离线，暂时无法盘点 Docker 卷。" :
-    reason === "workload_busy" ? "有工作负载操作进行中，请稍后刷新。" : undefined;
-
-  return (
-    <section className="panel servers-panel" aria-label="Docker 卷">
-      <header className="panel-header servers-header">
-        <div>
-          <h2>Docker 卷</h2>
-          <p className="muted">已记录的当前和历史挂载</p>
-        </div>
-        {!readOnly && (
-          <button type="button" className="button ghost" disabled={refreshing} onClick={refreshVolumes}>
-            <Icon name="refresh" size={15} />{refreshing ? "正在盘点…" : "刷新卷清单"}
-          </button>
-        )}
-      </header>
-      {(refreshing || message) && <p className="muted" role="status">{refreshing ? "正在读取远端卷状态…" : message}</p>}
-      {refreshHint ? <p className="servers-last-error" role="alert">{refreshHint}</p> : refreshError != null && <ErrorNotice error={refreshError} />}
-      {volumes.error != null && (
-        <div className="servers-feedback">
-          <ErrorNotice error={volumes.error} />
-          <button type="button" className="button ghost" onClick={volumes.reload}>重新读取卷清单</button>
-        </div>
-      )}
-      {volumes.loading && !volumes.data && <p className="muted" role="status">正在读取卷清单…</p>}
-      {volumes.data && (volumes.data.length ? (
-        <div className="table-scroll servers-volume-wrap" tabIndex={0} role="region" aria-label="Docker 卷清单">
-          <table className="data-table servers-volume-table">
-            <thead><tr><th scope="col">卷名</th><th scope="col">状态</th><th scope="col">当前挂载</th><th scope="col">最近核实</th></tr></thead>
-            <tbody>
-              {volumes.data.map((volume) => {
-                const mounts = volume.mounts?.filter((mount) => mount.current) ?? [];
-                const users = [...new Set(mounts.map((mount) => mount.workload_name || mount.workload_slug).filter(Boolean))];
-                return (
-                  <tr key={volume.id}>
-                    <td><strong className="mono">{volume.name}</strong><small className="muted">{volume.external ? "外部卷" : volume.managed ? "受管卷" : "已观察卷"}</small></td>
-                    <td>{volumeStates[volume.state] ?? volumeStates.unknown}</td>
-                    <td>{mounts.length ? `${mounts.length} 处${users.length ? ` · ${users.join("、")}` : ""}` : "—"}</td>
-                    <td>{displayDate(volume.last_checked_at)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : <Empty title="暂无 Docker 卷记录" />)}
-    </section>
   );
 }

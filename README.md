@@ -1,6 +1,6 @@
 # StackPier Web
 
-StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联调。初版包含运行总览、服务器与监控、工作负载、成品库和任务记录。
+StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联调。初版包含运行总览、服务器与监控、工作负载、成品库、Docker 卷管理和任务记录。
 
 ## 本地开发
 
