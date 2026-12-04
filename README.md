@@ -5,7 +5,7 @@
 ## 当前范围与边界
 
 - 本仓库交付 **Go + SQLite 后端**，通过 HTTP API、任务入口和自动化测试独立验收。
-- 交互原型、Web 前端开发与 API 联调由独立前端项目负责，见[产品设计 §6](docs/product/product-design.md#6-交付路线)。
+- 独立前端项目依据[HTTP API 协议规范](docs/spec/api-protocol-spec.md)自行安排开发与联调，可参考[前端对接说明](.agents/frontend-integration.md)。
 - **权威合同**：产品需求、系统架构、技术规范与验收标准以本仓库 `docs/` 正式主题文档为唯一权威来源。
 
 ## 文档入口

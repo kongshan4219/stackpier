@@ -29,7 +29,7 @@
 | 文档 | 归属层 | 内容 |
 | --- | --- | --- |
 | [术语表](glossary.md) | 术语 | 核心领域概念、状态/版本术语、远端边界词汇与中英文唯一用词表。 |
-| [产品设计](product/product-design.md) | 产品 | 定位与不可退回约束、目标/非目标/反目标、工作流 `WF-01`–`WF-04`、需求清单、后端里程碑与独立前端项目衔接。 |
+| [产品设计](product/product-design.md) | 产品 | 定位与不可退回约束、目标/非目标/反目标、工作流 `WF-01`–`WF-04`、需求清单与后端里程碑。 |
 | [系统架构设计](architecture/architecture-design.md) | 架构 | 模块边界与状态所有权、进程生命周期、远端执行与隔离、存储、任务调度、安全边界、代码组织、架构决定 `D01`–`D12`。 |
 | [API 协议规范](spec/api-protocol-spec.md) | 规范 | HTTP `/api/v1` 协议、Bearer Token 鉴权、统一响应/错误封包、错误码表与全部端点 DTO。 |
 | [数据模型规范](spec/data-model-spec.md) | 规范 | JSON 配置文件、SQLite 参数与迁移、数据表 Schema、状态枚举与流转、本地成品存储布局。 |
