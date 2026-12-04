@@ -162,11 +162,15 @@
   overflow-wrap: anywhere;
 }
 
-.workloads-create form {
-  padding: 0 1.15rem 1rem;
+.workloads-form > .panel-header {
+  margin-bottom: 1rem;
 }
 
-.workloads-create fieldset {
+.workloads-form .workloads-spec .field {
+  margin-top: 0.65rem;
+}
+
+.workloads-form fieldset {
   min-inline-size: 0;
   margin: 0 0 1rem;
   padding: 0;
@@ -195,7 +199,7 @@
 
 @media (max-width: 38rem) {
   .workloads-states,
-  .workloads-create .form-grid {
+  .workloads-form .form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

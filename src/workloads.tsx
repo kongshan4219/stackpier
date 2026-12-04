@@ -39,6 +39,7 @@ const taskPath = (id: string) => `/tasks/${encodeURIComponent(id)}`;
 
 type ServerTarget = Pick<Server, "id" | "name" | "host">;
 type WorkloadDetailData = Workload & { spec_json?: Record<string, unknown>; spec?: Record<string, unknown> };
+type WorkloadConfigData = WorkloadDetailData & { env_json?: Record<string, string>; env?: Record<string, string> };
 type TaskSummary = Pick<Task, "id" | "action" | "status" | "created_at" | "error_code" | "error_message">;
 
 function summarizeTask({ id, action, status, created_at, error_code, error_message }: Task): TaskSummary {
@@ -139,6 +140,11 @@ function selectWorkloadDetail(data: WorkloadDetailData): WorkloadDetailData {
     config_revision, deployed_revision, has_pending_changes, last_synced_at, created_at, updated_at,
     spec_json: data.spec_json ?? data.spec,
   };
+}
+
+function selectWorkloadConfig(data: WorkloadConfigData) {
+  const detail = selectWorkloadDetail(data);
+  return { ...detail, spec_json: detail.spec_json ?? {}, env_json: data.env_json ?? data.env ?? {} };
 }
 
 function selectWorkloads(workloads: Workload[]) {
@@ -306,6 +312,9 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
   const getOperation = () => operations.get(id);
   const operation = useSyncExternalStore(operations.subscribe, getOperation, getOperation);
   const [checkAttempt, setCheckAttempt] = useState(0);
+  const [showEdit, setShowEdit] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const editButton = useRef<HTMLButtonElement>(null);
   const [taskCheck, setTaskCheck] = useState<{ api: Api; key: string; error?: unknown }>();
   const [pollError, setPollError] = useState<{ id: string; key: string; error: unknown }>();
   const checkKey = `${refresh}:${checkAttempt}`;
@@ -378,11 +387,19 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
   const actionBlocked = detail.loading || detail.error !== undefined || checkingTasks || taskCheckError !== undefined
     || operation?.kind === "submitting" || operation?.kind === "uncertain" || Boolean(activeTaskId);
   const spec = item?.spec_json;
+  const editing = !readOnly && showEdit;
+
+  function closeEditor(refreshDetail = false) {
+    setShowEdit(false);
+    if (refreshDetail) setCheckAttempt((attempt) => attempt + 1);
+    requestAnimationFrame(() => editButton.current?.focus());
+  }
 
   async function submitAction(action: Action) {
     const previous = operations.get(id);
     if (readOnly || actionBlocked || previous?.kind === "submitting" || previous?.kind === "uncertain" || activeReceipt(previous)) return;
     operations.set(id, { kind: "submitting", action });
+    if (action === "deploy") setSaved(false);
     try {
       const { data } = await api<Task>(`${workloadPath(id)}/actions/${action}`, {
         method: "POST",
@@ -414,15 +431,33 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
               <span>{workloadLabels[item.type] ?? item.type}</span><span className="mono">{item.slug}</span>
             </p>}
           </div>
-          <button type="button" className="button ghost" disabled={detail.loading || checkingTasks || operation?.kind === "submitting"}
-            onClick={() => setCheckAttempt((attempt) => attempt + 1)}>
-            <Icon name="refresh" size={16} />{readOnly ? "刷新详情" : "检查状态"}
-          </button>
+          <div className="workloads-controls">
+            <button type="button" className="button ghost" disabled={detail.loading || checkingTasks || operation?.kind === "submitting"}
+              onClick={() => setCheckAttempt((attempt) => attempt + 1)}>
+              <Icon name="refresh" size={16} />{readOnly ? "刷新详情" : "检查状态"}
+            </button>
+            {!readOnly && item && (
+              <button type="button" ref={editButton} className="button" aria-expanded={editing}
+                disabled={editing || detail.error !== undefined} onClick={() => {
+                  setSaved(false);
+                  setShowEdit(true);
+                }}>
+                编辑配置
+              </button>
+            )}
+          </div>
         </div>
         {detail.loading && <p className="muted" role="status">正在读取工作负载…</p>}
         {detail.error !== undefined && <ErrorNotice error={detail.error} />}
         {item?.description && <p className="workloads-description">{item.description}</p>}
+        {saved && <p role="status">配置已保存。通过部署将变更应用到目标服务器。</p>}
       </header>
+      {editing && (
+        <EditWorkload api={api} id={id} refresh={refresh} onClose={closeEditor} onSaved={() => {
+          setSaved(true);
+          closeEditor(true);
+        }} />
+      )}
       {item && (
         <>
           <div className="workloads-states">
@@ -557,7 +592,7 @@ function WorkloadLogs({ api, id }: { api: Api; id: string }) {
   );
 }
 
-function createSpec(type: WorkloadType, fields: FormData) {
+function readPrimarySpec(type: WorkloadType, fields: FormData): Record<string, unknown> {
   switch (type) {
     case "binary":
       return { artifact_id: fields.get("artifact_id") };
@@ -584,18 +619,80 @@ function selectArtifacts(artifacts: Artifact[]) {
   return artifacts.map(({ id, name, version }) => ({ id, name, version }));
 }
 
+function WorkloadDesiredState({ type, value }: { type: WorkloadType; value?: string }) {
+  const timer = type === "systemd_timer";
+  return (
+    <label className="field"><span>部署期望</span>
+      <select key={String(timer)} name="desired_state" defaultValue={value ?? (timer ? "enabled" : "running")}>
+        {timer ? <><option value="enabled">启用</option><option value="disabled">停用</option></>
+          : <><option value="running">运行</option><option value="stopped">停止</option></>}
+      </select>
+    </label>
+  );
+}
+
+function WorkloadSpecFields({ type, artifacts, spec = {} }: {
+  type: WorkloadType;
+  artifacts: { data?: ReturnType<typeof selectArtifacts>; loading: boolean };
+  spec?: Record<string, unknown>;
+}) {
+  const [scheduleType, setScheduleType] = useState(spec.schedule_type === "cron" ? "cron" : "on_calendar");
+  const text = (key: string) => typeof spec[key] === "string" ? spec[key] : "";
+
+  switch (type) {
+    case "binary": {
+      const current = text("artifact_id");
+      const currentArtifact = artifacts.data?.find((artifact) => artifact.id === current);
+      return <label className="field workloads-wide"><span>部署成品</span>
+        <select name="artifact_id" required defaultValue={current}>
+          <option value="" disabled>{artifacts.loading ? "正在读取成品…" : artifacts.data?.length ? "请选择成品" : "暂无可选成品"}</option>
+          {current && <option value={current}>{currentArtifact ? `${currentArtifact.name} · ${currentArtifact.version}` : current}</option>}
+          {artifacts.data?.filter((artifact) => artifact.id !== current)
+            .map((artifact) => <option key={artifact.id} value={artifact.id}>{artifact.name} · {artifact.version}</option>)}
+        </select>
+      </label>;
+    }
+    case "systemd_service":
+      return <label className="field workloads-wide"><span>启动命令（ExecStart）</span>
+        <input className="mono" name="exec_start" required defaultValue={text("exec_start")} />
+      </label>;
+    case "docker_compose":
+      return <>
+        <label className="field workloads-wide"><span>Compose YAML</span>
+          <textarea className="mono" name="compose_yaml" required rows={7} defaultValue={text("compose_yaml")} />
+        </label>
+        <label className="workloads-check"><input type="checkbox" name="pull_before_up" defaultChecked={spec.pull_before_up === true} />启动前拉取镜像</label>
+      </>;
+    case "systemd_timer":
+      return <>
+        <label className="field"><span>计划格式</span>
+          <select name="schedule_type" value={scheduleType} onChange={(event) => setScheduleType(event.target.value === "cron" ? "cron" : "on_calendar")}>
+            <option value="on_calendar">OnCalendar</option><option value="cron">Cron</option>
+          </select>
+        </label>
+        <label className="field"><span>计划表达式</span><input className="mono" name="schedule" required defaultValue={text("schedule")}
+          placeholder={scheduleType === "cron" ? "0 3 * * *" : "daily"} />
+          {scheduleType === "cron" && <small className="muted">五段时间字段使用普通空格分隔。</small>}
+        </label>
+        <label className="field workloads-wide"><span>启动命令（ExecStart）</span><input className="mono" name="exec_start" defaultValue={text("exec_start")} />
+          <small className="muted">启动命令和脚本至少填写一项，同时填写时优先使用启动命令。</small>
+        </label>
+        <label className="field workloads-wide"><span>脚本内容</span><textarea className="mono" name="script_content" rows={5} defaultValue={text("script_content")} /></label>
+        <label className="workloads-check"><input type="checkbox" name="persistent" defaultChecked={spec.persistent !== false} />补跑错过的计划</label>
+      </>;
+  }
+}
+
 function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<ListProps, "api" | "refresh" | "servers"> & {
   initialServer: string;
   onClose: () => void;
 }) {
   const [type, setType] = useState<WorkloadType>("binary");
-  const [scheduleType, setScheduleType] = useState("on_calendar");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
   const [uncertain, setUncertain] = useState(false);
   const submitting = useRef(false);
   const artifacts = useLoad(api, type === "binary" ? "/artifacts" : undefined, refresh, selectArtifacts);
-  const timer = type === "systemd_timer";
   const artifactUnavailable = type === "binary" && (artifacts.loading || !artifacts.data?.length);
 
   async function create(event: FormEvent<HTMLFormElement>) {
@@ -606,7 +703,7 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
     setError(undefined);
     setUncertain(false);
     try {
-      const spec_json = createSpec(type, fields);
+      const spec_json = readPrimarySpec(type, fields);
       submitting.current = true;
       setSaving(true);
       const { data } = await api<Workload>("/workloads", {
@@ -635,7 +732,7 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
   const errorField = error instanceof ApiError ? error.details?.field : undefined;
 
   return (
-    <section className="panel workloads-create">
+    <section className="panel workloads-form">
       <header className="panel-header workloads-header"><h2>新建工作负载</h2></header>
       <form onSubmit={(event) => { void create(event); }}>
         <fieldset className="form-grid" disabled={saving}>
@@ -654,42 +751,9 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
               {Object.entries(workloadLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
-          <label className="field"><span>部署期望</span>
-            <select key={String(timer)} name="desired_state" defaultValue={timer ? "enabled" : "running"}>
-              {timer ? <><option value="enabled">启用</option><option value="disabled">停用</option></>
-                : <><option value="running">运行</option><option value="stopped">停止</option></>}
-            </select>
-          </label>
+          <WorkloadDesiredState type={type} />
           <label className="field"><span>备注（可选）</span><input name="description" /></label>
-          {type === "binary" && <label className="field workloads-wide"><span>部署成品</span>
-            <select name="artifact_id" required defaultValue="">
-              <option value="" disabled>{artifacts.loading ? "正在读取成品…" : artifacts.data?.length ? "请选择成品" : "暂无可选成品"}</option>
-              {artifacts.data?.map((artifact) => <option key={artifact.id} value={artifact.id}>{artifact.name} · {artifact.version}</option>)}
-            </select>
-          </label>}
-          {type === "systemd_service" && <label className="field workloads-wide"><span>启动命令（ExecStart）</span>
-            <input className="mono" name="exec_start" required />
-          </label>}
-          {type === "docker_compose" && <>
-            <label className="field workloads-wide"><span>Compose YAML</span><textarea className="mono" name="compose_yaml" required rows={7} /></label>
-            <label className="workloads-check"><input type="checkbox" name="pull_before_up" />启动前拉取镜像</label>
-          </>}
-          {timer && <>
-            <label className="field"><span>计划格式</span>
-              <select name="schedule_type" value={scheduleType} onChange={(event) => setScheduleType(event.target.value)}>
-                <option value="on_calendar">OnCalendar</option><option value="cron">Cron</option>
-              </select>
-            </label>
-            <label className="field"><span>计划表达式</span><input className="mono" name="schedule" required
-              placeholder={scheduleType === "cron" ? "0 3 * * *" : "daily"} />
-              {scheduleType === "cron" && <small className="muted">五段时间字段使用普通空格分隔。</small>}
-            </label>
-            <label className="field workloads-wide"><span>启动命令（ExecStart）</span><input className="mono" name="exec_start" />
-              <small className="muted">启动命令和脚本至少填写一项，同时填写时优先使用启动命令。</small>
-            </label>
-            <label className="field workloads-wide"><span>脚本内容</span><textarea className="mono" name="script_content" rows={5} /></label>
-            <label className="workloads-check"><input type="checkbox" name="persistent" defaultChecked />补跑错过的计划</label>
-          </>}
+          <WorkloadSpecFields type={type} artifacts={artifacts} />
         </fieldset>
         {servers.error !== undefined && <ErrorNotice error={servers.error} />}
         {type === "binary" && artifacts.error !== undefined && <ErrorNotice error={artifacts.error} />}
@@ -704,5 +768,195 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
         </div>
       </form>
     </section>
+  );
+}
+
+const primarySpecFields: Record<WorkloadType, string[]> = {
+  binary: ["artifact_id"],
+  systemd_service: ["exec_start"],
+  docker_compose: ["compose_yaml", "pull_before_up"],
+  systemd_timer: ["schedule_type", "schedule", "persistent", "exec_start", "script_content"],
+};
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readObject(fields: FormData, key: string, label: string): Record<string, unknown> {
+  let value: unknown;
+  try {
+    value = JSON.parse(String(fields.get(key) ?? ""));
+  } catch {
+    throw new Error(`${label}须填写有效的 JSON 对象。`);
+  }
+  if (!isObject(value)) throw new Error(`${label}须填写 JSON 对象。`);
+  return value;
+}
+
+function orderedJSON(value: unknown) {
+  return JSON.stringify(value, (_, entry: unknown) => isObject(entry)
+    ? Object.fromEntries(Object.keys(entry).sort().map((key) => [key, entry[key]]))
+    : entry);
+}
+
+type EditableWorkload = ReturnType<typeof selectWorkloadConfig>;
+type WorkloadPatch = Partial<Pick<EditableWorkload, "name" | "description" | "desired_state" | "spec_json" | "env_json">>;
+
+function workloadPatch(item: EditableWorkload, fields: FormData): WorkloadPatch {
+  const patch: WorkloadPatch = {};
+  const name = String(fields.get("name") ?? "").trim();
+  const description = String(fields.get("description") ?? "");
+  const desiredState = String(fields.get("desired_state") ?? "");
+  if (name !== item.name) patch.name = name;
+  if (description !== item.description.replace(/\r\n?/g, "\n")) patch.description = description;
+  if (desiredState !== item.desired_state) patch.desired_state = desiredState;
+
+  const additionalSpec = fields.has("additional_spec") ? readObject(fields, "additional_spec", "其他配置字段") : {};
+  if (primarySpecFields[item.type].some((key) => Object.hasOwn(additionalSpec, key))) {
+    throw new Error("请在上方对应的表单字段中修改主要配置。");
+  }
+  const primarySpec = readPrimarySpec(item.type, fields);
+  for (const key of ["compose_yaml", "script_content"]) {
+    const existing = item.spec_json[key];
+    // Textarea values use LF. Preserve existing line endings when the text was not edited.
+    if (typeof existing === "string" && primarySpec[key] === existing.replace(/\r\n?/g, "\n")) {
+      primarySpec[key] = existing;
+    }
+  }
+  const spec = { ...additionalSpec, ...primarySpec };
+  if (orderedJSON(spec) !== orderedJSON(item.spec_json)) patch.spec_json = spec;
+
+  const env = readObject(fields, "env_json", "环境变量");
+  if (Object.values(env).some((value) => typeof value !== "string")) {
+    throw new Error("环境变量的值须为字符串。");
+  }
+  if (orderedJSON(env) !== orderedJSON(item.env_json)) patch.env_json = env as Record<string, string>;
+  return patch;
+}
+
+function EditWorkload({ api, id, refresh, onClose, onSaved }: {
+  api: Api;
+  id: string;
+  refresh: number;
+  onClose: (refreshDetail?: boolean) => void;
+  onSaved: () => void;
+}) {
+  const config = useLoad(api, workloadPath(id), 0, selectWorkloadConfig);
+  return (
+    <section className="panel workloads-form" aria-labelledby="workloads-edit-title">
+      <header className="panel-header workloads-header"><h3 id="workloads-edit-title">编辑期望配置</h3></header>
+      {config.data ? <WorkloadEditor api={api} item={config.data} refresh={refresh} onClose={onClose} onSaved={onSaved} /> : (
+        <div>
+          {config.loading && <p className="muted" role="status">正在读取配置…</p>}
+          {config.error !== undefined && <ErrorNotice error={config.error} />}
+          <button type="button" className="button ghost" onClick={() => onClose()}>取消</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function WorkloadEditor({ api, item, refresh, onClose, onSaved }: {
+  api: Api;
+  item: EditableWorkload;
+  refresh: number;
+  onClose: (refreshDetail?: boolean) => void;
+  onSaved: () => void;
+}) {
+  const [state, setState] = useState<"idle" | "saving" | "uncertain" | "checking" | "stale">("idle");
+  const [error, setError] = useState<unknown>();
+  const inFlight = useRef(false);
+  const path = workloadPath(item.id);
+  const artifacts = useLoad(api, item.type === "binary" ? "/artifacts" : undefined, refresh, selectArtifacts);
+  const additionalSpec = Object.fromEntries(Object.entries(item.spec_json)
+    .filter(([key]) => !primarySpecFields[item.type].includes(key)));
+  const busy = state === "saving" || state === "checking";
+  const errorField = error instanceof ApiError ? error.details?.field : undefined;
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || state !== "idle") return;
+    const form = event.currentTarget;
+    setError(undefined);
+    try {
+      const patch = workloadPatch(item, new FormData(form));
+      if (!Object.keys(patch).length) throw new Error("没有需要保存的变更。");
+      inFlight.current = true;
+      setState("saving");
+      const { data } = await api<Workload>(path, {
+        method: "PATCH",
+        ...jsonBody(patch),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (data?.id !== item.id || !Number.isInteger(data.config_revision) || data.config_revision <= item.config_revision) {
+        throw new Error("保存响应中缺少新的配置修订。");
+      }
+      if (form.isConnected) onSaved();
+    } catch (failure) {
+      setError(failure);
+      setState(inFlight.current && !isDefinitiveRejection(failure) ? "uncertain" : "idle");
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  async function checkSavedRevision() {
+    if (inFlight.current || state !== "uncertain") return;
+    inFlight.current = true;
+    setState("checking");
+    setError(undefined);
+    try {
+      const { data } = await api<Workload>(path, { signal: AbortSignal.timeout(10_000) });
+      if (data?.id !== item.id || !Number.isInteger(data.config_revision)) throw new Error("无法确认最新配置修订。");
+      setState(data.config_revision === item.config_revision ? "idle" : "stale");
+    } catch (failure) {
+      setError(failure);
+      setState("uncertain");
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  return (
+    <form onSubmit={(event) => { void save(event); }}>
+      <fieldset className="form-grid" disabled={busy}>
+        <label className="field"><span>名称</span><input name="name" required defaultValue={item.name} autoFocus /></label>
+        <WorkloadDesiredState type={item.type} value={item.desired_state} />
+        <label className="field workloads-wide"><span>备注（可选）</span><textarea name="description" rows={2} defaultValue={item.description} /></label>
+        <WorkloadSpecFields type={item.type} artifacts={artifacts} spec={item.spec_json} />
+        {(item.type !== "docker_compose" || Object.keys(additionalSpec).length > 0) && (
+          <details className="workloads-spec workloads-wide">
+            <summary>其他配置字段</summary>
+            <label className="field"><span>其他配置字段（JSON）</span>
+              <textarea className="mono" name="additional_spec" rows={5} defaultValue={JSON.stringify(additionalSpec, null, 2)} />
+            </label>
+          </details>
+        )}
+        <details className="workloads-spec workloads-wide">
+          <summary>环境变量</summary>
+          <label className="field"><span>环境变量（JSON）</span>
+            <textarea className="mono" name="env_json" rows={5} autoComplete="off" spellCheck={false}
+              defaultValue={JSON.stringify(item.env_json, null, 2)} />
+            <small className="muted">值使用字符串。填写 <code>{"{}"}</code> 可清空环境变量。</small>
+          </label>
+        </details>
+      </fieldset>
+      {artifacts.error !== undefined && <ErrorNotice error={artifacts.error} />}
+      {error !== undefined && <ErrorNotice error={error} />}
+      {typeof errorField === "string" && <p className="muted">请检查字段 <code>{errorField}</code>。</p>}
+      {state === "uncertain" && <p className="muted" role="status">保存结果待确认。请先检查服务器上的配置修订。</p>}
+      {state === "stale" && <p className="muted" role="status">服务器上的配置修订已更新。请关闭表单后重新打开，读取最新配置。</p>}
+      <div className="workloads-controls">
+        <button type="submit" className="button primary" disabled={state !== "idle"}>
+          {state === "saving" ? "保存中…" : "保存配置"}
+        </button>
+        {(state === "uncertain" || state === "checking") && (
+          <button type="button" className="button" disabled={busy} onClick={() => { void checkSavedRevision(); }}>
+            {state === "checking" ? "检查中…" : "核对保存状态"}
+          </button>
+        )}
+        <button type="button" className="button ghost" disabled={busy} onClick={() => onClose(state !== "idle")}>取消</button>
+      </div>
+    </form>
   );
 }
