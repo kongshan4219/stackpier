@@ -1,0 +1,1 @@
+/bin/sh -c 'while true; do echo stackpier-smoke-service; sleep 10; done'

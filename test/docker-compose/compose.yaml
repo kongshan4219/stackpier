@@ -1,0 +1,12 @@
+services:
+  heartbeat:
+    image: busybox:1.37.0
+    command:
+      - /bin/sh
+      - -c
+      - |
+        trap 'exit 0' TERM INT
+        while true; do
+          echo stackpier-smoke-compose
+          sleep 5
+        done
