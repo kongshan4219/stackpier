@@ -170,6 +170,8 @@ h3 { font-size: 14px; }
 .error-notice { display: flex; align-items: flex-start; gap: 8px; padding: 11px 13px; margin: 0 0 12px; background: var(--red-soft); color: var(--red); border: 1px solid color-mix(in srgb, var(--red), transparent 75%); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .error-notice svg { flex: 0 0 auto; margin-top: 2px; }
 .error-notice small { display: block; margin-top: 4px; }
+.restore-feedback { margin-bottom: 16px; }
+.restore-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .empty-state { display: grid; justify-items: center; align-content: center; gap: 8px; padding: 28px 15px; min-height: 145px; text-align: center; }
 .empty-state p { color: var(--muted); font-size: 13px; }
 .empty-icon { width: 40px; height: 40px; border-radius: 11px; background: var(--soft); color: var(--accent-text); display: grid; place-items: center; }

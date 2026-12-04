@@ -1,12 +1,13 @@
-import { StrictMode, useEffect, useMemo, useRef, useState } from "react";
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/manrope";
-import { makeApi } from "./api";
+import { ApiError, makeApi } from "./api";
 import { demoApi } from "./demo";
 import { Overview } from "./overview";
 import { ArtifactsPage, TasksPage } from "./resources";
 import { ServersPage } from "./servers";
+import { clearSavedKey, readSavedKey, saveKey, verifyKey } from "./session";
 import { ErrorNotice, Icon } from "./ui";
 import { VolumesPage } from "./volumes";
 import { WorkloadsPage } from "./workloads";
@@ -55,7 +56,7 @@ function Brand({ onNavigate }: { onNavigate?: () => void }) {
   </a>;
 }
 
-function Sidebar({ active, connected, onNavigate }: { active: Page; connected: boolean; onNavigate?: () => void }) {
+function Sidebar({ active, connected, restoring, onNavigate }: { active: Page; connected: boolean; restoring: boolean; onNavigate?: () => void }) {
   return <>
     <div className="sidebar-brand"><Brand onNavigate={onNavigate} /></div>
     <nav className="navigation" aria-label="主导航">
@@ -67,7 +68,7 @@ function Sidebar({ active, connected, onNavigate }: { active: Page; connected: b
     </nav>
     <div className="sidebar-footer">
       <span className="environment-icon"><Icon name={connected ? "plug" : "monitor"} size={17} /></span>
-      <span><strong>{connected ? "后端会话" : "演示工作空间"}</strong><small>{connected ? "已验证主密钥" : "本地样例 · 只读"}</small></span>
+      <span><strong>{connected || restoring ? "后端会话" : "演示工作空间"}</strong><small>{restoring ? "正在验证主密钥" : connected ? "已验证主密钥" : "本地样例 · 只读"}</small></span>
       <i data-live={connected} aria-hidden="true" />
     </div>
   </>;
@@ -96,16 +97,14 @@ function ConnectDialog({ onClose, onConnected, sessionExpired }: {
     const key = String(new FormData(event.currentTarget).get("key") ?? "").trim();
     if (!key) { setError(new Error("请输入主密钥。")); return; }
     const controller = new AbortController();
-    const timeout = AbortSignal.timeout(10_000);
     attempt.current = controller;
     setBusy(true);
     setError(undefined);
     try {
-      const { data } = await makeApi(key)<{ valid: boolean }>("/auth/verify", { signal: AbortSignal.any([controller.signal, timeout]) });
-      if (data?.valid !== true) throw new Error("后端未返回有效的鉴权结果。");
+      await verifyKey(key, controller.signal);
       if (!controller.signal.aborted) onConnected(key);
     } catch (error) {
-      if (!controller.signal.aborted) setError(timeout.aborted ? new Error("连接超时，请检查后端与代理配置。") : error);
+      if (!controller.signal.aborted) setError(error);
     } finally {
       if (!controller.signal.aborted) { attempt.current = null; setBusy(false); }
     }
@@ -123,6 +122,7 @@ function ConnectDialog({ onClose, onConnected, sessionExpired }: {
         <input name="key" type={visible ? "text" : "password"} autoComplete="off" spellCheck={false} autoCapitalize="none" placeholder="输入 master_key" required autoFocus />
         <button type="button" className="icon-button" aria-label={visible ? "隐藏主密钥" : "显示主密钥"} onClick={() => setVisible((previous) => !previous)}><Icon name={visible ? "eye-off" : "eye"} size={17} /></button>
       </span></label>
+      <p>连接成功后，此浏览器会记住主密钥。断开连接时会清除保存的密钥。</p>
       <ErrorNotice error={error} />
       <footer className="dialog-actions"><button type="button" className="button" onClick={onClose}>取消</button><button type="submit" className="button primary" disabled={busy}><Icon name="plug" size={16} />{busy ? "正在连接…" : "连接后端"}</button></footer>
     </form>
@@ -133,6 +133,8 @@ function App() {
   const [route, setRoute] = useState(readRoute);
   const [theme, setTheme] = useState(initialTheme);
   const [session, setSession] = useState<Session>();
+  const [restoringKey, setRestoringKey] = useState(readSavedKey);
+  const [restoreError, setRestoreError] = useState<unknown>();
   const [connecting, setConnecting] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -140,6 +142,7 @@ function App() {
   const heading = useRef<HTMLHeadingElement>(null);
   const activeSession = useRef<Session>(null);
   const connected = Boolean(session);
+  const restoring = Boolean(restoringKey);
   const current = pages[route.page];
 
   useEffect(() => {
@@ -167,10 +170,43 @@ function App() {
     try { localStorage.setItem("stackpier-theme", theme); } catch { /* Theme remains active for this page. */ }
   }, [theme]);
 
+  const activateSession = useCallback((token: string) => {
+    const next = { token, abort: new AbortController() };
+    activeSession.current = next;
+    setSession(next);
+    setRefresh(0);
+    setConnecting(false);
+    setSessionExpired(false);
+    setRestoreError(undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!restoringKey) return;
+    const controller = new AbortController();
+    void verifyKey(restoringKey, controller.signal).then(() => {
+      if (controller.signal.aborted) return;
+      setRestoringKey(undefined);
+      if (readSavedKey() === restoringKey) activateSession(restoringKey);
+    }, (error: unknown) => {
+      if (controller.signal.aborted) return;
+      setRestoringKey(undefined);
+      if (readSavedKey() !== restoringKey) return;
+      if (error instanceof ApiError && error.status === 401) {
+        clearSavedKey(restoringKey);
+        setSessionExpired(true);
+        setConnecting(true);
+      } else {
+        setRestoreError(error);
+      }
+    });
+    return () => controller.abort();
+  }, [activateSession, restoringKey]);
+
   const api = useMemo(() => {
     if (!session) return demoApi;
     return makeApi(session.token, () => {
       if (activeSession.current !== session) return;
+      clearSavedKey(session.token);
       session.abort.abort();
       activeSession.current = null;
       setSession(undefined);
@@ -181,21 +217,24 @@ function App() {
   }, [session]);
 
   function startSession(token: string) {
-    const next = { token, abort: new AbortController() };
-    activeSession.current = next;
-    setSession(next);
-    setRefresh(0);
-    setConnecting(false);
-    setSessionExpired(false);
+    saveKey(token);
+    activateSession(token);
     location.hash = "#/overview";
   }
 
   function stopSession() {
+    clearSavedKey(activeSession.current?.token);
     activeSession.current?.abort.abort();
     activeSession.current = null;
     setSession(undefined);
+    setRestoreError(undefined);
     setRefresh(0);
     location.hash = "#/overview";
+  }
+
+  function retryRestore() {
+    setRestoringKey(readSavedKey());
+    setRestoreError(undefined);
   }
 
   const viewProps = { api, refresh, selectedId: route.id, readOnly: !connected };
@@ -204,9 +243,9 @@ function App() {
 
   return <>
     <a className="skip-link" href="#main-content" onClick={(event) => { event.preventDefault(); heading.current?.focus(); }}>跳到主要内容</a>
-    <aside className="desktop-sidebar"><Sidebar active={route.page} connected={connected} /></aside>
+    <aside className="desktop-sidebar"><Sidebar active={route.page} connected={connected} restoring={restoring} /></aside>
     <dialog className="mobile-sidebar" ref={sidebar} aria-label="导航菜单" onClick={(event) => { if (event.currentTarget === event.target) sidebar.current?.close(); }}>
-      <div className="mobile-sidebar-inner"><Sidebar active={route.page} connected={connected} onNavigate={() => sidebar.current?.close()} /></div>
+      <div className="mobile-sidebar-inner"><Sidebar active={route.page} connected={connected} restoring={restoring} onNavigate={() => sidebar.current?.close()} /></div>
     </dialog>
     <div className="workspace">
       <header className="topbar">
@@ -214,15 +253,23 @@ function App() {
           <span className="breadcrumb-root">{route.id ? <a href={"#/" + route.page}>{current.title}</a> : "工作空间"}</span><Icon name="chevron-right" size={13} /><span>{route.id && route.page === "volumes" ? "按服务器" : route.id ? "详情" : current.title}</span>
         </div>
         <div className="top-actions">
-          <span className="mode-label" data-live={connected}><i />{connected ? "后端已连接" : "演示数据"}</span>
+          <span className="mode-label" data-live={connected}><i />{restoring ? "正在恢复连接" : connected ? "后端已连接" : "演示数据"}</span>
           <button type="button" className="icon-button theme-button" title={theme === "light" ? "切换深色主题" : "切换浅色主题"} aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"} onClick={() => setTheme((previous) => previous === "light" ? "dark" : "light")}><Icon name={theme === "light" ? "moon" : "sun"} size={18} /></button>
           {connected ? <button type="button" className="button disconnect-button" onClick={stopSession}><Icon name="log-out" size={16} /><span>断开连接</span></button>
-            : <button type="button" className="button primary connect-button" onClick={() => setConnecting(true)}><Icon name="plug" size={16} /><span>连接后端</span></button>}
+            : <button type="button" className="button primary connect-button" disabled={restoring} onClick={() => setConnecting(true)}><Icon name="plug" size={16} /><span>{restoring ? "正在连接…" : "连接后端"}</span></button>}
         </div>
       </header>
       <main className="main-content" id="main-content">
         <div className="page-heading"><h1 ref={heading} tabIndex={-1}>{route.id ? current.detail : current.title}</h1><button type="button" className="button refresh-button" onClick={() => setRefresh((value) => value + 1)}><Icon name="refresh" size={16} />刷新</button></div>
-        <View key={[connected ? "connected" : "demo", route.page, route.id ?? ""].join(":")} {...viewProps} />
+        {restoreError != null && <div className="restore-feedback">
+          <ErrorNotice error={restoreError} />
+          <div className="restore-actions">
+            <button type="button" className="button" onClick={retryRestore}><Icon name="refresh" size={16} />重试恢复连接</button>
+            <button type="button" className="button ghost" onClick={stopSession}>清除保存的连接</button>
+          </div>
+        </div>}
+        {restoring ? <p className="muted" role="status">正在验证已保存的主密钥…</p>
+          : <View key={[connected ? "connected" : "demo", route.page, route.id ?? ""].join(":")} {...viewProps} />}
       </main>
     </div>
     {connecting && <ConnectDialog onClose={() => { setConnecting(false); setSessionExpired(false); }} onConnected={startSession} sessionExpired={sessionExpired} />}
