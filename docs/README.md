@@ -65,6 +65,6 @@
 | `D01`–`D12` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
 | `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 
-## 过程稿（`docs/superpowers/`）
+## 过程稿
 
-`docs/superpowers/specs/` 与 `docs/superpowers/plans/` 用于保存技能流程产出的单次任务设计稿与实现计划。它们属于过程记录，不替代正式主题文档；正式主题文档建立或新计划替代后，已过时的过程稿应及时删除清理（历史留存于 git），详见[规范维护](documentation.md#文档分层与过程稿)。
+单次任务的设计稿与实现计划不替代正式主题文档；存放位置与清理时机见[规范维护](documentation.md#文档分层与过程稿)。

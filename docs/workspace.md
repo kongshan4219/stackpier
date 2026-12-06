@@ -19,5 +19,3 @@
 ## 任务收尾
 
 用 `git worktree list` 核对路径与分支，在对应目录检查 `git status`。不合并时先提交全部本任务改动，在分支最终提交创建 `archive/<worktree 名>` tag（重名时追加任务标识，不覆盖已有 tag），确认 tag 指向该提交。确认可清理后，先移除本任务 worktree，再删除对应本地分支；不强制移除含未提交改动的工作区。编排会话负责收尾其子代理创建的 worktree。
-
-技能流程与本节不一致时以本节为准：`finishing-a-development-branch` 的选项菜单外，还可选择“归档并清理”，即按上述方式归档后删除 worktree 与本地分支，不合并、不推送。
