@@ -1,13 +1,13 @@
-# M4.1 后端隔离复验记录
+# M4 后端隔离复验记录
 
-**本阶段结论：本地自动化门槛通过，当时尚待实机放行。** 本文保留 `0cbd3e7` 的隔离证据；后续实机发现、修复及最终放行决定见[Linux 实机复验记录](m4.1-linux-verification.md)。 验证源码为 `fix/m4@0cbd3e7`，数据库切片 `04898b5`，起点 `e5af11c`。环境：Windows amd64、Go 1.26.0、独立 Compose v2.39.4。使用临时 SQLite、模拟 Engine、回环 SSH、临时目录中的文件操作和不连接 Engine 的 `compose config`；未访问真实 Linux 主机、Docker Engine 或生产数据。实机门槛见[验收规范 §3.2](acceptance-spec.md#32-各里程碑最小必过集合)。
+**本阶段结论：本地自动化门槛通过，当时尚待实机放行。** 本文保留 `0cbd3e7` 的隔离证据；后续实机发现、修复及最终放行决定见[Linux 实机复验记录](m4-linux-reverification.md)。 验证源码为 `fix/m4@0cbd3e7`，数据库切片 `04898b5`，起点 `e5af11c`。环境：Windows amd64、Go 1.26.0、独立 Compose v2.39.4。使用临时 SQLite、模拟 Engine、回环 SSH、临时目录中的文件操作和不连接 Engine 的 `compose config`；未访问真实 Linux 主机、Docker Engine 或生产数据。实机门槛见[验收规范 §3.2](acceptance-spec.md#32-各里程碑最小必过集合)。
 
 ## 已执行的检查
 
 | 检查 | 本次结果 |
 | --- | --- |
 | 指向独立解析器的 `STACKPIER_TEST_COMPOSE` + `go test -json ./... -count=1` | 14 个有测试的包通过，另 2 个包无测试。按 Go JSON 测试事件计，含子测试 1706 项通过、2 项平台跳过；无失败。`TestOfflineComposeCandidateReplay`、`TestOfflineComposeCandidateDifferential`、`TestOfflineComposeExplicitPWD` 均执行。 |
-| `AT-11` 更新和卸载 | `TestM41ComposeRetiredVolume` 在模拟 Engine 上实际完成 v1、v2 动作：镜像在相同目标声明 `VOLUME` 不再继承旧卷。`TestAT11_DockerComposeLifecycle` 走通保卷卸载；旧 `purge_volumes:true` 被拒，不是模拟删除成功。目录占用、未知、挂载别名、未入账的闲置 local bind 卷、one-off 残留和 `AutoRemove` 另有防误删回归。 |
+| `AT-11` 更新和卸载 | `TestM4ComposeRetiredVolume` 在模拟 Engine 上实际完成 v1、v2 动作：镜像在相同目标声明 `VOLUME` 不再继承旧卷。`TestAT11_DockerComposeLifecycle` 走通保卷卸载；旧 `purge_volumes:true` 被拒，不是模拟删除成功。目录占用、未知、挂载别名、未入账的闲置 local bind 卷、one-off 残留和 `AutoRemove` 另有防误删回归。 |
 | `AT-11` 独立卷管理 | 真实 HTTP 路由 → 临时 SQLite → 模拟 Engine。两个工作负载共享的卷只入账一次；停止且只读的引用仍阻止删除，卸载最后一个使用者后无需手动刷新也能查到 `unused` 和历史。`TestAT11_DockerVolumeLifecycle`、`TestAT11_DockerVolumeMutationConnection`、`TestAT11_DockerVolumeHTTPRoutes` 验证正常手动删除、执行前新增引用、回执、Engine 替换、external 保护、第三方排除和鉴权。 |
 | `AT-12` / `AT-13` | `TestAT12_SystemdTimerLifecycle`、`TestAT13_AllWorkloadTypesSyncAndOffline`、`TestAT13ComposeRollbackObservation` 通过。恢复旧模型后才回查，恢复或回查未确认时不按候选模型报告运行，也不推进同步时间。 |
 | 竞态 | `go test -race -p 1 -ldflags='-linkmode=external -extldflags=-Wl,--disable-dynamicbase,--disable-high-entropy-va' ./internal/server ./internal/remote/ssh ./internal/workload ./internal/workload/driver ./internal/store ./internal/task ./internal/api -count=1` 全部通过。离线 CLI 回放计入普通全量，不计入竞态轮。 |

@@ -47,7 +47,7 @@ func TestComposeDeployRequiresVolumeJournal(t *testing.T) {
 		} {
 			t.Run(model.name+"/"+tc.failure, func(t *testing.T) {
 				var steps []string
-				host := m41RestartHost()
+				host := m4RestartHost()
 				base := host.execFn
 				host.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 					switch {

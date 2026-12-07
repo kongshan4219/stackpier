@@ -1,6 +1,6 @@
-# M4.1 Linux 实机复验记录
+# M4 Linux 实机复验记录
 
-**结论：M4 后端通过验收。** 在获授权的一台隔离 Linux VM 上，修复版完成了监控、四类工作负载和独立卷管理的实机复验。结合[本地隔离回归](m4.1-local-verification.md)、本次最终回归和独立审查，满足[验收规范 §3.2](acceptance-spec.md#32-各里程碑最小必过集合)。本次复验结束时，修复仍在本地 `fix/m4` 分支。
+**结论：M4 后端通过验收。** 在获授权的一台隔离 Linux VM 上，修复版完成了监控、四类工作负载和独立卷管理的实机复验。结合[本地隔离回归](m4-local-verification.md)、本次最终回归和独立审查，满足[验收规范 §3.2](acceptance-spec.md#32-各里程碑最小必过集合)。本次复验结束时，修复仍在本地 `fix/m4` 分支。
 
 ## 验证对象与环境
 
@@ -32,7 +32,7 @@
 最小复现确认：在运行着 Docker 容器的主机，`/proc/self/mountinfo` 的 `nsfs` 行具有 `net:[4026532695]` 形态的 root，并非绝对路径。原逻辑因此拒绝整份挂载表。`6ef1db0` 仅对 `nsfs` 上符合该格式的 root 保留其文件系统内身份进行比较，不忽略该挂载；异常输入、真实目录引用、祖先/后代和 bind 别名仍受保护。先复现回归失败，再用真实 awk 投影验证成功及拒绝对照，在新资源上重跑全链路，并对修复做了独立审查。
 
 - Windows 上使用独立 Compose 2.39.4 进行离线解析，`go test ./... -count=1` 全包通过；含子测试 1710 项通过，2 项 POSIX 权限断言按平台跳过。后两项在该 VM 以 `nobody` 运行 Linux 测试二进制，均实际输出 `PASS`：不可读配置和数据路径 `0700/0600` 权限。
-- `internal/server`、`internal/remote/ssh`、`internal/workload`、`internal/workload/driver`、`internal/store`、`internal/task`、`internal/api` 七包使用[本地记录](m4.1-local-verification.md)中的 Windows `-race` 参数全部通过。`go vet ./...`、`go mod verify`、Windows amd64 和零 CGO Linux amd64 构建通过。
+- `internal/server`、`internal/remote/ssh`、`internal/workload`、`internal/workload/driver`、`internal/store`、`internal/task`、`internal/api` 七包使用[本地记录](m4-local-verification.md)中的 Windows `-race` 参数全部通过。`go vet ./...`、`go mod verify`、Windows amd64 和零 CGO Linux amd64 构建通过。
 
 ## 清理与验证边界
 

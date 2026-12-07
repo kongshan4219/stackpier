@@ -61,7 +61,7 @@
 | --- | --- | --- |
 | `WF-01`–`WF-04` | 核心端到端工作流 | [产品设计 §3](product/product-design.md#3-核心闭环与端到端使用场景) |
 | `SYS` `SRV` `MON` `ART` `WKL` `TSK` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
-| `M0`–`M4`、`M4.1` | 后端交付里程碑及复验 | [产品设计 §6](product/product-design.md#6-交付路线) |
+| `M0`–`M4` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
 | `D01`–`D12` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
 | `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 

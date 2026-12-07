@@ -125,7 +125,7 @@ func TestComposeDeployPrebuiltImages(t *testing.T) {
 func TestComposeControlLegacyBuildOnly(t *testing.T) {
 	for _, action := range []string{"start", "restart", "stop"} {
 		t.Run(action, func(t *testing.T) {
-			host := m41RestartHost()
+			host := m4RestartHost()
 			base := host.execFn
 			var acted bool
 			host.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {

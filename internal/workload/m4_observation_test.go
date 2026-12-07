@@ -97,7 +97,7 @@ func TestM4ComposeGuardFailureObservesPublishedProject(t *testing.T) {
 	}
 }
 
-func TestM41RejectedUpdateObservation(t *testing.T) {
+func TestM4RejectedUpdateObservation(t *testing.T) {
 	t.Run("rejected first candidate has no published project to observe", func(t *testing.T) {
 		ctx := context.Background()
 		h := newM4Harness(t, 1)

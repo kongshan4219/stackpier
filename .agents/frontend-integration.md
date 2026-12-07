@@ -2,7 +2,7 @@
 
 ## 适用范围与来源
 
-- 用于独立 Web 前端项目的 API 客户端、状态管理、表单与联调。后端基准为 StackPier 本地 `main@bfec17a`，里程碑 `M0`–`M4.1`。前端框架、文件结构和命令沿用前端仓库自己的规范。
+- 用于独立 Web 前端项目的 API 客户端、状态管理、表单与联调。后端基准为 StackPier 本地 `main@bfec17a`，里程碑 `M0`–`M4`。前端框架、文件结构和命令沿用前端仓库自己的规范。
 - 契约来源均相对于 **StackPier 后端仓库根目录**。HTTP 接口见 `docs/spec/api-protocol-spec.md`，配置与状态见 `docs/spec/data-model-spec.md`，各负载字段与远端限制见 `docs/spec/remote-runtime-spec.md`，验收场景见 `docs/acceptance/acceptance-spec.md`。本文件可独立使用。接入其他后端版本时，重新核对这些文件和 `internal/api/` 的实现。遇到未提供的能力，将其列为待确认项，避免用模拟成功代替后端结果。
 
 ## HTTP 客户端

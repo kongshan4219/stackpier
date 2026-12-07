@@ -1,6 +1,6 @@
 # M4 合入主分支前复验
 
-**结论：`a823e63` 通过 M4 后端验收，可合入 `main`。** 上一轮隔离回归虽然通过，代码审查仍发现匿名卷启停、移除带卷服务、Timer 停止失败后继续清理等问题。本记录验证这些修复，不替代[此前的四类负载联调](m4.1-linux-verification.md)和[绑定 Engine 的卷盘点与目录核验](m4-final-verification.md)。本轮未合并、推送或部署生产实例。
+**结论：`a823e63` 通过 M4 后端验收，可合入 `main`。** 上一轮隔离回归虽然通过，代码审查仍发现匿名卷启停、移除带卷服务、Timer 停止失败后继续清理等问题。本记录验证这些修复，不替代[此前的四类负载联调](m4-linux-reverification.md)和[绑定 Engine 的卷盘点与目录核验](m4-final-verification.md)。本轮未合并、推送或部署生产实例。
 
 ## 本轮 Linux 实测
 
@@ -19,6 +19,6 @@
 ## 自动化、审查与边界
 
 - Windows amd64、Go 1.26.0，指定独立 Compose v2.39.4 运行 `go test -json ./... -count=1`：14 个有测试的包全部通过，含子测试 **1800 项通过、0 失败**，另有两个包无测试。2 项 Windows 跳过的 POSIX 断言（不可读配置、数据目录及文件权限）已从修复提交交叉编译测试，在上述 Linux 以 `nobody` 实际运行通过；另核对缺省配置权限。
-- `internal/server`、`internal/remote/ssh`、`internal/workload`、`internal/workload/driver`、`internal/store`、`internal/task`、`internal/api` 七包 `-race` 通过，参数同[本地记录](m4.1-local-verification.md)。`go vet ./...`、`go mod verify`、Windows amd64 与零 CGO Linux amd64 构建通过。
+- `internal/server`、`internal/remote/ssh`、`internal/workload`、`internal/workload/driver`、`internal/store`、`internal/task`、`internal/api` 七包 `-race` 通过，参数同[本地记录](m4-local-verification.md)。`go vet ./...`、`go mod verify`、Windows amd64 与零 CGO Linux amd64 构建通过。
 - 以隔离 SQLite、模拟 Engine 和 SSH 返回验证：只有成功部署事务才发布匿名挂载证据，刷新和 `012 → 013` 升级不补造证据；容器 ID、源、目标、模式不符及应有的命名挂载全部或部分缺失时拒绝变更。独立复核检查了退休后复查、systemd 身份和权限判断、回滚后的状态与同步时间配对。中途全量回归发现单单元 `show` 输出的兼容性回归，已保留旧断言并修正，以上为最终复跑结果。
 - SSH 建连失败返回 `502 SSH_CONNECT_FAILED`、同服务器任务忙碌时的冲突原因、事务回滚时序、非 root 的只读 `sudo` 回退均由隔离用例覆盖。本轮 root 实机未人为断开宿主 SSH、制造数据库故障、改变 Docker 命名空间或测试 Swarm。已有 `012` 部署若没有可信的匿名卷快照，升级后不会仅凭历史放行原容器控制；不应为通过测试而降低此保护。

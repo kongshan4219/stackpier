@@ -96,7 +96,7 @@ func TestSharedEnginePreservesPreviouslyPublishedVolumes(t *testing.T) {
 
 // Compose creates or reuses the model's actual name, not a label-derived
 // name. Reuse does not require relabelling an existing object.
-func TestM41ComposeVolumeOwnership(t *testing.T) {
+func TestM4ComposeVolumeOwnership(t *testing.T) {
 	const name = "custom-data"
 	const model = `{"name":"stackpier-blog","services":{"web":{"image":"example","volumes":[{"type":"volume","source":"db","target":"/data"}]}},"volumes":{"db":{"name":"custom-data"}}}`
 	for _, tc := range []struct {

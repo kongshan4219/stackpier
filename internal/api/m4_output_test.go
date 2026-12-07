@@ -23,9 +23,9 @@ import (
 
 // Keep the M4 host's state transitions but supply plain Compose v2 progress,
 // including an identifier which is deliberately NOT a registered secret.
-type m41OutputHost struct{ *m4DualDriverHost }
+type m4OutputHost struct{ *m4DualDriverHost }
 
-func (h m41OutputHost) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+func (h m4OutputHost) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 	res, err := h.m4DualDriverHost.Exec(ctx, target, cmd)
 	if err != nil || res.ExitCode != 0 {
 		return res, err
@@ -74,7 +74,7 @@ func (h m41OutputHost) Exec(ctx context.Context, target remote.Target, cmd strin
 	return res, err
 }
 
-func m41OutputEnv(t *testing.T) *m4APIEnv {
+func m4OutputEnv(t *testing.T) *m4APIEnv {
 	t.Helper()
 	dir := t.TempDir()
 	db, err := store.Open(t.Context(), filepath.Join(dir, "output.db"))
@@ -82,7 +82,7 @@ func m41OutputEnv(t *testing.T) *m4APIEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	host := m41OutputHost{newM4DualDriverHost()}
+	host := m4OutputHost{newM4DualDriverHost()}
 	repo := server.NewRepository(db)
 	logger := slog.New(slog.NewTextHandler(&apiSyncBuffer{}, nil))
 	srv := server.NewService(repo, host, 30, 10, logger)
@@ -98,8 +98,8 @@ func m41OutputEnv(t *testing.T) *m4APIEnv {
 	return &m4APIEnv{db: db, host: host.m4DualDriverHost, runtime: rt, handler: handler}
 }
 
-func TestM41ComposeActionOutput(t *testing.T) {
-	env := m41OutputEnv(t)
+func TestM4ComposeActionOutput(t *testing.T) {
+	env := m4OutputEnv(t)
 	srv := env.createServer(t, "output-fixture", "192.0.2.1", "deploy", true)
 	env.probeServerOK(t, srv.ID)
 	const previous, current = "fixture-before-rotation", "fixture-after-rotation"

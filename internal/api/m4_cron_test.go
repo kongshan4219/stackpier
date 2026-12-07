@@ -8,7 +8,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/apperr"
 )
 
-func TestM41CronFieldSeparator(t *testing.T) {
+func TestM4CronFieldSeparator(t *testing.T) {
 	t.Parallel()
 	env := setupWorkloadTestEnv(t)
 	srv := env.createServer(t, "Cron node", "127.0.0.1")

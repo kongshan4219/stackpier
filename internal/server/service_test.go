@@ -775,7 +775,7 @@ func TestService_Probe_DeadlineWithOccupiedDB(t *testing.T) {
 	}
 }
 
-func TestM41ProbeDrain(t *testing.T) {
+func TestM4ProbeDrain(t *testing.T) {
 	t.Run("admitted producer has not enqueued yet", func(t *testing.T) {
 		t.Parallel()
 		entered, release := make(chan struct{}), make(chan struct{})

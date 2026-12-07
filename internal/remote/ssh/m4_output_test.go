@@ -10,7 +10,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
-func TestM41ComposeActionOutput(t *testing.T) {
+func TestM4ComposeActionOutput(t *testing.T) {
 	srv, client, target := setupTransport(t)
 	// A behavioral RED on clients which only support merged output.
 	split, ok := any(client).(remote.SplitStreamExecutor)

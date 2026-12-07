@@ -189,7 +189,7 @@ func TestComposeControlFileIdentityDrift(t *testing.T) {
 	}
 }
 
-func TestM41ComposeControlMountDrift(t *testing.T) {
+func TestM4ComposeControlMountDrift(t *testing.T) {
 	scenarios := []string{"matching direct and non-volume extras", "unused managed declaration", "unselected managed service", "volumes_from service", "volumes_from container", "previous volumes_from", "retained anonymous", "same external name elsewhere", "bind source", "target", "mode", "volume name", "type", "no direct bindings", "no config hash", "already running", "zero replicas", "missing physical name", "invalid direct target", "matching managed name", "drifted managed name", "conflicting volume roles", "list failure", "inspect failure"}
 	for _, resource := range []string{"secret", "config"} {
 		for _, drift := range []string{"writable", "source", "target", "type", "missing"} {

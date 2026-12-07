@@ -11,7 +11,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/workload"
 )
 
-func TestM41RejectedUpdateObservation(t *testing.T) {
+func TestM4RejectedUpdateObservation(t *testing.T) {
 	const stale = "2001-01-01T00:00:00+08:00"
 	for _, tc := range []struct {
 		name, failCommand, state string

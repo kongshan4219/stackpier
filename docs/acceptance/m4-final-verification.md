@@ -1,6 +1,6 @@
 # M4 合并后定向复验
 
-**结论：合并后发现的问题已修复并通过复验，本修复分支满足 M4 后端放行要求。** 验证源码是 `fix/m4-final-acceptance@709418c`（基准 `feat/m4-docker-timer-sync@6508385`，第一批修复 `cc038db`）。本次不改变卷的管理范围、任何 HTTP 字段或 SQLite 格式。此前四类工作负载的实机全链路见 [M4.1 Linux 记录](m4.1-linux-verification.md)；下列项目是合并后发现的问题及其独立对照，不将历史运行计作本次复跑。
+**结论：合并后发现的问题已修复并通过复验，本修复分支满足 M4 后端放行要求。** 验证源码是 `fix/m4-final-acceptance@709418c`（基准 `feat/m4-docker-timer-sync@6508385`，第一批修复 `cc038db`）。本次不改变卷的管理范围、任何 HTTP 字段或 SQLite 格式。此前四类工作负载的实机全链路见 [M4 Linux 实机复验记录](m4-linux-reverification.md)；下列项目是合并后发现的问题及其独立对照，不将历史运行计作本次复跑。
 
 ## 回归依据
 
@@ -24,6 +24,6 @@
 
 ## 最终自动化与边界
 
-Windows amd64、Go 1.26.0，指定离线 Compose v2.39.4 执行 `go test -json ./... -count=1`：14 个有测试的包全部通过，含子测试 **1749 项通过、0 失败、2 项 POSIX 测试在 Windows 跳过**；权限场景已在 Linux 单独执行。七个关键包的竞态检查（参数同[本地记录](m4.1-local-verification.md)）、`go vet ./...`、`go mod verify`、Windows amd64 与零 CGO Linux amd64 构建均通过。独立代码复审核对了连接绑定、警告处理和大清单正反路径。
+Windows amd64、Go 1.26.0，指定离线 Compose v2.39.4 执行 `go test -json ./... -count=1`：14 个有测试的包全部通过，含子测试 **1749 项通过、0 失败、2 项 POSIX 测试在 Windows 跳过**；权限场景已在 Linux 单独执行。七个关键包的竞态检查（参数同[本地记录](m4-local-verification.md)）、`go vet ./...`、`go mod verify`、Windows amd64 与零 CGO Linux amd64 构建均通过。独立代码复审核对了连接绑定、警告处理和大清单正反路径。
 
 本轮真实联调针对变更的 Compose 卸载和独立卷入口；未在新环境重复未变更的另外三类工作负载或 Swarm。目录清理检查与宿主递归删除不是原子操作，仍要求二者之间宿主挂载关系稳定（见[远端运行时规范](../spec/remote-runtime-spec.md)）。

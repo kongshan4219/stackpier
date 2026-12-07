@@ -451,7 +451,7 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	}
 }
 
-func TestM41ProbeDrain(t *testing.T) {
+func TestM4ProbeDrain(t *testing.T) {
 	for _, cause := range []string{"signal", "listener failure"} {
 		t.Run(cause, func(t *testing.T) {
 			t.Parallel()
@@ -473,7 +473,7 @@ func (h holdProbeHandler) Handle(ctx context.Context, r slog.Record) error {
 	return h.Handler.Handle(ctx, r)
 }
 
-func TestM41ProbeDrainTimeoutKeepsStore(t *testing.T) {
+func TestM4ProbeDrainTimeoutKeepsStore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")

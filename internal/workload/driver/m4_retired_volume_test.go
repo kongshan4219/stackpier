@@ -242,7 +242,7 @@ func rvRecordDeployment(t *testing.T, d *driver.DockerComposeDriver, ref *driver
 	ref.ComposeVolumeContainerIDs = slices.Clone(sample.ContainerIDs)
 }
 
-func TestM41ComposeRetiredVolume(t *testing.T) {
+func TestM4ComposeRetiredVolume(t *testing.T) {
 	for _, mode := range []string{"default_down", "explicit_purge"} {
 		t.Run(mode, func(t *testing.T) {
 			purge := mode == "explicit_purge"
@@ -257,7 +257,7 @@ func TestM41ComposeRetiredVolume(t *testing.T) {
 				if i == 0 {
 					want = append([]driver.ComposeVolumeUse{{LogicalName: "archive", ActualName: rvOld}}, want...)
 				}
-				res, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, TaskID: fmt.Sprintf("m41-v%d", i+1), DeployedRevision: i, DesiredState: driver.DesiredStateRunning, ComposeYAML: body, PrepareVolumes: assertVolumeJournal(t, want...),
+				res, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, TaskID: fmt.Sprintf("m4-v%d", i+1), DeployedRevision: i, DesiredState: driver.DesiredStateRunning, ComposeYAML: body, PrepareVolumes: assertVolumeJournal(t, want...),
 					PreviousVolumeBindings: func(_ context.Context, engine driver.ComposeEngine, revision int) ([]driver.ComposeVolumeBinding, error) {
 						if i != 1 || revision != 1 || engine != *ref.ComposeEngine {
 							t.Fatal("evidence requested outside the published v1 deployment")
@@ -269,7 +269,7 @@ func TestM41ComposeRetiredVolume(t *testing.T) {
 				if err != nil || res.ObservedState != driver.ObservedStateRunning || f.files[rvDir+"/compose.yaml"] != body || f.owners[rvOld] != rvProject || f.owners[rvCurrent] != rvProject {
 					t.Fatalf("v%d setup: observed=%q err=%v inventory=%v", i+1, res.ObservedState, err, f.owners)
 				}
-				rvRecordDeployment(t, d, &ref, fmt.Sprintf("m41-v%d", i+1))
+				rvRecordDeployment(t, d, &ref, fmt.Sprintf("m4-v%d", i+1))
 			}
 			anon := strings.Repeat("f", 64)
 			if len(f.retired) != 1 || len(f.down) != 0 || f.project == nil || !slices.Equal(f.project.Mounts, []replicaMount{
