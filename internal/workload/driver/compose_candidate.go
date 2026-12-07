@@ -266,12 +266,28 @@ func (v *candidateView) sourceFile(p, mode string) (string, error) {
 umask 077
 root=$1; dest=$2; mode=$3; manifest=$4
 # mountinfo field 5 includes same-device binds. Read the possibly secret
-# path from the manifest, not -v/argv. Backslashes and controls are refused
-# in path inputs; the only remaining mountinfo escape needed is space.
-LC_ALL=C awk -v root="$root" 'FILENAME==ARGV[1] {p=$0; gsub(/ /,"\\\\040",p);next}
- NF<10 || $5!~ /^\// || $0!~ / - / {exit 1}
- {n++; if (($5==root || index($5,root "/")==1) && ($5==p || index(p,$5 "/")==1)) exit 1}
- END {if(!n || !length(p)) exit 1}' "$manifest" /proc/self/mountinfo || exit 91
+# path from the manifest, not -v/argv. Decode mountinfo octal escapes
+# character-by-character so mawk/gawk/busybox awk all match identically.
+LC_ALL=C awk -v root="$root" '
+function unesc(s,    out, i, c, oct) {
+  out = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\" && i + 3 <= length(s)) {
+      oct = substr(s, i + 1, 3)
+      if (oct == "040") { out = out " "; i += 3; continue }
+      if (oct == "011") { out = out "\t"; i += 3; continue }
+      if (oct == "012") { out = out "\n"; i += 3; continue }
+      if (oct == "134") { out = out "\\"; i += 3; continue }
+    }
+    out = out c
+  }
+  return out
+}
+FILENAME==ARGV[1] {p=$0; next}
+NF<10 || $5!~ /^\// || $0!~ / - / {exit 1}
+{n++; mp=unesc($5); if ((mp==root || index(mp,root "/")==1) && (mp==p || index(p,mp "/")==1)) exit 1}
+END {if(!n || !length(p)) exit 1}' "$manifest" /proc/self/mountinfo || exit 91
 # Distinguish a genuinely absent managed root from one hidden by EACCES.
 # Otherwise -ef against its control files could report false for a live alias.
 d=$root

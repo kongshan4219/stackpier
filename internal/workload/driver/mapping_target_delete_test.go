@@ -409,6 +409,81 @@ exec /usr/bin/stat "$@"
 			t.Fatalf("expected absent on confirmed ENOENT, got res=%+v err=%v", res, err)
 		}
 	})
+
+	t.Run("mountinfo escaped spaces and literal backslash-040 under directory target", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		root := filepath.Join(dir, "fs")
+		targetDir := filepath.Join(root, "opt", "stackpier", "workloads", "app", "data")
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		toPOSIX := func(p string) string {
+			s := filepath.ToSlash(p)
+			if len(s) >= 2 && s[1] == ':' && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) {
+				return "/" + strings.ToLower(s[:1]) + s[2:]
+			}
+			return s
+		}
+		posixRoot := toPOSIX(filepath.Join(root, "opt", "stackpier"))
+		miPath := filepath.Join(dir, "mountinfo")
+		mi := "21 1 8:1 / / rw - ext4 /dev/root rw\n" +
+			"22 21 8:2 /src " + posixRoot + `/workloads/app/data/sub\040dir\134040 rw - tmpfs tmpfs rw` + "\n"
+		if err := os.WriteFile(miPath, []byte(mi), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		execShim := &scriptRunnerRemote{
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "STACKPIER_SYNC_PROBE") {
+					return remote.CommandResult{Stdout: "UID=0\nUSER=root\nSUDO_OK=false\n"}, nil
+				}
+				if strings.Contains(cmd, "STACKPIER_CHECK_MAPPING_TARGET") {
+					runCmd := strings.NewReplacer(
+						"/opt/stackpier", posixRoot,
+						"/proc/self/mountinfo", toPOSIX(miPath),
+					).Replace(cmd)
+					c := exec.Command(sh, "-c", runCmd)
+					var stdout, stderr bytes.Buffer
+					c.Stdout = &stdout
+					c.Stderr = &stderr
+					runErr := c.Run()
+					code := 0
+					if runErr != nil {
+						var exitErr *exec.ExitError
+						if errors.As(runErr, &exitErr) {
+							code = exitErr.ExitCode()
+						} else {
+							t.Fatalf("exec sh failed: %v", runErr)
+						}
+					}
+					return remote.CommandResult{ExitCode: code, Stdout: stdout.String(), Stderr: stderr.String()}, nil
+				}
+				t.Fatalf("unexpected remote command (must not delete mounted dir): %s", cmd)
+				return remote.CommandResult{}, nil
+			},
+		}
+		drv := NewSystemdDriver(execShim, nil)
+		res, err := drv.DeleteMappingTarget(context.Background(), DeleteMappingTargetRequest{
+			Target:       remote.Target{ServerID: "srv-1", Host: "127.0.0.1", Port: 22, Username: "root"},
+			ManagedRoot:  "/opt/stackpier",
+			WorkloadSlug: "app",
+			TargetPath:   "/opt/stackpier/workloads/app/data",
+			Kind:         "directory",
+		})
+		if err == nil || res.Result != MappingDeleteResultConflict {
+			t.Fatalf("expected conflict for escaped mountpoint under directory, got res=%+v err=%v", res, err)
+		}
+		var appErr *apperr.AppError
+		if !errors.As(err, &appErr) {
+			t.Fatalf("expected AppError, got %T: %v", err, err)
+		}
+		details, _ := appErr.Details.(map[string]any)
+		paths, _ := details["paths"].([]string)
+		wantPath := posixRoot + `/workloads/app/data/sub dir\040`
+		if len(paths) != 1 || paths[0] != wantPath {
+			t.Fatalf("decoded mount path = %v, want [%q]", paths, wantPath)
+		}
+	})
 }
 
 type scriptRunnerRemote struct {

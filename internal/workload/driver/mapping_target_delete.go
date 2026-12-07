@@ -212,12 +212,20 @@ if [ ! -r /proc/self/mountinfo ]; then
 fi
 
 mp=$(awk -v target="$tp" -v kind="$kind" '
-  function unescape(s) {
-    gsub(/\\040/, " ", s)
-    gsub(/\\011/, "\t", s)
-    gsub(/\\012/, "\n", s)
-    gsub(/\\134/, "\\", s)
-    return s
+  function unescape(s,    out, i, c, oct) {
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "\\" && i + 3 <= length(s)) {
+        oct = substr(s, i + 1, 3)
+        if (oct == "040") { out = out " "; i += 3; continue }
+        if (oct == "011") { out = out "\t"; i += 3; continue }
+        if (oct == "012") { out = out "\n"; i += 3; continue }
+        if (oct == "134") { out = out "\\"; i += 3; continue }
+      }
+      out = out c
+    }
+    return out
   }
   BEGIN { root_seen = 0; bad = 0; hit = "" }
   NF < 10 { bad = 1; exit 2 }
