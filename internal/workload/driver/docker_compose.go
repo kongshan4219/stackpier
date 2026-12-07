@@ -35,8 +35,9 @@ type DeployComposeRequest struct {
 	// For updates, retain the previous controls until the task's durable
 	// completion decision. First-deploy controls remain available for remove.
 	OnPublication    func(finish func(context.Context, bool) error)
-	DeployedRevision int
-	BeforeMutation   func() error
+	DeployedRevision   int
+	DataMappingsSynced bool
+	BeforeMutation     func() error
 	TaskID           string
 	DesiredState     string
 	ComposeYAML      string
@@ -52,6 +53,10 @@ type RemoveComposeRequest struct {
 	// Previously observed actual volume names on this server and bound Engine.
 	// Used only to protect backing paths during directory removal.
 	ObservedVolumes []string
+	// MappingDraft is true only when remote_touched was set by data_mappings sync on an
+	// unbound draft with no deployed revision, allowing cleanup even after protected targets
+	// were deleted via the mapping-targets API.
+	MappingDraft bool
 }
 
 // DockerComposeDriver manages remote Docker Compose v2 workloads under the
@@ -114,8 +119,17 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 		}
 	}
 	if req.ComposeEngine.ID == "" {
-		if err := d.confirmDraftEmpty(ctx, req.Target, priv, ns); err != nil {
-			return DeployResult{}, err
+		if req.DataMappingsSynced {
+			if existing.composeFileExists || existing.envFileExists {
+				return DeployResult{}, dockerUnavailableError("docker_engine_unconfirmed", "cannot bind Docker Engine when Compose control files already exist")
+			}
+			if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, true); err != nil {
+				return DeployResult{}, err
+			}
+		} else {
+			if err := d.confirmDraftEmpty(ctx, req.Target, priv, ns); err != nil {
+				return DeployResult{}, err
+			}
 		}
 		if req.BindEngine == nil {
 			return DeployResult{}, dockerUnavailableError("docker_engine_unconfirmed", "cannot bind Docker Engine to draft")
@@ -478,7 +492,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	}
 
 	if req.ComposeEngine.ID == "" {
-		if !cleanupPlan.hasProtected() {
+		if !cleanupPlan.hasProtected() && !req.MappingDraft {
 			return d.confirmDraftEmpty(ctx, req.Target, priv, ns)
 		}
 		if pathInfo.composeFileExists || pathInfo.envFileExists {

@@ -491,10 +491,12 @@ func (s *Service) completeTask(
 			}
 		}
 	}
+	syncFailureStage := ""
 	if status == StatusFailed {
+		syncFailureStage = result.SyncFailureStage
 		finish(false) // Run itself can fail after publication.
 	}
-	err := s.persistCompletion(taskID, status, output, errorCode, errorMessage, result.OnCompleteTx, false)
+	err := s.persistCompletion(taskID, status, output, errorCode, errorMessage, syncFailureStage, result.OnCompleteTx, false)
 	if err != nil && err != errClaimReleased {
 		_, callbackFailed := err.(*completionCallbackError)
 		if status != StatusSucceeded && !callbackFailed {
@@ -504,10 +506,13 @@ func (s *Service) completeTask(
 			errorCode, errorMessage = s.classifyTaskError(context.Background(), err, secrets)
 		}
 		if status == StatusSucceeded {
+			if result.FallbackSyncFailureStage != "" {
+				syncFailureStage = result.FallbackSyncFailureStage
+			}
 			finish(false) // No further success attempts; no open transaction.
 		}
 		status = StatusFailed
-		err = s.persistCompletion(taskID, status, output, errorCode, errorMessage, result.OnCompletionFailureTx, true)
+		err = s.persistCompletion(taskID, status, output, errorCode, errorMessage, syncFailureStage, result.OnCompletionFailureTx, true)
 	}
 	if err == errClaimReleased {
 		if result.FinalizeExternal != nil {
@@ -547,11 +552,11 @@ func (s *Service) finalizeExternal(taskID string, committed bool, finish func(co
 	return finish(ctx, committed)
 }
 
-func (s *Service) persistCompletion(taskID, status, output, errorCode, errorMessage string, callback OnCompleteFunc, fallback bool) error {
+func (s *Service) persistCompletion(taskID, status, output, errorCode, errorMessage, syncFailureStage string, callback OnCompleteFunc, fallback bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), completionTxTimeout)
 	defer cancel()
 	for retry := false; ; retry = true {
-		err := s.runCompleteTx(ctx, taskID, status, output, errorCode, errorMessage, callback)
+		err := s.runCompleteTx(ctx, taskID, status, output, errorCode, errorMessage, syncFailureStage, callback)
 		if err == nil || err == errClaimReleased {
 			return err
 		}
@@ -601,7 +606,7 @@ func invokeCompletion(ctx context.Context, tx *sql.Tx, callback OnCompleteFunc) 
 
 func (s *Service) runCompleteTx(
 	ctx context.Context,
-	taskID, status, output, errorCode, errorMessage string,
+	taskID, status, output, errorCode, errorMessage, syncFailureStage string,
 	onComplete OnCompleteFunc,
 ) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -643,9 +648,10 @@ func (s *Service) runCompleteTx(
 			output = ?,
 			error_code = ?,
 			error_message = ?,
+			sync_failure_stage = ?,
 			finished_at = ?
 		WHERE id = ? AND status = 'running'`,
-		status, output, errorCode, errorMessage, finishedAt, taskID,
+		status, output, errorCode, errorMessage, syncFailureStage, finishedAt, taskID,
 	)
 	if err != nil {
 		return fmt.Errorf("update completed task %s: %w", taskID, err)

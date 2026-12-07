@@ -87,6 +87,33 @@ func (l *ComposeVolumeLedger) BindFresh(ctx context.Context) error {
 	})
 }
 
+// BindAfterMappingSync binds a fresh Compose workload whose remote_touched was just set to 1
+// by Stage 2 data_mappings sync before Stage 3 Compose publication. Legacy untouched-engine
+// records without synced mapping evidence remain rejected.
+func (l *ComposeVolumeLedger) BindAfterMappingSync(ctx context.Context) error {
+	return l.transaction(ctx, func(tx *sql.Tx) error {
+		r, err := tx.ExecContext(ctx, `UPDATE workloads SET remote_touched=1,compose_endpoint=?,compose_engine_id=?
+			WHERE id=? AND type='docker_compose' AND remote_touched=1 AND deployed_revision=0 AND compose_endpoint='' AND compose_engine_id=''
+			AND EXISTS (
+				SELECT 1 FROM workload_mapping_refs r
+				JOIN workload_mapping_targets t ON t.id = r.target_id
+				WHERE r.workload_id = workloads.id AND t.sync_state IN ('synced', 'unknown')
+			)`, l.endpoint, l.engineID, l.workloadID)
+		if err != nil {
+			return err
+		}
+		if err := expectOne(r, ErrComposeBindConflict); err != nil {
+			return err
+		}
+		r, err = tx.ExecContext(ctx, `INSERT INTO compose_volume_origins(workload_id,endpoint,engine_id,complete) VALUES (?,?,?,1)
+			ON CONFLICT(workload_id) DO UPDATE SET endpoint=excluded.endpoint, engine_id=excluded.engine_id WHERE complete=0`, l.workloadID, l.endpoint, l.engineID)
+		if err != nil {
+			return err
+		}
+		return expectOne(r, ErrComposeBindConflict)
+	})
+}
+
 func expectOne(r sql.Result, mismatch error) error {
 	n, err := r.RowsAffected()
 	if err != nil {

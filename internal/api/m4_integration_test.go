@@ -367,6 +367,11 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 		}, nil
 	}
 
+	// First-deploy residual check of the workload directory.
+	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
+	}
+
 	// 4. Systemd privilege preflight.
 	if strings.Contains(cmd, "CAP_SYSTEMD=") {
 		if cfg.systemdNonRootSudo {

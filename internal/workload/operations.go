@@ -31,6 +31,8 @@ type Operations struct {
 	compose   *driver.DockerComposeDriver
 	cfg       config.Config
 	history   cipher.AEAD
+	// sourceRoot resolves relative data_mappings local sources; empty means the executable directory.
+	sourceRoot string
 }
 
 func NewOperations(w *Service, t *task.Service, s *server.Repository, sd *driver.SystemdDriver, cd *driver.DockerComposeDriver, c config.Config) *Operations {
@@ -158,7 +160,7 @@ func (o *Operations) Recover(ctx context.Context) error {
 				}
 			}
 		}
-		return nil
+		return recoverInterruptedMappingTasksTx(ctx, tx, items)
 	})
 	return err
 }
@@ -180,14 +182,19 @@ func (o *Operations) reference(ctx context.Context, w Workload) (driver.Workload
 	ref := driver.WorkloadRef{ManagedRoot: s.ManagedRoot, Slug: w.Slug, Target: o.servers.RemoteTarget(s)}
 	if w.Type == TypeDockerCompose {
 		var engine driver.ComposeEngine
-		var bound bool
-		err := o.workloads.db.QueryRowContext(ctx, `SELECT compose_endpoint,compose_engine_id,remote_touched OR deployed_revision>0 FROM workloads WHERE id=?`, w.ID).Scan(&engine.Endpoint, &engine.ID, &bound)
+		var bound, mappingDraft bool
+		err := o.workloads.db.QueryRowContext(ctx, `SELECT compose_endpoint,compose_engine_id,remote_touched OR deployed_revision>0,
+			remote_touched=1 AND deployed_revision=0 AND EXISTS(SELECT 1 FROM workload_mapping_refs r JOIN workload_mapping_targets t ON t.id=r.target_id
+				WHERE r.workload_id=workloads.id AND t.sync_state IN ('synced','unknown'))
+			FROM workloads WHERE id=?`, w.ID).Scan(&engine.Endpoint, &engine.ID, &bound, &mappingDraft)
 		if err != nil {
 			return driver.WorkloadRef{}, secrets, false, err
 		}
 		// A nil identity prevents remote access to a legacy deployment. Offline
 		// sync can still report server_offline without contacting that Engine.
-		if !bound || engine.Endpoint != "" && engine.ID != "" {
+		// A draft touched only by data_mappings sync stays unbound: the driver
+		// still proves the project and control files absent before binding.
+		if !bound || engine.Endpoint != "" && engine.ID != "" || mappingDraft && engine.Endpoint == "" && engine.ID == "" {
 			ref.ComposeEngine = &engine
 		}
 	}
@@ -208,6 +215,7 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	action := e.Task.Action
 	var postMounts *projectVolumeSample
 	var publication composeDeployCompletion
+	syncState := &deploySyncState{hasMappings: action == task.ActionDeploy && !w.DataMappings.IsEmpty()}
 	if err == nil {
 		remoteCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		composeChange := w.Type == TypeDockerCompose && (action == task.ActionDeploy || action == task.ActionRemove && !snap.PurgeVolumes)
@@ -229,7 +237,7 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 		}
 		if err == nil {
 			if action == task.ActionDeploy {
-				state, err = o.deploy(remoteCtx, e, snap, ref, &publication)
+				state, err = o.deploy(remoteCtx, e, snap, ref, &publication, syncState)
 			} else {
 				state, err = o.execute(remoteCtx, e, snap, ref)
 			}
@@ -259,6 +267,16 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 			_ = o.observeReleasedVolumes(remoteCtx, w, ref, remaining)
 		}
 		cancel()
+	}
+	if err != nil && action == task.ActionDeploy && syncState.hasMappings && syncState.failureStage == "" {
+		switch {
+		case syncState.syncCompleted:
+			syncState.failureStage = task.SyncFailureStageDeployWorkload
+		case syncState.enteredApply:
+			syncState.failureStage = task.SyncFailureStageSync
+		default:
+			syncState.failureStage = task.SyncFailureStagePrepare
+		}
 	}
 	// Keep failure evidence separate: a successful Compose ps describes the
 	// candidate's required services, not those of the last committed revision.
@@ -301,6 +319,12 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 		failureState, failureSyncedAt = state, &observedAt
 	}
 	result := task.ExecutionResult{OnCompleteTx: func(ctx context.Context, tx *sql.Tx) error {
+		if action == task.ActionDeploy {
+			// A prepare failure leaves every target not_started; Stage 2 rows already exist.
+			if err := recordPrepareFailureResultsTx(ctx, tx, e.Task.ID, syncState.entries); err != nil {
+				return err
+			}
+		}
 		if success {
 			switch action {
 			case task.ActionRemove:
@@ -349,7 +373,18 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	default:
 		return result, err
 	}
+	if action == task.ActionDeploy {
+		result.SyncFailureStage = syncState.failureStage
+		if syncState.hasMappings {
+			result.FallbackSyncFailureStage = task.SyncFailureStageDeployWorkload
+		}
+	}
 	result.OnCompletionFailureTx = func(ctx context.Context, tx *sql.Tx) error {
+		if action == task.ActionDeploy {
+			if err := recordPrepareFailureResultsTx(ctx, tx, e.Task.ID, syncState.entries); err != nil {
+				return err
+			}
+		}
 		// Release only this transition. Advance the sync time only with its
 		// observation, never with a rejected Compose candidate's timestamp.
 		_, err := tx.ExecContext(ctx, `UPDATE workloads SET observed_state=?,last_synced_at=COALESCE(?,last_synced_at),updated_at=? WHERE id=? AND observed_state=?`, failureState, failureSyncedAt, clock.FormatRFC3339(clock.Now()), w.ID, transition)
@@ -483,6 +518,11 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 		if s.PurgeVolumes {
 			return "", unsupportedPurge()
 		}
+		protected, err := o.loadProtectedMappingTargets(ctx, w.ServerID, WorkloadDir(ref.ManagedRoot, w.Slug))
+		if err != nil {
+			return "", err
+		}
+		control.ProtectedTargets = protected
 		switch w.Type {
 		case TypeBinary, TypeSystemdService:
 			sd, err := o.requireSystemdDriver()
@@ -496,6 +536,17 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 				return "", err
 			}
 			req := driver.RemoveComposeRequest{ControlRequest: control}
+			if w.DeployedRevision == 0 && ref.ComposeEngine != nil && ref.ComposeEngine.ID == "" {
+				touched, err := o.loadWorkloadRemoteTouched(ctx, w.ID)
+				if err != nil {
+					return "", err
+				}
+				if touched {
+					if req.MappingDraft, err = o.hasSyncedMappingEvidence(ctx, w.ID); err != nil {
+						return "", err
+					}
+				}
+			}
 			if engine := ref.ComposeEngine; engine != nil && engine.ID != "" {
 				// Only observed names, never deployment declarations or names from another Engine.
 				rows, err := o.workloads.db.QueryContext(ctx, `SELECT name FROM docker_volumes WHERE server_id=? AND endpoint=? AND engine_id=?`, w.ServerID, engine.Endpoint, engine.ID)
@@ -539,8 +590,23 @@ type composeDeployCompletion struct {
 	finish   func(context.Context, bool) error
 }
 
-func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef, publication *composeDeployCompletion) (string, error) {
+func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionSnapshot, ref driver.WorkloadRef, publication *composeDeployCompletion, syncState *deploySyncState) (string, error) {
 	w := s.Workload
+	if err := o.syncDeployMappings(ctx, e, Workload(w), ref, syncState); err != nil {
+		return "", err
+	}
+	mappingDraft := false
+	if w.Type == TypeDockerCompose && w.DeployedRevision == 0 {
+		touched, err := o.loadWorkloadRemoteTouched(ctx, w.ID)
+		if err != nil {
+			return "", err
+		}
+		if touched {
+			if mappingDraft, err = o.hasSyncedMappingEvidence(ctx, w.ID); err != nil {
+				return "", err
+			}
+		}
+	}
 	beforeMutation := func() error {
 		_, err := o.workloads.db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID)
 		return err
@@ -610,13 +676,19 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 		}
 		r, err := cd.Deploy(ctx, driver.DeployComposeRequest{
 			DeployedRevision:        w.DeployedRevision,
+			DataMappingsSynced:      mappingDraft,
 			PublishedVolumeBindings: func(b []driver.ComposeVolumeBinding) { publication.bindings = b },
 			OnPublication:           func(f func(context.Context, bool) error) { publication.finish = f },
 			PreviousVolumeBindings: func(ctx context.Context, engine driver.ComposeEngine, revision int) ([]driver.ComposeVolumeBinding, error) {
 				return o.publishedVolumeBindings(ctx, w.ID, engine, revision)
 			},
 			BindEngine: func(engine driver.ComposeEngine) error {
-				err := o.volumeLedger(w.ID, engine).BindFresh(ctx)
+				ledger := o.volumeLedger(w.ID, engine)
+				bind := ledger.BindFresh
+				if mappingDraft {
+					bind = ledger.BindAfterMappingSync
+				}
+				err := bind(ctx)
 				if errors.Is(err, store.ErrComposeBindConflict) {
 					return apperr.New(http.StatusConflict, apperr.CodeConflict, "deployment ownership changed", nil)
 				}

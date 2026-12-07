@@ -32,7 +32,7 @@ const (
 
 const taskSelectColumns = `
 	id, server_id, workload_id, action, status,
-	payload_json, output, error_code, error_message,
+	payload_json, output, error_code, error_message, sync_failure_stage,
 	started_at, finished_at, created_at
 `
 
@@ -402,13 +402,28 @@ func (s *Service) Get(ctx context.Context, id string) (Task, error) {
 		return Task{}, errors.New("task service db is not configured")
 	}
 
-	row := s.db.QueryRowContext(ctx, `SELECT `+taskSelectColumns+` FROM tasks WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Task{}, fmt.Errorf("begin get task tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	row := tx.QueryRowContext(ctx, `SELECT `+taskSelectColumns+` FROM tasks WHERE id = ?`, id)
 	t, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, taskNotFoundError(id)
 	}
 	if err != nil {
 		return Task{}, fmt.Errorf("query task %s: %w", id, err)
+	}
+	resultsByTask, err := loadTaskMappingResultsTx(ctx, tx, []string{t.ID})
+	if err != nil {
+		return Task{}, err
+	}
+	if results := resultsByTask[t.ID]; len(results) > 0 {
+		t.MappingResults = results
 	}
 	return t, nil
 }
@@ -496,6 +511,21 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Task, int, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate task rows: %w", err)
+	}
+	if len(items) > 0 {
+		taskIDs := make([]string, len(items))
+		for i := range items {
+			taskIDs[i] = items[i].ID
+		}
+		resultsByTask, err := loadTaskMappingResultsTx(ctx, tx, taskIDs)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range items {
+			if results := resultsByTask[items[i].ID]; len(results) > 0 {
+				items[i].MappingResults = results
+			}
+		}
 	}
 	return items, total, nil
 }
@@ -617,6 +647,7 @@ func scanTask(scanner rowScanner) (Task, error) {
 		&t.Output,
 		&t.ErrorCode,
 		&t.ErrorMessage,
+		&t.SyncFailureStage,
 		&startedAt,
 		&finishedAt,
 		&t.CreatedAt,
@@ -644,6 +675,46 @@ func scanTask(scanner rowScanner) (Task, error) {
 	}
 	t.Payload = json.RawMessage(trimmed)
 	return t, nil
+}
+
+func loadTaskMappingResultsTx(ctx context.Context, tx *sql.Tx, taskIDs []string) (map[string][]MappingResult, error) {
+	out := make(map[string][]MappingResult, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	placeholders := strings.Repeat("?,", len(taskIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(taskIDs))
+	for i, id := range taskIDs {
+		args[i] = id
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT task_id, target_path, kind, raw_mapping, result, updated_at
+		FROM task_mapping_results
+		WHERE task_id IN (`+placeholders+`)
+		ORDER BY task_id ASC, seq ASC, target_path ASC`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query task mapping results: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	for rows.Next() {
+		var (
+			taskID string
+			item   MappingResult
+		)
+		if err := rows.Scan(&taskID, &item.TargetPath, &item.Kind, &item.RawMapping, &item.Result, &item.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan task mapping result: %w", err)
+		}
+		out[taskID] = append(out[taskID], item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate task mapping results: %w", err)
+	}
+	return out, nil
 }
 
 func normalizeObjectJSON(raw json.RawMessage, field string) (json.RawMessage, error) {
