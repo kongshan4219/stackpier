@@ -88,7 +88,7 @@ func TestCompletionRecovery(t *testing.T) {
 			}
 			defer db.Close()
 			db.SetMaxOpenConns(1)
-			_, err = db.Exec(`CREATE TABLE tasks(id,status,output,error_code,error_message,finished_at); INSERT INTO tasks(id,status) VALUES ('t','running'); CREATE TABLE task_executions(task_id,input_json,artifact_id); INSERT INTO task_executions VALUES ('t','private','artifact'); CREATE TABLE effects(value);`)
+			_, err = db.Exec(`CREATE TABLE tasks(id,status,output,error_code,error_message,sync_failure_stage,finished_at); INSERT INTO tasks(id,status) VALUES ('t','running'); CREATE TABLE task_executions(task_id,input_json,artifact_id); INSERT INTO task_executions VALUES ('t','private','artifact'); CREATE TABLE effects(value);`)
 			if err != nil {
 				t.Fatal(err)
 			}

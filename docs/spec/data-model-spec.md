@@ -58,6 +58,7 @@
   - `012_docker_volume_inventory.sql` 顺序追加，不修改 `011`。新版物理写连接同时设置 `temp.stackpier_writer_011` 与 `temp.stackpier_writer_012`（含重连）。只有 `011` 标记的旧连接即使升级前已准备好语句，升级后也不能增改删 Compose 工作负载、受理或领取其任务、准备或确认其部署尝试，或删除仍有卷历史/角色的服务器。升级不创建挂载观测，不恢复任何旧卸载清单。
   - `013_compose_deployed_mounts.sql` 追加最近成功部署的实际卷挂载表。普通卷历史仍可刷新，但不作为匿名卷控制回执。升级不改变已有卷记录，也不为旧部署补造回执。
   - `014_workload_data_mappings.sql`（里程碑 `M5`）顺序追加，不修改 `011`–`013`。新版物理写连接同时设置 `temp.stackpier_writer_011`、`temp.stackpier_writer_012` 与 `temp.stackpier_writer_014`（含重连）。库内触发器拒绝未声明 `temp.stackpier_writer_014` 的旧版写连接创建、修改、删除带 `data_mappings` 的工作负载，受理或领取其任务，或删除映射目标历史，防止旧程序绕过保目标差集卸载、同 `slug` 残留保护与映射清理约束。升级将既有工作负载的 `data_mappings_json` 默认置为 `'{}'`，不回造任何映射目标记录。
+  - `015_mapping_deletion_evidence.sql`（里程碑 `M5`）顺序追加，为 `workloads` 增加可空列 `deployed_config_paths_json`（持久化 `binary` 工作负载当前已部署的 `config_files` 路径，升级后对非干净已部署记录保持 `NULL` 按 fail-closed 保护）并新增服务器级 `compose_engine_history(server_id, endpoint, engine_id)`（含 `ON DELETE CASCADE` 与历史回填触发器），用于在最后一个 Compose 工作负载卸载后仍为远端映射目标删除保留已绑定 Engine 占用复查依据，并继续受 `temp.stackpier_writer_014` 降级写保护约束。
 
 ---
 
@@ -205,8 +206,9 @@
 | `workload_mapping_targets` | `id TEXT PRIMARY KEY`、`server_id REFERENCES servers(id) ON DELETE CASCADE`、`target_path`（规范化绝对路径）、`kind`（`file` \| `directory`）、`workload_slug`（所属受管目录 slug，便于同 `slug` 残留判定）、`sync_state`（`configured_only` \| `synced` \| `unknown`）、`first_seen_at`、`last_synced_at`、`last_delete_result`、`last_delete_at`；唯一约束 `UNIQUE(server_id, target_path)` | 按服务器与解析后规范化目标路径归集持久化同步目标。工作负载卸载或 `?force_local=true` 删库时**不级联删除**；仅管理员调用删除历史记录端点（无有效引用时）或显式删除无工作负载的服务器时清理本地记录，绝不因删库操作远端。 |
 | `workload_mapping_refs` | `target_id REFERENCES workload_mapping_targets(id) ON DELETE CASCADE`、`workload_id`（逻辑归属，不级联删除）、`workload_slug`、`workload_name`、`raw_mapping`、`active`（0/1）、`detached`（0/1）、`updated_at`；主键 `(target_id, workload_id)` | 记录历代工作负载对目标的引用与解除关联状态。移除配置项或正常卸载将 `active` 置 `0`；`?force_local=true` 仅删本地记录时将 `active` 置 `0` 且 `detached` 置 `1`。目标的 `reference_state` 由有效引用与 `detached` 推导。 |
 | `task_mapping_results` | `task_id REFERENCES tasks(id) ON DELETE CASCADE`、`seq`、`target_path`、`kind`、`raw_mapping`、`result`（`confirmed` \| `unknown` \| `not_started`）、`updated_at`；主键 `(task_id, target_path)` | 持久化单次 `deploy` 任务中各映射目标的执行状态与失败阶段（失败阶段 `prepare` \| `sync` \| `deploy_workload` 记于任务元数据或 `tasks` 扩展列），供 `GET /api/v1/tasks/{id}` 返回；后端重启恢复将遗留任务置为 `TASK_INTERRUPTED` 时，同步将已开始写入且未确认的目标记为 `unknown` 并回写 `workload_mapping_targets.sync_state = 'unknown'`。 |
+| `compose_engine_history`（`015`） | `server_id REFERENCES servers(id) ON DELETE CASCADE`、`endpoint`、`engine_id`、`recorded_at`；主键 `(server_id, endpoint, engine_id)` | 记录服务器历史上绑定过的 Compose Engine 身份。即使该服务器最后一个 Compose 工作负载已卸载，远端删除映射目标前仍据此在已绑定 Engine 上复查容器与本地卷占用，防止删除仍被外部容器挂载的目标目录。 |
 
-- **执行快照**：`task_executions.input_json` 在 `deploy` 受理时同步固化该次任务的 `data_mappings` 配置快照，执行时按快照重读后端源内容。
+- **执行快照与活动产物保护**：`task_executions.input_json` 在 `deploy` 受理时同步固化该次任务的 `data_mappings` 配置快照，执行时按快照重读后端源内容；`workloads.deployed_config_paths_json`（`015`）持久化 `binary` 工作负载已部署的受管配置文件路径，远端删除历史映射目标前用于防止与同目录活动受管产物发生路径碰撞（非空校验缺失时 fail-closed）。
 
 ### 3.6 `tasks`（里程碑 `M3`）
 

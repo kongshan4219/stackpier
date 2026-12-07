@@ -161,6 +161,11 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 		}, nil
 	}
 
+	// First-deploy residual check of the workload directory.
+	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
+	}
+
 	// 3. Systemd preflight
 	if strings.Contains(cmd, "CAP_SYSTEMD") {
 		return remote.CommandResult{

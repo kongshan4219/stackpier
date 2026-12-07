@@ -26,11 +26,17 @@ func cleanHostPath(p string) bool {
 }
 
 func noteDirectorySource(dir, source string, sources map[string]bool) error {
+	return noteDirectorySourceForPaths([]string{dir}, source, sources)
+}
+
+func noteDirectorySourceForPaths(dirs []string, source string, sources map[string]bool) error {
 	if !cleanHostPath(source) {
 		return directoryReferencesUnknown()
 	}
-	if hostPathsOverlap(source, dir) {
-		return directoryReferenced()
+	for _, dir := range dirs {
+		if hostPathsOverlap(source, dir) {
+			return directoryReferenced()
+		}
 	}
 	sources[source] = true
 	return nil
@@ -39,6 +45,13 @@ func noteDirectorySource(dir, source string, sources map[string]bool) error {
 // Keep private paths out of SSH command strings. Do not normalize a symlink
 // lexically: even an intermediate link in a path can be broken by deletion.
 func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dir string, sources []string) error {
+	return d.checkPhysicalDirectoryPathsForPaths(ctx, target, priv, []string{dir}, sources)
+}
+
+func (d *DockerComposeDriver) checkPhysicalDirectoryPathsForPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, sources []string) error {
+	if len(dirs) == 0 || len(sources) == 0 {
+		return nil
+	}
 	if d.uploader == nil {
 		return directoryReferencesUnknown()
 	}
@@ -77,7 +90,7 @@ func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, t
 	if err != nil || r.ExitCode != 0 || r.Stderr != "" {
 		return directoryReferencesUnknown()
 	}
-	return checkDirectoryMountTable(dir, sources, r.Stdout)
+	return checkDirectoryMountTableForPaths(dirs, sources, r.Stdout)
 }
 
 var (
@@ -87,6 +100,13 @@ var (
 )
 
 func checkDirectoryMountTable(dir string, sources []string, table string) error {
+	return checkDirectoryMountTableForPaths([]string{dir}, sources, table)
+}
+
+func checkDirectoryMountTableForPaths(dirs []string, sources []string, table string) error {
+	if len(dirs) == 0 || len(sources) == 0 {
+		return nil
+	}
 	type mount struct{ device, root, point string }
 	var mounts []mount
 	rootSeen := false
@@ -115,18 +135,20 @@ func checkDirectoryMountTable(dir string, sources []string, table string) error 
 	// Include all covering records rather than guessing which stacked mount is
 	// visible. Also check any nested mount of a source (recursive binds).
 	relative := func(p string, m mount) string { return path.Join(m.root, strings.TrimPrefix(p, m.point)) }
-	for _, dm := range mounts {
-		if !hostPathWithin(dir, dm.point) {
-			continue
-		}
-		inside := relative(dir, dm)
-		for _, source := range sources {
-			for _, sm := range mounts {
-				if dm.device != sm.device {
-					continue
-				}
-				if hostPathWithin(source, sm.point) && hostPathsOverlap(inside, relative(source, sm)) || hostPathWithin(sm.point, source) && hostPathsOverlap(inside, sm.root) {
-					return directoryReferenced()
+	for _, dir := range dirs {
+		for _, dm := range mounts {
+			if !hostPathWithin(dir, dm.point) {
+				continue
+			}
+			inside := relative(dir, dm)
+			for _, source := range sources {
+				for _, sm := range mounts {
+					if dm.device != sm.device {
+						continue
+					}
+					if hostPathWithin(source, sm.point) && hostPathsOverlap(inside, relative(source, sm)) || hostPathWithin(sm.point, source) && hostPathsOverlap(inside, sm.root) {
+						return directoryReferenced()
+					}
 				}
 			}
 		}

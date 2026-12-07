@@ -1557,3 +1557,69 @@ func TestService_ConnectionInvalidator_PreciseTriggerSemantics(t *testing.T) {
 		t.Fatalf("Delete srv2 without invalidator failed: %v", err)
 	}
 }
+
+func TestService_MappingTargetHistoryAllowsManagedRootUpdateAndServerDelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	mockExec := &mockExecutor{}
+	svc := server.NewService(server.NewRepository(db), mockExec, 30, 10, nil)
+
+	srv, err := svc.Create(ctx, server.CreateInput{
+		Name:           "history-host",
+		Host:           "192.0.2.91",
+		Username:       "root",
+		AuthType:       remote.AuthTypePassword,
+		SSHSecret:      "secret-pw",
+		ManagedRoot:    strPtr("/opt/stackpier"),
+		MonitorEnabled: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("Create server failed: %v", err)
+	}
+
+	// Seed leftover mapping target & ref history with zero workloads and zero active tasks.
+	now := "2026-04-01T10:00:00+08:00"
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workload_mapping_targets (
+			id, server_id, target_path, kind, workload_slug,
+			sync_state, first_seen_at, last_synced_at, last_delete_result, last_delete_at
+		) VALUES ('mt-hist-1', ?, '/opt/stackpier/workloads/old/config/app.toml', 'file', 'old', 'synced', ?, ?, '', NULL)
+	`, srv.ID, now, now); err != nil {
+		t.Fatalf("seed workload_mapping_targets: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workload_mapping_refs (
+			target_id, workload_id, workload_slug, workload_name, raw_mapping, active, detached, updated_at
+		) VALUES ('mt-hist-1', 'wl-removed', 'old', 'Old App', 'app.toml:config/app.toml', 0, 0, ?)
+	`, now); err != nil {
+		t.Fatalf("seed workload_mapping_refs: %v", err)
+	}
+
+	// 1. Updating managed_root is allowed when no workloads or active tasks exist.
+	updated, err := svc.Patch(ctx, srv.ID, server.PatchInput{ManagedRoot: strPtr("/srv/stackpier")})
+	if err != nil {
+		t.Fatalf("Patch managed_root with leftover mapping history failed: %v", err)
+	}
+	if updated.ManagedRoot != "/srv/stackpier" {
+		t.Fatalf("ManagedRoot = %q, want /srv/stackpier", updated.ManagedRoot)
+	}
+
+	// 2. Deleting server succeeds, cascades local mapping history, and issues zero SSH calls.
+	if err := svc.Delete(ctx, srv.ID); err != nil {
+		t.Fatalf("Delete server with leftover mapping history failed: %v", err)
+	}
+	if mockExec.execCalls.Load() != 0 {
+		t.Fatalf("Delete server with mapping history must not touch remote host, got %d exec calls", mockExec.execCalls.Load())
+	}
+	var targetCount, refCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workload_mapping_targets WHERE server_id = ?`, srv.ID).Scan(&targetCount); err != nil {
+		t.Fatalf("count targets: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workload_mapping_refs WHERE target_id = 'mt-hist-1'`).Scan(&refCount); err != nil {
+		t.Fatalf("count refs: %v", err)
+	}
+	if targetCount != 0 || refCount != 0 {
+		t.Fatalf("expected cascaded local mapping history cleanup, got targets=%d refs=%d", targetCount, refCount)
+	}
+}

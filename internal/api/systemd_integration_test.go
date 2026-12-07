@@ -94,6 +94,8 @@ func (m *systemdHost) Exec(ctx context.Context, target remote.Target, cmd string
 		return remote.CommandResult{}, &remote.AuthError{Message: "login s3cr3t secret-four fixture-pass " + workloadAPIKey}
 	case m.fail != "" && strings.Contains(cmd, m.fail):
 		return remote.CommandResult{ExitCode: 1, Stderr: "s3cr3t " + workloadAPIKey + " secret-four " + m.echo}, nil
+	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY"):
+		out = "STACKPIER_DIR_EMPTY"
 	case strings.Contains(cmd, "CAP_SYSTEMD"):
 		out = "UID=0\nCAP_SYSTEMD=true\nCAP_SUDO=true"
 		if target.UseSudo {

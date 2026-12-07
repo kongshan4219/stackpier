@@ -185,24 +185,34 @@ func (cfg composeConfig) expectedServices() map[string]bool {
 }
 
 // Compose config resolves interpolation, profile selection and short bind syntax.
+// External bind sources outside <workload_dir> are administrator-managed and allowed,
+// while managed control files (.env, compose.yaml), enclosing ancestors of <workload_dir>,
+// control-file aliases, and unsafe paths inside <workload_dir> remain rejected.
 // Transfer affected paths as private file contents, since they may include secrets.
 func (d *DockerComposeDriver) checkBindSources(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace, cfg composeConfig, stage string, output io.Writer) error {
-	var paths strings.Builder
+	var insidePaths, externalPaths strings.Builder
 	unsafe := func() error {
 		return validationError("spec.compose_yaml", "unsafe_bind_source", "unsafe host bind source in managed Compose project")
 	}
 	add := func(source string) error {
 		source = strings.ReplaceAll(source, "$$", "$") // Compose escapes dollars when serializing the model.
-		if !strings.HasPrefix(source, ns.WorkloadDir+"/") || path.Clean(source) != source || containsControlChar(source) || source == ns.ComposePath || source == ns.EnvPath {
+		if source == "" || !path.IsAbs(source) || path.Clean(source) != source || containsControlChar(source) {
 			return unsafe()
 		}
-		paths.WriteString(source)
-		paths.WriteByte('\n')
+		if source == ns.ComposePath || source == ns.EnvPath || source == ns.WorkloadDir || hostPathWithin(ns.WorkloadDir, source) {
+			return unsafe()
+		}
+		if strings.HasPrefix(source, ns.WorkloadDir+"/") {
+			insidePaths.WriteString(source)
+			insidePaths.WriteByte('\n')
+			return nil
+		}
+		externalPaths.WriteString(source)
+		externalPaths.WriteByte('\n')
 		return nil
 	}
 	for _, svc := range cfg.Services {
 		for _, v := range svc.Volumes {
-			// Read-only binds may create their source or expose writable submounts.
 			if v.Type == "bind" {
 				if err := add(v.Source); err != nil {
 					return err
@@ -220,35 +230,165 @@ func (d *DockerComposeDriver) checkBindSources(ctx context.Context, target remot
 			}
 		}
 	}
-	if paths.Len() == 0 {
+	if insidePaths.Len() == 0 && externalPaths.Len() == 0 {
 		return nil
 	}
-	if err := d.checkWorkloadMounts(ctx, target, priv.fileSudo, ns.WorkloadDir); err != nil {
-		return err
+	if insidePaths.Len() > 0 {
+		if err := d.checkWorkloadMounts(ctx, target, priv.fileSudo, ns.WorkloadDir); err != nil {
+			return err
+		}
 	}
 	if err := d.requireExecAndUploader(); err != nil {
 		return err
 	}
-	manifest := path.Join(stage, "bind-paths")
-	if err := d.uploadFile(ctx, target, manifest, strings.NewReader(paths.String())); err != nil {
-		return err
+
+	var script strings.Builder
+	if insidePaths.Len() > 0 {
+		checks := composeUserPathChecks
+		if priv.isRoot || priv.fileSudo || priv.dockerSudo {
+			checks = pathChecks
+		}
+		script.WriteString(checks)
+	} else {
+		script.WriteString("set -eu\n")
 	}
-	checks := composeUserPathChecks
-	sudo := priv.fileSudo || priv.dockerSudo
-	if priv.isRoot || sudo {
-		checks = pathChecks
-	}
-	script := checks + `
+	fmt.Fprintf(&script, "WD=%s\n", ShellQuote(ns.WorkloadDir))
+	fmt.Fprintf(&script, "COMPOSE_CTL=%s\n", ShellQuote(ns.ComposePath))
+	fmt.Fprintf(&script, "ENV_CTL=%s\n", ShellQuote(ns.EnvPath))
+
+	if insidePaths.Len() > 0 {
+		manifest := path.Join(stage, "bind-paths")
+		if err := d.uploadFile(ctx, target, manifest, strings.NewReader(insidePaths.String())); err != nil {
+			return err
+		}
+		script.WriteString(`
 while IFS= read -r p; do
  check_dir "${p%/*}"
  [ ! -L "$p" ] || exit 1
  if [ -d "$p" ]; then check_dir "$p"; elif [ -e "$p" ]; then
   [ -f "$p" ] && [ "$(stat -c %h -- "$p")" = 1 ] || exit 1
+  if [ -e "$COMPOSE_CTL" ] && [ "$p" -ef "$COMPOSE_CTL" ]; then exit 1; fi
+  if [ -e "$ENV_CTL" ] && [ "$p" -ef "$ENV_CTL" ]; then exit 1; fi
   meta=$(stat -c '%u:%a' -- "$p")
   { [ "${meta%%:*}" = 0 ] || [ "${meta%%:*}" = "$(id -u)" ]; } && [ $((0${meta#*:} & 022)) -eq 0 ] || exit 1
  fi
-done < ` + ShellQuote(manifest) + "\nprintf 'BIND_CHECK_OK\\n'"
-	res, err := d.exec.Exec(ctx, target, cLocaleCompoundCmd(sudoPrefix(sudo)+"sh -c "+ShellQuote(script)))
+done < ` + ShellQuote(manifest) + "\n")
+	}
+
+	if externalPaths.Len() > 0 {
+		extManifest := path.Join(stage, "external-bind-paths")
+		extResolved := path.Join(stage, "external-resolved")
+		if err := d.uploadFile(ctx, target, extManifest, strings.NewReader(externalPaths.String())); err != nil {
+			return err
+		}
+		// Allow external admin-managed bind sources regardless of owner/mode/mounts,
+		// while blocking symlinks, hardlinks, and directory-level bind-mount aliases
+		// pointing to managed control files, <workload_dir>, or enclosing ancestors.
+		script.WriteString("EXT_RESOLVED=" + ShellQuote(extResolved) + "\n: > \"$EXT_RESOLVED\"\n")
+		script.WriteString(`WD_REAL=$(realpath -m -- "$WD") || exit 1
+while IFS= read -r p; do
+ [ -n "$p" ] || exit 1
+ rp=$(realpath -m -- "$p") || exit 1
+ if [ "$rp" = / ] || [ "$rp" = "$COMPOSE_CTL" ] || [ "$rp" = "$ENV_CTL" ] || [ "$rp" = "$WD" ] || [ "$rp" = "$WD_REAL" ]; then exit 1; fi
+ case "$WD" in "$rp"/*) exit 1 ;; esac
+ case "$rp" in "$WD"/*) exit 1 ;; esac
+ case "$WD_REAL" in "$rp"/*) exit 1 ;; esac
+ case "$rp" in "$WD_REAL"/*) exit 1 ;; esac
+ if [ -e "$p" ] || [ -L "$p" ]; then
+  if [ -e "$WD" ] && [ "$p" -ef "$WD" ]; then exit 1; fi
+  if [ -e "$COMPOSE_CTL" ] && [ "$p" -ef "$COMPOSE_CTL" ]; then exit 1; fi
+  if [ -e "$ENV_CTL" ] && [ "$p" -ef "$ENV_CTL" ]; then exit 1; fi
+ fi
+ printf '%s\n' "$rp" >> "$EXT_RESOLVED"
+done < ` + ShellQuote(extManifest) + `
+[ -r /proc/self/mountinfo ] || exit 1
+awk -v wd="$WD" -v wd_real="$WD_REAL" '
+function unesc(s,    out, i, c, oct) {
+  out = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") {
+      if (i + 3 > length(s)) return ""
+      oct = substr(s, i + 1, 3)
+      if (oct == "040") { out = out " "; i += 3; continue }
+      if (oct == "134") { out = out "\\"; i += 3; continue }
+      return ""
+    }
+    out = out c
+  }
+  return out
+}
+function clean_abs(p) {
+  return (p ~ /^\// && p !~ /\/\// && p !~ /\/\.(\/|$)/ && p !~ /\/\.\.(\/|$)/ && (p == "/" || p !~ /\/$/))
+}
+function within(p, base) {
+  return (base == "/" || p == base || index(p, base "/") == 1)
+}
+function overlap(a, b) {
+  return (within(a, b) || within(b, a))
+}
+function relpath(p, mroot, mpoint,    subp) {
+  if (mpoint == "/") {
+    subp = p
+  } else {
+    subp = substr(p, length(mpoint) + 1)
+  }
+  if (subp == "") return mroot
+  if (mroot == "/") return subp
+  return mroot subp
+}
+NR == FNR {
+  if ($0 != "") ext[++ne] = $0
+  next
+}
+{
+  if (NF < 10 || $(NF - 3) != "-") exit 2
+  if ($3 !~ /^[0-9]+:[0-9]+$/) exit 2
+  if ($(NF - 2) == "nsfs" && $4 ~ /^net:\[[0-9]+\]$/) {
+    r = "/" $4
+  } else {
+    r = unesc($4)
+    if (r == "" || !clean_abs(r)) exit 2
+  }
+  pt = unesc($5)
+  if (pt == "" || !clean_abs(pt)) exit 2
+  if (pt == "/") root_seen = 1
+  nm++
+  mdev[nm] = $3
+  mroot[nm] = r
+  mpt[nm] = pt
+}
+END {
+  if (!root_seen || ne == 0) exit 2
+  nwd = 1
+  wds[1] = wd
+  if (wd_real != "" && wd_real != wd) {
+    nwd = 2
+    wds[2] = wd_real
+  }
+  for (w = 1; w <= nwd; w++) {
+    dir = wds[w]
+    for (di = 1; di <= nm; di++) {
+      if (!within(dir, mpt[di])) continue
+      inside = relpath(dir, mroot[di], mpt[di])
+      for (ei = 1; ei <= ne; ei++) {
+        src = ext[ei]
+        for (si = 1; si <= nm; si++) {
+          if (mdev[di] != mdev[si]) continue
+          if (within(src, mpt[si]) && overlap(inside, relpath(src, mroot[si], mpt[si]))) exit 3
+          if (within(mpt[si], src) && overlap(inside, mroot[si])) exit 3
+        }
+      }
+    }
+  }
+}
+' "$EXT_RESOLVED" /proc/self/mountinfo || exit 1
+`)
+	}
+
+	script.WriteString("printf 'BIND_CHECK_OK\\n'")
+	sudo := priv.fileSudo || priv.dockerSudo
+	res, err := d.exec.Exec(ctx, target, cLocaleCompoundCmd(sudoPrefix(sudo)+"sh -c "+ShellQuote(script.String())))
 	if err != nil {
 		return mapRemoteError(err)
 	}

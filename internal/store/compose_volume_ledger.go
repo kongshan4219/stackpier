@@ -77,6 +77,9 @@ func (l *ComposeVolumeLedger) BindFresh(ctx context.Context) error {
 		if err := expectOne(r, ErrComposeBindConflict); err != nil {
 			return err
 		}
+		if err := l.recordEngineHistory(ctx, tx); err != nil {
+			return err
+		}
 		// Never promote a legacy origin, even for an apparently untouched draft.
 		r, err = tx.ExecContext(ctx, `INSERT INTO compose_volume_origins(workload_id,endpoint,engine_id,complete) VALUES (?,?,?,1)
 			ON CONFLICT(workload_id) DO UPDATE SET endpoint=excluded.endpoint, engine_id=excluded.engine_id WHERE complete=0`, l.workloadID, l.endpoint, l.engineID)
@@ -85,6 +88,61 @@ func (l *ComposeVolumeLedger) BindFresh(ctx context.Context) error {
 		}
 		return expectOne(r, ErrComposeBindConflict)
 	})
+}
+
+// BindAfterMappingSync binds a fresh Compose workload whose remote_touched was just set to 1
+// by Stage 2 data_mappings sync before Stage 3 Compose publication. Legacy untouched-engine
+// records without synced mapping evidence remain rejected.
+func (l *ComposeVolumeLedger) BindAfterMappingSync(ctx context.Context) error {
+	return l.transaction(ctx, func(tx *sql.Tx) error {
+		r, err := tx.ExecContext(ctx, `UPDATE workloads SET remote_touched=1,compose_endpoint=?,compose_engine_id=?
+			WHERE id=? AND type='docker_compose' AND remote_touched=1 AND deployed_revision=0 AND compose_endpoint='' AND compose_engine_id=''
+			AND (
+				EXISTS (
+					SELECT 1 FROM workload_mapping_refs r
+					JOIN workload_mapping_targets t ON t.id = r.target_id
+					WHERE r.workload_id = workloads.id AND t.sync_state IN ('synced', 'unknown')
+				)
+				OR EXISTS (
+					SELECT 1 FROM tasks tk
+					JOIN task_mapping_results mr ON mr.task_id = tk.id
+					WHERE tk.workload_id = workloads.id
+					  AND tk.action = 'deploy'
+					  AND (
+						mr.result IN ('confirmed', 'unknown')
+						OR tk.sync_failure_stage IN ('sync', 'deploy_workload')
+					  )
+				)
+			)`, l.endpoint, l.engineID, l.workloadID)
+		if err != nil {
+			return err
+		}
+		if err := expectOne(r, ErrComposeBindConflict); err != nil {
+			return err
+		}
+		if err := l.recordEngineHistory(ctx, tx); err != nil {
+			return err
+		}
+		r, err = tx.ExecContext(ctx, `INSERT INTO compose_volume_origins(workload_id,endpoint,engine_id,complete) VALUES (?,?,?,1)
+			ON CONFLICT(workload_id) DO UPDATE SET endpoint=excluded.endpoint, engine_id=excluded.engine_id WHERE complete=0`, l.workloadID, l.endpoint, l.engineID)
+		if err != nil {
+			return err
+		}
+		return expectOne(r, ErrComposeBindConflict)
+	})
+}
+
+func (l *ComposeVolumeLedger) recordEngineHistory(ctx context.Context, tx *sql.Tx) error {
+	var hasTable bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='compose_engine_history')`).Scan(&hasTable); err != nil {
+		return err
+	}
+	if !hasTable {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO compose_engine_history(server_id,endpoint,engine_id)
+		SELECT server_id,?,? FROM workloads WHERE id=?`, l.endpoint, l.engineID, l.workloadID)
+	return err
 }
 
 func expectOne(r sql.Result, mismatch error) error {
@@ -138,6 +196,9 @@ func (l *ComposeVolumeLedger) Prepare(ctx context.Context, attemptID string, rev
 	defer l.mu.Unlock()
 	err := l.transaction(ctx, func(tx *sql.Tx) error {
 		if _, err := l.origin(ctx, tx); err != nil {
+			return err
+		}
+		if err := l.recordEngineHistory(ctx, tx); err != nil {
 			return err
 		}
 		// Fail closed also for already bound rows created outside BindFresh.

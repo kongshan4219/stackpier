@@ -25,6 +25,26 @@ const (
 	StatusFailed    = "failed"
 )
 
+// Sync failure stages and per-target execution results locked by docs/spec/data-model-spec.md §4.4.
+const (
+	SyncFailureStagePrepare        = "prepare"
+	SyncFailureStageSync           = "sync"
+	SyncFailureStageDeployWorkload = "deploy_workload"
+
+	MappingResultConfirmed  = "confirmed"
+	MappingResultUnknown    = "unknown"
+	MappingResultNotStarted = "not_started"
+)
+
+// MappingResult reports the per-target execution result of a deploy task with data_mappings.
+type MappingResult struct {
+	TargetPath string `json:"target_path"`
+	Kind       string `json:"kind"`
+	RawMapping string `json:"raw_mapping"`
+	Result     string `json:"result"`
+	UpdatedAt  string `json:"updated_at"`
+}
+
 // Pagination bounds for task listing.
 const (
 	DefaultListLimit = 50
@@ -60,19 +80,21 @@ func IsValidStatus(status string) bool {
 // config_revision, artifact_id, purge_volumes) and must never hold sensitive
 // environment values or SSH credentials.
 type Task struct {
-	TaskID       string          `json:"task_id,omitempty"` // Acceptance response alias for polling.
-	ID           string          `json:"id"`
-	ServerID     string          `json:"server_id"`
-	WorkloadID   *string         `json:"workload_id"`
-	Action       string          `json:"action"`
-	Status       string          `json:"status"`
-	Payload      json.RawMessage `json:"payload"`
-	Output       string          `json:"output"`
-	ErrorCode    string          `json:"error_code"`
-	ErrorMessage string          `json:"error_message"`
-	StartedAt    *string         `json:"started_at"`
-	FinishedAt   *string         `json:"finished_at"`
-	CreatedAt    string          `json:"created_at"`
+	TaskID           string          `json:"task_id,omitempty"` // Acceptance response alias for polling.
+	ID               string          `json:"id"`
+	ServerID         string          `json:"server_id"`
+	WorkloadID       *string         `json:"workload_id"`
+	Action           string          `json:"action"`
+	Status           string          `json:"status"`
+	Payload          json.RawMessage `json:"payload"`
+	Output           string          `json:"output"`
+	ErrorCode        string          `json:"error_code"`
+	ErrorMessage     string          `json:"error_message"`
+	SyncFailureStage string          `json:"sync_failure_stage,omitempty"`
+	MappingResults   []MappingResult `json:"mapping_results,omitempty"`
+	StartedAt        *string         `json:"started_at"`
+	FinishedAt       *string         `json:"finished_at"`
+	CreatedAt        string          `json:"created_at"`
 }
 
 // MarshalJSON preserves the original payload alias alongside the protocol spelling.
@@ -126,7 +148,12 @@ type OnCompleteFunc func(ctx context.Context, tx *sql.Tx) error
 // ExecutionResult captures optional transactional follow-up work executed atomically
 // when the task reaches a terminal state (succeeded or failed).
 type ExecutionResult struct {
-	OnCompleteTx OnCompleteFunc
+	// SyncFailureStage records the failing stage ("prepare" | "sync" | "deploy_workload")
+	// when a deploy task with data_mappings fails. Empty when succeeded or without mappings.
+	SyncFailureStage string
+	// FallbackSyncFailureStage is used when OnCompleteTx fails and falls back to StatusFailed.
+	FallbackSyncFailureStage string
+	OnCompleteTx             OnCompleteFunc
 	// OnCompletionFailureTx is an optional alternative when OnCompleteTx fails
 	// or the succeeded transaction cannot be persisted. It runs only after
 	// rollback and commits atomically with failed status and execution cleanup.
@@ -174,6 +201,6 @@ func (f RunnerFunc) Run(ctx context.Context, exec *Execution) (ExecutionResult, 
 }
 
 // RecoverFunc executes inside the single RecoverInterrupted transaction after
-// leftover pending/running tasks have been marked TASK_INTERRUPTED and their
-// task_executions rows have been deleted. Callers must use the provided tx.
+// leftover pending/running tasks have been marked TASK_INTERRUPTED, while their
+// execution snapshots are still readable. Callers must use the provided tx.
 type RecoverFunc func(ctx context.Context, tx *sql.Tx, interrupted []Task) error

@@ -32,8 +32,9 @@ type ActiveTaskCheck func(ctx context.Context, tx *sql.Tx, workloadID string) (a
 
 // Service manages workload configuration persistence, validation, and artifact references.
 type Service struct {
-	db     *sql.DB
-	logger *slog.Logger
+	db      *sql.DB
+	servers *server.Repository
+	logger  *slog.Logger
 
 	checkMu         sync.RWMutex
 	activeTaskCheck ActiveTaskCheck
@@ -44,10 +45,22 @@ func NewService(db *sql.DB, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{
-		db:     db,
-		logger: logger,
+	var servers *server.Repository
+	if db != nil {
+		servers = server.NewRepository(db)
 	}
+	return &Service{
+		db:      db,
+		servers: servers,
+		logger:  logger,
+	}
+}
+
+func (s *Service) acquireServerOperation(ctx context.Context, serverID string) (func(), error) {
+	if s.servers != nil {
+		return s.servers.AcquireOperation(ctx, serverID)
+	}
+	return server.NewRepository(s.db).AcquireOperation(ctx, serverID)
 }
 
 // SetActiveTaskCheck attaches or clears the transactional hook checked during Delete
@@ -73,7 +86,7 @@ func (s *Service) getActiveTaskCheck() ActiveTaskCheck {
 
 const workloadSelectJoinColumns = `
 	w.id, w.server_id, w.slug, w.name, w.description, w.type,
-	w.spec_json, w.env_json, w.config_revision, w.deployed_revision,
+	w.spec_json, w.env_json, w.data_mappings_json, w.config_revision, w.deployed_revision,
 	w.desired_state, w.observed_state, w.last_synced_at, w.created_at, w.updated_at,
 	s.status
 `
@@ -130,6 +143,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		return Workload{}, err
 	}
 
+	release, err := s.acquireServerOperation(ctx, serverID)
+	if err != nil {
+		return Workload{}, err
+	}
+	defer release()
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Workload{}, fmt.Errorf("begin create workload tx: %w", err)
@@ -138,13 +157,26 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		_ = tx.Rollback()
 	}()
 
-	var serverStatus string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM servers WHERE id = ?`, serverID).Scan(&serverStatus)
+	var serverStatus, managedRoot string
+	err = tx.QueryRowContext(ctx, `SELECT status, managed_root FROM servers WHERE id = ?`, serverID).Scan(&serverStatus, &managedRoot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workload{}, resourceNotFound("server", serverID)
 	}
 	if err != nil {
 		return Workload{}, fmt.Errorf("check server existence: %w", err)
+	}
+
+	var inputDM DataMappings
+	if in.DataMappings != nil {
+		inputDM = *in.DataMappings
+	}
+	normDM, parsedEntries, err := ParseAndValidateDataMappings(inputDM, in.Type, specJSON, managedRoot, in.Slug)
+	if err != nil {
+		return Workload{}, err
+	}
+	dmJSON, err := normDM.MarshalCanonicalJSON()
+	if err != nil {
+		return Workload{}, fmt.Errorf("marshal data_mappings: %w", err)
 	}
 
 	if artifactID != "" {
@@ -167,6 +199,13 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		return Workload{}, fmt.Errorf("check slug uniqueness: %w", err)
 	}
 
+	if err := checkNamespaceMappingResidualsTx(ctx, tx, serverID, WorkloadDir(managedRoot, in.Slug)); err != nil {
+		return Workload{}, err
+	}
+	if err := checkCrossWorkloadMappingConflictsTx(ctx, tx, serverID, "", parsedEntries); err != nil {
+		return Workload{}, err
+	}
+
 	now := clock.FormatRFC3339(clock.Now())
 	w := Workload{
 		ID:               uuid.NewString(),
@@ -177,6 +216,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		Type:             in.Type,
 		Spec:             specJSON,
 		Env:              env,
+		DataMappings:     normDM,
 		ConfigRevision:   1,
 		DeployedRevision: 0,
 		DesiredState:     desiredState,
@@ -189,11 +229,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO workloads (
 			id, server_id, slug, name, description, type,
-			spec_json, env_json, config_revision, deployed_revision,
+			spec_json, env_json, data_mappings_json, config_revision, deployed_revision,
 			desired_state, observed_state, last_synced_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.ID, w.ServerID, w.Slug, w.Name, w.Description, w.Type,
-		string(w.Spec), string(envBytes), w.ConfigRevision, w.DeployedRevision,
+		string(w.Spec), string(envBytes), dmJSON, w.ConfigRevision, w.DeployedRevision,
 		w.DesiredState, w.ObservedState, nil, w.CreatedAt, w.UpdatedAt,
 	); err != nil {
 		if isUniqueConstraintError(err) {
@@ -214,6 +254,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 				return Workload{}, resourceNotFound("artifact", artifactID)
 			}
 			return Workload{}, fmt.Errorf("insert workload artifact ref: %w", err)
+		}
+	}
+
+	if len(parsedEntries) > 0 {
+		if err := syncWorkloadMappingRefsTx(ctx, tx, w.ServerID, w.ID, w.Slug, w.Name, parsedEntries, now); err != nil {
+			return Workload{}, err
 		}
 	}
 
@@ -347,9 +393,25 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 	if s == nil || s.db == nil {
 		return Workload{}, errors.New("workload service db is not configured")
 	}
-	if in.Name == nil && in.Description == nil && in.Spec == nil && in.Env == nil && in.DesiredState == nil {
+	if in.Name == nil && in.Description == nil && in.Spec == nil && in.Env == nil && in.DataMappings == nil && in.DesiredState == nil {
 		return Workload{}, validationError("body", "empty_patch", "patch request must specify at least one updatable field")
 	}
+
+	// Look up immutable server_id outside any transaction before taking the server gate
+	// so waiting on the gate never holds the single SQLite connection.
+	var serverID string
+	if err := s.db.QueryRowContext(ctx, `SELECT server_id FROM workloads WHERE id = ?`, id).Scan(&serverID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Workload{}, resourceNotFound("workload", id)
+		}
+		return Workload{}, fmt.Errorf("query workload server_id for patch: %w", err)
+	}
+
+	release, err := s.acquireServerOperation(ctx, serverID)
+	if err != nil {
+		return Workload{}, err
+	}
+	defer release()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -371,7 +433,13 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		return Workload{}, fmt.Errorf("query workload for patch: %w", err)
 	}
 
+	var managedRoot string
+	if err := tx.QueryRowContext(ctx, `SELECT managed_root FROM servers WHERE id = ?`, existing.ServerID).Scan(&managedRoot); err != nil {
+		return Workload{}, fmt.Errorf("query server managed_root for patch: %w", err)
+	}
+
 	next := existing
+	next.DataMappings = existing.DataMappings.Clone()
 	if in.Name != nil {
 		name, err := validateName(*in.Name)
 		if err != nil {
@@ -420,12 +488,34 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		next.Spec = specJSON
 	}
 
+	var parsedEntries []ParsedMappingEntry
+	if in.DataMappings != nil {
+		next.DataMappings = in.DataMappings.Clone()
+	}
+	if in.DataMappings != nil || (in.Spec != nil && !next.DataMappings.IsEmpty()) {
+		normDM, entries, err := ParseAndValidateDataMappings(next.DataMappings, existing.Type, next.Spec, managedRoot, existing.Slug)
+		if err != nil {
+			return Workload{}, err
+		}
+		if in.DataMappings != nil {
+			if err := checkCrossWorkloadMappingConflictsTx(ctx, tx, existing.ServerID, existing.ID, entries); err != nil {
+				return Workload{}, err
+			}
+		}
+		next.DataMappings = normDM
+		parsedEntries = entries
+	}
+
 	if next.Env == nil {
 		next.Env = make(map[string]string)
 	}
 	envBytes, err := json.Marshal(next.Env)
 	if err != nil {
 		return Workload{}, fmt.Errorf("marshal patched env: %w", err)
+	}
+	dmJSON, err := next.DataMappings.MarshalCanonicalJSON()
+	if err != nil {
+		return Workload{}, fmt.Errorf("marshal patched data_mappings: %w", err)
 	}
 
 	next.ConfigRevision = existing.ConfigRevision + 1
@@ -437,6 +527,7 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 			description = ?,
 			spec_json = ?,
 			env_json = ?,
+			data_mappings_json = ?,
 			config_revision = ?,
 			desired_state = ?,
 			updated_at = ?
@@ -445,6 +536,7 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		next.Description,
 		string(next.Spec),
 		string(envBytes),
+		dmJSON,
 		next.ConfigRevision,
 		next.DesiredState,
 		next.UpdatedAt,
@@ -464,6 +556,21 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 				return Workload{}, resourceNotFound("artifact", newArtifactID)
 			}
 			return Workload{}, fmt.Errorf("update workload artifact ref: %w", err)
+		}
+	}
+
+	if in.DataMappings != nil {
+		if err := syncWorkloadMappingRefsTx(ctx, tx, existing.ServerID, existing.ID, existing.Slug, next.Name, parsedEntries, next.UpdatedAt); err != nil {
+			return Workload{}, err
+		}
+	} else if in.Name != nil {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE workload_mapping_refs
+			SET workload_name = ?, updated_at = ?
+			WHERE workload_id = ? AND active = 1`,
+			next.Name, next.UpdatedAt, existing.ID,
+		); err != nil {
+			return Workload{}, fmt.Errorf("update workload_name on mapping refs: %w", err)
 		}
 	}
 
@@ -538,6 +645,10 @@ func (s *Service) Delete(ctx context.Context, id string, forceLocal bool) error 
 				"deployed_revision": deployedRevision,
 			},
 		)
+	}
+
+	if err := deactivateWorkloadMappingRefsTx(ctx, tx, id, forceLocal); err != nil {
+		return err
 	}
 
 	res, err := tx.ExecContext(ctx, `DELETE FROM workloads WHERE id = ?`, id)
@@ -682,6 +793,9 @@ func (s *Service) DeleteTx(ctx context.Context, tx *sql.Tx, id string) error {
 	if tx == nil {
 		return errors.New("transaction must not be nil")
 	}
+	if err := deactivateWorkloadMappingRefsTx(ctx, tx, id, false); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM workloads WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete workload in tx: %w", err)
@@ -772,11 +886,12 @@ type rowScanner interface {
 
 func scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) {
 	var (
-		w            Workload
-		specStr      string
-		envStr       string
-		lastSyncedAt sql.NullString
-		serverStatus string
+		w               Workload
+		specStr         string
+		envStr          string
+		dataMappingsStr string
+		lastSyncedAt    sql.NullString
+		serverStatus    string
 	)
 
 	err := scanner.Scan(
@@ -788,6 +903,7 @@ func scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) 
 		&w.Type,
 		&specStr,
 		&envStr,
+		&dataMappingsStr,
 		&w.ConfigRevision,
 		&w.DeployedRevision,
 		&w.DesiredState,
@@ -819,6 +935,12 @@ func scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) 
 		}
 		if w.Env == nil {
 			w.Env = make(map[string]string)
+		}
+	}
+
+	if trimmedDM := strings.TrimSpace(dataMappingsStr); trimmedDM != "" && trimmedDM != "{}" {
+		if err := json.Unmarshal([]byte(trimmedDM), &w.DataMappings); err != nil {
+			return Workload{}, "", fmt.Errorf("unmarshal data_mappings_json: %w", err)
 		}
 	}
 

@@ -246,13 +246,16 @@ func applyConnectionPragmas(ctx context.Context, conn driver.Conn) error {
 		return fmt.Errorf("verify PRAGMA foreign_keys: got %d, want 1", foreignKeys)
 	}
 
-	// Migrations 011 and 012 check connection-local capabilities, never
+	// Migrations 011, 012, and 014 check connection-local capabilities, never
 	// persistent flags an older process could inherit after a downgrade.
 	if _, err := execer.ExecContext(ctx, `CREATE TEMP TABLE stackpier_writer_011(marker INTEGER)`, nil); err != nil {
 		return fmt.Errorf("declare SQLite 011 writer: %w", err)
 	}
 	if _, err := execer.ExecContext(ctx, `CREATE TEMP TABLE stackpier_writer_012(marker INTEGER)`, nil); err != nil {
 		return fmt.Errorf("declare SQLite 012 writer: %w", err)
+	}
+	if _, err := execer.ExecContext(ctx, `CREATE TEMP TABLE stackpier_writer_014(marker INTEGER)`, nil); err != nil {
+		return fmt.Errorf("declare SQLite 014 writer: %w", err)
 	}
 	return nil
 }

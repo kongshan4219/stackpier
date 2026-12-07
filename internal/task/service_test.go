@@ -1515,3 +1515,101 @@ func TestService_StreamingFlushClaimGateAndRestart(t *testing.T) {
 		t.Fatalf("task after restart = %+v, want succeeded/restarted-ok", done2)
 	}
 }
+
+func TestService_ClassifyTaskErrorFormatsReasonAndPathsRedacted(t *testing.T) {
+	t.Parallel()
+
+	const secretToken = "super-secret-path-segment-9911"
+	env := setupIntegrationEnv(t, task.RunnerFunc(func(ctx context.Context, exec *task.Execution) (task.ExecutionResult, error) {
+		if err := exec.AddSecrets(secretToken); err != nil {
+			return task.ExecutionResult{}, err
+		}
+		return task.ExecutionResult{}, apperr.New(
+			http.StatusConflict,
+			apperr.CodeConflict,
+			"remote workload directory is not empty",
+			map[string]any{
+				"reason": "namespace_residuals_exist",
+				"paths": []string{
+					"/opt/stackpier/workloads/app/" + secretToken,
+					"/opt/stackpier/workloads/app/stale-data",
+				},
+			},
+		)
+	}))
+
+	ctx := context.Background()
+	srv := env.createServer(t, "node-diag")
+	art := env.uploadArtifact(t, "svc", "v1", "svc", "bin")
+	w := env.createBinaryWorkload(t, srv.ID, "diag-app", "Diag App", art.ID, nil, nil)
+
+	if err := env.taskSvc.Start(ctx); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = env.taskSvc.Stop(stopCtx)
+	})
+
+	tsk, err := env.taskSvc.Enqueue(ctx, task.EnqueueRequest{
+		ServerID:   srv.ID,
+		WorkloadID: w.ID,
+		Action:     task.ActionDeploy,
+		InputJSON:  json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue failed: %v", err)
+	}
+	done := waitForTaskTerminal(t, env.taskSvc, tsk.ID)
+	if done.Status != task.StatusFailed || done.ErrorCode != apperr.CodeConflict {
+		t.Fatalf("task = (%s, %s, %q), want failed CONFLICT", done.Status, done.ErrorCode, done.ErrorMessage)
+	}
+	for _, want := range []string{"namespace_residuals_exist", "/opt/stackpier/workloads/app/stale-data", task.RedactedPlaceholder} {
+		if !strings.Contains(done.ErrorMessage, want) {
+			t.Errorf("error_message %q missing %q", done.ErrorMessage, want)
+		}
+	}
+	if strings.Contains(done.ErrorMessage, secretToken) {
+		t.Errorf("error_message leaked secret: %q", done.ErrorMessage)
+	}
+}
+
+func TestService_RecoverInterrupted_ExposesExecutionsDuringCallback(t *testing.T) {
+	t.Parallel()
+
+	env := setupIntegrationEnv(t, nil)
+	ctx := context.Background()
+	srv := env.createServer(t, "node-rec-snap")
+	art := env.uploadArtifact(t, "svc", "v1", "svc", "bin")
+	w := env.createBinaryWorkload(t, srv.ID, "rec-snap", "Rec Snap", art.ID, nil, nil)
+
+	wantSnap := `{"accepted_marker":"snap-42"}`
+	tsk, err := env.taskSvc.Enqueue(ctx, task.EnqueueRequest{
+		ServerID:   srv.ID,
+		WorkloadID: w.ID,
+		Action:     task.ActionDeploy,
+		InputJSON:  json.RawMessage(wantSnap),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue failed: %v", err)
+	}
+
+	var observedSnap string
+	recovered, err := env.taskSvc.RecoverInterrupted(ctx, func(ctx context.Context, tx *sql.Tx, items []task.Task) error {
+		if len(items) != 1 || items[0].ID != tsk.ID {
+			t.Fatalf("unexpected recovered items: %+v", items)
+		}
+		return tx.QueryRowContext(ctx, `SELECT input_json FROM task_executions WHERE task_id = ?`, tsk.ID).Scan(&observedSnap)
+	})
+	if err != nil {
+		t.Fatalf("RecoverInterrupted failed: %v", err)
+	}
+	if recovered != 1 || observedSnap != wantSnap {
+		t.Fatalf("recovered=%d observedSnap=%q, want 1 / %q", recovered, observedSnap, wantSnap)
+	}
+	var remaining int
+	if err := env.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_executions WHERE task_id = ?`, tsk.ID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("task_executions remaining=%d err=%v, want 0", remaining, err)
+	}
+}

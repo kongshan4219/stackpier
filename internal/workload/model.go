@@ -66,6 +66,7 @@ type Workload struct {
 	Type              string            `json:"type"`
 	Spec              json.RawMessage   `json:"spec"`
 	Env               map[string]string `json:"env"`
+	DataMappings      DataMappings      `json:"data_mappings"`
 	ConfigRevision    int               `json:"config_revision"`
 	DeployedRevision  int               `json:"deployed_revision"`
 	HasPendingChanges bool              `json:"has_pending_changes"`
@@ -138,6 +139,7 @@ type CreateInput struct {
 	Type         string            `json:"type"`
 	Spec         json.RawMessage   `json:"spec"`
 	Env          map[string]string `json:"env"`
+	DataMappings *DataMappings     `json:"data_mappings"`
 	DesiredState *string           `json:"desired_state"`
 }
 
@@ -148,6 +150,7 @@ type PatchInput struct {
 	Description  *string            `json:"description"`
 	Spec         *json.RawMessage   `json:"spec"`
 	Env          *map[string]string `json:"env"`
+	DataMappings *DataMappings      `json:"data_mappings"`
 	DesiredState *string            `json:"desired_state"`
 }
 
@@ -213,6 +216,7 @@ type rawCreateInput struct {
 	Type         string          `json:"type"`
 	Spec         json.RawMessage `json:"spec"`
 	Env          json.RawMessage `json:"env"`
+	DataMappings json.RawMessage `json:"data_mappings"`
 	DesiredState *string         `json:"desired_state"`
 }
 
@@ -223,6 +227,7 @@ type rawPatchInput struct {
 	Description  *string          `json:"description"`
 	Spec         *json.RawMessage `json:"spec"`
 	Env          json.RawMessage  `json:"env"`
+	DataMappings json.RawMessage  `json:"data_mappings"`
 	DesiredState *string          `json:"desired_state"`
 }
 
@@ -246,6 +251,14 @@ func (c *CreateInput) UnmarshalJSON(data []byte) error {
 			return err
 		}
 	}
+	var dmPtr *DataMappings
+	if rawDM, ok := rawFields["data_mappings"]; ok {
+		dm, err := decodeStrictDataMappingsJSON(rawDM, "data_mappings")
+		if err != nil {
+			return err
+		}
+		dmPtr = &dm
+	}
 	*c = CreateInput{
 		ServerID:     raw.ServerID,
 		Slug:         raw.Slug,
@@ -254,6 +267,7 @@ func (c *CreateInput) UnmarshalJSON(data []byte) error {
 		Type:         raw.Type,
 		Spec:         raw.Spec,
 		Env:          env,
+		DataMappings: dmPtr,
 		DesiredState: raw.DesiredState,
 	}
 	return nil
@@ -280,11 +294,20 @@ func (p *PatchInput) UnmarshalJSON(data []byte) error {
 		}
 		envPtr = &envMap
 	}
+	var dmPtr *DataMappings
+	if rawDM, ok := rawFields["data_mappings"]; ok {
+		dm, err := decodeStrictDataMappingsJSON(rawDM, "data_mappings")
+		if err != nil {
+			return err
+		}
+		dmPtr = &dm
+	}
 	*p = PatchInput{
 		Name:         raw.Name,
 		Description:  raw.Description,
 		Spec:         raw.Spec,
 		Env:          envPtr,
+		DataMappings: dmPtr,
 		DesiredState: raw.DesiredState,
 	}
 	return nil
