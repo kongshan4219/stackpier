@@ -459,11 +459,7 @@ func (s *Service) classifyTaskError(runCtx context.Context, err error, secrets [
 		if code == "" {
 			code = apperr.CodeInternalError
 		}
-		msg := appErr.Message
-		if msg == "" {
-			msg = appErr.Error()
-		}
-		return code, RedactString(msg, secrets...)
+		return code, RedactString(formatAppErrorMessage(appErr), secrets...)
 	}
 
 	if errors.Is(err, context.Canceled) && errors.Is(context.Cause(runCtx), errPoolStopped) {
@@ -471,6 +467,53 @@ func (s *Service) classifyTaskError(runCtx context.Context, err error, secrets [
 	}
 
 	return apperr.CodeInternalError, RedactString(err.Error(), secrets...)
+}
+
+func formatAppErrorMessage(appErr *apperr.AppError) string {
+	msg := appErr.Message
+	if msg == "" {
+		msg = appErr.Error()
+	}
+	details, ok := appErr.Details.(map[string]any)
+	if !ok || len(details) == 0 {
+		return msg
+	}
+	var parts []string
+	if reason, ok := details["reason"].(string); ok {
+		if reason = strings.TrimSpace(reason); reason != "" {
+			parts = append(parts, "reason="+reason)
+		}
+	}
+	var paths []string
+	switch raw := details["paths"].(type) {
+	case []string:
+		for _, p := range raw {
+			if p = strings.TrimSpace(p); p != "" {
+				paths = append(paths, p)
+			}
+		}
+	case []any:
+		for _, item := range raw {
+			if p, ok := item.(string); ok {
+				if p = strings.TrimSpace(p); p != "" {
+					paths = append(paths, p)
+				}
+			}
+		}
+	}
+	if len(paths) > 0 {
+		const maxDiagnosticPaths = 32
+		if len(paths) > maxDiagnosticPaths {
+			omitted := len(paths) - maxDiagnosticPaths
+			parts = append(parts, fmt.Sprintf("paths=%s (+%d more)", strings.Join(paths[:maxDiagnosticPaths], ", "), omitted))
+		} else {
+			parts = append(parts, "paths="+strings.Join(paths, ", "))
+		}
+	}
+	if len(parts) == 0 {
+		return msg
+	}
+	return fmt.Sprintf("%s (%s)", msg, strings.Join(parts, "; "))
 }
 
 func (s *Service) completeTask(

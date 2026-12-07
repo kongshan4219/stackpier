@@ -32,8 +32,9 @@ type ActiveTaskCheck func(ctx context.Context, tx *sql.Tx, workloadID string) (a
 
 // Service manages workload configuration persistence, validation, and artifact references.
 type Service struct {
-	db     *sql.DB
-	logger *slog.Logger
+	db      *sql.DB
+	servers *server.Repository
+	logger  *slog.Logger
 
 	checkMu         sync.RWMutex
 	activeTaskCheck ActiveTaskCheck
@@ -44,10 +45,22 @@ func NewService(db *sql.DB, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{
-		db:     db,
-		logger: logger,
+	var servers *server.Repository
+	if db != nil {
+		servers = server.NewRepository(db)
 	}
+	return &Service{
+		db:      db,
+		servers: servers,
+		logger:  logger,
+	}
+}
+
+func (s *Service) acquireServerOperation(ctx context.Context, serverID string) (func(), error) {
+	if s.servers != nil {
+		return s.servers.AcquireOperation(ctx, serverID)
+	}
+	return server.NewRepository(s.db).AcquireOperation(ctx, serverID)
 }
 
 // SetActiveTaskCheck attaches or clears the transactional hook checked during Delete
@@ -129,6 +142,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 	if err != nil {
 		return Workload{}, err
 	}
+
+	release, err := s.acquireServerOperation(ctx, serverID)
+	if err != nil {
+		return Workload{}, err
+	}
+	defer release()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -377,6 +396,22 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 	if in.Name == nil && in.Description == nil && in.Spec == nil && in.Env == nil && in.DataMappings == nil && in.DesiredState == nil {
 		return Workload{}, validationError("body", "empty_patch", "patch request must specify at least one updatable field")
 	}
+
+	// Look up immutable server_id outside any transaction before taking the server gate
+	// so waiting on the gate never holds the single SQLite connection.
+	var serverID string
+	if err := s.db.QueryRowContext(ctx, `SELECT server_id FROM workloads WHERE id = ?`, id).Scan(&serverID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Workload{}, resourceNotFound("workload", id)
+		}
+		return Workload{}, fmt.Errorf("query workload server_id for patch: %w", err)
+	}
+
+	release, err := s.acquireServerOperation(ctx, serverID)
+	if err != nil {
+		return Workload{}, err
+	}
+	defer release()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

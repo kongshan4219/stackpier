@@ -77,10 +77,12 @@ func (f *runtimeFakeRemote) Exec(_ context.Context, _ remote.Target, cmd string)
 	f.mu.Unlock()
 
 	switch {
+	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY"):
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
 	case strings.Contains(cmd, "probe_client DIRECT"):
 		return remote.CommandResult{Stdout: "UID=0\nCAP_SUDO=true\nDOCKER_BIN=true\nDIRECT_ENDPOINT=unix:///run/engine.sock\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\nDIRECT_ENGINE=fixture\n"}, nil
 	case strings.Contains(cmd, "COMPOSE_FILE_EXISTS="):
-		return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=true\nENV_FILE_EXISTS=true\n"}, nil
+		return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
 	case strings.Contains(cmd, "config --format json"):
 		return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"}}}`}, nil
 	case strings.Contains(cmd, "ps -a --format json"):

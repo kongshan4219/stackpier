@@ -598,9 +598,6 @@ func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...Recover
 		); err != nil {
 			return 0, fmt.Errorf("mark interrupted task %s failed: %w", id, err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM task_executions WHERE task_id = ?`, id); err != nil {
-			return 0, fmt.Errorf("delete interrupted task_execution %s: %w", id, err)
-		}
 		ts := finishedAt
 		interrupted[i].Status = StatusFailed
 		interrupted[i].ErrorCode = apperr.CodeTaskInterrupted
@@ -617,6 +614,11 @@ func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...Recover
 		}
 	}
 
+	for _, item := range interrupted {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM task_executions WHERE task_id = ?`, item.ID); err != nil {
+			return 0, fmt.Errorf("delete interrupted task_execution %s: %w", item.ID, err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit recover interrupted tasks tx: %w", err)
 	}

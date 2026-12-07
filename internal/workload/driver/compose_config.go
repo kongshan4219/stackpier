@@ -277,21 +277,113 @@ done < ` + ShellQuote(manifest) + "\n")
 
 	if externalPaths.Len() > 0 {
 		extManifest := path.Join(stage, "external-bind-paths")
+		extResolved := path.Join(stage, "external-resolved")
 		if err := d.uploadFile(ctx, target, extManifest, strings.NewReader(externalPaths.String())); err != nil {
 			return err
 		}
 		// Allow external admin-managed bind sources regardless of owner/mode/mounts,
-		// while blocking symlinks or hardlinks aliasing managed control files or enclosing <workload_dir>.
-		script.WriteString(`
+		// while blocking symlinks, hardlinks, and directory-level bind-mount aliases
+		// pointing to managed control files, <workload_dir>, or enclosing ancestors.
+		script.WriteString("EXT_RESOLVED=" + ShellQuote(extResolved) + "\n: > \"$EXT_RESOLVED\"\n")
+		script.WriteString(`WD_REAL=$(realpath -m -- "$WD") || exit 1
 while IFS= read -r p; do
+ [ -n "$p" ] || exit 1
+ rp=$(realpath -m -- "$p") || exit 1
+ if [ "$rp" = / ] || [ "$rp" = "$COMPOSE_CTL" ] || [ "$rp" = "$ENV_CTL" ] || [ "$rp" = "$WD" ] || [ "$rp" = "$WD_REAL" ]; then exit 1; fi
+ case "$WD" in "$rp"/*) exit 1 ;; esac
+ case "$rp" in "$WD"/*) exit 1 ;; esac
+ case "$WD_REAL" in "$rp"/*) exit 1 ;; esac
+ case "$rp" in "$WD_REAL"/*) exit 1 ;; esac
  if [ -e "$p" ] || [ -L "$p" ]; then
+  if [ -e "$WD" ] && [ "$p" -ef "$WD" ]; then exit 1; fi
   if [ -e "$COMPOSE_CTL" ] && [ "$p" -ef "$COMPOSE_CTL" ]; then exit 1; fi
   if [ -e "$ENV_CTL" ] && [ "$p" -ef "$ENV_CTL" ]; then exit 1; fi
-  rp=$(realpath -m -- "$p") || exit 1
-  if [ "$rp" = / ] || [ "$rp" = "$COMPOSE_CTL" ] || [ "$rp" = "$ENV_CTL" ] || [ "$rp" = "$WD" ]; then exit 1; fi
-  case "$WD" in "$rp"/*) exit 1 ;; esac
  fi
-done < ` + ShellQuote(extManifest) + "\n")
+ printf '%s\n' "$rp" >> "$EXT_RESOLVED"
+done < ` + ShellQuote(extManifest) + `
+[ -r /proc/self/mountinfo ] || exit 1
+awk -v wd="$WD" -v wd_real="$WD_REAL" '
+function unesc(s,    out, i, c, oct) {
+  out = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") {
+      if (i + 3 > length(s)) return ""
+      oct = substr(s, i + 1, 3)
+      if (oct == "040") { out = out " "; i += 3; continue }
+      if (oct == "134") { out = out "\\"; i += 3; continue }
+      return ""
+    }
+    out = out c
+  }
+  return out
+}
+function clean_abs(p) {
+  return (p ~ /^\// && p !~ /\/\// && p !~ /\/\.(\/|$)/ && p !~ /\/\.\.(\/|$)/ && (p == "/" || p !~ /\/$/))
+}
+function within(p, base) {
+  return (base == "/" || p == base || index(p, base "/") == 1)
+}
+function overlap(a, b) {
+  return (within(a, b) || within(b, a))
+}
+function relpath(p, mroot, mpoint,    subp) {
+  if (mpoint == "/") {
+    subp = p
+  } else {
+    subp = substr(p, length(mpoint) + 1)
+  }
+  if (subp == "") return mroot
+  if (mroot == "/") return subp
+  return mroot subp
+}
+NR == FNR {
+  if ($0 != "") ext[++ne] = $0
+  next
+}
+{
+  if (NF < 10 || $(NF - 3) != "-") exit 2
+  if ($3 !~ /^[0-9]+:[0-9]+$/) exit 2
+  if ($(NF - 2) == "nsfs" && $4 ~ /^net:\[[0-9]+\]$/) {
+    r = "/" $4
+  } else {
+    r = unesc($4)
+    if (r == "" || !clean_abs(r)) exit 2
+  }
+  pt = unesc($5)
+  if (pt == "" || !clean_abs(pt)) exit 2
+  if (pt == "/") root_seen = 1
+  nm++
+  mdev[nm] = $3
+  mroot[nm] = r
+  mpt[nm] = pt
+}
+END {
+  if (!root_seen || ne == 0) exit 2
+  nwd = 1
+  wds[1] = wd
+  if (wd_real != "" && wd_real != wd) {
+    nwd = 2
+    wds[2] = wd_real
+  }
+  for (w = 1; w <= nwd; w++) {
+    dir = wds[w]
+    for (di = 1; di <= nm; di++) {
+      if (!within(dir, mpt[di])) continue
+      inside = relpath(dir, mroot[di], mpt[di])
+      for (ei = 1; ei <= ne; ei++) {
+        src = ext[ei]
+        for (si = 1; si <= nm; si++) {
+          if (mdev[di] != mdev[si]) continue
+          if (within(src, mpt[si]) && overlap(inside, relpath(src, mroot[si], mpt[si]))) exit 3
+          if (within(mpt[si], src) && overlap(inside, mroot[si])) exit 3
+        }
+      }
+    }
+  }
+}
+' "$EXT_RESOLVED" /proc/self/mountinfo || exit 1
+`)
 	}
 
 	script.WriteString("printf 'BIND_CHECK_OK\\n'")

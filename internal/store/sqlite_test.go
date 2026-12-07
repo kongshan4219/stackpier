@@ -76,13 +76,13 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 
 	assertSQLitePragmas(t, ctx, db)
 
-	// Verify schema_migrations contains embedded migrations through 014_workload_data_mappings.sql with +08:00 applied_at.
+	// Verify schema_migrations contains embedded migrations through 015_mapping_deletion_evidence.sql with +08:00 applied_at.
 	var migrationCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations failed: %v", err)
 	}
-	if migrationCount != 14 {
-		t.Fatalf("schema_migrations count = %d, want 14", migrationCount)
+	if migrationCount != 15 {
+		t.Fatalf("schema_migrations count = %d, want 15", migrationCount)
 	}
 
 	var appliedAt string
@@ -168,7 +168,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	wantTables := []string{"artifact_pending_deletes", "artifacts", "compose_deployed_containers", "compose_deployed_mounts", "compose_deployed_volume_bindings", "compose_volume_attempts", "compose_volume_deploy_sources", "compose_volume_items", "compose_volume_origins", "docker_volume_delete_results", "docker_volume_mount_scans", "docker_volume_mounts", "docker_volume_roles", "docker_volumes", "metric_samples", "schema_migrations", "servers", "system_settings", "task_executions", "task_mapping_results", "tasks", "workload_artifact_refs", "workload_env_history", "workload_mapping_refs", "workload_mapping_targets", "workloads"}
+	wantTables := []string{"artifact_pending_deletes", "artifacts", "compose_deployed_containers", "compose_deployed_mounts", "compose_deployed_volume_bindings", "compose_engine_history", "compose_volume_attempts", "compose_volume_deploy_sources", "compose_volume_items", "compose_volume_origins", "docker_volume_delete_results", "docker_volume_mount_scans", "docker_volume_mounts", "docker_volume_roles", "docker_volumes", "metric_samples", "schema_migrations", "servers", "system_settings", "task_executions", "task_mapping_results", "tasks", "workload_artifact_refs", "workload_env_history", "workload_mapping_refs", "workload_mapping_targets", "workloads"}
 	if !slices.Equal(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
 	}
@@ -290,8 +290,8 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	if err := reopened.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&reopenedMigrationCount); err != nil {
 		t.Fatalf("count schema_migrations after reopen failed: %v", err)
 	}
-	if reopenedMigrationCount != 14 {
-		t.Fatalf("schema_migrations count after reopen = %d, want 14", reopenedMigrationCount)
+	if reopenedMigrationCount != 15 {
+		t.Fatalf("schema_migrations count after reopen = %d, want 15", reopenedMigrationCount)
 	}
 
 	var reopenedAppliedAt string

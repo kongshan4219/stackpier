@@ -2348,3 +2348,109 @@ func TestDockerComposeEdgeCases(t *testing.T) {
 		assertAppErr(t, err, http.StatusInternalServerError, apperr.CodeInternalError)
 	})
 }
+
+func TestDockerComposeDriver_UnboundDeployEmptyDirAndResiduals(t *testing.T) {
+	t.Parallel()
+	const sampleYAML = "services:\n  web:\n    image: nginx:alpine\n"
+	probeRoot := formatDockerProbeOutput(dockerProbeSpec{
+		uid:           0,
+		dockerBin:     true,
+		directCompose: true,
+		directInfoOK:  true,
+		capSudo:       true,
+	})
+
+	t.Run("allows existing empty workload_dir and binds Engine", func(t *testing.T) {
+		t.Parallel()
+		var bound driver.ComposeEngine
+		rm := &mockStreamRemote{
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case isDockerProbeCmd(cmd):
+					return probeRoot, nil
+				case isComposePathCheckCmd(cmd):
+					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+				case strings.Contains(cmd, "test ! -e"):
+					return remote.CommandResult{ExitCode: 1, Stderr: "directory exists"}, nil
+				case strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY"):
+					return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
+				case strings.Contains(cmd, "ps -a --format json"):
+					return remote.CommandResult{Stdout: `[{"Labels":"com.docker.compose.oneoff=False","Service":"web","State":"running","ExitCode":0}]`}, nil
+				}
+				return remote.CommandResult{}, nil
+			},
+		}
+		ref := driver.WorkloadRef{
+			ComposeEngine: &driver.ComposeEngine{},
+			Target:        rootTarget(),
+			ManagedRoot:   "/opt/stackpier",
+			Slug:          "web",
+		}
+		res, err := driver.NewDockerComposeDriver(rm, rm).Deploy(context.Background(), driver.DeployComposeRequest{
+			WorkloadRef: ref,
+			ComposeYAML: sampleYAML,
+			BindEngine: func(e driver.ComposeEngine) error {
+				bound = e
+				return nil
+			},
+			PrepareVolumes: testEmptyVolumeJournal(t, true),
+		})
+		if err != nil {
+			t.Fatalf("Deploy on existing empty workload_dir failed: %v", err)
+		}
+		if res.ObservedState != driver.ObservedStateRunning {
+			t.Fatalf("ObservedState = %q, want running", res.ObservedState)
+		}
+		if bound.ID != "fixture" {
+			t.Fatalf("BindEngine got %+v, want ID=fixture", bound)
+		}
+	})
+
+	t.Run("rejects non-empty workload_dir with 409 CONFLICT and does not bind Engine", func(t *testing.T) {
+		t.Parallel()
+		var boundCalls int
+		rm := &mockStreamRemote{
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case isDockerProbeCmd(cmd):
+					return probeRoot, nil
+				case isComposePathCheckCmd(cmd):
+					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+				case strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY"):
+					return remote.CommandResult{Stdout: "STACKPIER_DIR_RESIDUAL|/opt/stackpier/workloads/web/stale.txt\n"}, nil
+				}
+				return remote.CommandResult{}, nil
+			},
+		}
+		ref := driver.WorkloadRef{
+			ComposeEngine: &driver.ComposeEngine{},
+			Target:        rootTarget(),
+			ManagedRoot:   "/opt/stackpier",
+			Slug:          "web",
+		}
+		_, err := driver.NewDockerComposeDriver(rm, rm).Deploy(context.Background(), driver.DeployComposeRequest{
+			WorkloadRef: ref,
+			ComposeYAML: sampleYAML,
+			BindEngine: func(driver.ComposeEngine) error {
+				boundCalls++
+				return nil
+			},
+			PrepareVolumes: func(context.Context, driver.ComposeEngine, []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+				t.Fatal("PrepareVolumes must not be called on residual dir")
+				return nil, nil
+			},
+		})
+		appErr := assertAppErr(t, err, http.StatusConflict, apperr.CodeConflict)
+		details, _ := appErr.Details.(map[string]any)
+		if details["reason"] != "namespace_residuals_exist" {
+			t.Fatalf("details.reason = %v, want namespace_residuals_exist", details["reason"])
+		}
+		paths, _ := details["paths"].([]string)
+		if len(paths) != 1 || paths[0] != "/opt/stackpier/workloads/web/stale.txt" {
+			t.Fatalf("details.paths = %v, want [/opt/stackpier/workloads/web/stale.txt]", details["paths"])
+		}
+		if boundCalls != 0 {
+			t.Fatalf("BindEngine called %d times on residual dir, want 0", boundCalls)
+		}
+	})
+}

@@ -1,9 +1,13 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -166,8 +170,8 @@ func TestDeleteMappingTarget_Outcomes(t *testing.T) {
 		if len(fake.commands) != 3 {
 			t.Fatalf("expected probe + check + delete (3 cmds), got %d", len(fake.commands))
 		}
-		if !strings.Contains(fake.commands[2], "rm -f --") || !strings.Contains(fake.commands[2], "rmdir --") {
-			t.Fatalf("delete command missing expected file rm and empty-parent rmdir: %s", fake.commands[2])
+		if !strings.Contains(fake.commands[2], "rm -f --") || strings.Contains(fake.commands[2], "rmdir --") || !strings.Contains(fake.commands[2], "/proc/self/mountinfo") {
+			t.Fatal("delete must recheck the target and only remove its confirmed path")
 		}
 	})
 
@@ -269,4 +273,152 @@ func TestDeleteMappingTarget_Outcomes(t *testing.T) {
 			t.Fatalf("Result = %q, want failed", res.Result)
 		}
 	})
+}
+
+func TestDeleteMappingTarget_ScriptDistinguishesPermissionDeniedFromAbsent(t *testing.T) {
+	t.Parallel()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("POSIX sh unavailable for delete script semantics verification")
+	}
+
+	// Build a controlled remote runner that executes the exact generated
+	// STACKPIER_CHECK_MAPPING_TARGET script with a stub stat/realpath and synthetic mountinfo.
+	runCheckScript := func(t *testing.T, statBehavior string) (DeleteMappingTargetResult, error) {
+		t.Helper()
+		dir := t.TempDir()
+		root := filepath.Join(dir, "fs")
+		parentDir := filepath.Join(root, "opt", "stackpier", "workloads", "app", "config")
+		if err := os.MkdirAll(parentDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		miPath := filepath.Join(dir, "mountinfo")
+		if err := os.WriteFile(miPath, []byte("21 1 8:1 / / rw - ext4 /dev/root rw\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		binDir := filepath.Join(dir, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "stat"), []byte(statBehavior), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var rmExec *deleteTargetFakeRemote
+		execShim := &scriptRunnerRemote{
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "STACKPIER_SYNC_PROBE") {
+					return remote.CommandResult{Stdout: "UID=1000\nUSER=deploy\nSUDO_OK=false\n"}, nil
+				}
+				if strings.Contains(cmd, "STACKPIER_CHECK_MAPPING_TARGET") {
+					toPOSIX := func(p string) string {
+						s := filepath.ToSlash(p)
+						if len(s) >= 2 && s[1] == ':' && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) {
+							return "/" + strings.ToLower(s[:1]) + s[2:]
+						}
+						return s
+					}
+					runCmd := "PATH=" + ShellQuote(toPOSIX(binDir)) + ":\"$PATH\"; export PATH\n" + strings.NewReplacer(
+						"/opt/stackpier", toPOSIX(filepath.Join(root, "opt", "stackpier")),
+						"/proc/self/mountinfo", toPOSIX(miPath),
+					).Replace(cmd)
+					c := exec.Command(sh, "-c", runCmd)
+					var stdout, stderr bytes.Buffer
+					c.Stdout = &stdout
+					c.Stderr = &stderr
+					runErr := c.Run()
+					code := 0
+					if runErr != nil {
+						var exitErr *exec.ExitError
+						if errors.As(runErr, &exitErr) {
+							code = exitErr.ExitCode()
+						} else {
+							t.Fatalf("exec sh failed: %v", runErr)
+						}
+					}
+					return remote.CommandResult{ExitCode: code, Stdout: stdout.String(), Stderr: stderr.String()}, nil
+				}
+				t.Fatalf("unexpected remote command (must not reach delete): %s", cmd)
+				return remote.CommandResult{}, nil
+			},
+		}
+		_ = rmExec
+		drv := NewSystemdDriver(execShim, nil)
+		return drv.DeleteMappingTarget(context.Background(), DeleteMappingTargetRequest{
+			Target:       remote.Target{ServerID: "srv-1", Host: "127.0.0.1", Port: 22, Username: "deploy"},
+			ManagedRoot:  "/opt/stackpier",
+			WorkloadSlug: "app",
+			TargetPath:   "/opt/stackpier/workloads/app/config/app.toml",
+			Kind:         "file",
+		})
+	}
+
+	t.Run("untraversable parent permission denied is never misclassified as absent", func(t *testing.T) {
+		t.Parallel()
+		// Simulate stat returning Permission denied for the target path (as when parent lacks +x).
+		statStub := `#!/bin/sh
+last=""
+for a in "$@"; do last="$a"; done
+case "$last" in
+  */config/app.toml)
+    printf "stat: cannot stat '%s': Permission denied\n" "$last" >&2
+    exit 1
+    ;;
+esac
+exec /usr/bin/stat "$@"
+`
+		res, err := runCheckScript(t, statStub)
+		if err == nil {
+			t.Fatalf("expected error on EACCES, got res=%+v err=nil", res)
+		}
+		if res.Result == MappingDeleteResultAbsent {
+			t.Fatalf("EACCES must never be reported as absent, got res=%+v err=%v", res, err)
+		}
+		var appErr *apperr.AppError
+		if !errors.As(err, &appErr) || appErr.Code != apperr.CodeRemotePermissionDenied {
+			t.Fatalf("err = %v, want REMOTE_PERMISSION_DENIED", err)
+		}
+	})
+
+	t.Run("non-ENOENT stat failure reports conflict instead of absent", func(t *testing.T) {
+		t.Parallel()
+		statStub := `#!/bin/sh
+last=""
+for a in "$@"; do last="$a"; done
+case "$last" in
+  */config/app.toml)
+    printf "stat: cannot stat '%s': Input/output error\n" "$last" >&2
+    exit 1
+    ;;
+esac
+exec /usr/bin/stat "$@"
+`
+		res, err := runCheckScript(t, statStub)
+		if err == nil || res.Result != MappingDeleteResultConflict {
+			t.Fatalf("expected conflict on stat I/O error, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("confirmed ENOENT reports absent", func(t *testing.T) {
+		t.Parallel()
+		statStub := `#!/bin/sh
+exec /usr/bin/stat "$@"
+`
+		res, err := runCheckScript(t, statStub)
+		if err != nil || res.Result != MappingDeleteResultAbsent {
+			t.Fatalf("expected absent on confirmed ENOENT, got res=%+v err=%v", res, err)
+		}
+	})
+}
+
+type scriptRunnerRemote struct {
+	execFn func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error)
+}
+
+func (r *scriptRunnerRemote) FetchHostKey(_ context.Context, _ remote.Target) (string, error) {
+	return "SHA256:fixture", nil
+}
+
+func (r *scriptRunnerRemote) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+	return r.execFn(ctx, target, cmd)
 }

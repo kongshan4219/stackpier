@@ -182,13 +182,17 @@ func (o *Operations) reference(ctx context.Context, w Workload) (driver.Workload
 	ref := driver.WorkloadRef{ManagedRoot: s.ManagedRoot, Slug: w.Slug, Target: o.servers.RemoteTarget(s)}
 	if w.Type == TypeDockerCompose {
 		var engine driver.ComposeEngine
-		var bound, mappingDraft bool
-		err := o.workloads.db.QueryRowContext(ctx, `SELECT compose_endpoint,compose_engine_id,remote_touched OR deployed_revision>0,
-			remote_touched=1 AND deployed_revision=0 AND EXISTS(SELECT 1 FROM workload_mapping_refs r JOIN workload_mapping_targets t ON t.id=r.target_id
-				WHERE r.workload_id=workloads.id AND t.sync_state IN ('synced','unknown'))
-			FROM workloads WHERE id=?`, w.ID).Scan(&engine.Endpoint, &engine.ID, &bound, &mappingDraft)
+		var bound, touchedDraft bool
+		err := o.workloads.db.QueryRowContext(ctx, `SELECT compose_endpoint,compose_engine_id,remote_touched OR deployed_revision>0,remote_touched=1 AND deployed_revision=0 FROM workloads WHERE id=?`, w.ID).Scan(&engine.Endpoint, &engine.ID, &bound, &touchedDraft)
 		if err != nil {
 			return driver.WorkloadRef{}, secrets, false, err
+		}
+		mappingDraft := false
+		if touchedDraft && engine.Endpoint == "" && engine.ID == "" {
+			mappingDraft, err = o.hasSyncedMappingEvidence(ctx, w.ID)
+			if err != nil {
+				return driver.WorkloadRef{}, secrets, false, err
+			}
 		}
 		// A nil identity prevents remote access to a legacy deployment. Offline
 		// sync can still report server_offline without contacting that Engine.
@@ -340,6 +344,11 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 			case task.ActionDeploy:
 				if err := o.workloads.ApplyDeploySuccessTx(ctx, tx, w.ID, w.ConfigRevision, state, observedAt); err != nil {
 					return err
+				}
+				if w.Type == TypeBinary {
+					if err := setBinaryDeployedConfigPathsTx(ctx, tx, w.ID, w.Spec); err != nil {
+						return err
+					}
 				}
 				if w.Type == TypeDockerCompose {
 					if err := replacePublishedVolumeBindings(ctx, tx, w.ID, *ref.ComposeEngine, w.ConfigRevision, publication.bindings); err != nil {
@@ -581,6 +590,81 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 	}
 }
 
+func setBinaryDeployedConfigPathsTx(ctx context.Context, tx *sql.Tx, workloadID string, specJSON json.RawMessage) error {
+	spec, err := DecodeBinarySpec(specJSON)
+	if err != nil {
+		return err
+	}
+	paths := make([]string, 0, len(spec.ConfigFiles))
+	for _, cf := range spec.ConfigFiles {
+		paths = append(paths, cf.Path)
+	}
+	raw, err := json.Marshal(paths)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE workloads SET deployed_config_paths_json=? WHERE id=?`, string(raw), workloadID)
+	return err
+}
+
+func (o *Operations) recordBinaryMutationConfigPaths(ctx context.Context, workloadID string, configFiles []ConfigFile) error {
+	tx, err := o.workloads.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	var (
+		deployedRev   int
+		remoteTouched int
+		existingRaw   sql.NullString
+	)
+	if err := tx.QueryRowContext(ctx, `SELECT deployed_revision, remote_touched, deployed_config_paths_json FROM workloads WHERE id=?`, workloadID).Scan(&deployedRev, &remoteTouched, &existingRaw); err != nil {
+		return err
+	}
+	// Preserve unknown deployed config state (NULL on already-deployed or remotely-touched
+	// workloads) until a deploy completes cleanly; otherwise union previously recorded and
+	// attempted paths.
+	if (deployedRev > 0 || remoteTouched != 0) && !existingRaw.Valid {
+		if _, err := tx.ExecContext(ctx, `UPDATE workloads SET remote_touched=1 WHERE id=?`, workloadID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	merged := make([]string, 0, len(configFiles))
+	seen := make(map[string]struct{}, len(configFiles))
+	if existingRaw.Valid {
+		var prev []string
+		if err := json.Unmarshal([]byte(existingRaw.String), &prev); err != nil || prev == nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE workloads SET remote_touched=1 WHERE id=?`, workloadID); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+		for _, p := range prev {
+			if _, ok := seen[p]; !ok {
+				seen[p] = struct{}{}
+				merged = append(merged, p)
+			}
+		}
+	}
+	for _, cf := range configFiles {
+		if _, ok := seen[cf.Path]; !ok {
+			seen[cf.Path] = struct{}{}
+			merged = append(merged, cf.Path)
+		}
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE workloads SET remote_touched=1, deployed_config_paths_json=? WHERE id=?`, string(raw), workloadID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (o *Operations) volumeLedger(id string, engine driver.ComposeEngine) *store.ComposeVolumeLedger {
 	return store.NewComposeVolumeLedger(o.workloads.db, id, engine.Endpoint, engine.ID)
 }
@@ -648,8 +732,11 @@ func (o *Operations) deploy(ctx context.Context, e *task.Execution, s executionS
 		for _, cf := range spec.ConfigFiles {
 			files = append(files, driver.ConfigFile{Path: cf.Path, Content: cf.Content, Mode: cf.Mode})
 		}
+		binaryBeforeMutation := func() error {
+			return o.recordBinaryMutationConfigPaths(ctx, w.ID, spec.ConfigFiles)
+		}
 		r, err := sd.DeployBinary(ctx, driver.DeployBinaryRequest{
-			BeforeMutation: beforeMutation,
+			BeforeMutation: binaryBeforeMutation,
 			WorkloadRef:    ref, TaskID: e.Task.ID, Description: w.Name, DesiredState: w.DesiredState,
 			ArtifactID: a.ID, ArtifactFilename: a.Filename, ArtifactSHA256: a.SHA256, ArtifactContent: f,
 			Args: spec.Args, WorkingDir: spec.WorkingDir, RunUser: spec.RunUser, RestartPolicy: spec.RestartPolicy,
@@ -894,17 +981,35 @@ func redactOperationError(err error, secrets []string) error {
 	}
 	copy := *app
 	copy.Message = task.RedactString(app.Message, secrets...)
-	if details, ok := app.Details.(map[string]any); ok {
-		safe := make(map[string]any, len(details))
-		for k, v := range details {
-			if text, ok := v.(string); ok {
-				v = task.RedactString(text, secrets...)
-			}
-			safe[k] = v
-		}
-		copy.Details = safe
-	}
+	copy.Details = redactOperationDetails(app.Details, secrets)
 	return &copy
+}
+
+func redactOperationDetails(value any, secrets []string) any {
+	switch v := value.(type) {
+	case string:
+		return task.RedactString(v, secrets...)
+	case []string:
+		safe := make([]string, len(v))
+		for i, s := range v {
+			safe[i] = task.RedactString(s, secrets...)
+		}
+		return safe
+	case []any:
+		safe := make([]any, len(v))
+		for i, item := range v {
+			safe[i] = redactOperationDetails(item, secrets)
+		}
+		return safe
+	case map[string]any:
+		safe := make(map[string]any, len(v))
+		for k, item := range v {
+			safe[k] = redactOperationDetails(item, secrets)
+		}
+		return safe
+	default:
+		return value
+	}
 }
 
 func (o *Operations) Refresh(ctx context.Context) {

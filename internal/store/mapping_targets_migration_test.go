@@ -67,6 +67,86 @@ func execMappingSQL(t *testing.T, db *sql.DB, q string, args ...any) {
 	}
 }
 
+func TestMappingDeletionEvidenceUpgrade(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "mapping-evidence.db")
+	old := openLegacy013DB(t, dbPath)
+	volumeOK(t, ensureMigrationsTable(ctx, old))
+	applyThrough013(t, old)
+	volumeOK(t, applyMigrationFile(ctx, old, migrationsFS, migrationsDir, mappingMigration014))
+	execMappingSQL(t, old, `INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,managed_root,created_at,updated_at)
+		VALUES ('s','s','host',22,'ops','password','sec','/opt/stackpier','now','now')`)
+	execMappingSQL(t, old, `INSERT INTO workloads(id,server_id,slug,name,type,spec_json,desired_state,config_revision,deployed_revision,created_at,updated_at)
+		VALUES ('bin','s','bin','bin','binary','{"config_files":[{"path":"live/file","content":"private"}]}','running',1,1,'now','now'),
+		('bin-empty','s','bin-empty','bin-empty','binary','{"artifact_id":"a"}','running',1,1,'now','now'),
+		('draft','s','draft','draft','binary','{"config_files":[{"path":"draft.conf","content":"x"}]}','running',1,0,'now','now'),
+		('pending','s','pending','pending','binary','{}','running',2,1,'now','now')`)
+	execMappingSQL(t, old, `INSERT INTO workloads(id,server_id,slug,name,type,spec_json,desired_state,compose_endpoint,compose_engine_id,created_at,updated_at)
+		VALUES ('c','s','c','c','docker_compose','{}','running','unix:///a','E','now','now')`)
+	volumeOK(t, old.Close())
+	db := openVolumeDB(t, dbPath)
+	execMappingSQL(t, db, `DELETE FROM workloads WHERE id='c'`)
+	var engine, paths, emptyPaths string
+	volumeOK(t, db.QueryRow(`SELECT engine_id FROM compose_engine_history WHERE server_id='s' AND endpoint='unix:///a'`).Scan(&engine))
+	volumeOK(t, db.QueryRow(`SELECT deployed_config_paths_json FROM workloads WHERE id='bin'`).Scan(&paths))
+	volumeOK(t, db.QueryRow(`SELECT deployed_config_paths_json FROM workloads WHERE id='bin-empty'`).Scan(&emptyPaths))
+	var pending, draft sql.NullString
+	volumeOK(t, db.QueryRow(`SELECT deployed_config_paths_json FROM workloads WHERE id='pending'`).Scan(&pending))
+	volumeOK(t, db.QueryRow(`SELECT deployed_config_paths_json FROM workloads WHERE id='draft'`).Scan(&draft))
+	if engine != "E" || paths != `["live/file"]` || emptyPaths != `[]` || pending.Valid || draft.Valid {
+		t.Fatalf("upgraded engine=%q paths=%q empty=%q pending=%v draft=%v", engine, paths, emptyPaths, pending, draft)
+	}
+	// If deployed_revision changes without updating deployed_config_paths_json (e.g. downgraded writer),
+	// the column must invalidate to NULL (fail-closed).
+	execMappingSQL(t, db, `UPDATE workloads SET deployed_revision=2 WHERE id='bin'`)
+	var invalidated sql.NullString
+	volumeOK(t, db.QueryRow(`SELECT deployed_config_paths_json FROM workloads WHERE id='bin'`).Scan(&invalidated))
+	if invalidated.Valid {
+		t.Fatalf("expected deployed_config_paths_json invalidated to NULL on revision bump, got %q", invalidated.String)
+	}
+	// Updating deployed_config_paths_json in the same statement keeps the explicit value.
+	execMappingSQL(t, db, `UPDATE workloads SET deployed_revision=3, deployed_config_paths_json='["v3.conf"]' WHERE id='bin'`)
+	var explicit sql.NullString
+	volumeOK(t, db.QueryRow(`SELECT deployed_config_paths_json FROM workloads WHERE id='bin'`).Scan(&explicit))
+	if !explicit.Valid || explicit.String != `["v3.conf"]` {
+		t.Fatalf("expected explicit deployed_config_paths_json kept, got %v", explicit)
+	}
+	execMappingSQL(t, db, `DELETE FROM workloads`)
+	execMappingSQL(t, db, `DELETE FROM servers WHERE id='s'`)
+	var count int
+	volumeOK(t, db.QueryRow(`SELECT count(*) FROM compose_engine_history`).Scan(&count))
+	if count != 0 {
+		t.Fatalf("deleted server retained %d Engine bindings", count)
+	}
+}
+
+func TestComposeVolumeLedgerPersistsEngineHistoryAfterWorkloadDelete(t *testing.T) {
+	ctx := t.Context()
+	db, _, l := newVolumeFixture(t)
+	volumeOK(t, l.BindFresh(ctx))
+	volumeExec(t, db, `DELETE FROM workloads WHERE id='w'`)
+	var engine string
+	volumeOK(t, db.QueryRowContext(ctx, `SELECT engine_id FROM compose_engine_history WHERE server_id='server' AND endpoint='unix:///a'`).Scan(&engine))
+	if engine != "E" {
+		t.Fatalf("compose_engine_history engine_id = %q, want E", engine)
+	}
+
+	// BindAfterMappingSync also records engine history that survives workload removal.
+	volumeExec(t, db, insertVolumeDraft, "w2", "app2")
+	volumeExec(t, db, `UPDATE workloads SET remote_touched=1 WHERE id='w2'`)
+	volumeExec(t, db, `INSERT INTO workload_mapping_targets(id,server_id,target_path,kind,workload_slug,sync_state,first_seen_at)
+		VALUES ('t2','server','/opt/stackpier/workloads/app2/cfg','file','app2','synced','now')`)
+	volumeExec(t, db, `INSERT INTO workload_mapping_refs(target_id,workload_id,workload_slug,workload_name,raw_mapping,active,detached,updated_at)
+		VALUES ('t2','w2','app2','App','cfg:cfg',1,0,'now')`)
+	l2 := NewComposeVolumeLedger(db, "w2", "unix:///b", "F")
+	volumeOK(t, l2.BindAfterMappingSync(ctx))
+	volumeExec(t, db, `DELETE FROM workloads WHERE id='w2'`)
+	volumeOK(t, db.QueryRowContext(ctx, `SELECT engine_id FROM compose_engine_history WHERE server_id='server' AND endpoint='unix:///b'`).Scan(&engine))
+	if engine != "F" {
+		t.Fatalf("compose_engine_history engine_id after BindAfterMappingSync = %q, want F", engine)
+	}
+}
+
 func TestMigration014_FreshAndUpgradeAndConstraints(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

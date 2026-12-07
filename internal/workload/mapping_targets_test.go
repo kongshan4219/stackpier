@@ -35,6 +35,9 @@ func newMappingDeleteOpsRemote() *mappingDeleteOpsRemote {
 }
 
 func (r *mappingDeleteOpsRemote) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+	if strings.Contains(cmd, "sha256sum --") {
+		return remote.CommandResult{Stdout: strings.Repeat("a", 64) + "  artifact\n"}, nil
+	}
 	if strings.Contains(cmd, "STACKPIER_CHECK_MAPPING_TARGET") {
 		if r.checkExit != 0 || r.checkStderr != "" {
 			return remote.CommandResult{ExitCode: r.checkExit, Stdout: r.checkStdout, Stderr: r.checkStderr}, nil
@@ -335,8 +338,27 @@ func TestOperationsM5_DeleteMappingTargetRecordAndRemoteEligibility(t *testing.T
 		t.Fatalf("gotAbsent = %+v, want last_delete_result=absent with timestamp", gotAbsent)
 	}
 
-	// 11. Remote deleted returns 200 record with last_delete_result=deleted and retains history.
+	// Reappearing content has no deletion authorization until another confirmed sync.
 	delRemote.checkStdout = ""
+	assertSpent := func() {
+		t.Helper()
+		before := delRemote.deleteCalls
+		_, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", targetID, targetPath)
+		assertReason(err, http.StatusConflict, apperr.CodeConflict, "mapping_target_not_deletable")
+		if delRemote.deleteCalls != before {
+			t.Fatal("issued delete for reappearing content")
+		}
+	}
+	assertSpent()
+	if _, err := h.svc.Patch(ctx, w.ID, workload.PatchInput{DataMappings: &workload.DataMappings{File: []string{"f.conf:config/f.conf"}}}); err != nil {
+		t.Fatal(err)
+	}
+	runMappingAction(t, h, w.ID, task.ActionDeploy)
+	if _, err := h.svc.Patch(ctx, w.ID, workload.PatchInput{DataMappings: &workload.DataMappings{}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 11. The newly synced content can be deleted once.
 	gotDeleted, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", targetID, targetPath)
 	if err != nil {
 		t.Fatalf("DeleteMappingTargetRemote(deleted): %v", err)
@@ -344,6 +366,8 @@ func TestOperationsM5_DeleteMappingTargetRecordAndRemoteEligibility(t *testing.T
 	if gotDeleted.LastDeleteResult != workload.MappingDeleteResultDeleted || gotDeleted.LastDeleteAt == nil {
 		t.Fatalf("gotDeleted = %+v, want last_delete_result=deleted with timestamp", gotDeleted)
 	}
+
+	assertSpent()
 
 	// 12. Offline server still allows DeleteMappingTargetRecord (local only, zero SSH).
 	if _, err := h.db.Exec(`UPDATE servers SET status='offline' WHERE id='srv-1'`); err != nil {
@@ -456,6 +480,219 @@ func TestOperationsM5_DeleteMappingTargetRemote_ComposeEngineConflictBlocksDelet
 	if gotDeleted.LastDeleteResult != workload.MappingDeleteResultDeleted || delRemote.deleteCalls != 1 {
 		t.Fatalf("gotDeleted=%+v deleteCalls=%d, want deleted & 1", gotDeleted, delRemote.deleteCalls)
 	}
+}
+
+func runMappingAction(t *testing.T, h *mappingOpsHarness, id, action string) {
+	t.Helper()
+	queued, err := h.ops.Enqueue(t.Context(), id, action, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitM4Task(t, h.tasks, queued.ID); done.Status != task.StatusSucceeded {
+		t.Fatalf("%s failed: %s", action, done.ErrorMessage)
+	}
+}
+
+func TestMappingDeleteProtectsBinaryPublicationAndDesiredConfig(t *testing.T) {
+	h, r := newMappingTargetTestEnv(t)
+	ctx := t.Context()
+	seedM4Server(t, h.db, "srv-1", server.StatusOnline)
+	seedArtifact(t, h.db, "art")
+	if _, err := h.db.Exec(`UPDATE artifacts SET sha256=? WHERE id='art'`, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	writeMappingSource(t, h.dataDir, "artifacts/sha-art", "binary")
+	w, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "srv-1", Slug: "app", Name: "App", Type: workload.TypeBinary,
+		Spec: json.RawMessage(`{"artifact_id":"art","config_files":[{"path":"live/app.conf","content":"live"}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runMappingAction(t, h, w.ID, task.ActionDeploy)
+	next := json.RawMessage(`{"artifact_id":"art","config_files":[{"path":"next.conf","content":"next"}]}`)
+	if _, err := h.svc.Patch(ctx, w.ID, workload.PatchInput{Spec: &next}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"live", "live/app.conf", "next.conf", "current", "releases/art/demo", ".env", ".stackpier.tmp.lock"} {
+		t.Run(rel, func(t *testing.T) {
+			p := "/opt/stackpier/workloads/app/" + rel
+			if _, err := h.db.Exec(`INSERT INTO workload_mapping_targets(id,server_id,target_path,kind,workload_slug,sync_state,first_seen_at) VALUES (?,'srv-1',?,'directory','app','synced','now')`, rel, p); err != nil {
+				t.Fatal(err)
+			}
+			_, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", rel, p)
+			appErr := assertAppError(t, err, http.StatusConflict, apperr.CodeConflict)
+			if appErr.Details.(map[string]any)["reason"] != "mapping_target_path_conflict" || r.deleteCalls != 0 {
+				t.Fatalf("conflict details=%v delete calls=%d", appErr.Details, r.deleteCalls)
+			}
+		})
+	}
+	// Unrelated historical target under the same active binary workload remains deletable.
+	t.Run("unrelated path allowed", func(t *testing.T) {
+		p := "/opt/stackpier/workloads/app/old-data/file.txt"
+		if _, err := h.db.Exec(`INSERT INTO workload_mapping_targets(id,server_id,target_path,kind,workload_slug,sync_state,first_seen_at) VALUES ('unrelated','srv-1',?,'file','app','synced','now')`, p); err != nil {
+			t.Fatal(err)
+		}
+		got, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", "unrelated", p)
+		if err != nil || got.LastDeleteResult != workload.MappingDeleteResultDeleted {
+			t.Fatalf("unrelated delete = (%+v, %v), want deleted", got, err)
+		}
+	})
+	// Unknown deployed binary config paths (e.g. upgraded while config_revision != deployed_revision) fail closed.
+	t.Run("unknown deployed config fails closed", func(t *testing.T) {
+		wUnknown, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "srv-1", Slug: "legacy-bin", Name: "Legacy Bin", Type: workload.TypeBinary,
+			Spec: json.RawMessage(`{"artifact_id":"art"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.db.Exec(`UPDATE workloads SET deployed_revision = 1, config_revision = 2 WHERE id = ?`, wUnknown.ID); err != nil {
+			t.Fatal(err)
+		}
+		p := "/opt/stackpier/workloads/legacy-bin/maybe-config/a.conf"
+		if _, err := h.db.Exec(`INSERT INTO workload_mapping_targets(id,server_id,target_path,kind,workload_slug,sync_state,first_seen_at) VALUES ('legacy-t','srv-1',?,'file','legacy-bin','synced','now')`, p); err != nil {
+			t.Fatal(err)
+		}
+		before := r.deleteCalls
+		_, err = h.ops.DeleteMappingTargetRemote(ctx, "srv-1", "legacy-t", p)
+		appErr := assertAppError(t, err, http.StatusConflict, apperr.CodeConflict)
+		if appErr.Details.(map[string]any)["reason"] != "mapping_target_path_conflict" || r.deleteCalls != before {
+			t.Fatalf("legacy unknown binary conflict details=%v delete calls=%d was %d", appErr.Details, r.deleteCalls, before)
+		}
+		// After a fresh deploy publishes exact config paths, unrelated targets become deletable.
+		runMappingAction(t, h, wUnknown.ID, task.ActionDeploy)
+		got, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", "legacy-t", p)
+		if err != nil || got.LastDeleteResult != workload.MappingDeleteResultDeleted {
+			t.Fatalf("after fresh deploy delete = (%+v, %v), want deleted", got, err)
+		}
+	})
+	// Half-touched upgraded binary draft (deployed_revision=0, remote_touched=1, NULL paths) also fails closed.
+	t.Run("half-touched unknown binary draft fails closed", func(t *testing.T) {
+		wTouched, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "srv-1", Slug: "legacy-touched", Name: "Legacy Touched", Type: workload.TypeBinary,
+			Spec: json.RawMessage(`{"artifact_id":"art"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.db.Exec(`UPDATE workloads SET remote_touched = 1 WHERE id = ?`, wTouched.ID); err != nil {
+			t.Fatal(err)
+		}
+		p := "/opt/stackpier/workloads/legacy-touched/maybe-config/a.conf"
+		if _, err := h.db.Exec(`INSERT INTO workload_mapping_targets(id,server_id,target_path,kind,workload_slug,sync_state,first_seen_at) VALUES ('legacy-touched-t','srv-1',?,'file','legacy-touched','synced','now')`, p); err != nil {
+			t.Fatal(err)
+		}
+		before := r.deleteCalls
+		_, err = h.ops.DeleteMappingTargetRemote(ctx, "srv-1", "legacy-touched-t", p)
+		appErr := assertAppError(t, err, http.StatusConflict, apperr.CodeConflict)
+		if appErr.Details.(map[string]any)["reason"] != "mapping_target_path_conflict" || r.deleteCalls != before {
+			t.Fatalf("half-touched unknown binary conflict details=%v delete calls=%d was %d", appErr.Details, r.deleteCalls, before)
+		}
+	})
+}
+
+func TestMappingDeleteProtectsActiveManagedArtifactsAcrossTypes(t *testing.T) {
+	t.Parallel()
+	h, r := newMappingTargetTestEnv(t)
+	ctx := t.Context()
+	seedM4Server(t, h.db, "srv-1", server.StatusOnline)
+
+	if _, err := h.svc.Create(ctx, workload.CreateInput{
+		ServerID: "srv-1", Slug: "cmp", Name: "Compose", Type: workload.TypeDockerCompose,
+		Spec: json.RawMessage(`{"compose_yaml":"services:\n  web:\n    image: nginx:alpine\n"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.Create(ctx, workload.CreateInput{
+		ServerID: "srv-1", Slug: "tmr", Name: "Timer", Type: workload.TypeSystemdTimer,
+		Spec: json.RawMessage(`{"schedule_type":"cron","schedule":"0 * * * *","script_content":"#!/bin/sh\necho ok\n"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.Create(ctx, workload.CreateInput{
+		ServerID: "srv-1", Slug: "svc", Name: "Service", Type: workload.TypeSystemdService,
+		Spec: json.RawMessage(`{"exec_start":"/usr/bin/app"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		id   string
+		slug string
+		rel  string
+	}{
+		{"cmp-yaml", "cmp", "compose.yaml"},
+		{"cmp-env", "cmp", ".env"},
+		{"tmr-run", "tmr", "run.sh"},
+		{"tmr-env", "tmr", ".env"},
+		{"svc-env", "svc", ".env"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			p := "/opt/stackpier/workloads/" + tc.slug + "/" + tc.rel
+			if _, err := h.db.Exec(`INSERT INTO workload_mapping_targets(id,server_id,target_path,kind,workload_slug,sync_state,first_seen_at) VALUES (?,'srv-1',?,'file',?,'synced','now')`, tc.id, p, tc.slug); err != nil {
+				t.Fatal(err)
+			}
+			_, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", tc.id, p)
+			appErr := assertAppError(t, err, http.StatusConflict, apperr.CodeConflict)
+			if appErr.Details.(map[string]any)["reason"] != "mapping_target_path_conflict" || r.deleteCalls != 0 {
+				t.Fatalf("conflict details=%v delete calls=%d", appErr.Details, r.deleteCalls)
+			}
+		})
+	}
+}
+
+func TestMappingDeleteAfterLastComposeRemove(t *testing.T) {
+	h, r := newMappingTargetTestEnv(t)
+	ctx := t.Context()
+	seedM4Server(t, h.db, "srv-1", server.StatusOnline)
+	writeMappingSource(t, h.sourceRoot, "app.yml", "data")
+	w, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "srv-1", Slug: "compose-map", Name: "Mapped", Type: workload.TypeDockerCompose,
+		Spec:         json.RawMessage(`{"compose_yaml":"services:\n  web:\n    image: nginx:alpine\n    volumes:\n      - ./config:/config\n"}`),
+		DataMappings: &workload.DataMappings{File: []string{"app.yml:config/app.yml"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runMappingAction(t, h, w.ID, task.ActionDeploy)
+	runMappingAction(t, h, w.ID, task.ActionRemove)
+	targets, err := h.ops.ListMappingTargets(ctx, "srv-1")
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("targets=%v err=%v", targets, err)
+	}
+	target := targets[0]
+	r.volumeBindDevices = map[string]string{"other": target.TargetPath}
+	t.Run("still occupied", func(t *testing.T) {
+		_, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", target.ID, target.TargetPath)
+		a := assertAppError(t, err, http.StatusConflict, apperr.CodeConflict)
+		if a.Details.(map[string]any)["reason"] != "mapping_target_occupied" || r.deleteCalls != 0 {
+			t.Fatalf("err=%v delete calls=%d", a, r.deleteCalls)
+		}
+	})
+	t.Run("missing Compose driver", func(t *testing.T) {
+		ops := workload.NewOperations(h.svc, h.tasks, h.servers, driver.NewSystemdDriver(r, nil), nil, config.Config{})
+		before := r.deleteCalls
+		_, err := ops.DeleteMappingTargetRemote(ctx, "srv-1", target.ID, target.TargetPath)
+		if err == nil || r.deleteCalls != before {
+			t.Fatalf("err=%v delete calls=%d was %d", err, r.deleteCalls, before)
+		}
+	})
+	t.Run("engine mismatch", func(t *testing.T) {
+		r.mu.Lock()
+		r.volumeBindDevices = nil
+		r.engineStreamID = "different-engine"
+		r.mu.Unlock()
+		before := r.deleteCalls
+		_, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", target.ID, target.TargetPath)
+		a := assertAppError(t, err, http.StatusConflict, apperr.CodeConflict)
+		if a.Details.(map[string]any)["reason"] != "mapping_target_check_unconfirmed" || r.deleteCalls != before {
+			t.Fatalf("err=%v delete calls=%d was %d", a, r.deleteCalls, before)
+		}
+	})
+	t.Run("idle engine allows delete", func(t *testing.T) {
+		r.mu.Lock()
+		r.volumeBindDevices = nil
+		r.engineStreamID = "fixture"
+		r.mu.Unlock()
+		got, err := h.ops.DeleteMappingTargetRemote(ctx, "srv-1", target.ID, target.TargetPath)
+		if err != nil || got.LastDeleteResult != workload.MappingDeleteResultDeleted {
+			t.Fatalf("got=(%+v, %v), want deleted", got, err)
+		}
+	})
 }
 
 func findTarget(t *testing.T, items []workload.MappingTarget, id string) workload.MappingTarget {

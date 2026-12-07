@@ -35,14 +35,6 @@ const (
 	MappingDeleteResultConflict = "conflict"
 	MappingDeleteResultUnknown  = "unknown"
 	MappingDeleteResultFailed   = "failed"
-
-	SyncFailureStagePrepare        = "prepare"
-	SyncFailureStageSync           = "sync"
-	SyncFailureStageDeployWorkload = "deploy_workload"
-
-	TaskMappingResultConfirmed  = "confirmed"
-	TaskMappingResultUnknown    = "unknown"
-	TaskMappingResultNotStarted = "not_started"
 )
 
 // DataMappings configures optional deploy-time file and directory sync entries
@@ -482,15 +474,16 @@ func syncWorkloadMappingRefsTx(
 	for _, entry := range entries {
 		var (
 			targetID         string
+			existingKind     string
 			existingState    string
 			lastDeleteResult string
 		)
 		err := tx.QueryRowContext(ctx, `
-			SELECT id, sync_state, last_delete_result
+			SELECT id, kind, sync_state, last_delete_result
 			FROM workload_mapping_targets
 			WHERE server_id = ? AND target_path = ?`,
 			serverID, entry.RemoteAbsPath,
-		).Scan(&targetID, &existingState, &lastDeleteResult)
+		).Scan(&targetID, &existingKind, &existingState, &lastDeleteResult)
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -510,17 +503,32 @@ func syncWorkloadMappingRefsTx(
 			return fmt.Errorf("query workload mapping target %q: %w", entry.RemoteAbsPath, err)
 
 		default:
-			// Keep sync_state for existing remote targets unless remote deletion was already confirmed.
-			if lastDeleteResult == MappingDeleteResultDeleted || lastDeleteResult == MappingDeleteResultAbsent {
+			// Keep sync_state for existing remote targets unless remote deletion was already confirmed,
+			// or target kind changed (a new kind must never inherit synced remote-delete authority).
+			switch {
+			case lastDeleteResult == MappingDeleteResultDeleted || lastDeleteResult == MappingDeleteResultAbsent:
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE workload_mapping_targets
-					SET kind = ?, workload_slug = ?, sync_state = ?, last_delete_result = '', last_delete_at = NULL
+					SET kind = ?, workload_slug = ?, sync_state = ?, last_synced_at = NULL, last_delete_result = '', last_delete_at = NULL
 					WHERE id = ?`,
 					entry.Kind, workloadSlug, MappingSyncStateConfiguredOnly, targetID,
 				); err != nil {
 					return fmt.Errorf("reset deleted workload mapping target %q: %w", entry.RemoteAbsPath, err)
 				}
-			} else {
+			case existingKind != entry.Kind:
+				nextState := existingState
+				if nextState == MappingSyncStateSynced {
+					nextState = MappingSyncStateUnknown
+				}
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE workload_mapping_targets
+					SET kind = ?, workload_slug = ?, sync_state = ?, last_synced_at = NULL
+					WHERE id = ?`,
+					entry.Kind, workloadSlug, nextState, targetID,
+				); err != nil {
+					return fmt.Errorf("switch kind for workload mapping target %q: %w", entry.RemoteAbsPath, err)
+				}
+			default:
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE workload_mapping_targets
 					SET kind = ?, workload_slug = ?

@@ -3,10 +3,14 @@ package workload
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/task"
@@ -41,13 +45,23 @@ func (o *Operations) syncDeployMappings(ctx context.Context, e *task.Execution, 
 		return fail(task.SyncFailureStagePrepare, err)
 	}
 	st.entries = entries
+	// Legacy Compose records missing an Engine identity (remote_touched=1 or deployed_revision>0
+	// without Stage 2 mapping draft evidence) must fail in Stage 1 before any remote read/write
+	// so data_mappings sync never mutates official targets prior to Compose Engine rejection.
+	if w.Type == TypeDockerCompose && (ref.ComposeEngine == nil || (ref.ComposeEngine.ID == "") != (ref.ComposeEngine.Endpoint == "")) {
+		return fail(task.SyncFailureStagePrepare, apperr.New(
+			http.StatusUnprocessableEntity,
+			apperr.CodeDockerUnavailable,
+			"missing workload Engine identity",
+			map[string]any{"reason": "docker_engine_unconfirmed"},
+		))
+	}
 	touched, err := o.loadWorkloadRemoteTouched(ctx, w.ID)
 	if err != nil {
 		return fail(task.SyncFailureStagePrepare, err)
 	}
 	firstDeploy := w.DeployedRevision == 0 && !touched
-	// Compose drafts without mappings keep the driver's stricter absent-directory check.
-	if !st.hasMappings && (!firstDeploy || w.Type == TypeDockerCompose) {
+	if !st.hasMappings && !firstDeploy {
 		return nil
 	}
 	drv, err := o.dataMappingDriverForType(w.Type)
@@ -142,8 +156,18 @@ func (o *Operations) hasSyncedMappingEvidence(ctx context.Context, workloadID st
 			JOIN workload_mapping_targets t ON t.id = r.target_id
 			WHERE r.workload_id = ?
 			  AND t.sync_state IN ('synced', 'unknown')
+		) OR EXISTS(
+			SELECT 1
+			FROM tasks tk
+			JOIN task_mapping_results mr ON mr.task_id = tk.id
+			WHERE tk.workload_id = ?
+			  AND tk.action = 'deploy'
+			  AND (
+				mr.result IN ('confirmed', 'unknown')
+				OR tk.sync_failure_stage IN ('sync', 'deploy_workload')
+			  )
 		)`,
-		workloadID,
+		workloadID, workloadID,
 	).Scan(&has)
 	return has, err
 }
@@ -252,11 +276,13 @@ func ensureMappingTargetAndRefForSyncTx(ctx context.Context, tx *sql.Tx, w Workl
 	} else if err != nil {
 		return fmt.Errorf("lookup mapping target %s: %w", entry.RemoteAbsPath, err)
 	} else {
+		// Preserve existing target kind until Stage 2 actually mutates this target in
+		// recordMappingTargetState so not_started targets never clobber a newer PATCH's kind.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE workload_mapping_targets
-			SET kind = ?, workload_slug = ?
+			SET workload_slug = ?
 			WHERE id = ?`,
-			entry.Kind, w.Slug, targetID,
+			w.Slug, targetID,
 		); err != nil {
 			return fmt.Errorf("refresh mapping target %s: %w", entry.RemoteAbsPath, err)
 		}
@@ -284,6 +310,15 @@ func (o *Operations) recordMappingTargetState(ctx context.Context, taskID, serve
 		_ = tx.Rollback()
 	}()
 
+	var snapshotKind string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT kind FROM task_mapping_results
+		WHERE task_id = ? AND target_path = ?`,
+		taskID, targetPath,
+	).Scan(&snapshotKind); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("query task_mapping_results kind (%s): %w", targetPath, err)
+	}
+
 	now := clock.FormatRFC3339(clock.Now())
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE task_mapping_results
@@ -298,23 +333,26 @@ func (o *Operations) recordMappingTargetState(ctx context.Context, taskID, serve
 	case task.MappingResultConfirmed:
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE workload_mapping_targets
-			SET sync_state = ?,
+			SET kind = COALESCE(NULLIF(?, ''), kind),
+				sync_state = ?,
 				last_synced_at = ?,
 				last_delete_result = '',
 				last_delete_at = NULL
 			WHERE server_id = ? AND target_path = ?`,
-			MappingSyncStateSynced, now, serverID, targetPath,
+			snapshotKind, MappingSyncStateSynced, now, serverID, targetPath,
 		); err != nil {
 			return fmt.Errorf("mark mapping target synced (%s): %w", targetPath, err)
 		}
 	case task.MappingResultUnknown:
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE workload_mapping_targets
-			SET sync_state = ?,
+			SET kind = COALESCE(NULLIF(?, ''), kind),
+				sync_state = ?,
+				last_synced_at = CASE WHEN ? <> '' AND kind <> ? THEN NULL ELSE last_synced_at END,
 				last_delete_result = '',
 				last_delete_at = NULL
 			WHERE server_id = ? AND target_path = ?`,
-			MappingSyncStateUnknown, serverID, targetPath,
+			snapshotKind, MappingSyncStateUnknown, snapshotKind, snapshotKind, serverID, targetPath,
 		); err != nil {
 			return fmt.Errorf("mark mapping target unknown (%s): %w", targetPath, err)
 		}
@@ -391,7 +429,12 @@ func recoverInterruptedMappingTasksTx(ctx context.Context, tx *sql.Tx, items []t
 			return fmt.Errorf("close interrupted task_mapping_results: %w", err)
 		}
 		if total == 0 {
-			// Task had not entered Stage 2; leave mapping target sync_state untouched.
+			// Task was interrupted before entering Stage 2 (pending or prepare).
+			// Recover prepare-stage mapping results from the accepted execution snapshot
+			// without touching remote_touched or workload_mapping_targets.sync_state.
+			if err := recoverInterruptedPrepareTaskTx(ctx, tx, item); err != nil {
+				return err
+			}
 			continue
 		}
 
@@ -436,6 +479,57 @@ func recoverInterruptedMappingTasksTx(ctx context.Context, tx *sql.Tx, items []t
 				return fmt.Errorf("set interrupted sync_failure_stage=deploy_workload for %s: %w", item.ID, err)
 			}
 		}
+	}
+	return nil
+}
+
+func recoverInterruptedPrepareTaskTx(ctx context.Context, tx *sql.Tx, item task.Task) error {
+	var inputJSON string
+	err := tx.QueryRowContext(ctx, `SELECT input_json FROM task_executions WHERE task_id = ?`, item.ID).Scan(&inputJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("query interrupted task_execution %s: %w", item.ID, err)
+	}
+	if strings.TrimSpace(inputJSON) == "" {
+		return nil
+	}
+
+	var snap executionSnapshot
+	if err := json.Unmarshal([]byte(inputJSON), &snap); err != nil {
+		return fmt.Errorf("unmarshal interrupted execution snapshot for %s: %w", item.ID, err)
+	}
+	w := Workload(snap.Workload)
+	if w.DataMappings.IsEmpty() {
+		return nil
+	}
+
+	serverID := w.ServerID
+	if serverID == "" {
+		serverID = item.ServerID
+	}
+	var managedRoot string
+	err = tx.QueryRowContext(ctx, `SELECT managed_root FROM servers WHERE id = ?`, serverID).Scan(&managedRoot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("query managed_root for interrupted task %s: %w", item.ID, err)
+	}
+
+	if _, entries, parseErr := ParseAndValidateDataMappings(w.DataMappings, w.Type, w.Spec, managedRoot, w.Slug); parseErr == nil && len(entries) > 0 {
+		if err := recordPrepareFailureResultsTx(ctx, tx, item.ID, entries); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks
+		SET sync_failure_stage = ?
+		WHERE id = ? AND sync_failure_stage = ''`,
+		task.SyncFailureStagePrepare, item.ID,
+	); err != nil {
+		return fmt.Errorf("set interrupted sync_failure_stage=prepare for %s: %w", item.ID, err)
 	}
 	return nil
 }

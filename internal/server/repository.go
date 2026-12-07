@@ -7,9 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
+	"runtime"
 	"strings"
+	"sync"
+	"weak"
 
+	"github.com/google/uuid"
 	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/clock"
 	"modernc.org/sqlite"
 )
 
@@ -28,9 +34,39 @@ type Repository struct {
 	operations operationGates
 }
 
-// NewRepository constructs a Repository backed by db.
+var (
+	repositoriesMu sync.Mutex
+	repositories   = make(map[weak.Pointer[sql.DB]]weak.Pointer[Repository])
+)
+
+// NewRepository constructs a Repository backed by db. Repositories sharing a
+// non-nil *sql.DB share per-server operation gates so server mutations, remote
+// cleanups, and workload config writes serialize on the same server ID.
 func NewRepository(db *sql.DB) *Repository {
-	return &Repository{db: db}
+	if db == nil {
+		return &Repository{}
+	}
+	key := weak.Make(db)
+	repositoriesMu.Lock()
+	if existing, ok := repositories[key]; ok {
+		if repo := existing.Value(); repo != nil {
+			repositoriesMu.Unlock()
+			return repo
+		}
+		repo := &Repository{db: db}
+		repositories[key] = weak.Make(repo)
+		repositoriesMu.Unlock()
+		return repo
+	}
+	repo := &Repository{db: db}
+	repositories[key] = weak.Make(repo)
+	repositoriesMu.Unlock()
+	runtime.AddCleanup(db, func(k weak.Pointer[sql.DB]) {
+		repositoriesMu.Lock()
+		delete(repositories, k)
+		repositoriesMu.Unlock()
+	}, key)
+	return repo
 }
 
 const serverSelectColumns = `
@@ -195,6 +231,9 @@ func (r *Repository) Update(ctx context.Context, srv Server) error {
 	if err := requireRowAffected(res); err != nil {
 		return err
 	}
+	if err := syncMappingHistoryOnDestinationChangeTx(ctx, tx, srv.ID, existing, srv); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -211,6 +250,216 @@ func checkDeploymentDestination(ctx context.Context, tx *sql.Tx, id string, exis
 		return apperr.New(http.StatusConflict, apperr.CodeConflict, "cannot change host, port or managed_root while workloads are deployed or tasks are active", map[string]any{"server_id": id})
 	}
 	return nil
+}
+
+type draftMappingSpec struct {
+	File      []string `json:"file"`
+	Directory []string `json:"directory"`
+}
+
+type relocatedDraftMapping struct {
+	kind       string
+	rawMapping string
+	targetPath string
+}
+
+type draftWorkloadMappingsRow struct {
+	id               string
+	slug             string
+	name             string
+	dataMappingsJSON string
+}
+
+func syncMappingHistoryOnDestinationChangeTx(ctx context.Context, tx *sql.Tx, serverID string, existing, next Server) error {
+	if existing.Host != next.Host || existing.Port != next.Port {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE workload_mapping_targets
+			SET sync_state = CASE WHEN sync_state = 'synced' THEN 'unknown' ELSE sync_state END,
+				last_synced_at = NULL
+			WHERE server_id = ?
+			  AND (sync_state = 'synced' OR last_synced_at IS NOT NULL)`,
+			serverID,
+		); err != nil {
+			return fmt.Errorf("revoke mapping sync receipts after endpoint change: %w", err)
+		}
+	}
+	if existing.ManagedRoot != next.ManagedRoot {
+		if err := relocateActiveDraftMappingRefsTx(ctx, tx, serverID, next.ManagedRoot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func relocateActiveDraftMappingRefsTx(ctx context.Context, tx *sql.Tx, serverID, managedRoot string) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, slug, name, data_mappings_json
+		FROM workloads
+		WHERE server_id = ?
+		  AND (
+			data_mappings_json NOT IN ('', '{}')
+			OR EXISTS(
+				SELECT 1 FROM workload_mapping_refs r
+				WHERE r.workload_id = workloads.id AND r.active = 1
+			)
+		  )
+		ORDER BY id ASC`,
+		serverID,
+	)
+	if err != nil {
+		return fmt.Errorf("query draft workloads for managed_root relocation: %w", err)
+	}
+	var drafts []draftWorkloadMappingsRow
+	for rows.Next() {
+		var row draftWorkloadMappingsRow
+		if err := rows.Scan(&row.id, &row.slug, &row.name, &row.dataMappingsJSON); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan draft workload for managed_root relocation: %w", err)
+		}
+		drafts = append(drafts, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate draft workloads for managed_root relocation: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close draft workloads for managed_root relocation: %w", err)
+	}
+	if len(drafts) == 0 {
+		return nil
+	}
+
+	now := clock.FormatRFC3339(clock.Now())
+	for _, draft := range drafts {
+		entries, err := parseDraftMappingsForRelocation(draft.dataMappingsJSON, managedRoot, draft.slug)
+		if err != nil {
+			return fmt.Errorf("parse draft workload %s mappings: %w", draft.id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE workload_mapping_refs
+			SET active = 0, updated_at = ?
+			WHERE workload_id = ? AND active = 1`,
+			now, draft.id,
+		); err != nil {
+			return fmt.Errorf("deactivate old mapping refs for draft %s: %w", draft.id, err)
+		}
+
+		for _, entry := range entries {
+			var (
+				targetID         string
+				existingKind     string
+				existingState    string
+				lastDeleteResult string
+			)
+			err := tx.QueryRowContext(ctx, `
+				SELECT id, kind, sync_state, last_delete_result
+				FROM workload_mapping_targets
+				WHERE server_id = ? AND target_path = ?`,
+				serverID, entry.targetPath,
+			).Scan(&targetID, &existingKind, &existingState, &lastDeleteResult)
+
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				targetID = uuid.NewString()
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO workload_mapping_targets (
+						id, server_id, target_path, kind, workload_slug,
+						sync_state, first_seen_at, last_synced_at, last_delete_result, last_delete_at
+					) VALUES (?, ?, ?, ?, ?, 'configured_only', ?, NULL, '', NULL)`,
+					targetID, serverID, entry.targetPath, entry.kind, draft.slug, now,
+				); err != nil {
+					return fmt.Errorf("insert relocated mapping target %q: %w", entry.targetPath, err)
+				}
+			case err != nil:
+				return fmt.Errorf("query relocated mapping target %q: %w", entry.targetPath, err)
+			default:
+				switch {
+				case lastDeleteResult == "deleted" || lastDeleteResult == "absent":
+					if _, err := tx.ExecContext(ctx, `
+						UPDATE workload_mapping_targets
+						SET kind = ?, workload_slug = ?, sync_state = 'configured_only', last_synced_at = NULL, last_delete_result = '', last_delete_at = NULL
+						WHERE id = ?`,
+						entry.kind, draft.slug, targetID,
+					); err != nil {
+						return fmt.Errorf("reset relocated deleted mapping target %q: %w", entry.targetPath, err)
+					}
+				case existingKind != entry.kind:
+					nextState := existingState
+					if nextState == "synced" {
+						nextState = "unknown"
+					}
+					if _, err := tx.ExecContext(ctx, `
+						UPDATE workload_mapping_targets
+						SET kind = ?, workload_slug = ?, sync_state = ?, last_synced_at = NULL
+						WHERE id = ?`,
+						entry.kind, draft.slug, nextState, targetID,
+					); err != nil {
+						return fmt.Errorf("switch kind for relocated mapping target %q: %w", entry.targetPath, err)
+					}
+				default:
+					if _, err := tx.ExecContext(ctx, `
+						UPDATE workload_mapping_targets
+						SET workload_slug = ?
+						WHERE id = ?`,
+						draft.slug, targetID,
+					); err != nil {
+						return fmt.Errorf("update relocated mapping target %q: %w", entry.targetPath, err)
+					}
+				}
+			}
+
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO workload_mapping_refs (
+					target_id, workload_id, workload_slug, workload_name,
+					raw_mapping, active, detached, updated_at
+				) VALUES (?, ?, ?, ?, ?, 1, 0, ?)
+				ON CONFLICT(target_id, workload_id) DO UPDATE SET
+					workload_slug = excluded.workload_slug,
+					workload_name = excluded.workload_name,
+					raw_mapping   = excluded.raw_mapping,
+					active        = 1,
+					detached      = 0,
+					updated_at    = excluded.updated_at`,
+				targetID, draft.id, draft.slug, draft.name, entry.rawMapping, now,
+			); err != nil {
+				return fmt.Errorf("upsert relocated mapping ref %q: %w", entry.targetPath, err)
+			}
+		}
+	}
+	return nil
+}
+
+func parseDraftMappingsForRelocation(rawJSON, managedRoot, slug string) ([]relocatedDraftMapping, error) {
+	trimmed := strings.TrimSpace(rawJSON)
+	if trimmed == "" || trimmed == "{}" {
+		return nil, nil
+	}
+	var dm draftMappingSpec
+	if err := json.Unmarshal([]byte(trimmed), &dm); err != nil {
+		return nil, err
+	}
+	entries := make([]relocatedDraftMapping, 0, len(dm.File)+len(dm.Directory))
+	add := func(kind string, items []string) error {
+		for _, raw := range items {
+			_, dst, ok := strings.Cut(raw, ":")
+			if !ok || dst == "" {
+				return fmt.Errorf("invalid data mapping entry %q", raw)
+			}
+			entries = append(entries, relocatedDraftMapping{
+				kind:       kind,
+				rawMapping: raw,
+				targetPath: path.Join(managedRoot, "workloads", slug, dst),
+			})
+		}
+		return nil
+	}
+	if err := add("file", dm.File); err != nil {
+		return nil, err
+	}
+	if err := add("directory", dm.Directory); err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 // Delete removes a server record by ID. Foreign key restriction failures return ErrServerHasWorkloads.
@@ -367,6 +616,10 @@ func (r *Repository) updateInTxLocked(
 		if err := requireRowAffected(res); err != nil {
 			return Server{}, err
 		}
+	}
+
+	if err := syncMappingHistoryOnDestinationChangeTx(ctx, tx, id, existing, next); err != nil {
+		return Server{}, err
 	}
 
 	updatedRow := tx.QueryRowContext(ctx, `SELECT `+serverSelectColumns+` FROM servers WHERE id = ?`, id)

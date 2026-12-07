@@ -89,7 +89,7 @@ func (d *remoteDriver) DeleteMappingTarget(ctx context.Context, req DeleteMappin
 		}
 	}
 
-	// Step 4: Execute atomic-rechecked deletion and best-effort empty parent directory cleanup.
+	// Recheck the filesystem after the Engine inspection and remove only the confirmed path.
 	return d.execMappingTargetDelete(ctx, req.Target, priv.needSudo, workloadDir, req.TargetPath, req.Kind)
 }
 
@@ -129,34 +129,44 @@ func validateMappingTargetPathForDelete(workloadDir, targetPath string) error {
 	return nil
 }
 
-func (d *remoteDriver) checkMappingTargetBeforeDelete(
-	ctx context.Context,
-	target remote.Target,
-	useSudo bool,
-	managedRoot string,
-	workloadDir string,
-	targetPath string,
-	kind string,
-) (string, error) {
-	script := `set -eu
-# STACKPIER_CHECK_MAPPING_TARGET
-mroot=$1
-wd=$2
-tp=$3
-kind=$4
+const mappingTargetPathChecks = `probe_entry() {
+  p=$1
+  prev=$2
+  if [ ! -x "$prev" ]; then
+    printf 'Permission denied: cannot traverse %s\n' "$prev" >&2
+    exit 1
+  fi
+  if err_out=$(stat -c '%F' -- "$p" 2>&1); then
+    return 0
+  fi
+  case "$err_out" in
+    *"No such file or directory"*)
+      printf 'STACKPIER_MAPPING_ABSENT\n'
+      exit 0
+      ;;
+    *"Permission denied"*)
+      printf '%s\n' "$err_out" >&2
+      exit 1
+      ;;
+    *)
+      printf 'STACKPIER_MAPPING_CONFLICT|stat_failed|%s\n' "$p" >&2
+      exit 1
+      ;;
+  esac
+}
 
-# Verify ancestor chain from managed_root down to dirname(target_path).
+# Verify ancestor chain from root down to dirname(target_path), distinguishing
+# confirmed ENOENT from EACCES/stat failures so untraversable dirs never return absent.
 parent=$(dirname "$tp")
+prev="/"
 cur=""
+OLDIFS=$IFS
 IFS='/'
 set -f
 for seg in $parent; do
   [ -z "$seg" ] && continue
   cur="$cur/$seg"
-  if [ ! -e "$cur" ] && [ ! -L "$cur" ]; then
-    printf 'STACKPIER_MAPPING_ABSENT\n'
-    exit 0
-  fi
+  probe_entry "$cur" "$prev"
   if [ -L "$cur" ]; then
     printf 'STACKPIER_MAPPING_CONFLICT|unsafe_ancestor|%s\n' "$cur" >&2
     exit 1
@@ -165,14 +175,12 @@ for seg in $parent; do
     printf 'STACKPIER_MAPPING_CONFLICT|unsafe_ancestor|%s\n' "$cur" >&2
     exit 1
   fi
+  prev="$cur"
 done
 set +f
-unset IFS
+IFS=$OLDIFS
 
-if [ ! -e "$tp" ] && [ ! -L "$tp" ]; then
-  printf 'STACKPIER_MAPPING_ABSENT\n'
-  exit 0
-fi
+probe_entry "$tp" "$prev"
 if [ -L "$tp" ]; then
   printf 'STACKPIER_MAPPING_CONFLICT|symlink_target|%s\n' "$tp" >&2
   exit 1
@@ -249,7 +257,25 @@ if [ "$rc" -ne 0 ]; then
   printf 'STACKPIER_MAPPING_CONFLICT|mount_check_failed|%s\n' "$tp" >&2
   exit 1
 fi
+`
 
+func (d *remoteDriver) checkMappingTargetBeforeDelete(
+	ctx context.Context,
+	target remote.Target,
+	useSudo bool,
+	managedRoot string,
+	workloadDir string,
+	targetPath string,
+	kind string,
+) (string, error) {
+	script := `set -eu
+# STACKPIER_CHECK_MAPPING_TARGET
+mroot=$1
+wd=$2
+tp=$3
+kind=$4
+
+` + mappingTargetPathChecks + `
 printf 'STACKPIER_MAPPING_READY\n'
 `
 	cmd := cLocaleCompoundCmd(
@@ -300,51 +326,24 @@ wd=$1
 tp=$2
 kind=$3
 
-if [ ! -e "$tp" ] && [ ! -L "$tp" ]; then
-  printf 'STACKPIER_MAPPING_ABSENT\n'
-  exit 0
-fi
-if [ -L "$tp" ]; then
-  printf 'STACKPIER_MAPPING_CONFLICT|symlink_target|%s\n' "$tp" >&2
-  exit 1
-fi
-if [ "$kind" = "file" ]; then
-  if [ ! -f "$tp" ]; then
-    printf 'STACKPIER_MAPPING_CONFLICT|type_mismatch|%s\n' "$tp" >&2
-    exit 1
-  fi
+` + mappingTargetPathChecks + `
+if [ "$kind" = file ]; then
   rm -f -- "$tp"
-elif [ "$kind" = "directory" ]; then
-  if [ ! -d "$tp" ]; then
-    printf 'STACKPIER_MAPPING_CONFLICT|type_mismatch|%s\n' "$tp" >&2
-    exit 1
-  fi
-  rm -rf -- "$tp"
 else
-  printf 'STACKPIER_MAPPING_CONFLICT|invalid_kind|%s\n' "$tp" >&2
-  exit 1
+  rm -rf -- "$tp"
 fi
 
-if [ -e "$tp" ] || [ -L "$tp" ]; then
+if rm_chk=$(stat -c '%F' -- "$tp" 2>&1); then
   printf 'STACKPIER_DELETE_FAILED|%s\n' "$tp" >&2
   exit 1
 fi
-
-# Best-effort cleanup of now-empty ancestor directories up to workloadDir so
-# subsequent first-deploy empty checks are not blocked by empty leftover parents.
-cur=$(dirname "$tp")
-while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-  case "$cur" in
-    "$wd"|"$wd"/*)
-      rmdir -- "$cur" 2>/dev/null || break
-      [ "$cur" = "$wd" ] && break
-      cur=$(dirname "$cur")
-      ;;
-    *)
-      break
-      ;;
-  esac
-done
+case "$rm_chk" in
+  *"No such file or directory"*) ;;
+  *)
+    printf 'STACKPIER_DELETE_FAILED|%s\n' "$tp" >&2
+    exit 1
+    ;;
+esac
 
 printf 'STACKPIER_MAPPING_DELETED\n'
 `

@@ -1266,7 +1266,21 @@ func TestM5_AT16_DiffRemoveResidualGuardAndTargetLifecycle(t *testing.T) {
 		t.Fatalf("expected detached target after force_local delete: %+v", peerT)
 	}
 
-	// 6. Remote delete of fileT: first call -> 200 deleted, retains history; second call -> 200 absent.
+	// 6. Remote delete of fileT: first call -> 200 deleted, retains history; repeat call
+	// has no deletion authorization (409 mapping_target_not_deletable). An un-deleted target
+	// missing on the remote host returns 200 absent, after which reappearing content also has
+	// no deletion authorization until another confirmed sync.
+	env.host.m5Mu.Lock()
+	env.host.deleteConflict = "STACKPIER_MAPPING_CONFLICT|mount_point|/mount/" + m4TestMasterKey
+	env.host.m5Mu.Unlock()
+	conflict := doJSONRequest(t, env.handler, http.MethodDelete, base+"/"+fileT.ID, m4TestMasterKey, fmt.Sprintf(`{"confirm_target_path":%q}`, fileT.TargetPath))
+	if conflict.Code != http.StatusConflict || strings.Contains(conflict.Body.String(), m4TestMasterKey) {
+		t.Fatal("mapping conflict response must redact sensitive values inside details.paths")
+	}
+	env.host.m5Mu.Lock()
+	env.host.deleteConflict = ""
+	env.host.m5Mu.Unlock()
+
 	recDel1 := doJSONRequest(t, env.handler, http.MethodDelete, base+"/"+fileT.ID, m4TestMasterKey, fmt.Sprintf(`{"confirm_target_path":%q}`, fileT.TargetPath))
 	if recDel1.Code != http.StatusOK {
 		t.Fatalf("first remote delete = %d %s, want 200", recDel1.Code, recDel1.Body.String())
@@ -1285,18 +1299,33 @@ func TestM5_AT16_DiffRemoveResidualGuardAndTargetLifecycle(t *testing.T) {
 		t.Fatal("remote file target should have been deleted")
 	}
 
-	recDel2 := doJSONRequest(t, env.handler, http.MethodDelete, base+"/"+fileT.ID, m4TestMasterKey, fmt.Sprintf(`{"confirm_target_path":%q}`, fileT.TargetPath))
-	if recDel2.Code != http.StatusOK {
-		t.Fatalf("second remote delete (absent) = %d %s, want 200", recDel2.Code, recDel2.Body.String())
+	detSpentDeleted := decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodDelete, base+"/"+fileT.ID, m4TestMasterKey, fmt.Sprintf(`{"confirm_target_path":%q}`, fileT.TargetPath)), http.StatusConflict, apperr.CodeConflict)
+	if detSpentDeleted["reason"] != "mapping_target_not_deletable" {
+		t.Fatalf("repeat remote delete after deleted reason = %v, want mapping_target_not_deletable", detSpentDeleted["reason"])
 	}
-	var del2Resp struct {
+
+	// Out-of-band removal of detached peerT -> 200 absent; reappearing content is not deletable.
+	env.host.removeRemoteTarget(srv.ID, peerT.TargetPath)
+	recAbsent := doJSONRequest(t, env.handler, http.MethodDelete, base+"/"+peerT.ID, m4TestMasterKey, fmt.Sprintf(`{"confirm_target_path":%q}`, peerT.TargetPath))
+	if recAbsent.Code != http.StatusOK {
+		t.Fatalf("out-of-band absent remote delete = %d %s, want 200", recAbsent.Code, recAbsent.Body.String())
+	}
+	var absentResp struct {
 		Data mappingTargetAPIResponse `json:"data"`
 	}
-	if err := json.Unmarshal(recDel2.Body.Bytes(), &del2Resp); err != nil {
+	if err := json.Unmarshal(recAbsent.Body.Bytes(), &absentResp); err != nil {
 		t.Fatal(err)
 	}
-	if del2Resp.Data.LastDeleteResult != workload.MappingDeleteResultAbsent {
-		t.Fatalf("expected last_delete_result=absent, got %+v", del2Resp.Data)
+	if absentResp.Data.LastDeleteResult != workload.MappingDeleteResultAbsent || absentResp.Data.LastDeleteAt == nil {
+		t.Fatalf("expected last_delete_result=absent with timestamp, got %+v", absentResp.Data)
+	}
+	env.host.setRemoteTarget(srv.ID, peerT.TargetPath, workload.MappingKindFile)
+	detSpentAbsent := decodeAPIError(t, doJSONRequest(t, env.handler, http.MethodDelete, base+"/"+peerT.ID, m4TestMasterKey, fmt.Sprintf(`{"confirm_target_path":%q}`, peerT.TargetPath)), http.StatusConflict, apperr.CodeConflict)
+	if detSpentAbsent["reason"] != "mapping_target_not_deletable" {
+		t.Fatalf("repeat remote delete after absent reason = %v, want mapping_target_not_deletable", detSpentAbsent["reason"])
+	}
+	if !env.host.hasRemoteTarget(srv.ID, peerT.TargetPath) {
+		t.Fatal("reappearing remote target must not be deleted after prior absent result")
 	}
 
 	// 7. Transport drop during remote delete of dirT records unknown without declaring success.

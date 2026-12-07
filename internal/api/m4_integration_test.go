@@ -104,6 +104,7 @@ type m4DualDriverHost struct {
 	// Optional failure injection and concurrency gate.
 	failSubstr   string
 	failStderr   string
+	dirResiduals []string
 	blockSubstr  string
 	blockEntered chan struct{}
 	blockGate    chan struct{}
@@ -158,6 +159,12 @@ func (h *m4DualDriverHost) setFailure(substr, stderr string) {
 	defer h.mu.Unlock()
 	h.failSubstr = substr
 	h.failStderr = stderr
+}
+
+func (h *m4DualDriverHost) setDirResiduals(paths ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.dirResiduals = append([]string(nil), paths...)
 }
 
 func (h *m4DualDriverHost) setBlockGate(substr string) (entered <-chan struct{}, release func()) {
@@ -369,6 +376,13 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 
 	// First-deploy residual check of the workload directory.
 	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
+		if len(h.dirResiduals) > 0 {
+			var b strings.Builder
+			for _, p := range h.dirResiduals {
+				fmt.Fprintf(&b, "STACKPIER_DIR_RESIDUAL|%s\n", p)
+			}
+			return remote.CommandResult{Stdout: b.String()}, nil
+		}
 		return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
 	}
 
@@ -2016,6 +2030,7 @@ func TestUnboundComposeOwnership(t *testing.T) {
 				}
 			case "draft directory":
 				e.host.setFailure("test ! -e", "directory exists")
+				e.host.setDirResiduals("/opt/stackpier/workloads/legacy/compose.yaml")
 			case "draft resources":
 				e.host.setFailure("docker container ls", "cannot confirm inventory")
 			}

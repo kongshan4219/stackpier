@@ -3,9 +3,12 @@ package workload
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -441,12 +444,14 @@ func (o *Operations) DeleteMappingTargetRemote(ctx context.Context, serverID, ta
 			},
 		)
 	}
-	if target.SyncState != MappingSyncStateSynced {
+	if target.SyncState != MappingSyncStateSynced ||
+		target.LastDeleteResult == MappingDeleteResultDeleted ||
+		target.LastDeleteResult == MappingDeleteResultAbsent {
 		_ = tx.Rollback()
 		return MappingTarget{}, apperr.New(
 			http.StatusConflict,
 			apperr.CodeConflict,
-			fmt.Sprintf("mapping target with sync_state %q is not eligible for remote deletion", target.SyncState),
+			fmt.Sprintf("mapping target is not eligible for remote deletion (sync_state=%q, last_delete_result=%q)", target.SyncState, target.LastDeleteResult),
 			map[string]any{
 				"reason": "mapping_target_not_deletable",
 				"paths":  []string{target.TargetPath},
@@ -468,6 +473,24 @@ func (o *Operations) DeleteMappingTargetRemote(ctx context.Context, serverID, ta
 			map[string]any{
 				"reason": "mapping_target_path_conflict",
 				"paths":  conflictPaths,
+			},
+		)
+	}
+
+	artifactConflicts, err := findActiveManagedArtifactConflictsTx(probe, tx, serverID, s.ManagedRoot, target.TargetPath)
+	if err != nil {
+		_ = tx.Rollback()
+		return MappingTarget{}, err
+	}
+	if len(artifactConflicts) > 0 {
+		_ = tx.Rollback()
+		return MappingTarget{}, apperr.New(
+			http.StatusConflict,
+			apperr.CodeConflict,
+			"mapping target overlaps with active workload deployment artifacts on the same server",
+			map[string]any{
+				"reason": "mapping_target_path_conflict",
+				"paths":  artifactConflicts,
 			},
 		)
 	}
@@ -508,10 +531,14 @@ func (o *Operations) DeleteMappingTargetRemote(ctx context.Context, serverID, ta
 
 	remoteTarget := o.servers.RemoteTarget(s)
 	var checkOccupied func(ctx context.Context) error
-	if len(boundEngines) > 0 && o.compose != nil {
+	if len(boundEngines) > 0 {
+		cd, err := o.requireComposeDriver()
+		if err != nil {
+			return MappingTarget{}, err
+		}
 		checkOccupied = func(ctx context.Context) error {
 			for _, scope := range boundEngines {
-				if err := o.compose.CheckPathsNotOccupiedByEngine(
+				if err := cd.CheckPathsNotOccupiedByEngine(
 					ctx,
 					remoteTarget,
 					s.ManagedRoot,
@@ -610,6 +637,103 @@ func findActiveOverlappingMappingPathsTx(ctx context.Context, tx *sql.Tx, server
 	return conflicts, nil
 }
 
+func findActiveManagedArtifactConflictsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	serverID string,
+	managedRoot string,
+	targetPath string,
+) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT slug, type, spec_json, deployed_revision, remote_touched, deployed_config_paths_json
+		FROM workloads
+		WHERE server_id = ?
+		ORDER BY slug ASC`,
+		serverID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query active workloads for managed artifact check on server %s: %w", serverID, err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	seen := make(map[string]struct{})
+	var conflicts []string
+	addConflict := func(p string) {
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			conflicts = append(conflicts, p)
+		}
+	}
+
+	for rows.Next() {
+		var (
+			slug                string
+			workloadType        string
+			specJSON            string
+			deployedRevision    int
+			remoteTouched       int
+			deployedConfigPaths sql.NullString
+		)
+		if err := rows.Scan(&slug, &workloadType, &specJSON, &deployedRevision, &remoteTouched, &deployedConfigPaths); err != nil {
+			return nil, fmt.Errorf("scan active workload for managed artifact check: %w", err)
+		}
+
+		workloadDir := WorkloadDir(managedRoot, slug)
+		if !PathsOverlap(targetPath, workloadDir) {
+			continue
+		}
+
+		prefix := strings.TrimRight(workloadDir, "/") + "/"
+		if rel, ok := strings.CutPrefix(targetPath, prefix); ok {
+			firstSeg, _, _ := strings.Cut(rel, "/")
+			if strings.HasPrefix(firstSeg, ".stackpier.") {
+				addConflict(path.Join(workloadDir, firstSeg))
+			}
+		}
+
+		managedRelPaths, err := managedArtifactRelPaths(workloadType, json.RawMessage(specJSON))
+		if err != nil {
+			addConflict(workloadDir)
+			continue
+		}
+		for _, rel := range managedRelPaths {
+			managedAbs := path.Join(workloadDir, rel)
+			if PathsOverlap(targetPath, managedAbs) {
+				addConflict(managedAbs)
+			}
+		}
+
+		if workloadType == TypeBinary {
+			if deployedConfigPaths.Valid {
+				var deployedPaths []string
+				if err := json.Unmarshal([]byte(deployedConfigPaths.String), &deployedPaths); err != nil || deployedPaths == nil {
+					addConflict(workloadDir)
+					continue
+				}
+				for _, rel := range deployedPaths {
+					if rel == "" || strings.HasPrefix(rel, "/") || path.Clean(rel) != rel || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+						addConflict(workloadDir)
+						continue
+					}
+					managedAbs := path.Join(workloadDir, rel)
+					if PathsOverlap(targetPath, managedAbs) {
+						addConflict(managedAbs)
+					}
+				}
+			} else if deployedRevision > 0 || remoteTouched != 0 {
+				addConflict(workloadDir)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active workloads for managed artifact check: %w", err)
+	}
+	slices.Sort(conflicts)
+	return conflicts, nil
+}
+
 func loadBoundComposeEnginesForServerTx(ctx context.Context, tx *sql.Tx, serverID string) ([]boundComposeEngineScope, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT DISTINCT endpoint, engine_id FROM (
@@ -621,9 +745,17 @@ func loadBoundComposeEnginesForServerTx(ctx context.Context, tx *sql.Tx, serverI
 			SELECT endpoint, engine_id
 			FROM docker_volumes
 			WHERE server_id = ? AND endpoint <> '' AND engine_id <> ''
+			UNION
+			SELECT endpoint, engine_id
+			FROM docker_volume_roles
+			WHERE server_id = ? AND endpoint <> '' AND engine_id <> ''
+			UNION
+			SELECT endpoint, engine_id
+			FROM compose_engine_history
+			WHERE server_id = ? AND endpoint <> '' AND engine_id <> ''
 		)
 		ORDER BY endpoint ASC, engine_id ASC`,
-		serverID, serverID,
+		serverID, serverID, serverID, serverID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query bound Compose engines for server %s: %w", serverID, err)

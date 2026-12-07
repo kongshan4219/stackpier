@@ -34,16 +34,16 @@ type DeployComposeRequest struct {
 	PublishedVolumeBindings func([]ComposeVolumeBinding)
 	// For updates, retain the previous controls until the task's durable
 	// completion decision. First-deploy controls remain available for remove.
-	OnPublication    func(finish func(context.Context, bool) error)
+	OnPublication      func(finish func(context.Context, bool) error)
 	DeployedRevision   int
 	DataMappingsSynced bool
 	BeforeMutation     func() error
-	TaskID           string
-	DesiredState     string
-	ComposeYAML      string
-	PullBeforeUp     bool
-	Env              map[string]string
-	Output           io.Writer
+	TaskID             string
+	DesiredState       string
+	ComposeYAML        string
+	PullBeforeUp       bool
+	Env                map[string]string
+	Output             io.Writer
 }
 
 // RemoveComposeRequest contains inputs for removing a docker_compose workload.
@@ -119,17 +119,16 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 		}
 	}
 	if req.ComposeEngine.ID == "" {
-		if req.DataMappingsSynced {
-			if existing.composeFileExists || existing.envFileExists {
-				return DeployResult{}, dockerUnavailableError("docker_engine_unconfirmed", "cannot bind Docker Engine when Compose control files already exist")
-			}
-			if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, true); err != nil {
+		if !req.DataMappingsSynced {
+			if err := d.CheckWorkloadDirEmpty(ctx, req.Target, ns.ManagedRoot, ns.Slug, ns.WorkloadDir); err != nil {
 				return DeployResult{}, err
 			}
-		} else {
-			if err := d.confirmDraftEmpty(ctx, req.Target, priv, ns); err != nil {
-				return DeployResult{}, err
-			}
+		}
+		if existing.composeFileExists || existing.envFileExists {
+			return DeployResult{}, dockerUnavailableError("docker_engine_unconfirmed", "cannot bind Docker Engine when Compose control files already exist")
+		}
+		if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, true); err != nil {
+			return DeployResult{}, err
 		}
 		if req.BindEngine == nil {
 			return DeployResult{}, dockerUnavailableError("docker_engine_unconfirmed", "cannot bind Docker Engine to draft")
@@ -504,6 +503,11 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		deleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, priv.fileSudo, cleanupPlan)
 		if err != nil {
 			return err
+		}
+		if len(deleteTargets) > 0 {
+			if err := d.checkGlobalDirectoryInventoryForPaths(ctx, req.Target, priv, deleteTargets, map[string]bool{}); err != nil {
+				return err
+			}
 		}
 		if err := d.checkPathsMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir, deleteTargets); err != nil {
 			return err

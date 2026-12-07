@@ -80,14 +80,14 @@ func IsValidStatus(status string) bool {
 // config_revision, artifact_id, purge_volumes) and must never hold sensitive
 // environment values or SSH credentials.
 type Task struct {
-	TaskID       string          `json:"task_id,omitempty"` // Acceptance response alias for polling.
-	ID           string          `json:"id"`
-	ServerID     string          `json:"server_id"`
-	WorkloadID   *string         `json:"workload_id"`
-	Action       string          `json:"action"`
-	Status       string          `json:"status"`
-	Payload      json.RawMessage `json:"payload"`
-	Output       string          `json:"output"`
+	TaskID           string          `json:"task_id,omitempty"` // Acceptance response alias for polling.
+	ID               string          `json:"id"`
+	ServerID         string          `json:"server_id"`
+	WorkloadID       *string         `json:"workload_id"`
+	Action           string          `json:"action"`
+	Status           string          `json:"status"`
+	Payload          json.RawMessage `json:"payload"`
+	Output           string          `json:"output"`
 	ErrorCode        string          `json:"error_code"`
 	ErrorMessage     string          `json:"error_message"`
 	SyncFailureStage string          `json:"sync_failure_stage,omitempty"`
@@ -201,6 +201,6 @@ func (f RunnerFunc) Run(ctx context.Context, exec *Execution) (ExecutionResult, 
 }
 
 // RecoverFunc executes inside the single RecoverInterrupted transaction after
-// leftover pending/running tasks have been marked TASK_INTERRUPTED and their
-// task_executions rows have been deleted. Callers must use the provided tx.
+// leftover pending/running tasks have been marked TASK_INTERRUPTED, while their
+// execution snapshots are still readable. Callers must use the provided tx.
 type RecoverFunc func(ctx context.Context, tx *sql.Tx, interrupted []Task) error

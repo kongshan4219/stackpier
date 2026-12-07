@@ -437,6 +437,332 @@ func TestDockerComposeRemove_DiffCleanupAndScopedOccupancy(t *testing.T) {
 		}
 	})
 
+	t.Run("unbound half-built compose diff remove rejects external container referencing delete target", func(t *testing.T) {
+		t.Parallel()
+		unboundRef := ref
+		unboundRef.ComposeEngine = &driver.ComposeEngine{}
+		halfEntries := map[string][]string{
+			wd: {
+				wd + "/.stackpier-sync-ab12cd34",
+				wd + "/data",
+			},
+			wd + "/data": {
+				wd + "/data/db",
+			},
+		}
+		var sawDelete bool
+		host := &mockStreamRemote{
+			customComposeConfig: true,
+			customCheck:         true,
+			directoryReply: func(uri string) (int, any) {
+				if uri == allURI {
+					return 200, []map[string]any{{
+						"Id":     strings.Repeat("e", 64),
+						"Labels": map[string]string{"com.docker.compose.project": "other-project"},
+						"Mounts": []map[string]any{{
+							"Type":        "bind",
+							"Source":      wd + "/.stackpier-sync-ab12cd34",
+							"Destination": "/tmp/in-use",
+						}},
+					}}
+				}
+				return 0, nil
+			},
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case isDockerProbeCmd(cmd):
+					return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
+				case isComposePathCheckCmd(cmd):
+					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+				case strings.Contains(cmd, "STACKPIER_ENUMERATE_DIFF_DELETE"):
+					return remote.CommandResult{Stdout: formatDiffEnumOutput(halfEntries)}, nil
+				case strings.Contains(cmd, "STACKPIER_CHECK_PATHS_MOUNTS"):
+					return remote.CommandResult{}, nil
+				case strings.Contains(cmd, "STACKPIER_DIFF_DELETE"), strings.Contains(cmd, "rm -rf"):
+					sawDelete = true
+				}
+				return remote.CommandResult{}, nil
+			},
+		}
+
+		err := driver.NewDockerComposeDriver(host, host).Remove(ctx, driver.RemoveComposeRequest{
+			ControlRequest: driver.ControlRequest{
+				WorkloadRef:      unboundRef,
+				ProtectedTargets: protected,
+			},
+		})
+		appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		details, _ := appErr.Details.(map[string]any)
+		if details["reason"] != "directory_referenced" {
+			t.Fatalf("details.reason = %v, want directory_referenced", details["reason"])
+		}
+		if sawDelete {
+			t.Fatal("unbound diff delete executed despite external container referencing delete target")
+		}
+	})
+
+	t.Run("unbound half-built compose diff remove rejects local volume referencing delete target", func(t *testing.T) {
+		t.Parallel()
+		unboundRef := ref
+		unboundRef.ComposeEngine = &driver.ComposeEngine{}
+		halfEntries := map[string][]string{
+			wd: {
+				wd + "/scratch",
+				wd + "/data",
+			},
+			wd + "/data": {
+				wd + "/data/db",
+			},
+		}
+		var sawDelete bool
+		host := &mockStreamRemote{
+			customComposeConfig: true,
+			customCheck:         true,
+			directoryReply: func(uri string) (int, any) {
+				switch uri {
+				case localListURI:
+					return 200, map[string]any{"Volumes": []any{directoryVolume("other-local-vol", wd+"/scratch")}, "Warnings": nil}
+				case directoryAPI + "/volumes/other-local-vol":
+					return 200, directoryVolume("other-local-vol", wd+"/scratch")
+				}
+				return 0, nil
+			},
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case isDockerProbeCmd(cmd):
+					return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
+				case isComposePathCheckCmd(cmd):
+					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+				case strings.Contains(cmd, "STACKPIER_ENUMERATE_DIFF_DELETE"):
+					return remote.CommandResult{Stdout: formatDiffEnumOutput(halfEntries)}, nil
+				case strings.Contains(cmd, "STACKPIER_CHECK_PATHS_MOUNTS"):
+					return remote.CommandResult{}, nil
+				case strings.Contains(cmd, "STACKPIER_DIFF_DELETE"), strings.Contains(cmd, "rm -rf"):
+					sawDelete = true
+				}
+				return remote.CommandResult{}, nil
+			},
+		}
+
+		err := driver.NewDockerComposeDriver(host, host).Remove(ctx, driver.RemoveComposeRequest{
+			ControlRequest: driver.ControlRequest{
+				WorkloadRef:      unboundRef,
+				ProtectedTargets: protected,
+			},
+		})
+		appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		details, _ := appErr.Details.(map[string]any)
+		if details["reason"] != "directory_referenced" {
+			t.Fatalf("details.reason = %v, want directory_referenced", details["reason"])
+		}
+		if sawDelete {
+			t.Fatal("unbound diff delete executed despite local volume referencing delete target")
+		}
+	})
+
+	t.Run("unbound half-built compose diff remove retains directory when global Engine inventory is unconfirmed", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"no_duplex", "inventory_500"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				unboundRef := ref
+				unboundRef.ComposeEngine = &driver.ComposeEngine{}
+				halfEntries := map[string][]string{
+					wd: {
+						wd + "/.stackpier-sync-ab12cd34",
+						wd + "/data",
+					},
+					wd + "/data": {
+						wd + "/data/db",
+					},
+				}
+				var sawDelete bool
+				host := &mockStreamRemote{
+					customComposeConfig: true,
+					customCheck:         true,
+					directoryReply: func(uri string) (int, any) {
+						if mode == "inventory_500" && uri == allURI {
+							return 500, map[string]string{"message": "daemon error"}
+						}
+						return 0, nil
+					},
+					execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+						switch {
+						case isDockerProbeCmd(cmd):
+							return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
+						case isComposePathCheckCmd(cmd):
+							return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+						case strings.Contains(cmd, "STACKPIER_ENUMERATE_DIFF_DELETE"):
+							return remote.CommandResult{Stdout: formatDiffEnumOutput(halfEntries)}, nil
+						case strings.Contains(cmd, "STACKPIER_CHECK_PATHS_MOUNTS"):
+							return remote.CommandResult{}, nil
+						case strings.Contains(cmd, "STACKPIER_DIFF_DELETE"), strings.Contains(cmd, "rm -rf"):
+							sawDelete = true
+						}
+						return remote.CommandResult{}, nil
+					},
+				}
+
+				var exec remote.Executor = host
+				if mode == "no_duplex" {
+					exec = struct{ remote.Executor }{host}
+				}
+				err := driver.NewDockerComposeDriver(exec, host).Remove(ctx, driver.RemoveComposeRequest{
+					ControlRequest: driver.ControlRequest{
+						WorkloadRef:      unboundRef,
+						ProtectedTargets: protected,
+					},
+				})
+				if mode == "no_duplex" {
+					appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+					details, _ := appErr.Details.(map[string]any)
+					if details["reason"] != "directory_references_unconfirmed" {
+						t.Fatalf("details.reason = %v, want directory_references_unconfirmed", details["reason"])
+					}
+				} else {
+					appErr := assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeDockerUnavailable)
+					details, _ := appErr.Details.(map[string]any)
+					if details["reason"] != "volume_inventory_unconfirmed" {
+						t.Fatalf("details.reason = %v, want volume_inventory_unconfirmed", details["reason"])
+					}
+				}
+				if sawDelete {
+					t.Fatal("unbound diff delete executed despite unconfirmed global Engine inventory")
+				}
+			})
+		}
+	})
+
+	t.Run("unbound half-built compose diff remove allows cleanup when external container only references protected target", func(t *testing.T) {
+		t.Parallel()
+		unboundRef := ref
+		unboundRef.ComposeEngine = &driver.ComposeEngine{}
+		halfEntries := map[string][]string{
+			wd: {
+				wd + "/.stackpier-sync-ab12cd34",
+				wd + "/data",
+			},
+			wd + "/data": {
+				wd + "/data/db",
+			},
+		}
+		var manifest []byte
+		var deletedCmd string
+		host := &mockStreamRemote{
+			customComposeConfig: true,
+			customCheck:         true,
+			directoryReply: func(uri string) (int, any) {
+				if uri == allURI {
+					return 200, []map[string]any{{
+						"Id":     strings.Repeat("f", 64),
+						"Labels": map[string]string{"com.docker.compose.project": "other-project"},
+						"Mounts": []map[string]any{{
+							"Type":        "bind",
+							"Source":      wd + "/data/db",
+							"Destination": "/protected",
+						}},
+					}}
+				}
+				return 0, nil
+			},
+			uploadFn: func(_ context.Context, _ remote.Target, remotePath string, content io.Reader) error {
+				if strings.HasSuffix(remotePath, "/paths") {
+					var err error
+					manifest, err = io.ReadAll(content)
+					return err
+				}
+				return nil
+			},
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case isDockerProbeCmd(cmd):
+					return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
+				case isComposePathCheckCmd(cmd):
+					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+				case strings.Contains(cmd, "STACKPIER_ENUMERATE_DIFF_DELETE"):
+					return remote.CommandResult{Stdout: formatDiffEnumOutput(halfEntries)}, nil
+				case strings.Contains(cmd, "STACKPIER_CHECK_PATHS_MOUNTS"):
+					return remote.CommandResult{}, nil
+				case strings.Contains(cmd, "realpath -e -P -z"):
+					return remote.CommandResult{Stdout: string(manifest)}, nil
+				case strings.Contains(cmd, "/proc/self/mountinfo") && strings.Contains(cmd, "nsfs"):
+					return remote.CommandResult{Stdout: "8:1 / /\n"}, nil
+				case strings.Contains(cmd, "STACKPIER_DIFF_DELETE"):
+					deletedCmd = cmd
+					return remote.CommandResult{}, nil
+				}
+				return remote.CommandResult{}, nil
+			},
+		}
+
+		err := driver.NewDockerComposeDriver(host, host).Remove(ctx, driver.RemoveComposeRequest{
+			ControlRequest: driver.ControlRequest{
+				WorkloadRef:      unboundRef,
+				ProtectedTargets: protected,
+			},
+		})
+		if err != nil {
+			t.Fatalf("expected protected-only external mount NOT to block unbound diff remove, got %v", err)
+		}
+		if !strings.Contains(deletedCmd, "'"+wd+"/.stackpier-sync-ab12cd34'") {
+			t.Fatalf("expected temp file cleanup, got: %s", deletedCmd)
+		}
+		if strings.Contains(deletedCmd, "'"+wd+"/data'") {
+			t.Fatalf("must preserve protected data ancestor, got: %s", deletedCmd)
+		}
+	})
+
+	t.Run("unbound MappingDraft without protected targets rejects external container referencing workload_dir", func(t *testing.T) {
+		t.Parallel()
+		unboundRef := ref
+		unboundRef.ComposeEngine = &driver.ComposeEngine{}
+		var sawDelete bool
+		host := &mockStreamRemote{
+			customComposeConfig: true,
+			customCheck:         true,
+			directoryReply: func(uri string) (int, any) {
+				if uri == allURI {
+					return 200, []map[string]any{{
+						"Id":     strings.Repeat("d", 64),
+						"Labels": map[string]string{"com.docker.compose.project": "other-project"},
+						"Mounts": []map[string]any{{
+							"Type":        "bind",
+							"Source":      wd + "/sub",
+							"Destination": "/app/sub",
+						}},
+					}}
+				}
+				return 0, nil
+			},
+			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case isDockerProbeCmd(cmd):
+					return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
+				case isComposePathCheckCmd(cmd):
+					return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+				case strings.Contains(cmd, "rm -rf"):
+					sawDelete = true
+				}
+				return remote.CommandResult{}, nil
+			},
+		}
+
+		err := driver.NewDockerComposeDriver(host, host).Remove(ctx, driver.RemoveComposeRequest{
+			ControlRequest: driver.ControlRequest{
+				WorkloadRef: unboundRef,
+			},
+			MappingDraft: true,
+		})
+		appErr := assertAppErr(t, err, http.StatusBadRequest, apperr.CodeValidationError)
+		details, _ := appErr.Details.(map[string]any)
+		if details["reason"] != "directory_referenced" {
+			t.Fatalf("details.reason = %v, want directory_referenced", details["reason"])
+		}
+		if sawDelete {
+			t.Fatal("unbound MappingDraft whole-directory delete executed despite external container reference")
+		}
+	})
+
 	t.Run("no non-mapped files left still verifies project absence without rm -rf", func(t *testing.T) {
 		t.Parallel()
 		onlyProtectedEntries := map[string][]string{

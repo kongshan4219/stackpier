@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -38,6 +40,7 @@ type mappingFakeRemote struct {
 	disconnectOn string // target path that returns remote.ConnectError on apply
 	omitOKOn     string // target path that exits 0 without STACKPIER_TARGET_OK
 	emptyDirResp string // response for CheckWorkloadDirEmpty
+	intercept    func(string) (remote.CommandResult, error, bool)
 }
 
 func newMappingFakeRemote() *mappingFakeRemote {
@@ -75,6 +78,11 @@ func (f *mappingFakeRemote) Exec(_ context.Context, _ remote.Target, cmd string)
 	omitOKOn := f.omitOKOn
 	emptyDirResp := f.emptyDirResp
 	f.mu.Unlock()
+	if f.intercept != nil {
+		if result, err, handled := f.intercept(cmd); handled {
+			return result, err
+		}
+	}
 
 	switch {
 	case strings.Contains(cmd, "STACKPIER_SYNC_PROBE"):
@@ -770,6 +778,685 @@ func TestSyncDataMappings_InProcessRealSSHAndSFTP(t *testing.T) {
 	}
 	if !cleaned {
 		t.Fatal("expected remote staging cleanup command after real SSH sync")
+	}
+}
+
+func directorySyncRequest(t *testing.T) driver.SyncDataMappingsRequest {
+	t.Helper()
+	const wd = "/opt/stackpier/workloads/demo"
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return driver.SyncDataMappingsRequest{ManagedRoot: "/opt/stackpier", Slug: "demo", WorkloadDir: wd, TaskID: "task-dir", SourceRoot: root,
+		Mappings: []driver.DataMappingItem{{Kind: "directory", LocalSource: "src", RemoteRelPath: "data", RemoteAbsPath: wd + "/data"}}}
+}
+
+func TestDirectorySyncReceiptsAndDiagnostics(t *testing.T) {
+	const private = "private-diagnostic-sample"
+	for _, tc := range []struct {
+		name, command, stage, state string
+		reply                       remote.CommandResult
+		err                         error
+		code                        string
+	}{
+		{"prepare receipt", "STACKPIER_STAGE1_CHECK", "prepare", "not_started", remote.CommandResult{Stdout: "incomplete STACKPIER_STAGE1_OK"}, nil, apperr.CodeInternalError},
+		{"apply receipt", "STACKPIER_APPLY_TARGET", "sync", "unknown", remote.CommandResult{Stdout: "STACKPIER_TARGET_OK extra"}, nil, apperr.CodeInternalError},
+		{"unexpected preflight detail", "STACKPIER_STAGE1_CHECK", "prepare", "not_started", remote.CommandResult{Stdout: "STACKPIER_STAGE1_ERR|unsafe_mount|" + private, ExitCode: 1}, nil, ""},
+		{"permission diagnostic", "STACKPIER_STAGE1_CHECK", "prepare", "not_started", remote.CommandResult{Stdout: "STACKPIER_STAGE1_ERR|stat_failed|/opt/stackpier", Stderr: "permission denied: " + private, ExitCode: 1}, nil, apperr.CodeRemotePermissionDenied},
+		{"stage create output", "mkdir -m 0700", "prepare", "not_started", remote.CommandResult{Stderr: private, ExitCode: 1}, nil, apperr.CodeInternalError},
+		{"transport diagnostic", "STACKPIER_APPLY_TARGET", "sync", "unknown", remote.CommandResult{}, &remote.ConnectError{Message: private}, apperr.CodeSSHConnectFailed},
+		{"missing unprivileged identity", "STACKPIER_SYNC_PROBE", "prepare", "not_started", remote.CommandResult{Stdout: "UID=1000\nSUDO_OK=false\n"}, nil, apperr.CodeRemotePermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := directorySyncRequest(t)
+			req.RunUser = "worker"
+			var output bytes.Buffer
+			req.Output = &output
+			f := newMappingFakeRemote()
+			f.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+				return tc.reply, tc.err, strings.Contains(cmd, tc.command)
+			}
+			res, err := driver.NewSystemdDriver(f, f).SyncDataMappings(context.Background(), req)
+			var ae *apperr.AppError
+			if !errors.As(err, &ae) || res.Stage != tc.stage || res.Results[req.Mappings[0].RemoteAbsPath] != tc.state {
+				t.Fatalf("unexpected result %+v, %v", res, err)
+			}
+			if tc.code != "" && ae.Code != tc.code {
+				t.Errorf("code %s, want %s", ae.Code, tc.code)
+			}
+			if strings.Contains(fmt.Sprint(ae.Message, ae.Details, output.String()), private) {
+				t.Error("private diagnostic surfaced")
+			}
+		})
+	}
+}
+
+func TestDirectorySyncApplyCommandBounded(t *testing.T) {
+	req := directorySyncRequest(t)
+	applySize := func() int {
+		t.Helper()
+		f := newMappingFakeRemote()
+		_, err := driver.NewSystemdDriver(f, f).SyncDataMappings(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cmd := range f.commands {
+			if strings.Contains(cmd, "STACKPIER_APPLY_TARGET") {
+				return len(cmd)
+			}
+		}
+		t.Fatal("no apply")
+		return 0
+	}
+	empty := applySize()
+	for i := range 100 {
+		dirPath := filepath.Join(req.SourceRoot, "src", fmt.Sprintf("directory-%03d", i))
+		if err := os.Mkdir(dirPath, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirPath, fmt.Sprintf("item-%03d.txt", i)), []byte("payload"), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if size := applySize(); size > empty+128 {
+		t.Fatalf("apply grew from %d to %d bytes", empty, size)
+	}
+}
+
+// Execute the generated scripts only inside the fixture. Model trusted Linux host
+// metadata and mountinfo while using real shell, find, sha256sum, and file I/O.
+func TestDirectorySyncIsolatedScripts(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX shell and GNU utilities")
+	}
+	for _, scenario := range []string{"empty mirror", "ordinary names", "ancestor", "intermediate ancestor", "missing sums", "truncated sums", "changed directory list"} {
+		t.Run(scenario, func(t *testing.T) {
+			req := directorySyncRequest(t)
+			root := t.TempDir()
+			pwd := exec.Command(sh, "-c", "pwd -P")
+			pwd.Dir = root
+			b, err := pwd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sandbox := strings.TrimSpace(string(b))
+			// Use simple relative operands for fixture setup on Windows and Unix alike.
+			for _, p := range []string{"stage", "parent/wd/data/obsolete", "parent/wd/sibling"} {
+				if err := os.MkdirAll(filepath.Join(root, p), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(filepath.Join(req.SourceRoot, "src", "empty child"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "ordinary names" {
+				if err := os.WriteFile(filepath.Join(req.SourceRoot, "src", " - report '1' "), []byte("sample"), 0640); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(req.SourceRoot, "src", "-dash-file"), []byte("dash-sample"), 0640); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "parent", "wd", "data", "-old-dash"), []byte("obsolete"), 0640); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f := newMappingFakeRemote()
+			f.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+				verify := strings.Contains(cmd, "STACKPIER_STAGE1_CHECK")
+				if !verify && !strings.Contains(cmd, "STACKPIER_APPLY_TARGET") {
+					return remote.CommandResult{}, nil, false
+				}
+				var stage string
+				for p, data := range f.uploads {
+					stage = path.Dir(p)
+					if !verify {
+						break
+					}
+					name := path.Base(p)
+					if scenario == "missing sums" && name == "sha256sums" {
+						continue
+					}
+					if scenario == "truncated sums" && name == "sha256sums" {
+						_, tail, _ := strings.Cut(string(data), "\n")
+						data = []byte(tail)
+					}
+					if scenario == "changed directory list" && strings.HasPrefix(name, "keep-dirs-") {
+						data = nil
+					}
+					if err := os.WriteFile(filepath.Join(root, "stage", name), data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if stage == "" {
+					t.Fatal("missing staged metadata")
+				}
+				cmd = strings.NewReplacer(stage, sandbox+"/stage", req.WorkloadDir, sandbox+"/parent/wd", "/proc/self/mountinfo", "mountinfo").Replace(cmd)
+				if err := os.WriteFile(filepath.Join(root, "mountinfo"), []byte("1 2 0:1 / / rw - ext4 /dev/root rw\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				prefix := `stat() { case "$1,$2" in '-c,%u') echo 0;; '-c,%u:%a') case "$4" in */stage) echo 0:700;; */parent) echo 0:$PARENT_MODE;; */wd) echo 0:$WD_MODE;; *) echo 0:755;; esac;; *) command stat "$@";; esac; }
+sh() { shift; eval "$1"; }
+`
+				wdMode := "755"
+				parentMode := "755"
+				if scenario == "ancestor" {
+					wdMode = "777"
+				}
+				if scenario == "intermediate ancestor" {
+					parentMode = "777"
+				}
+				cmd = "WD_MODE=" + wdMode + "\nPARENT_MODE=" + parentMode + "\n" + prefix + strings.ReplaceAll(cmd, "[ -k /tmp ]", "true")
+				run := exec.Command(sh, "-c", cmd)
+				run.Dir = root
+				var out, diag bytes.Buffer
+				run.Stdout = &out
+				run.Stderr = &diag
+				err := run.Run()
+				code := 0
+				if err != nil {
+					if run.ProcessState == nil {
+						t.Fatal(err)
+					}
+					code = run.ProcessState.ExitCode()
+				}
+				return remote.CommandResult{Stdout: out.String(), Stderr: diag.String(), ExitCode: code}, nil, true
+			}
+			res, err := driver.NewSystemdDriver(f, f).SyncDataMappings(context.Background(), req)
+			if scenario != "empty mirror" && scenario != "ordinary names" {
+				if err == nil || res.Stage != "prepare" {
+					t.Fatalf("wanted prepare failure, got %+v %v", res, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{"parent/wd/data/empty child", "parent/wd/sibling"} {
+				if _, err := os.Stat(filepath.Join(root, p)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(root, "parent/wd/data/obsolete")); !os.IsNotExist(err) {
+				t.Fatal("obsolete directory survived")
+			}
+			if scenario == "ordinary names" {
+				b, err := os.ReadFile(filepath.Join(root, "parent/wd/data", " - report '1' "))
+				if err != nil || string(b) != "sample" {
+					t.Fatalf("file copy: %q %v", b, err)
+				}
+				b2, err := os.ReadFile(filepath.Join(root, "parent/wd/data", "-dash-file"))
+				if err != nil || string(b2) != "dash-sample" {
+					t.Fatalf("dash file copy: %q %v", b2, err)
+				}
+				if _, err := os.Stat(filepath.Join(root, "parent/wd/data", "-old-dash")); !os.IsNotExist(err) {
+					t.Fatal("obsolete dash file survived")
+				}
+			}
+		})
+	}
+}
+
+func TestCheckWorkloadDirEmpty_IsolatedScriptAndErrors(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX shell and GNU utilities")
+	}
+	const wd = "/opt/stackpier/workloads/demo"
+	const private = "private-check-empty-secret"
+
+	sandboxPath := func(t *testing.T, dir string) string {
+		t.Helper()
+		pwd := exec.Command(sh, "-c", "pwd -P")
+		pwd.Dir = dir
+		b, err := pwd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+
+	t.Run("find permission failure not misclassified as empty", func(t *testing.T) {
+		root := t.TempDir()
+		sandbox := sandboxPath(t, root)
+		if err := os.MkdirAll(filepath.Join(root, "wd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fakeBin := filepath.Join(root, "fakebin")
+		if err := os.MkdirAll(fakeBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		findStub := "#!/bin/sh\nprintf 'find: permission denied: " + private + "\\n' >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(fakeBin, "find"), []byte(findStub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		f := newMappingFakeRemote()
+		f.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+			if !strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
+				return remote.CommandResult{}, nil, false
+			}
+			cmd = strings.ReplaceAll(cmd, wd, sandbox+"/wd")
+			run := exec.Command(sh, "-c", "PATH="+driver.ShellQuote(sandbox+"/fakebin")+":\"$PATH\"\n"+cmd)
+			run.Dir = root
+			var out, diag bytes.Buffer
+			run.Stdout = &out
+			run.Stderr = &diag
+			runErr := run.Run()
+			code := 0
+			if runErr != nil {
+				if run.ProcessState == nil {
+					t.Fatal(runErr)
+				}
+				code = run.ProcessState.ExitCode()
+			}
+			return remote.CommandResult{Stdout: out.String(), Stderr: diag.String(), ExitCode: code}, nil, true
+		}
+
+		err := driver.NewSystemdDriver(f, f).CheckWorkloadDirEmpty(context.Background(), remote.Target{Host: "10.0.0.1", Username: "ops"}, "/opt/stackpier", "demo", wd)
+		var ae *apperr.AppError
+		if !errors.As(err, &ae) || ae.Code != apperr.CodeRemotePermissionDenied {
+			t.Fatalf("err = %v, want REMOTE_PERMISSION_DENIED (find failure must not be treated as empty)", err)
+		}
+		if strings.Contains(fmt.Sprint(ae.Message, ae.Details), private) {
+			t.Fatalf("private diagnostic leaked in CheckWorkloadDirEmpty error: %v", ae)
+		}
+	})
+
+	t.Run("isolated empty, absent, and residual entries", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			setup        func(root string)
+			wantConflict bool
+			wantPaths    []string
+		}{
+			{
+				name:  "absent dir passes",
+				setup: func(string) {},
+			},
+			{
+				name: "empty dir passes",
+				setup: func(root string) {
+					if err := os.MkdirAll(filepath.Join(root, "wd"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "residuals reported sorted",
+				setup: func(root string) {
+					if err := os.MkdirAll(filepath.Join(root, "wd"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					for _, name := range []string{"zeta.txt", "alpha.txt"} {
+						if err := os.WriteFile(filepath.Join(root, "wd", name), []byte("x"), 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+				},
+				wantConflict: true,
+				wantPaths:    []string{wd + "/alpha.txt", wd + "/zeta.txt"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				sandbox := sandboxPath(t, root)
+				tc.setup(root)
+
+				f := newMappingFakeRemote()
+				f.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+					if !strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
+						return remote.CommandResult{}, nil, false
+					}
+					mapped := strings.ReplaceAll(cmd, wd, sandbox+"/wd")
+					run := exec.Command(sh, "-c", mapped)
+					run.Dir = root
+					var out, diag bytes.Buffer
+					run.Stdout = &out
+					run.Stderr = &diag
+					runErr := run.Run()
+					code := 0
+					if runErr != nil {
+						if run.ProcessState == nil {
+							t.Fatal(runErr)
+						}
+						code = run.ProcessState.ExitCode()
+					}
+					stdout := strings.ReplaceAll(out.String(), sandbox+"/wd", wd)
+					return remote.CommandResult{Stdout: stdout, Stderr: diag.String(), ExitCode: code}, nil, true
+				}
+
+				err := driver.NewSystemdDriver(f, f).CheckWorkloadDirEmpty(context.Background(), remote.Target{Host: "10.0.0.1", Username: "root"}, "/opt/stackpier", "demo", wd)
+				if !tc.wantConflict {
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+					return
+				}
+				var ae *apperr.AppError
+				if !errors.As(err, &ae) || ae.Code != apperr.CodeConflict {
+					t.Fatalf("err = %v, want 409 CONFLICT", err)
+				}
+				details, _ := ae.Details.(map[string]any)
+				paths, _ := details["paths"].([]string)
+				if !slices.Equal(paths, tc.wantPaths) {
+					t.Fatalf("paths = %v, want %v", paths, tc.wantPaths)
+				}
+			})
+		}
+	})
+
+	t.Run("unconfirmed receipt, residual redaction, and transport error redaction", func(t *testing.T) {
+		for _, badResp := range []string{"STACKPIER_DIR_EMPTY extra\n", "noise\nSTACKPIER_DIR_EMPTY\n"} {
+			f := newMappingFakeRemote()
+			f.emptyDirResp = badResp
+			if err := driver.NewSystemdDriver(f, f).CheckWorkloadDirEmpty(context.Background(), remote.Target{Host: "10.0.0.1", Username: "root"}, "/opt/stackpier", "demo", wd); err == nil {
+				t.Fatalf("expected error for non-exact STACKPIER_DIR_EMPTY receipt %q", badResp)
+			}
+		}
+
+		fOut := newMappingFakeRemote()
+		fOut.emptyDirResp = "STACKPIER_DIR_RESIDUAL|/outside/" + private + "\n"
+		err := driver.NewSystemdDriver(fOut, fOut).CheckWorkloadDirEmpty(context.Background(), remote.Target{Host: "10.0.0.1", Username: "root"}, "/opt/stackpier", "demo", wd)
+		var aeOut *apperr.AppError
+		if !errors.As(err, &aeOut) || aeOut.Code != apperr.CodeConflict {
+			t.Fatalf("err = %v, want 409 CONFLICT", err)
+		}
+		if strings.Contains(fmt.Sprint(aeOut.Message, aeOut.Details), private) {
+			t.Fatalf("untrusted residual path leaked: %v", aeOut)
+		}
+
+		f2 := newMappingFakeRemote()
+		f2.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+			return remote.CommandResult{}, &remote.ConnectError{Message: private}, strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY")
+		}
+		err = driver.NewSystemdDriver(f2, f2).CheckWorkloadDirEmpty(context.Background(), remote.Target{Host: "10.0.0.1", Username: "root"}, "/opt/stackpier", "demo", wd)
+		var ae *apperr.AppError
+		if !errors.As(err, &ae) || ae.Code != apperr.CodeSSHConnectFailed {
+			t.Fatalf("err = %v, want SSH_CONNECT_FAILED", err)
+		}
+		if strings.Contains(fmt.Sprint(ae.Message, ae.Details), private) {
+			t.Fatalf("private transport detail surfaced: %v", ae)
+		}
+	})
+}
+
+func TestSyncDataMappings_TmpTrustCheckedBeforeStagingAndUpload(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX shell and GNU utilities")
+	}
+	req := directorySyncRequest(t)
+	if err := os.WriteFile(filepath.Join(req.SourceRoot, "src", "secret.conf"), []byte("top-secret-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	f := newMappingFakeRemote()
+	stageCreated := false
+	f.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+		if strings.Contains(cmd, "mkdir -m 0700") {
+			stageCreated = true
+			return remote.CommandResult{ExitCode: 0}, nil, true
+		}
+		if !strings.Contains(cmd, "STACKPIER_SYNC_PROBE") {
+			return remote.CommandResult{}, nil, false
+		}
+		// Model an untrusted /tmp owned by non-root uid 1000.
+		prefix := `stat() { case "$1,$2" in '-c,%u') echo 1000;; *) command stat "$@";; esac; }
+id() { case "$1" in -u) echo 0;; -un) echo root;; *) command id "$@";; esac; }
+sh() { shift; eval "$1"; }
+`
+		run := exec.Command(sh, "-c", prefix+strings.ReplaceAll(cmd, "[ -k /tmp ]", "true"))
+		run.Dir = root
+		var out, diag bytes.Buffer
+		run.Stdout = &out
+		run.Stderr = &diag
+		runErr := run.Run()
+		code := 0
+		if runErr != nil {
+			if run.ProcessState == nil {
+				t.Fatal(runErr)
+			}
+			code = run.ProcessState.ExitCode()
+		}
+		return remote.CommandResult{Stdout: out.String(), Stderr: diag.String(), ExitCode: code}, nil, true
+	}
+
+	res, err := driver.NewSystemdDriver(f, f).SyncDataMappings(context.Background(), req)
+	var ae *apperr.AppError
+	if !errors.As(err, &ae) || res.Stage != "prepare" {
+		t.Fatalf("expected prepare failure on untrusted /tmp, got res=%+v err=%v", res, err)
+	}
+	details, _ := ae.Details.(map[string]any)
+	if details["reason"] != "unsafe_tmp" {
+		t.Fatalf("details.reason = %v, want unsafe_tmp", details["reason"])
+	}
+	if stageCreated {
+		t.Fatal("staging directory must not be created before /tmp trust check passes")
+	}
+	if len(f.uploads) != 0 {
+		t.Fatalf("sensitive data must not be uploaded before /tmp trust check passes; got %d uploads", len(f.uploads))
+	}
+}
+
+func TestDirectorySyncMirrorPruneManifestErrorsDoNotDelete(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX shell and GNU utilities")
+	}
+	for _, tc := range []struct {
+		name           string
+		removeKeepList bool
+		breakGrep      bool
+	}{
+		{name: "missing manifest before apply", removeKeepList: true},
+		{name: "grep read error exit 2 during apply", breakGrep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := directorySyncRequest(t)
+			if err := os.WriteFile(filepath.Join(req.SourceRoot, "src", "keep.txt"), []byte("keep-content"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			pwd := exec.Command(sh, "-c", "pwd -P")
+			pwd.Dir = root
+			b, err := pwd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sandbox := strings.TrimSpace(string(b))
+
+			for _, p := range []string{"stage", "wd/data/existing-dir"} {
+				if err := os.MkdirAll(filepath.Join(root, p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			preservedFile := filepath.Join(root, "wd", "data", "keep.txt")
+			if err := os.WriteFile(preservedFile, []byte("existing-data"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			existingSubFile := filepath.Join(root, "wd", "data", "existing-dir", "inside.txt")
+			if err := os.WriteFile(existingSubFile, []byte("nested-existing"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			fakeBin := filepath.Join(root, "fakebin")
+			if tc.breakGrep {
+				if err := os.MkdirAll(fakeBin, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(fakeBin, "grep"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			f := newMappingFakeRemote()
+			f.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+				if !strings.Contains(cmd, "STACKPIER_APPLY_TARGET") {
+					return remote.CommandResult{}, nil, false
+				}
+				var stage string
+				for p, data := range f.uploads {
+					stage = path.Dir(p)
+					name := path.Base(p)
+					if tc.removeKeepList && strings.HasPrefix(name, "keep-files-") {
+						continue
+					}
+					if err := os.WriteFile(filepath.Join(root, "stage", name), data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if stage == "" {
+					t.Fatal("missing staged metadata")
+				}
+				mapped := strings.NewReplacer(stage, sandbox+"/stage", req.WorkloadDir, sandbox+"/wd").Replace(cmd)
+				prefix := ""
+				if tc.breakGrep {
+					prefix = "PATH=" + driver.ShellQuote(sandbox+"/fakebin") + ":\"$PATH\"\n"
+				}
+				run := exec.Command(sh, "-c", prefix+mapped)
+				run.Dir = root
+				var out, diag bytes.Buffer
+				run.Stdout = &out
+				run.Stderr = &diag
+				runErr := run.Run()
+				code := 0
+				if runErr != nil {
+					if run.ProcessState == nil {
+						t.Fatal(runErr)
+					}
+					code = run.ProcessState.ExitCode()
+				}
+				return remote.CommandResult{Stdout: out.String(), Stderr: diag.String(), ExitCode: code}, nil, true
+			}
+
+			res, err := driver.NewSystemdDriver(f, f).SyncDataMappings(context.Background(), req)
+			if err == nil || res.Stage != "sync" || res.Results[req.Mappings[0].RemoteAbsPath] != "unknown" {
+				t.Fatalf("expected sync failure with unknown target result, got res=%+v err=%v", res, err)
+			}
+			if _, statErr := os.Stat(preservedFile); statErr != nil {
+				t.Fatalf("keep.txt must not be deleted on manifest/grep read error: %v", statErr)
+			}
+			if _, statErr := os.Stat(existingSubFile); statErr != nil {
+				t.Fatalf("existing-dir/inside.txt must not be deleted on manifest/grep read error: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestSyncDataMappings_RestrictiveUmaskMultilevelFileForRunUser(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX shell and GNU utilities")
+	}
+	const wd = "/opt/stackpier/workloads/demo"
+	srcRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcRoot, "app.conf"), []byte("k=v\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	pwd := exec.Command(sh, "-c", "pwd -P")
+	pwd.Dir = root
+	b, err := pwd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox := strings.TrimSpace(string(b))
+	if err := os.MkdirAll(filepath.Join(root, "stage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	chmodLog := filepath.Join(root, "chmod.log")
+	f := newMappingFakeRemote()
+	f.intercept = func(cmd string) (remote.CommandResult, error, bool) {
+		if !strings.Contains(cmd, "STACKPIER_APPLY_TARGET") {
+			return remote.CommandResult{}, nil, false
+		}
+		var stage string
+		for p, data := range f.uploads {
+			stage = path.Dir(p)
+			if err := os.WriteFile(filepath.Join(root, "stage", path.Base(p)), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if stage == "" {
+			t.Fatal("missing staged files")
+		}
+		mapped := strings.NewReplacer(stage, sandbox+"/stage", wd, sandbox+"/wd").Replace(cmd)
+		// Run under restrictive umask 077, stub id/chown for unprivileged test runner,
+		// and record every chmod/mkdir mode applied to newly created intermediate dirs.
+		prefix := `umask 077
+id() { case "$1" in -g) echo 1000;; *) command id "$@";; esac; }
+chown() { return 0; }
+chmod() { printf '%s\n' "$*" >> ` + driver.ShellQuote(sandbox+"/chmod.log") + `; command chmod "$@"; }
+sh() { shift; eval "$1"; }
+`
+		run := exec.Command(sh, "-c", prefix+mapped)
+		run.Dir = root
+		var out, diag bytes.Buffer
+		run.Stdout = &out
+		run.Stderr = &diag
+		runErr := run.Run()
+		code := 0
+		if runErr != nil {
+			if run.ProcessState == nil {
+				t.Fatal(runErr)
+			}
+			code = run.ProcessState.ExitCode()
+		}
+		return remote.CommandResult{Stdout: out.String(), Stderr: diag.String(), ExitCode: code}, nil, true
+	}
+
+	res, err := driver.NewSystemdDriver(f, f).SyncDataMappings(context.Background(), driver.SyncDataMappingsRequest{
+		Target:      remote.Target{Host: "10.0.0.1", Username: "root"},
+		ManagedRoot: "/opt/stackpier",
+		Slug:        "demo",
+		WorkloadDir: wd,
+		TaskID:      "task-umask",
+		RunUser:     "appuser",
+		SourceRoot:  srcRoot,
+		Mappings: []driver.DataMappingItem{
+			{
+				Kind:          "file",
+				RawMapping:    "app.conf:config/nested/deep/app.conf",
+				LocalSource:   "app.conf",
+				RemoteRelPath: "config/nested/deep/app.conf",
+				RemoteAbsPath: wd + "/config/nested/deep/app.conf",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SyncDataMappings failed under umask 077: res=%+v err=%v", res, err)
+	}
+	gotContent, err := os.ReadFile(filepath.Join(root, "wd", "config", "nested", "deep", "app.conf"))
+	if err != nil || string(gotContent) != "k=v\n" {
+		t.Fatalf("installed file content = %q, err = %v", string(gotContent), err)
+	}
+
+	// Verify every newly created intermediate directory received traversable 0755 permissions
+	// (not left as 0700 under umask 077).
+	logBytes, err := os.ReadFile(chmodLog)
+	if err != nil {
+		t.Fatalf("read chmod log: %v", err)
+	}
+	logText := string(logBytes)
+	for _, relDir := range []string{"wd", "wd/config", "wd/config/nested", "wd/config/nested/deep"} {
+		wantDir := sandbox + "/" + relDir
+		if !strings.Contains(logText, "0755 -- "+wantDir) {
+			t.Errorf("newly created intermediate directory %q was not set to traversable 0755 under umask 077; chmod log:\n%s", wantDir, logText)
+		}
+		if runtime.GOOS != "windows" {
+			info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(relDir)))
+			if statErr != nil {
+				t.Fatalf("stat %s: %v", relDir, statErr)
+			}
+			if perm := info.Mode().Perm(); perm&0o111 != 0o111 {
+				t.Errorf("%s mode = %04o, want traversable bits set under umask 077", relDir, perm)
+			}
+		}
 	}
 }
 
