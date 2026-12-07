@@ -5,7 +5,7 @@ import type { Api } from "./api";
 import { useQuery } from "./query";
 import type { Metric, Server } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
-import { VolumeInventory } from "./volumes";
+import { StorageInventories } from "./volumes";
 import "./servers.css";
 
 interface ServersPageProps {
@@ -211,7 +211,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
       {server && (
         <>
           <ServerMonitoring api={api} path={path} server={server} refresh={refresh} />
-          <VolumeInventory api={api} server={server} refresh={refresh} readOnly={readOnly} linked />
+          <StorageInventories api={api} server={server} refresh={`${refresh}:${server.updated_at}`} readOnly={readOnly || !!detail.error} linked />
         </>
       )}
       {editing && !readOnly && (

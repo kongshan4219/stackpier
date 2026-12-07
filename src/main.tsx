@@ -18,7 +18,7 @@ const pages = {
   servers: { title: "服务器", detail: "服务器详情", icon: "server" },
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
   artifacts: { title: "成品库", detail: "成品详情", icon: "package" },
-  volumes: { title: "Docker 卷", detail: "Docker 卷", icon: "database" },
+  volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
   tasks: { title: "任务记录", detail: "任务详情", icon: "clipboard-list" },
 } as const;
 

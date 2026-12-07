@@ -44,6 +44,10 @@ const states: Record<string, [label: string, tone: string]> = {
   server_offline: ["服务器离线", "red"], pending: ["排队中", "amber"],
   succeeded: ["成功", "green"], in_use: ["使用中", "blue"], unused: ["未使用", "neutral"],
   absent: ["已不存在", "neutral"], connected: ["已连接", "green"],
+  referenced: ["已引用", "blue"], unreferenced: ["未引用", "neutral"], detached: ["已脱离", "amber"],
+  configured_only: ["仅配置", "neutral"], synced: ["已同步", "green"],
+  confirmed: ["已确认", "green"], not_started: ["未开始", "neutral"],
+  deleted: ["已删除", "neutral"], conflict: ["冲突拒绝", "amber"],
 };
 
 export function Badge({ value, label }: { value: string; label?: string }) {
@@ -75,14 +79,27 @@ const errorLabels: Record<string, string> = {
   PAYLOAD_TOO_LARGE: "文件或请求超出后端大小限制。",
 };
 
+const mappingErrors: Record<string, string> = {
+  namespace_residuals_exist: "此工作负载标识下仍有残留。请在服务器存储中核对映射目标，并清理目标机上的残留内容后重试。",
+  mapping_target_occupied: "目标路径仍被容器或卷使用。",
+  mapping_target_in_use: "当前工作负载配置仍引用此路径。",
+  mapping_target_not_deletable: "该目标当前不具备远端删除条件，请核对同步状态和最近删除回执。",
+  mapping_target_path_conflict: "目标路径与有效映射或部署文件重叠。",
+  mapping_target_check_unconfirmed: "无法确认目标路径的占用情况。",
+};
+
 export function ErrorNotice({ error }: { error: unknown }) {
   if (!error) return null;
   const message = error instanceof Error ? error.message : "请求失败，请重试。";
-  const detail = error instanceof ApiError ? errorLabels[error.code] : undefined;
+  const reason = error instanceof ApiError ? error.details?.reason : undefined;
+  const detail = error instanceof ApiError ? (typeof reason === "string" ? mappingErrors[reason] : undefined) ?? errorLabels[error.code] : undefined;
+  const paths = error instanceof ApiError && Array.isArray(error.details?.paths)
+    ? error.details.paths.filter((path): path is string => typeof path === "string") : [];
   return <div className="error-notice" role="alert">
     <Icon name="circle-alert" size={17} />
     <div>{detail ?? message}
       {detail && error instanceof ApiError && error.code !== "UNAUTHORIZED" && message !== detail && <small>{message}</small>}
+      {paths.length > 0 && <ul aria-label="相关路径">{paths.map((path, index) => <li key={index}><code>{path}</code></li>)}</ul>}
     </div>
   </div>;
 }
@@ -115,4 +132,22 @@ export const actionLabels: Record<string, string> = {
 
 export const workloadLabels: Record<string, string> = {
   binary: "二进制程序", systemd_service: "systemd 服务", docker_compose: "Docker Compose", systemd_timer: "定时任务",
+};
+
+export const mappingKindLabels: Record<string, string> = {
+  file: "文件", directory: "目录",
+};
+
+export const mappingDeleteResultLabels: Record<string, string> = {
+  deleted: "已删除", absent: "现场确认已不存在", conflict: "冲突拒绝", unknown: "回执不明", failed: "删除失败",
+};
+
+export const mappingResultLabels: Record<string, string> = {
+  confirmed: "已确认", unknown: "结果不明", not_started: "未开始",
+};
+
+export const syncFailureStageLabels: Record<string, string> = {
+  prepare: "准备与校验（prepare）",
+  sync: "同步文件/目录（sync）",
+  deploy_workload: "部署工作负载（deploy_workload）",
 };

@@ -88,6 +88,12 @@ export interface Artifact {
 }
 
 export type WorkloadType = "binary" | "systemd_service" | "docker_compose" | "systemd_timer";
+export type MappingKind = "file" | "directory";
+
+export interface DataMappings {
+  file?: string[];
+  directory?: string[];
+}
 
 export interface Workload {
   id: string;
@@ -96,6 +102,7 @@ export interface Workload {
   name: string;
   description: string;
   type: WorkloadType;
+  data_mappings?: DataMappings;
   desired_state: string;
   observed_state: string;
   config_revision: number;
@@ -103,6 +110,38 @@ export interface Workload {
   has_pending_changes: boolean;
   last_synced_at: string | null;
   created_at: string;
+  updated_at: string;
+}
+
+export interface MappingTargetReference {
+  workload_id: string;
+  workload_slug: string;
+  workload_name: string;
+  raw_mapping: string;
+  active: boolean;
+  detached: boolean;
+  updated_at: string;
+}
+
+export interface MappingTarget {
+  id: string;
+  server_id: string;
+  target_path: string;
+  kind: MappingKind;
+  reference_state: string;
+  sync_state: string;
+  first_seen_at: string;
+  last_synced_at?: string | null;
+  last_delete_result?: string;
+  last_delete_at?: string | null;
+  references: MappingTargetReference[] | null;
+}
+
+export interface MappingResult {
+  target_path: string;
+  kind: MappingKind;
+  raw_mapping: string;
+  result: string;
   updated_at: string;
 }
 
@@ -125,6 +164,8 @@ export interface Task {
   output: string;
   error_code: string;
   error_message: string;
+  sync_failure_stage?: string;
+  mapping_results?: MappingResult[];
   created_at: string;
   started_at: string | null;
   finished_at: string | null;

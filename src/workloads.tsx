@@ -4,6 +4,7 @@ import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
 import type { Artifact, Server, Task, Workload, WorkloadType } from "./types";
 import { Badge, Empty, ErrorNotice, Icon, actionLabels, formatDate, workloadLabels } from "./ui";
+import { DirectoryMirrorWarning, MappingDetail, MappingFields, readMappings } from "./workload-mapping-fields";
 import "./workloads.css";
 
 type WorkloadsPageProps = {
@@ -25,7 +26,7 @@ const observedLabels: Record<string, string> = {
   server_offline: "服务器离线",
 };
 
-type Action = "deploy" | "start" | "stop" | "restart" | "trigger";
+type Action = "deploy" | "start" | "stop" | "restart" | "trigger" | "remove";
 
 function actionLabel(action: string, timer: boolean) {
   if (timer && action === "start") return "启用计划";
@@ -64,6 +65,10 @@ function isActiveStatus(status?: string) {
 
 function activeReceipt(operation?: Operation) {
   return operation?.kind === "task" && isActiveStatus(operation.task?.status) ? operation : undefined;
+}
+
+function completedRemoval(operation?: Operation) {
+  return operation?.kind === "task" && operation.task?.action === "remove" && operation.task.status === "succeeded";
 }
 
 function createOperationStore() {
@@ -139,6 +144,7 @@ function selectWorkloadDetail(data: WorkloadDetailData): WorkloadDetailData {
     id, server_id, slug, name, description, type, desired_state, observed_state,
     config_revision, deployed_revision, has_pending_changes, last_synced_at, created_at, updated_at,
     spec_json: data.spec_json ?? data.spec,
+    data_mappings: data.data_mappings ?? {},
   };
 }
 
@@ -337,7 +343,7 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
     api<Task[]>(`/tasks?${query}`, { signal }).then(({ data }) => {
       if (controller.signal.aborted) return;
       const latest = data[0];
-      if (operations.get(id) === previous && previous?.kind !== "submitting") {
+      if (operations.get(id) === previous && previous?.kind !== "submitting" && !completedRemoval(previous)) {
         const previousActive = activeReceipt(previous);
         if (latest && (!previousActive || previousActive.id === latest.id || isActiveStatus(latest.status))) {
           const source = previous?.kind === "task" && previous.id === latest.id ? previous.source
@@ -398,6 +404,15 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
   async function submitAction(action: Action) {
     const previous = operations.get(id);
     if (readOnly || actionBlocked || previous?.kind === "submitting" || previous?.kind === "uncertain" || activeReceipt(previous)) return;
+    if (action === "remove") {
+      if (!item || !window.confirm([
+        `确认从 ${server?.name ?? item.server_id} 卸载「${item.name}」（${item.slug}）？`,
+        "卸载会清理运行资源，并删除工作目录中受保护映射目标以外的内容。已同步或同步状态未知的当前及历史映射目标将保留。",
+        ...(item.type === "docker_compose" ? ["Docker 卷将保留。"] : []),
+        "任务成功后将删除工作负载记录。",
+      ].join("\n\n"))) return;
+      setShowEdit(false);
+    }
     operations.set(id, { kind: "submitting", action });
     if (action === "deploy") setSaved(false);
     try {
@@ -418,6 +433,15 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
       }
       operations.set(id, { kind: isDefinitiveRejection(error) ? "rejected" : "uncertain", error });
     }
+  }
+
+  if (operation?.kind === "task" && completedRemoval(operation)) {
+    return <section className="panel workloads-detail-header">
+      <a className="button ghost" href={workloadsRoute}><Icon name="arrow-left" size={16} />返回工作负载</a>
+      <h2 className="workloads-title" role="status">{item?.name ?? "工作负载"}已卸载</h2>
+      <a className="workloads-task-link" href={`#${taskPath(operation.id)}`}>查看卸载任务 <span className="mono">{operation.id}</span></a>
+      {detail.error !== undefined && !(detail.error instanceof ApiError && detail.error.status === 404) && <ErrorNotice error={detail.error} />}
+    </section>;
   }
 
   return (
@@ -490,9 +514,11 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
               </dl>
             </section>
           </div>
+          <MappingDetail mappings={item.data_mappings} />
           {!readOnly && (
             <section className="panel workloads-actions">
               <h3>运行操作</h3>
+              {!!item.data_mappings?.directory?.length && <DirectoryMirrorWarning />}
               {item.deployed_revision === 0 && <p className="muted">首次部署成功后可用{timer ? "计划控制和手动触发" : "启停和重启"}。</p>}
               <div className="workloads-controls">
                 {actions.map((action) => (
@@ -501,6 +527,7 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
                     {action === "deploy" && item.deployed_revision > 0 ? "重新部署" : actionLabel(action, timer)}
                   </button>
                 ))}
+                <button type="button" className="button danger" disabled={actionBlocked} onClick={() => { void submitAction("remove"); }}>卸载</button>
               </div>
               {checkingTasks && <p className="muted" role="status">正在检查最近任务…</p>}
               {taskCheckError !== undefined && <ErrorNotice error={taskCheckError} />}
@@ -704,6 +731,7 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
     setUncertain(false);
     try {
       const spec_json = readPrimarySpec(type, fields);
+      const mappings = readMappings(fields);
       submitting.current = true;
       setSaving(true);
       const { data } = await api<Workload>("/workloads", {
@@ -716,6 +744,7 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
           type,
           desired_state: fields.get("desired_state"),
           spec_json,
+          ...(Object.keys(mappings).length ? { data_mappings: mappings } : {}),
         }),
         signal: AbortSignal.timeout(15_000),
       });
@@ -754,6 +783,7 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
           <WorkloadDesiredState type={type} />
           <label className="field"><span>备注（可选）</span><input name="description" /></label>
           <WorkloadSpecFields type={type} artifacts={artifacts} />
+          <MappingFields />
         </fieldset>
         {servers.error !== undefined && <ErrorNotice error={servers.error} />}
         {type === "binary" && artifacts.error !== undefined && <ErrorNotice error={artifacts.error} />}
@@ -800,7 +830,7 @@ function orderedJSON(value: unknown) {
 }
 
 type EditableWorkload = ReturnType<typeof selectWorkloadConfig>;
-type WorkloadPatch = Partial<Pick<EditableWorkload, "name" | "description" | "desired_state" | "spec_json" | "env_json">>;
+type WorkloadPatch = Partial<Pick<EditableWorkload, "name" | "description" | "desired_state" | "spec_json" | "env_json" | "data_mappings">>;
 
 function workloadPatch(item: EditableWorkload, fields: FormData): WorkloadPatch {
   const patch: WorkloadPatch = {};
@@ -831,6 +861,11 @@ function workloadPatch(item: EditableWorkload, fields: FormData): WorkloadPatch 
     throw new Error("环境变量的值须为字符串。");
   }
   if (orderedJSON(env) !== orderedJSON(item.env_json)) patch.env_json = env as Record<string, string>;
+  const mappings = readMappings(fields);
+  if (orderedJSON(mappings.file ?? []) !== orderedJSON(item.data_mappings?.file ?? [])
+    || orderedJSON(mappings.directory ?? []) !== orderedJSON(item.data_mappings?.directory ?? [])) {
+    patch.data_mappings = mappings;
+  }
   return patch;
 }
 
@@ -924,6 +959,7 @@ function WorkloadEditor({ api, item, refresh, onClose, onSaved }: {
         <WorkloadDesiredState type={item.type} value={item.desired_state} />
         <label className="field workloads-wide"><span>备注（可选）</span><textarea name="description" rows={2} defaultValue={item.description} /></label>
         <WorkloadSpecFields type={item.type} artifacts={artifacts} spec={item.spec_json} />
+        <MappingFields mappings={item.data_mappings} />
         {(item.type !== "docker_compose" || Object.keys(additionalSpec).length > 0) && (
           <details className="workloads-spec workloads-wide">
             <summary>其他配置字段</summary>

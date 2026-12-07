@@ -1,6 +1,6 @@
 import { ApiError } from "./api";
 import type { Api, Envelope } from "./api";
-import type { Artifact, Metric, Server, Task, Volume, Workload } from "./types";
+import type { Artifact, MappingKind, MappingResult, MappingTarget, Metric, Server, Task, Volume, Workload } from "./types";
 
 const demoTime = Date.now();
 const at = (minutesAgo: number) => new Date(demoTime - minutesAgo * 60_000).toISOString();
@@ -42,6 +42,46 @@ const workloads: Workload[] = workloadSamples.map(([id, serverId, name, type, st
   last_synced_at: at(3), created_at: at(4380), updated_at: at(18),
 }));
 
+const previewSlug = "report-preview";
+const previewDir = `/opt/stackpier/workloads/${previewSlug}`;
+const previewEntries = [
+  { kind: "file", source: "reports/app.toml", target: "config/app.toml", result: "confirmed" },
+  { kind: "directory", source: "reports/templates", target: "templates", result: "unknown" },
+  { kind: "directory", source: "reports/assets", target: "assets", result: "not_started" },
+] as const;
+
+function previewResults(interrupted: boolean, updatedAt: string): MappingResult[] {
+  return previewEntries.map(({ kind, source, target, result }) => ({
+    kind, raw_mapping: `${source}:${target}`, target_path: `${previewDir}/${target}`,
+    result: interrupted ? result : "not_started", updated_at: updatedAt,
+  }));
+}
+
+const interruptedResults = previewResults(true, at(6));
+const mappingsOfKind = (kind: MappingKind) => interruptedResults.filter((row) => row.kind === kind).map((row) => row.raw_mapping);
+const preview: Workload & { spec_json: Record<string, string> } = {
+  id: previewSlug, slug: previewSlug, server_id: "edge", name: "报表预览", type: "systemd_service",
+  description: "从后端同步报表配置、模板和静态资源。", spec_json: { exec_start: "/usr/local/bin/report-preview" },
+  data_mappings: { file: mappingsOfKind("file"), directory: mappingsOfKind("directory") },
+  desired_state: "running", observed_state: "unknown", config_revision: 1, deployed_revision: 0,
+  has_pending_changes: true, last_synced_at: null, created_at: at(30), updated_at: at(6),
+};
+workloads.push(preview);
+
+const mappingTargets: MappingTarget[] = interruptedResults.map((row, index) => ({
+  id: `preview-target-${index}`, server_id: preview.server_id, target_path: row.target_path, kind: row.kind,
+  reference_state: "referenced", sync_state: previewEntries[index].result === "not_started" ? "configured_only" : row.result === "confirmed" ? "synced" : "unknown",
+  first_seen_at: preview.created_at, last_synced_at: row.result === "confirmed" ? row.updated_at : undefined,
+  references: [{ workload_id: preview.id, workload_slug: preview.slug, workload_name: preview.name,
+    raw_mapping: row.raw_mapping, active: true, detached: false, updated_at: preview.created_at }],
+}));
+mappingTargets.push({
+  id: "old-report-assets", server_id: "edge", target_path: "/opt/stackpier/workloads/old-report/assets", kind: "directory",
+  reference_state: "unreferenced", sync_state: "synced", first_seen_at: at(4380), last_synced_at: at(190),
+  references: [{ workload_id: "old-report", workload_slug: "old-report", workload_name: "旧版报表",
+    raw_mapping: "reports/assets:assets", active: false, detached: false, updated_at: at(120) }],
+});
+
 const artifacts: Artifact[] = [
   { id: "worker-23", name: "build-worker", version: "2.3.0", filename: "worker-linux-amd64", size_bytes: 22_185_574, sha256: "1bba86d899b65078677a33e66ae8d02dbc159f5bf8a8fd100105c7886a0809e53", created_at: at(34) },
   { id: "worker-22", name: "build-worker", version: "2.2.1", filename: "worker-linux-amd64", size_bytes: 21_153_862, sha256: "fabbc740d798b75be2a131ff09088536dbefd721d68900ca4fed90abce978871a", created_at: at(5193) },
@@ -52,16 +92,28 @@ function task(id: string, workload: Workload, action: string, status: string, ag
   const failed = status === "failed";
   return {
     id, workload_id: workload.id, server_id: workload.server_id, action, status,
-    payload_json: { workload_name: workload.name, workload_slug: workload.slug },
+    payload_json: { workload_name: workload.name, workload_slug: workload.slug, config_revision: workload.config_revision },
     output: failed ? "[stackpier] 目标主机连接超时。" : "[stackpier] 已读取目标服务器配置。\n[stackpier] " + (status === "running" ? "正在执行请求。" : "任务已执行完成。"),
     error_code: failed ? "SSH_TIMEOUT" : "", error_message: failed ? "连接目标服务器超时" : "",
     created_at: at(age), started_at: at(age), finished_at: status === "running" ? null : at(age - 1),
   };
 }
 
-const tasks = [
+const tasks: Task[] = [
   task("task-419", workloads[3], "deploy", "running", 3),
+  {
+    ...task("preview-interrupted", preview, "deploy", "failed", 7),
+    output: interruptedResults.slice(0, 2).map((row) => `[sync] applying ${row.kind} target ${row.target_path}`).join("\n"),
+    error_code: "TASK_INTERRUPTED", error_message: "task interrupted by server restart",
+    sync_failure_stage: "sync", mapping_results: interruptedResults,
+  },
   task("task-418", workloads[1], "restart", "succeeded", 14),
+  {
+    ...task("preview-residuals", preview, "deploy", "failed", 21),
+    error_code: "CONFLICT", output: "",
+    error_message: `remote workload directory is not empty; clean residual files before first deploy (reason=namespace_residuals_exist; paths=${previewDir}/.old, ${previewDir}/data)`,
+    sync_failure_stage: "prepare", mapping_results: previewResults(false, at(20)),
+  },
   task("task-417", workloads[4], "trigger", "failed", 31),
   task("task-416", workloads[0], "deploy", "succeeded", 69),
   task("task-415", workloads[5], "start", "succeeded", 117),
@@ -111,6 +163,7 @@ function readFixture(path: string): Envelope<unknown> {
           return collected >= from && collected <= to;
         }));
       }
+      if (section === "mapping-targets" && !action) return list(mappingTargets.filter((target) => target.server_id === id));
       if (section === "docker-volumes") {
         if (id !== "edge") return list([]);
         const binding = { server_id: id, endpoint: "unix:///var/run/docker.sock", engine_id: "demo-engine", state_at: at(4), last_checked_at: at(4), managed: true, external: false };

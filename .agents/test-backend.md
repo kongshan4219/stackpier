@@ -2,7 +2,7 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 后端版本 | 部署记录为 `ba97769`（Linux amd64） |
+| 后端版本 | `d28c0b0`（Linux amd64，已核对运行中二进制的 Git 修订） |
 | HTTP 地址 | `http://192.168.5.254:18081` |
 | 公开健康检查 | `GET /api/v1/health`，预期返回 HTTP `200` 和 `{"data":{"status":"ok"}}` |
 | 部署目录 | `192.168.5.254:/opt/stackpier-test` |

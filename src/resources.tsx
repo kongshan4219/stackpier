@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from "react";
 import { ApiError } from "./api";
 import type { Api, Envelope } from "./api";
 import type { Artifact, Task } from "./types";
-import { actionLabels, Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import { actionLabels, Badge, Empty, ErrorNotice, formatDate, formatSize, Icon, mappingKindLabels, mappingResultLabels, syncFailureStageLabels } from "./ui";
 import "./resources.css";
 
 type ResourcePageProps = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
@@ -480,11 +480,39 @@ function TaskDetail({ api, id, refresh }: { api: Api; id: string; refresh: numbe
             <DetailField label="创建时间"><DateValue value={task.created_at} /></DetailField>
             <DetailField label="开始时间"><DateValue value={task.started_at} /></DetailField>
             <DetailField label="结束时间"><DateValue value={task.finished_at} /></DetailField>
+            {task.sync_failure_stage && <DetailField label="失败阶段">{syncFailureStageLabels[task.sync_failure_stage] ?? task.sync_failure_stage}</DetailField>}
             {task.error_code && <DetailField label="错误代码"><code className="mono">{task.error_code}</code></DetailField>}
             {task.error_message && <DetailField label="失败原因" wide>{task.error_message}</DetailField>}
           </dl>
         )}
+        {task?.action === "deploy" && task.status === "failed" && task.error_code === "CONFLICT" &&
+          /\(reason=namespace_residuals_exist[;)]/.test(task.error_message) && (
+          <aside className="resources-feedback" aria-labelledby="residual-cleanup-heading">
+            <h3 id="residual-cleanup-heading">首次部署因远端目录残留被拦截</h3>
+            <ol>
+              <li>在目标服务器核对失败原因中列出的路径，确认文件归属并备份需要保留的数据。</li>
+              <li>在<a className="resources-link" href={`#/volumes/${encodeURIComponent(task.server_id)}`}>映射目标清单</a>核对历史目标。对已解除引用且可删除的目标，可使用“删除远端内容”。“删除历史记录”只清理本地记录。</li>
+              <li>请管理员核查并清理目录内其余残留。确认工作负载目录为空或已移除后，再发起部署。</li>
+            </ol>
+          </aside>
+        )}
       </section>
+      {task?.mapping_results && task.mapping_results.length > 0 && (
+        <section className="panel resources-panel" aria-labelledby="task-mappings-heading">
+          <header className="panel-header"><h2 id="task-mappings-heading">映射执行结果</h2></header>
+          <ResourceTable label="映射执行结果" columns={["远端目标路径", "类型", "原始映射", "执行结果", "更新时间"]}>
+            {task.mapping_results.map((entry) => (
+              <tr key={entry.target_path}>
+                <td className="mono">{entry.target_path}</td>
+                <td>{mappingKindLabels[entry.kind] ?? entry.kind}</td>
+                <td className="mono">{entry.raw_mapping}</td>
+                <td className="resources-nowrap"><Badge value={entry.result} label={mappingResultLabels[entry.result]} /></td>
+                <td className="resources-nowrap"><DateValue value={entry.updated_at} /></td>
+              </tr>
+            ))}
+          </ResourceTable>
+        </section>
+      )}
       {task && (
         <section className="panel resources-panel" aria-labelledby="task-output-heading">
           <header className="panel-header"><h2 id="task-output-heading">任务输出</h2></header>

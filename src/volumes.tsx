@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
 import type { Api } from "./api";
 import { useQuery } from "./query";
+import { MappingTargetInventory } from "./mapping-targets";
+import { useStorageOperation } from "./storage-operation";
 import type { Server, Volume } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, Icon } from "./ui";
 import "./volumes.css";
@@ -9,40 +11,10 @@ import "./volumes.css";
 type VolumeServer = Pick<Server, "id" | "name" | "host">;
 type VolumeAction = { kind: "refresh" } | { kind: "delete"; volume: Volume };
 type Pending = VolumeAction["kind"];
-type Operation = { revision: number; pending?: Pending; message?: string; error?: unknown };
-const idle: Operation = { revision: 0 };
 const volumeStates = { in_use: "使用中", unused: "未使用", absent: "已不存在", unknown: "待核实" };
 const receiptLabels: Record<string, string> = {
   deleted: "已删除", absent: "现场确认已不存在", in_use: "仍有占用", unknown: "未能核实", failed: "删除失败",
 };
-
-function createOperations() {
-  const operations = new Map<string, Operation>();
-  const listeners = new Set<() => void>();
-  return {
-    get: (serverId: string) => operations.get(serverId) ?? idle,
-    set(serverId: string, operation: Operation) {
-      operations.set(serverId, operation);
-      listeners.forEach((listener) => listener());
-    },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-  };
-}
-
-// Keep submissions and their receipts associated with the server across navigation.
-const sessionOperations = new WeakMap<Api, ReturnType<typeof createOperations>>();
-
-function operationsFor(api: Api) {
-  let operations = sessionOperations.get(api);
-  if (!operations) {
-    operations = createOperations();
-    sessionOperations.set(api, operations);
-  }
-  return operations;
-}
 
 function selectVolumeServer({ id, name, host }: Server): VolumeServer {
   return { id, name, host };
@@ -75,7 +47,7 @@ export function VolumesPage({ api, selectedId, refresh, readOnly }: {
         </div>
         {selected && <a className="text-link" href={"#/servers/" + encodeURIComponent(selected.id)}>服务器详情 <Icon name="arrow-right" size={15} /></a>}
       </div>
-      {selected ? <VolumeInventory key={selected.id} api={api} server={selected} refresh={refresh} readOnly={readOnly || !!servers.error} /> : <div className="panel"><Empty title="找不到所选服务器" /></div>}
+      {selected ? <StorageInventories key={selected.id} api={api} server={selected} refresh={refresh} readOnly={readOnly || !!servers.error} /> : <div className="panel"><Empty title="找不到所选服务器" /></div>}
     </> : servers.data && <div className="panel"><Empty title="暂无服务器"><a className="button" href="#/servers">打开服务器列表</a></Empty></div>}
   </div>;
 }
@@ -92,17 +64,19 @@ function operationError(error: unknown, kind: Pending): string | undefined {
   if (kind === "delete") return "删除未获确认。请核对卷清单中的最新状态和删除回执，再决定是否重试。";
 }
 
-export function VolumeInventory({ api, server, refresh, readOnly, linked }: {
-  api: Api;
-  server: VolumeServer;
-  refresh: number;
-  readOnly: boolean;
-  linked?: boolean;
-}) {
+type InventoryProps = { api: Api; server: VolumeServer; refresh: number | string; readOnly: boolean; linked?: boolean };
+
+export function StorageInventories(props: InventoryProps) {
+  return <>
+    <MappingTargetInventory {...props} />
+    <VolumeInventory {...props} />
+  </>;
+}
+
+function VolumeInventory({ api, server, refresh, readOnly, linked }: InventoryProps) {
   const path = "/servers/" + encodeURIComponent(server.id) + "/docker-volumes";
-  const operations = operationsFor(api);
-  const getOperation = useCallback(() => operations.get(server.id), [operations, server.id]);
-  const operation = useSyncExternalStore(operations.subscribe, getOperation);
+  const operations = useStorageOperation(api, path);
+  const { operation } = operations;
   const { revision, pending } = operation;
   const [candidate, setCandidate] = useState<Volume>();
   const read = useCallback(async (signal: AbortSignal) => {
@@ -115,10 +89,10 @@ export function VolumeInventory({ api, server, refresh, readOnly, linked }: {
 
   async function operate(action: VolumeAction) {
     const { kind } = action;
-    const current = operations.get(server.id);
+    const current = operations.get();
     if (readOnly || current.pending || inventory.loading || current.revision !== revision) return;
     setCandidate(undefined);
-    operations.set(server.id, { revision, pending: kind });
+    operations.set({ revision, pending: kind });
     const finished = { revision: revision + 1 };
     const signal = AbortSignal.timeout(130_000);
     try {
@@ -129,14 +103,14 @@ export function VolumeInventory({ api, server, refresh, readOnly, linked }: {
         if (data?.id !== volume.id || data.server_id !== server.id || data.state !== "absent" || (result !== "deleted" && result !== "absent")) {
           throw new Error("后端未返回明确的删除回执。");
         }
-        operations.set(server.id, { ...finished, message: volume.name + " · " + receiptLabels[result] });
+        operations.set({ ...finished, message: volume.name + " · " + receiptLabels[result] });
       } else {
         await api<Volume[]>(path + "/refresh", { method: "POST", signal });
-        operations.set(server.id, { ...finished, message: "卷清单已刷新。" });
+        operations.set({ ...finished, message: "卷清单已刷新。" });
       }
     } catch (error) {
       const failure = signal.aborted ? new Error("请求超时。") : error;
-      operations.set(server.id, { ...finished, message: operationError(failure, kind), error: failure });
+      operations.set({ ...finished, message: operationError(failure, kind), error: failure });
     }
   }
 
@@ -152,9 +126,9 @@ export function VolumeInventory({ api, server, refresh, readOnly, linked }: {
 
   return <section className="panel volumes-inventory" aria-label="Docker 卷清单">
     <header className="panel-header">
-      <div><h2>卷清单</h2><p>StackPier 工作负载使用过的 Docker 卷</p></div>
+      <div><h2>Docker 卷清单</h2><p>StackPier 工作负载使用过的 Docker 卷</p></div>
       <div className="volumes-actions">
-        {linked && <a className="text-link" href={"#/volumes/" + encodeURIComponent(server.id)}>打开卷管理<Icon name="arrow-right" size={15} /></a>}
+        {linked && <a className="text-link" href={"#/volumes/" + encodeURIComponent(server.id)}>打开服务器存储<Icon name="arrow-right" size={15} /></a>}
         {!readOnly && <button type="button" className="button" disabled={busy} onClick={() => void operate({ kind: "refresh" })}><Icon name="refresh" size={15} />刷新卷清单</button>}
       </div>
     </header>
