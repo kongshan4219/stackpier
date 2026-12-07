@@ -18,6 +18,13 @@ import (
 // all surviving references and require project absence. In each case every
 // Engine read, including identity, uses one channel with no replay or CLI fallback.
 func (d *DockerComposeDriver) checkDirectoryInventory(ctx context.Context, target remote.Target, priv dockerPrivilege, dir string, volumes map[string]bool, project string) error {
+	return d.checkDirectoryInventoryForPaths(ctx, target, priv, []string{dir}, volumes, project)
+}
+
+func (d *DockerComposeDriver) checkDirectoryInventoryForPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, volumes map[string]bool, project string) error {
+	if len(dirs) == 0 && project == "" {
+		return nil
+	}
 	exec, ok := d.exec.(remote.DuplexExecutor)
 	if !ok {
 		return directoryReferencesUnknown()
@@ -26,7 +33,7 @@ func (d *DockerComposeDriver) checkDirectoryInventory(ctx context.Context, targe
 	checked := directoryReferencesUnknown()
 	err := exec.ExecDuplex(ctx, target, cLocaleCmd(priv.dockerEnv()+"docker system dial-stdio"), func(stream io.ReadWriter) error {
 		s := directorySession{ctx: ctx, stream: stream}
-		checked = s.inventory(priv.engine.ID, dir, volumes, sources, project)
+		checked = s.inventory(priv.engine.ID, dirs, volumes, sources, project)
 		return checked
 	})
 	if checked != nil {
@@ -35,10 +42,10 @@ func (d *DockerComposeDriver) checkDirectoryInventory(ctx context.Context, targe
 	if err != nil {
 		return directoryReferencesUnknown()
 	}
-	if len(sources) == 0 {
+	if len(dirs) == 0 || len(sources) == 0 {
 		return nil
 	}
-	return d.checkPhysicalDirectoryPaths(ctx, target, priv, dir, slices.Sorted(maps.Keys(sources)))
+	return d.checkPhysicalDirectoryPathsForPaths(ctx, target, priv, dirs, slices.Sorted(maps.Keys(sources)))
 }
 
 type directorySession struct {
@@ -59,7 +66,7 @@ func (s directorySession) get(path string, limit int64, dst any) error {
 
 var directoryAPIVersion = regexp.MustCompile(`^1\.[0-9]{1,3}$`)
 
-func (s *directorySession) inventory(engineID, dir string, volumes, sources map[string]bool, project string) error {
+func (s *directorySession) inventory(engineID string, dirs []string, volumes, sources map[string]bool, project string) error {
 	// This connection is read-only. Unlike a local-volume DELETE it needn't
 	// pin 1.41: newer managers may return cluster volumes, rejected by inspect.
 	var version struct{ ApiVersion boundString }
@@ -71,17 +78,19 @@ func (s *directorySession) inventory(engineID, dir string, volumes, sources map[
 	if s.get("/info", 2<<20, &info) != nil || info.ID == "" || string(info.ID) != engineID {
 		return directoryReferencesUnknown()
 	}
-	if project != "" {
-		if err := s.containerSources(dir, project, volumes, sources); err != nil {
-			return err
+	if len(dirs) > 0 {
+		if project != "" {
+			if err := s.containerSources(dirs, project, volumes, sources); err != nil {
+				return err
+			}
+			if err := s.localVolumeNames(volumes); err != nil {
+				return err
+			}
 		}
-		if err := s.localVolumeNames(volumes); err != nil {
-			return err
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(volumes)) {
-		if err := s.volumeSources(dir, name, volumes[name], sources); err != nil {
-			return err
+		for _, name := range slices.Sorted(maps.Keys(volumes)) {
+			if err := s.volumeSources(dirs, name, volumes[name], sources); err != nil {
+				return err
+			}
 		}
 	}
 	if project != "" {
@@ -99,7 +108,7 @@ func (s *directorySession) inventory(engineID, dir string, volumes, sources map[
 	return nil
 }
 
-func (s directorySession) containerSources(dir, project string, volumes, sources map[string]bool) error {
+func (s directorySession) containerSources(dirs []string, project string, volumes, sources map[string]bool) error {
 	return walkBoundContainerSummaries(s.ctx, s.stream, s.api, func(c boundContainerSummary) error {
 		if c.Labels["com.docker.compose.project"] == project {
 			return commandFailedError("verify managed project is absent", 1, "")
@@ -119,7 +128,7 @@ func (s directorySession) containerSources(dir, project string, volumes, sources
 			default:
 				return directoryReferencesUnknown()
 			}
-			if err := noteDirectorySource(dir, m.Source, sources); err != nil {
+			if err := noteDirectorySourceForPaths(dirs, m.Source, sources); err != nil {
 				return err
 			}
 		}
@@ -184,7 +193,7 @@ func (s directorySession) localVolumeNames(volumes map[string]bool) error {
 	return nil
 }
 
-func (s directorySession) volumeSources(dir, name string, required bool, sources map[string]bool) error {
+func (s directorySession) volumeSources(dirs []string, name string, required bool, sources map[string]bool) error {
 	if !inventoryVolumeName.MatchString(name) {
 		return directoryReferencesUnknown()
 	}
@@ -202,7 +211,7 @@ func (s directorySession) volumeSources(dir, name string, required bool, sources
 	if r.StatusCode != http.StatusOK || json.Unmarshal(b, &v) != nil || string(v.Name) != name || v.Driver != "local" || v.Scope != "local" {
 		return directoryReferencesUnknown()
 	}
-	if err := noteDirectorySource(dir, string(v.Mountpoint), sources); err != nil {
+	if err := noteDirectorySourceForPaths(dirs, string(v.Mountpoint), sources); err != nil {
 		return err
 	}
 	var opts map[string]string
@@ -214,7 +223,7 @@ func (s directorySession) volumeSources(dir, name string, required bool, sources
 	}
 	for opt := range strings.SplitSeq(opts["o"], ",") {
 		if opt == "bind" || opt == "rbind" {
-			return noteDirectorySource(dir, opts["device"], sources)
+			return noteDirectorySourceForPaths(dirs, opts["device"], sources)
 		}
 	}
 	return directoryReferencesUnknown()

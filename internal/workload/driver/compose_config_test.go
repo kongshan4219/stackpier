@@ -167,7 +167,7 @@ func TestComposeControlLegacyBuildOnly(t *testing.T) {
 
 func TestComposeCandidateAndProjectChecks(t *testing.T) {
 	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}
-	for _, failure := range []string{"unconfirmed paths", "bad yaml", "outside bind", "outside default", "outside recursive", "outside writable", "bind ownership", "mounted bind", "nested mount", "pull", "up", "missing service", "residual container", "residual network", "unknown resources", "mkdir unconfirmed", "mkdir collision"} {
+	for _, failure := range []string{"unconfirmed paths", "bad yaml", "control env bind", "control compose bind", "workload dir bind", "ancestor bind", "external control alias", "bind ownership", "mounted bind", "nested mount", "pull", "up", "missing service", "residual container", "residual network", "unknown resources", "mkdir unconfirmed", "mkdir collision"} {
 		t.Run(failure, func(t *testing.T) {
 			var published, destructive, recovery bool
 			var out bytes.Buffer
@@ -195,28 +195,25 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 					return remote.CommandResult{ExitCode: 1, Stderr: "File exists"}, nil
 				case strings.Contains(cmd, "/proc/self/mountinfo") && (failure == "nested mount" || failure == "mounted bind"):
 					return remote.CommandResult{ExitCode: 1}, nil
-				case strings.Contains(cmd, "BIND_CHECK_OK") && failure == "bind ownership":
+				case strings.Contains(cmd, "BIND_CHECK_OK") && (failure == "bind ownership" || failure == "external control alias"):
 					return remote.CommandResult{ExitCode: 1}, nil
 				case strings.Contains(cmd, "config --format json"):
 					if failure == "bad yaml" {
 						return remote.CommandResult{ExitCode: 1, Stderr: "SECRET_SENTINEL"}, nil
 					}
-					if failure == "outside bind" {
-						return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/outside/SECRET_SENTINEL","read_only":true,"bind":{"create_host_path":true}}]}}}`}, nil
-					}
-					if failure == "outside default" || failure == "outside recursive" {
-						bind := `{}`
-						if failure == "outside recursive" {
-							bind = `{"create_host_path":false}`
-						}
-						return remote.CommandResult{Stdout: fmt.Sprintf(`{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/outside/dir","read_only":true,"bind":%s}]}}}`, bind)}, nil
-					}
-					if failure == "outside writable" || failure == "bind ownership" || failure == "mounted bind" {
-						source := "/outside/directory"
-						if failure != "outside writable" {
-							source = "/opt/stackpier/workloads/web/SECRET_SENTINEL"
-						}
-						return remote.CommandResult{Stdout: fmt.Sprintf(`{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":%q}]}}}`, source)}, nil
+					switch failure {
+					case "control env bind":
+						return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/opt/stackpier/workloads/web/.env","read_only":true}]}}}`}, nil
+					case "control compose bind":
+						return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/opt/stackpier/workloads/web/compose.yaml","read_only":true}]}}}`}, nil
+					case "workload dir bind":
+						return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/opt/stackpier/workloads/web"}]}}}`}, nil
+					case "ancestor bind":
+						return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/opt/stackpier"}]}}}`}, nil
+					case "external control alias":
+						return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/outside/SECRET_SENTINEL","read_only":true}]}}}`}, nil
+					case "bind ownership", "mounted bind":
+						return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example","volumes":[{"type":"bind","source":"/opt/stackpier/workloads/web/SECRET_SENTINEL"}]}}}`}, nil
 					}
 					return remote.CommandResult{Stdout: `{"services":{"web":{"image":"example"},"db":{"image":"db"}}}`}, nil
 				case strings.Contains(cmd, "ps -a --format json"):
@@ -261,8 +258,9 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 				if failure == "mounted bind" && (err == nil || !strings.Contains(err.Error(), "host mounts")) {
 					t.Fatalf("mounted bind reached activation: %v", err)
 				}
-				if strings.HasPrefix(failure, "outside") && (err == nil || !strings.Contains(err.Error(), "unsafe host bind")) {
-					t.Errorf("external bind reached activation: %v", err)
+				if (strings.HasPrefix(failure, "control ") || failure == "workload dir bind" || failure == "ancestor bind" || failure == "external control alias") &&
+					(err == nil || !strings.Contains(err.Error(), "unsafe host bind")) {
+					t.Errorf("%s reached activation: %v", failure, err)
 				}
 				if err == nil || published {
 					t.Errorf("failed candidate overwritten published files or succeeded: published=%v err=%v", published, err)
@@ -278,5 +276,92 @@ func TestComposeCandidateAndProjectChecks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestComposeExternalBindMountsContract(t *testing.T) {
+	t.Parallel()
+	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "web"}
+	var out bytes.Buffer
+	var sawBindCheck, sawWorkloadMountCheck, sawUp bool
+	rm := &mockStreamRemote{
+		customComposeConfig: true,
+		customCheck:         true,
+		execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+			if strings.Contains(cmd, "SECRET_SENTINEL") {
+				t.Errorf("external bind path leaked into command: %s", cmd)
+			}
+			switch {
+			case isDockerProbeCmd(cmd):
+				return formatDockerProbeOutput(dockerProbeSpec{uid: 0, dockerBin: true, directCompose: true, directInfoOK: true}), nil
+			case isComposePathCheckCmd(cmd):
+				return remote.CommandResult{Stdout: "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"}, nil
+			case strings.Contains(cmd, "config --format json"):
+				return remote.CommandResult{
+					Stdout: `{
+						"services": {
+							"web": {
+								"image": "example",
+								"volumes": [
+									{"type":"bind","source":"/srv/shared/SECRET_SENTINEL","target":"/data"},
+									{"type":"bind","source":"/etc/localtime","target":"/etc/localtime","read_only":true}
+								]
+							}
+						},
+						"volumes": {
+							"extbind": {
+								"name": "extbind",
+								"external": true,
+								"driver_opts": {"o":"bind","device":"/mnt/external/SECRET_SENTINEL"}
+							}
+						}
+					}`,
+				}, nil
+			case strings.Contains(cmd, "/proc/self/mountinfo"):
+				sawWorkloadMountCheck = true
+				return remote.CommandResult{}, nil
+			case strings.Contains(cmd, "BIND_CHECK_OK"):
+				sawBindCheck = true
+				return remote.CommandResult{Stdout: "BIND_CHECK_OK\n"}, nil
+			case strings.Contains(cmd, " up -d"):
+				sawUp = true
+				return remote.CommandResult{}, nil
+			case strings.Contains(cmd, "ps -a --format json"):
+				return remote.CommandResult{Stdout: `[{"State":"running","Labels":"com.docker.compose.oneoff=False","Service":"web"}]`}, nil
+			}
+			return remote.CommandResult{}, nil
+		},
+	}
+
+	var recordedVolumes []driver.ComposeVolumeUse
+	req := driver.DeployComposeRequest{
+		WorkloadRef:  ref,
+		ComposeYAML:  "services: {web: {image: example}}",
+		DesiredState: driver.ObservedStateRunning,
+		Output:       &out,
+		PrepareVolumes: func(_ context.Context, _ driver.ComposeEngine, uses []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+			recordedVolumes = append(recordedVolumes, uses...)
+			return func(context.Context) error { return nil }, nil
+		},
+	}
+
+	res, err := driver.NewDockerComposeDriver(rm, nil).Deploy(t.Context(), req)
+	if err != nil {
+		t.Fatalf("expected external admin-managed bind mounts to be allowed, got err=%v", err)
+	}
+	if res.ObservedState != driver.ObservedStateRunning || !sawUp {
+		t.Fatalf("expected deploy activation to succeed: state=%q sawUp=%v", res.ObservedState, sawUp)
+	}
+	if !sawBindCheck {
+		t.Fatal("expected external control-file alias check to run")
+	}
+	if sawWorkloadMountCheck {
+		t.Fatal("external-only binds should not run workload_dir mountinfo check")
+	}
+	if len(recordedVolumes) != 1 || recordedVolumes[0].ActualName != "extbind" || !recordedVolumes[0].External {
+		t.Fatalf("only declared external Docker volume should appear, never host bind paths; got %+v", recordedVolumes)
+	}
+	if strings.Contains(out.String(), "SECRET_SENTINEL") {
+		t.Fatal("external bind path leaked into task output")
 	}
 }

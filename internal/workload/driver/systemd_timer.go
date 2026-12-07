@@ -281,6 +281,10 @@ func (d *SystemdDriver) RemoveTimer(ctx context.Context, req ControlRequest) err
 	if err := assertTimerUnitsAndDirForDelete(tns); err != nil {
 		return err
 	}
+	cleanupPlan, err := buildWorkloadCleanupPlan(tns.WorkloadDir, req.ProtectedTargets)
+	if err != nil {
+		return err
+	}
 
 	needSudo, err := d.preflight(ctx, req.Target)
 	if err != nil {
@@ -290,7 +294,11 @@ func (d *SystemdDriver) RemoveTimer(ctx context.Context, req ControlRequest) err
 		return err
 	}
 
-	if err := d.checkWorkloadMounts(ctx, req.Target, needSudo, tns.WorkloadDir); err != nil {
+	preDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, needSudo, cleanupPlan)
+	if err != nil {
+		return err
+	}
+	if err := d.checkPathsMounts(ctx, req.Target, needSudo, tns.WorkloadDir, preDeleteTargets); err != nil {
 		return err
 	}
 	sp := sudoPrefix(needSudo)
@@ -321,13 +329,15 @@ func (d *SystemdDriver) RemoveTimer(ctx context.Context, req ControlRequest) err
 		return err
 	}
 
-	// Step 5: recheck for mounts after teardown before recursive removal.
-	if err := d.checkWorkloadMounts(ctx, req.Target, needSudo, tns.WorkloadDir); err != nil {
+	// Step 5: re-enumerate and recheck mounts after teardown before removing non-mapped paths.
+	postDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, needSudo, cleanupPlan)
+	if err != nil {
 		return err
 	}
-	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing workload directory %s", tns.WorkloadDir))
-	rmDirCmd := cLocaleCmd(sp + fmt.Sprintf("rm -rf -- %s", ShellQuote(tns.WorkloadDir)))
-	if err := d.runAction(ctx, req.Target, rmDirCmd, "remove workload directory", req.Output); err != nil {
+	if err := d.checkPathsMounts(ctx, req.Target, needSudo, tns.WorkloadDir, postDeleteTargets); err != nil {
+		return err
+	}
+	if err := d.removeWorkloadDirectory(ctx, req.Target, needSudo, cleanupPlan, postDeleteTargets, req.Output, true, d.runAction); err != nil {
 		return err
 	}
 

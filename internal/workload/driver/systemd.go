@@ -100,7 +100,11 @@ type ControlRequest struct {
 	// Non-named volume attachments from the last successful deployment sample
 	// on this binding. For Compose start/restart only, never deletion or up.
 	DeployedAnonymousMounts []VolumeMount
-	Output                  io.Writer
+	// ProtectedTargets lists mapping targets under <workload_dir> (synced or unknown)
+	// preserved during Remove / RemoveTimer / DockerComposeDriver.Remove.
+	// When empty, removal uses legacy whole-directory checks and deletion.
+	ProtectedTargets []ProtectedMappingTarget
+	Output           io.Writer
 }
 
 // SyncStatusRequest contains inputs for SyncStatus.
@@ -598,6 +602,10 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 	if err := assertWorkloadDirForDelete(ns); err != nil {
 		return err
 	}
+	cleanupPlan, err := buildWorkloadCleanupPlan(ns.WorkloadDir, req.ProtectedTargets)
+	if err != nil {
+		return err
+	}
 	needSudo, err := d.preflight(ctx, req.Target)
 	if err != nil {
 		return err
@@ -606,7 +614,11 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 
-	if err := d.checkWorkloadMounts(ctx, req.Target, needSudo, ns.WorkloadDir); err != nil {
+	preDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, needSudo, cleanupPlan)
+	if err != nil {
+		return err
+	}
+	if err := d.checkPathsMounts(ctx, req.Target, needSudo, ns.WorkloadDir, preDeleteTargets); err != nil {
 		return err
 	}
 
@@ -641,13 +653,15 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 
-	// Step 4: recheck for mounts after teardown before recursive removal.
-	if err := d.checkWorkloadMounts(ctx, req.Target, needSudo, ns.WorkloadDir); err != nil {
+	// Step 4: re-enumerate and recheck mounts after teardown before removing non-mapped paths.
+	postDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, needSudo, cleanupPlan)
+	if err != nil {
 		return err
 	}
-	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing workload directory %s", ns.WorkloadDir))
-	rmDirCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(ns.WorkloadDir)))
-	if err := d.runAction(ctx, req.Target, rmDirCmd, "remove workload directory", req.Output); err != nil {
+	if err := d.checkPathsMounts(ctx, req.Target, needSudo, ns.WorkloadDir, postDeleteTargets); err != nil {
+		return err
+	}
+	if err := d.removeWorkloadDirectory(ctx, req.Target, needSudo, cleanupPlan, postDeleteTargets, req.Output, true, d.runAction); err != nil {
 		return err
 	}
 

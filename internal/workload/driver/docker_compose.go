@@ -463,6 +463,10 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	if err := assertComposeDirForDelete(ns); err != nil {
 		return err
 	}
+	cleanupPlan, err := buildWorkloadCleanupPlan(ns.WorkloadDir, req.ProtectedTargets)
+	if err != nil {
+		return err
+	}
 
 	priv, err := d.probeDocker(ctx, req.WorkloadRef)
 	if err != nil {
@@ -474,9 +478,29 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	}
 
 	if req.ComposeEngine.ID == "" {
-		return d.confirmDraftEmpty(ctx, req.Target, priv, ns)
+		if !cleanupPlan.hasProtected() {
+			return d.confirmDraftEmpty(ctx, req.Target, priv, ns)
+		}
+		if pathInfo.composeFileExists || pathInfo.envFileExists {
+			return dockerUnavailableError("docker_engine_unconfirmed", "cannot remove published Compose files without a bound Engine identity")
+		}
+		if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, true); err != nil {
+			return err
+		}
+		deleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, priv.fileSudo, cleanupPlan)
+		if err != nil {
+			return err
+		}
+		if err := d.checkPathsMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir, deleteTargets); err != nil {
+			return err
+		}
+		return d.removeWorkloadDirectory(ctx, req.Target, priv.fileSudo, cleanupPlan, deleteTargets, req.Output, false, d.runAction)
 	}
-	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
+	preDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, priv.fileSudo, cleanupPlan)
+	if err != nil {
+		return err
+	}
+	if err := d.checkPathsMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir, preDeleteTargets); err != nil {
 		return err
 	}
 	var downCmd string
@@ -507,8 +531,8 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	}
 	// Do not discard the last mount evidence for a volume whose bind device
 	// would prevent directory cleanup, even if a later retry has no YAML.
-	if len(attached) != 0 {
-		if err := d.checkDirectoryInventory(ctx, req.Target, priv, ns.WorkloadDir, attached, ""); err != nil {
+	if len(attached) != 0 && len(preDeleteTargets) > 0 {
+		if err := d.checkDirectoryInventoryForPaths(ctx, req.Target, priv, preDeleteTargets, attached, ""); err != nil {
 			return err
 		}
 	}
@@ -536,17 +560,17 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		}
 	}
 
-	if err := d.checkDirectoryInventory(ctx, req.Target, priv, ns.WorkloadDir, attached, ns.ProjectName); err != nil {
+	postDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, priv.fileSudo, cleanupPlan)
+	if err != nil {
 		return err
 	}
-	if err := d.checkWorkloadMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir); err != nil {
+	if err := d.checkDirectoryInventoryForPaths(ctx, req.Target, priv, postDeleteTargets, attached, ns.ProjectName); err != nil {
 		return err
 	}
-	rmDirCmd := cLocaleCmd(sudoPrefix(priv.fileSudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(ns.WorkloadDir)))
-	if err := d.runAction(ctx, req.Target, rmDirCmd, "remove workload directory", req.Output); err != nil {
+	if err := d.checkPathsMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir, postDeleteTargets); err != nil {
 		return err
 	}
-	return nil
+	return d.removeWorkloadDirectory(ctx, req.Target, priv.fileSudo, cleanupPlan, postDeleteTargets, req.Output, false, d.runAction)
 }
 
 type composePSContainer struct {
