@@ -1,89 +1,56 @@
 ---
 name: code-review
-description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+description: 只读代码、设计与规范审查叶子执行器，并包含处理审查反馈的核实纪律。支持 diff、design/contract 与 audit 模式，按规范与需求双轴输出分级发现。
+metadata:
+  adapted-from: codestable/CodeStable, mattpocock/skills, jnMetaCode/superpowers-zh
 ---
 
-Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
+# Code Review（只读双轴审查与反馈处理）
 
-- **Standards**: does the code conform to this repo's documented coding standards?
-- **Spec**: does the code faithfully implement the originating issue / spec?
+以只读方式对代码变更、设计方案或指定模块做结构化审查，产出可验证的分级发现；同时约束在接收审查意见时的核实与响应纪律。
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
+## 一、执行审查（只读叶子模式）
 
-The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
+### 审查模式
+- **diff review（默认）**：审查当前工作区改动、暂存区或指定 Git 范围（如 `<base>...HEAD`），对照本次改动意图与关联规范。
+- **design / contract review**：审查设计稿、实现计划或变更后的接口/数据契约，检验需求覆盖、术语一致性、边界与取舍是否成立。
+- **audit**：按用户指定的目录或维度（如安全、并发、错误处理、可维护性）做只读扫描；范围较大时先与用户对齐边界。
 
-## Process
+### 硬门槛
+- **严格只读**：审查过程不修改业务代码、不创建提交；修复由调用方或后续明确授权处理。
+- **叶子执行**：单轮完成审查并返回终态结论，不嵌套派生新的审查流程；上下文或差异范围不足时直接列出缺失项与已检范围，不凭空猜测。
+- **证据定位**：每条发现必须附带 `文件:行号`（文档审查附具体章节）、问题说明与影响理由；不确定的项明确标为疑问而非断言。
+- **放行门槛**：存在未解决的 `blocking` 问题时，不得给出“可合 / 通过”结论。
 
-### 1. Pin the fixed point
+### 双轴分离审查（互不掩盖）
 
-Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
+分别按以下两条独立维度审查并分节报告，**不跨轴合并重排**（避免规范完美掩盖需求做错，或需求做对掩盖严重规范/安全问题）：
 
-Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
+1. **Standards 轴（仓库规范与代码健康）**
+   - 首先对照当前仓库的文档化规范（`AGENTS.md`、工程规范、接口/数据/安全约定）；仓库明确约定优先于一切通用启发式规则。
+   - 其次对照常见代码坏味道基线做启发式判断（均标注为判断建议而非硬违规）：重复逻辑、命名不清、特性依恋、数据泥团、基本类型偏执、散弹式修改、发散式变化、过度通用/提前抽象、过长调用链、纯穿透中间人、边界校验遗漏。
+   - 跳过可由 linter / formatter 自动发现和修复的纯格式问题。
 
-Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents.
+2. **Spec 轴（需求与契约一致）**
+   - 对照本次任务的规格说明、正式合同文档、计划或用户明确需求，检查：
+     - 遗漏或未完整实现的要求；
+     - 未经请求的越界改动（scope creep）；
+     - 表面实现但边界/错误语义与规格不符之处。
+   - 若本次改动无对应规格文档，在 Spec 节明确注明“无独立规格基线，已按变更意图核对”。
 
-### 2. Identify the spec source
+### 发现分级与结论
+- **blocking**：正确性缺陷、安全/权限/数据损坏风险、并发竞态、或与声明契约/意图直接相悖。
+- **important**：维护性、性能、可测试性隐患或明显边界缺失，需要处理或由用户明确接受。
+- **nit**：次要命名、可读性或细节建议，可选采纳。
 
-Look for the originating spec, in this order:
+报告末尾给出整体三档结论之一：**可合 / 有条件可合 / 建议先改再合**，并汇总双轴各级别发现数量。
 
-1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched via the workflow in the tracker doc.
-2. A path the user passed as an argument.
-3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
-4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+---
 
-### 3. Identify the standards sources
+## 二、处理审查反馈（防盲从纪律）
 
-Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
-
-On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
-
-- **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
-- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
-
-Each smell reads *what it is* → *how to fix*; match it against the diff:
-
-- **Mysterious Name**: a function, variable, or type whose name doesn't reveal what it does or holds. → rename it; if no honest name comes, the design's murky.
-- **Duplicated Code**: the same logic shape appears in more than one hunk or file in the change. → extract the shared shape, call it from both.
-- **Feature Envy**: a method that reaches into another object's data more than its own. → move the method onto the data it envies.
-- **Data Clumps**: the same few fields or params keep travelling together (a type wanting to be born). → bundle them into one type, pass that.
-- **Primitive Obsession**: a primitive or string standing in for a domain concept that deserves its own type. → give the concept its own small type.
-- **Repeated Switches**: the same `switch`/`if`-cascade on the same type recurs across the change. → replace with polymorphism, or one map both sites share.
-- **Shotgun Surgery**: one logical change forces scattered edits across many files in the diff. → gather what changes together into one module.
-- **Divergent Change**: one file or module is edited for several unrelated reasons. → split so each module changes for one reason.
-- **Speculative Generality**: abstraction, parameters, or hooks added for needs the spec doesn't have. → delete it; inline back until a real need shows.
-- **Message Chains**: long `a.b().c().d()` navigation the caller shouldn't depend on. → hide the walk behind one method on the first object.
-- **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
-- **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
-
-### 4. Spawn both sub-agents in parallel
-
-Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
-
-**Standards sub-agent prompt** should include:
-
-- The full diff command and commit list.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
-- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
-
-**Spec sub-agent prompt** should include:
-
-- The diff command and commit list.
-- The path or fetched contents of the spec.
-- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
-
-If the spec is missing, skip the Spec sub-agent and note this in the final report.
-
-### 5. Aggregate
-
-Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
-
-End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
-
-## Why two axes
-
-A change can pass one axis and fail the other:
-
-- Code that follows every standard but implements the wrong thing → **Standards pass, Spec fail.**
-- Code that does exactly what the issue asked but breaks the project's conventions → **Spec pass, Standards fail.**
-
-Reporting them separately stops one axis from masking the other.
+当收到代码审查意见或外部修改建议时：
+1. **先核实，再表态**：对照实际代码、测试与仓库正式规范逐条验证意见是否成立，不做敷衍附和（避免空洞赞美后盲目照改）。
+2. **不明先澄清**：若多条反馈中存在模糊、矛盾或前提有误的项，先一次性澄清，不凭猜测改动。
+3. **有据反驳**：若建议会破坏既有契约、引入过度设计（YAGNI）或与仓库规范冲突，用代码/规范/测试证据客观说明理由。
+4. **有序落地**：按「阻塞性问题 → 简单修复 → 复杂逻辑/结构调整」顺序逐项实施，并在每项修复后运行回归验证。

@@ -1,74 +1,46 @@
 ---
 name: domain-modeling
-description: Build and sharpen a project's domain model. Use when discussing codebase terminology, writing or editing a GLOSSARY.md, or recording or editing an ADR.
+description: 梳理并收敛项目领域模型。用于澄清业务术语、消除歧义、用边界场景压测概念关系，以及维护术语表或记录关键架构决策（ADR）。
+metadata:
+  adapted-from: mattpocock/skills, codestable/CodeStable
 ---
 
-# Domain Modeling
+# Domain Modeling（领域建模）
 
-Actively build and sharpen the project's domain model as you design. This is the *active* discipline: challenging terms, inventing edge-case scenarios, and writing the glossary and decisions down the moment they crystallise. (Merely *reading* `GLOSSARY.md` for vocabulary is not this skill: that's a one-line habit any skill can do. This skill is for when you're changing the model, not just consuming it.)
+在设计或对齐需求时主动打磨领域模型：挑战冲突词汇、收窄模糊表达、用边界场景检验概念边界，并在共识形成时及时沉淀。
 
-## File structure
+## 触发边界（克制原则）
 
-Most repos have a single context:
+- **何时触发**：仅当术语歧义、概念重叠或归属不清会改变系统行为、状态流转、数据结构或对外契约时触发。
+- **何时不触发**：仅查阅已有词汇表、或处理已有单义术语与纯内部实现细节时，不新增词条，也不强造 ADR。
 
-```
-/
-├── GLOSSARY.md
-├── docs/
-│   └── adr/
-│       ├── 0001-event-sourced-orders.md
-│       └── 0002-postgres-for-write-model.md
-└── src/
-```
+## 文档归宿
 
-If a `GLOSSARY-MAP.md` exists at the root, the repo has multiple contexts. The map points to where each one lives:
+- **优先沿用仓库既有约定**：先查阅当前仓库规范（如 `AGENTS.md` 与文档索引），确认项目既有的术语表位置、架构决策章节或 ADR 目录，遵循其编号与格式，不另建平行目录。
+- **仓库无既有约定时**：才按需延迟创建术语表或决策文档（有第一条已定稿内容时再建，不预建空文件）。
 
-```
-/
-├── GLOSSARY-MAP.md
-├── docs/
-│   └── adr/                          ← system-wide decisions
-├── src/
-│   ├── ordering/
-│   │   ├── GLOSSARY.md
-│   │   └── docs/adr/                 ← context-specific decisions
-│   └── billing/
-│       ├── GLOSSARY.md
-│       └── docs/adr/
-```
+## 工作纪律
 
-Create files lazily: only when you have something to write. If no `GLOSSARY.md` exists, create one when the first term is resolved. If no `docs/adr/` exists, create it when the first ADR is needed.
+### 1. 对照既有术语挑战冲突
+发现讨论中的用词与现有术语表矛盾时立即指出：“术语表把 X 定义为 A，但这里似乎指 B，以哪个为准？”
 
-## During the session
+### 2. 收窄模糊词汇
+遇到笼统或过载的词，给出精确的规范术语建议并列出应避免的同义词（例如区分“用户”与“账号”、“删除记录”与“远端卸载”）。
 
-### Challenge against the glossary
+### 3. 用具体场景压测边界
+围绕核心概念构造边界场景（空值、并发冲突、部分失败、状态回退、重入等），迫使概念边界与状态所有权明确下来。
 
-When the user uses a term that conflicts with the existing language in `GLOSSARY.md`, call it out immediately. "Your glossary defines 'cancellation' as X, but you seem to mean Y. Which is it?"
+### 4. 与现有代码交叉核对
+当口头描述与仓库代码或已有规范不一致时，当场指明差异所在，确认应改规范还是改实现。
 
-### Sharpen fuzzy language
+### 5. 术语表只写概念，不写实现
+- 每条定义保持精炼（1–2 句），说明它**是什么**以及与其他核心概念的关系，而非具体实现细节。
+- 同一概念选定唯一规范词，明确列出应避免的别名；通用编程概念（如超时、日志、工具函数）不写入业务术语表。
 
-When the user uses vague or overloaded terms, propose a precise canonical term. "You're saying 'account': do you mean the Customer or the User? Those are different things."
+### 6. 审慎记录架构决策（ADR）
+仅当以下**三条同时成立**时，才建议记录架构决策：
+1. **难回退**：日后改变主意的迁移或改造成本显著；
+2. **缺上下文会令人意外**：未来读者看到代码会疑惑“为什么做成这样”；
+3. **源于真实取舍**：存在合理的替代方案，因特定约束做出了选择。
 
-### Discuss concrete scenarios
-
-When domain relationships are being discussed, stress-test them with specific scenarios. Invent scenarios that probe edge cases and force the user to be precise about the boundaries between concepts.
-
-### Cross-reference with code
-
-When the user states how something works, check whether the code agrees. If you find a contradiction, surface it: "Your code cancels entire Orders, but you just said partial cancellation is possible. Which is right?"
-
-### Update GLOSSARY.md inline
-
-When a term is resolved, update `GLOSSARY.md` right there. Don't batch these up: capture them as they happen. Use the format in [GLOSSARY-FORMAT.md](./GLOSSARY-FORMAT.md).
-
-`GLOSSARY.md` should be totally devoid of implementation details. Do not treat `GLOSSARY.md` as a spec, a scratch pad, or a repository for implementation decisions. It is a glossary and nothing else.
-
-### Offer ADRs sparingly
-
-Only offer to create an ADR when all three are true:
-
-1. **Hard to reverse**: the cost of changing your mind later is meaningful
-2. **Surprising without context**: a future reader will wonder "why did they do it this way?"
-3. **The result of a real trade-off**: there were genuine alternatives and you picked one for specific reasons
-
-If any of the three is missing, skip the ADR. Use the format in [ADR-FORMAT.md](./ADR-FORMAT.md).
+缺任一条均不写 ADR。内容聚焦“背景、决策、理由”，仅在有价值时补充被否决的替代方案与下游影响。
