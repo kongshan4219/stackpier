@@ -57,6 +57,7 @@
   - 自 `011_compose_volume_evidence.sql` 起，每条新版写连接（含重连）须声明连接私有的 `temp.stackpier_writer_011` 标记。库内触发器拒绝无该标记的连接创建、修改、删除 Compose 工作负载，以及受理或领取其任务（包括升级前已排队的任务）。旧程序不知道新版迁移号，单靠 `schema_migrations` 不能提供降级写保护。标记用于版本兼容，不是抵抗拥有数据库写权限者的安全边界；降级运行应恢复升级前一致备份。
   - `012_docker_volume_inventory.sql` 顺序追加，不修改 `011`。新版物理写连接同时设置 `temp.stackpier_writer_011` 与 `temp.stackpier_writer_012`（含重连）。只有 `011` 标记的旧连接即使升级前已准备好语句，升级后也不能增改删 Compose 工作负载、受理或领取其任务、准备或确认其部署尝试，或删除仍有卷历史/角色的服务器。升级不创建挂载观测，不恢复任何旧卸载清单。
   - `013_compose_deployed_mounts.sql` 追加最近成功部署的实际卷挂载表。普通卷历史仍可刷新，但不作为匿名卷控制回执。升级不改变已有卷记录，也不为旧部署补造回执。
+  - `014_workload_data_mappings.sql`（里程碑 `M5`）顺序追加，不修改 `011`–`013`。新版物理写连接同时设置 `temp.stackpier_writer_011`、`temp.stackpier_writer_012` 与 `temp.stackpier_writer_014`（含重连）。库内触发器拒绝未声明 `temp.stackpier_writer_014` 的旧版写连接创建、修改、删除带 `data_mappings` 的工作负载，受理或领取其任务，或删除映射目标历史，防止旧程序绕过保目标差集卸载、同 `slug` 残留保护与映射清理约束。升级将既有工作负载的 `data_mappings_json` 默认置为 `'{}'`，不回造任何映射目标记录。
 
 ---
 
@@ -137,7 +138,7 @@
 - `CREATE INDEX artifacts_sha256_idx ON artifacts(sha256);`
 - `artifact_pending_deletes(sha256 TEXT PRIMARY KEY, created_at TEXT NOT NULL)`：当最后一条成品记录已提交删除但底层文件物理删除失败时登记待回收摘要，由启动清理与后续成品操作自动重试。
 
-### 3.5 `workloads`（里程碑 `M3`–`M4`）
+### 3.5 `workloads`（里程碑 `M3`–`M5`）
 
 | 列名 | 类型与约束 | 说明 |
 | --- | --- | --- |
@@ -149,6 +150,7 @@
 | `type` | `TEXT NOT NULL CHECK(type IN ('binary','systemd_service','docker_compose','systemd_timer'))` | 一期锁定的四类工作负载（已确认） |
 | `spec_json` | `TEXT NOT NULL` | 按 `type` 校验的配置 JSON（结构见[远端运行时规范](remote-runtime-spec.md#3-四类-workload-远端落盘与控制合同)） |
 | `env_json` | `TEXT NOT NULL DEFAULT '{}'` | 环境变量键值对 JSON（明文存库，已确认） |
+| `data_mappings_json` | `TEXT NOT NULL DEFAULT '{}'` | 可选部署文件/目录映射配置 JSON（`{"file":[],"directory":[]}`，结构见[远端运行时规范 §3.5](remote-runtime-spec.md#35-工作负载数据映射同步差集卸载与远端清理里程碑-m5)） |
 | `config_revision` | `INTEGER NOT NULL DEFAULT 1` | 期望配置修订号 |
 | `deployed_revision` | `INTEGER NOT NULL DEFAULT 0` | 最近一次成功部署的修订号，`0` 表示尚无成功部署。草稿能否直接删除还取决于 `remote_touched` 和活跃任务 |
 | `desired_state` | `TEXT NOT NULL` | 见 §4.2 |
@@ -196,6 +198,16 @@
 - **状态与时间**：卷的 `state` 为 `in_use`、`unused`、`absent` 或 `unknown`。卷时间戳统一为 `+08:00` 且固定九位小数，以时间而不是请求完成顺序比较。区分卷被挂载的时间、最后完整检查时间及删除尝试时间。扫描不完整不将未看到的使用者改作无引用；保留上次完整结果并标状态未知。迟到的盘点或失败不能覆盖较新的观测。仅保存投影字段，不留原始 inspect、环境变量、驱动选项或凭据。
 - **生命周期**：同一绑定、实际名可跨工作负载共享记录与角色。工作负载卸载或仅删本地记录不得级联删除该卷及其历史，不能把相同 slug 的新工作负载当作旧使用者。显式删除服务器才级联清理该服务器的卷历史、角色及结果，不触碰远端卷。
 
+#### 3.5.3 工作负载映射目标与引用历史（`014`，里程碑 `M5`）
+
+| 表 | 键与核心字段 | 职责与生命周期 |
+| --- | --- | --- |
+| `workload_mapping_targets` | `id TEXT PRIMARY KEY`、`server_id REFERENCES servers(id) ON DELETE CASCADE`、`target_path`（规范化绝对路径）、`kind`（`file` \| `directory`）、`workload_slug`（所属受管目录 slug，便于同 `slug` 残留判定）、`sync_state`（`configured_only` \| `synced` \| `unknown`）、`first_seen_at`、`last_synced_at`、`last_delete_result`、`last_delete_at`；唯一约束 `UNIQUE(server_id, target_path)` | 按服务器与解析后规范化目标路径归集持久化同步目标。工作负载卸载或 `?force_local=true` 删库时**不级联删除**；仅管理员调用删除历史记录端点（无有效引用时）或显式删除无工作负载的服务器时清理本地记录，绝不因删库操作远端。 |
+| `workload_mapping_refs` | `target_id REFERENCES workload_mapping_targets(id) ON DELETE CASCADE`、`workload_id`（逻辑归属，不级联删除）、`workload_slug`、`workload_name`、`raw_mapping`、`active`（0/1）、`detached`（0/1）、`updated_at`；主键 `(target_id, workload_id)` | 记录历代工作负载对目标的引用与解除关联状态。移除配置项或正常卸载将 `active` 置 `0`；`?force_local=true` 仅删本地记录时将 `active` 置 `0` 且 `detached` 置 `1`。目标的 `reference_state` 由有效引用与 `detached` 推导。 |
+| `task_mapping_results` | `task_id REFERENCES tasks(id) ON DELETE CASCADE`、`seq`、`target_path`、`kind`、`raw_mapping`、`result`（`confirmed` \| `unknown` \| `not_started`）、`updated_at`；主键 `(task_id, target_path)` | 持久化单次 `deploy` 任务中各映射目标的执行状态与失败阶段（失败阶段 `prepare` \| `sync` \| `deploy_workload` 记于任务元数据或 `tasks` 扩展列），供 `GET /api/v1/tasks/{id}` 返回；后端重启恢复将遗留任务置为 `TASK_INTERRUPTED` 时，同步将已开始写入且未确认的目标记为 `unknown` 并回写 `workload_mapping_targets.sync_state = 'unknown'`。 |
+
+- **执行快照**：`task_executions.input_json` 在 `deploy` 受理时同步固化该次任务的 `data_mappings` 配置快照，执行时按快照重读后端源内容。
+
 ### 3.6 `tasks`（里程碑 `M3`）
 
 | 列名 | 类型与约束 | 说明 |
@@ -240,6 +252,13 @@
 
 - 枚举值：`pending` | `running` | `succeeded` | `failed`
 - 流转：`pending` → `running` → `succeeded` / `failed`；服务端重启恢复时将遗留 `pending` / `running` 置为 `failed`（`error_code = 'TASK_INTERRUPTED'`）。
+
+### 4.4 映射目标与任务同步状态（里程碑 `M5`）
+
+- **`reference_state`**（由 `workload_mapping_refs` 推导）：`referenced`（存在 `active = 1` 的关联）| `unreferenced`（无 `active = 1` 且非解除关联）| `detached`（无 `active = 1` 且最近关联因 `force_local=true` 解除关联）。
+- **`sync_state`**：`configured_only` | `synced` | `unknown`。首次配置保存为 `configured_only`；进入阶段二写入即标为进行中，写入确认后置 `synced`，中途失败/回执丢失/进程重启中断保守置 `unknown`；后续完整成功同步可恢复为 `synced`。
+- **`last_delete_result`**：`deleted` | `absent` | `conflict` | `unknown` | `failed`（仅执行远端内容删除后记录；删除历史记录不写入此值而是删除本地行）。
+- **任务同步阶段与逐目标结果**：失败阶段为 `prepare` | `sync` | `deploy_workload`；逐目标结果为 `confirmed` | `unknown` | `not_started`。
 
 ---
 

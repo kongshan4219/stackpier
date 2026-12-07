@@ -23,6 +23,8 @@
 | 监控样本 | `MetricSample` | 单次对某台服务器采集得到的资源占用快照（CPU、负载、内存、磁盘、网络速率与运行时长），按时间序列持久化于 SQLite。 | 不指工作负载的运行状态同步记录。 |
 | 连通探测 | `Probe` | 对指定服务器发起的同步 SSH 连通检查，采集主机基础信息（OS、架构、CPU 核数、内存总量）与运行能力标记（`sudo` / `systemd` / `docker_compose`）。 | 不指后台周期性的监控样本采集。 |
 | 主密钥 | `MasterKey` | 配置于 JSON 配置文件并同步至 SQLite 的服务端密钥，在无用户管理模式下直接作为 HTTP API 的 Bearer Token 使用。 | 不称「管理员密码」或「加密密钥」（当前版本不做库内加密）。 |
+| 数据映射 | `data_mappings` | 四类工作负载共用的可选顶层配置对象，按 `file` 与 `directory` 声明部署期需从后端 Linux 主机同步至工作负载远端独占目录的路径对。 | 不称「挂载配置」「卷映射」。 |
+| 映射目标 | `MappingTarget` | 按服务器与解析后的远端规范化绝对路径归集的持久化同步目标资产与历史记录，独立于单个工作负载生命周期存在。 | 不与 `Docker 卷` 混为一谈。 |
 
 ## 2. 状态与版本概念
 
@@ -34,6 +36,8 @@
 | 已部署修订号 | `Deployed Revision`（`deployed_revision`） | 已成功下发并在目标服务器生效的配置修订号；从未部署成功的草稿为 `0`。 |
 | 主机指纹 | `HostKey Fingerprint`（`host_key_fingerprint`） | 目标服务器 SSH 公钥的 SHA-256 指纹（`SHA256:...`），首次连接自动信任并保存，后续每次连接强制比对；重装或换密钥后由用户以布尔确认重信覆盖。 |
 | 能力标记 | `Capabilities`（`capabilities_json`） | 通过 `Probe` 探测记录的目标机可执行能力集合（`sudo`、`systemd`、`docker_compose` 是否可用）。 |
+| 引用状态 | `Reference State`（`reference_state`） | 映射目标与有效工作负载配置之间的关联状态：`referenced`（仍有有效映射引用）、`unreferenced`（有效映射已移除或负载已卸载）、`detached`（关联负载经强制删库解除关联）。 |
+| 同步结果 | `Sync State`（`sync_state`） | 映射目标可证实的远端写入证据级别：`configured_only`（仅配置过）、`synced`（至少一次已确认写入）、`unknown`（开始写入后中断或回执丢失）。 |
 
 ## 3. 远端与边界概念
 
@@ -41,6 +45,7 @@
 | --- | --- | --- |
 | 远端执行器 | `RemoteExecutor` | 后端隔离网络与远端文件/命令执行的统一抽象接口，生产由纯 Go SSH/SFTP 客户端实现，测试中由进程内 SSH Server 或 Mock 替换。 |
 | 受管根目录 | `managed_root` | 每台服务器存放工作负载文件与版本的专属根目录，默认 `/opt/stackpier`。受管 systemd 单元安装在系统单元目录，部署中转文件使用任务私有暂存目录，详见[远端运行时规范 §2](spec/remote-runtime-spec.md#2-受管命名空间与路径约束)及[系统架构设计 §4.3](architecture/architecture-design.md#43-非-root-与-sudo-执行模型)。 |
+| 工作负载远端独占目录 | `<workload_dir>` | 目标服务器上归属单个工作负载的专属目录 `<managed_root>/workloads/<slug>/`，也是首版 `data_mappings` 远端相对目标的解析起点。 |
 | 受管命名空间 | Managed Namespace | 由 `<managed_root>/workloads/<slug>/` 目录、`stackpier-<slug>.service` / `.timer` 单元名及 `docker compose -p stackpier-<slug>` 项目名共同构成的操作边界，用于与系统服务及 1Panel 彻底隔离。 |
 | 工作负载标识 | `slug` | 同一服务器内唯一、仅包含小写字母/数字/连字符的短标识符，决定远端目录名、`systemd` 单元名与 Docker Compose 项目名。 |
 | 步行骨架 | Walking Skeleton | 具备完整编译、配置、存储迁移、鉴权、健康检查与自动化测试流水线的最薄可运行后端基座（对应里程碑 `M0`），不含具体业务模块。 |
@@ -61,3 +66,7 @@
 | 连通探测 | `Probe` / `probe` | 对应 `POST /api/v1/servers/{id}/probe` |
 | 卸载移除 | `remove` | 指清理目标机受管资源并删除记录的异步动作；纯本地删除草稿或强制清理称「删除记录」 |
 | 手动触发 | `trigger` | 专指立即执行一次 `systemd_timer` 对应的 `.service` |
+| 数据映射 | `data_mappings` | 四类工作负载共用的可选顶层字段；不称「挂载配置」「卷映射」 |
+| 映射目标 | `MappingTarget` / `mapping_targets` | 服务器级独立资源，路径用 `/servers/{id}/mapping-targets` |
+| 远端内容删除 | `DELETE .../mapping-targets/{target_id}` | 经路径复述确认与现场复查删除目标机文件/目录并保留本地历史；不与工作负载 `remove` 或「删除历史记录」混称 |
+| 删除历史记录 | `DELETE .../mapping-targets/{target_id}/record` | 仅删除无有效引用的本地映射目标历史记录，不操作远端；不统称「手动移除」 |

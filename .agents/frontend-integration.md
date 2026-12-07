@@ -2,7 +2,7 @@
 
 ## 适用范围与来源
 
-- 用于独立 Web 前端项目的 API 客户端、状态管理、表单与联调。后端基准为 StackPier 本地 `main@bfec17a`，里程碑 `M0`–`M4`。前端框架、文件结构和命令沿用前端仓库自己的规范。
+- 用于独立 Web 前端项目的 API 客户端、状态管理、表单与联调。后端已实现基准为 StackPier 本地 `main@bfec17a`（里程碑 `M0`–`M4`）；文内标注为 `M5` 契约的接口与字段已按合同定稿，待 `M5` 后端实现落地。前端框架、文件结构和命令沿用前端仓库自己的规范。
 - 契约来源均相对于 **StackPier 后端仓库根目录**。HTTP 接口见 `docs/spec/api-protocol-spec.md`，配置与状态见 `docs/spec/data-model-spec.md`，各负载字段与远端限制见 `docs/spec/remote-runtime-spec.md`，验收场景见 `docs/acceptance/acceptance-spec.md`。本文件可独立使用。接入其他后端版本时，重新核对这些文件和 `internal/api/` 的实现。遇到未提供的能力，将其列为待确认项，避免用模拟成功代替后端结果。
 
 ## HTTP 客户端
@@ -17,7 +17,7 @@
 
 ## 路由索引
 
-所有路径前加 `/api/v1`。`{id}` 对应所在资源的 ID，`{volume_id}` 是服务器卷清单返回的 `id`。以下为 28 个实际注册的方法与路径组合。
+所有路径前加 `/api/v1`。`{id}` 对应所在资源的 ID，`{volume_id}` 是服务器卷清单返回的 `id`，`{target_id}` 是服务器映射目标清单返回的 `id`。以下为 `M0`–`M4` 28 个已注册端点与 `M5` 新增的 3 个映射目标契约端点（共 31 个）。
 
 | 方法及相对路径 | 成功状态 | 输入或结果 |
 | --- | --- | --- |
@@ -35,6 +35,9 @@
 | `GET /servers/{id}/docker-volumes` | `200` | 读取本地卷清单 |
 | `POST /servers/{id}/docker-volumes/refresh` | `200` | 空请求，现场盘点后返回卷清单 |
 | `DELETE /servers/{id}/docker-volumes/{volume_id}` | `200` | 空请求，返回带结果的卷记录 |
+| `GET /servers/{id}/mapping-targets`（`M5`） | `200` | 空请求，读取本地映射目标清单 |
+| `DELETE /servers/{id}/mapping-targets/{target_id}`（`M5`） | `200` | 必填 `{"confirm_target_path":"..."}`，删除远端内容并保留本地历史，返回更新后的目标记录 |
+| `DELETE /servers/{id}/mapping-targets/{target_id}/record`（`M5`） | `200` | 空请求，仅删除无有效引用的本地映射目标历史记录，返回 `{"deleted":true}` |
 | `GET /artifacts` | `200` | 成品元数据列表 |
 | `POST /artifacts` | `201` | `multipart/form-data`，返回成品元数据 |
 | `GET /artifacts/{id}` | `200` | 成品元数据详情 |
@@ -62,8 +65,8 @@
 
 ### 输入
 
-- 创建字段为 `server_id`、`slug`、`name`、`type`、`spec_json`，另可选 `description`、`env_json`、`desired_state`。`slug` 同服务器唯一，匹配 `^[a-z0-9][a-z0-9-]{0,47}$`。`server_id`、`slug`、`type` 创建后固定。
-- `PATCH` 只发送变更的 `name`、`description`、`spec_json`、`env_json`、`desired_state`。包含 `spec_json` 或 `env_json` 时提交该对象的完整新值，`env_json: {}` 清空环境变量。`env_json` 为字符串键值对象，键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值禁止 NUL、CR、LF。响应会同时包含兼容名 `spec`、`env`，请求统一用 `spec_json`、`env_json`，每对同义字段只发一个。
+- 创建字段为 `server_id`、`slug`、`name`、`type`、`spec_json`，另可选 `description`、`env_json`、`data_mappings`（`M5`）、`desired_state`。`slug` 同服务器唯一，匹配 `^[a-z0-9][a-z0-9-]{0,47}$`。`server_id`、`slug`、`type` 创建后固定。
+- `PATCH` 只发送变更的 `name`、`description`、`spec_json`、`env_json`、`data_mappings`（`M5`）、`desired_state`。包含 `spec_json`、`env_json` 或 `data_mappings` 时提交该对象的完整新值，`env_json: {}` 清空环境变量，`data_mappings: {}` 清空全部映射（传入 `null` 返回 `400 VALIDATION_ERROR`）。`env_json` 为字符串键值对象，键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值禁止 NUL、CR、LF。响应会同时包含兼容名 `spec`、`env`，请求统一用 `spec_json`、`env_json`，每对同义字段只发一个；`data_mappings` 仅此单一字段名，结构为 `{"file":["<src>:<dst>"],"directory":["<src>:<dst>"]}`（首版远端目标仅允许相对 `<workload_dir>` 的路径，本地源与远端目标均禁止 `.` / `..`）。配置目录映射时，表单须明确提示：“下次部署将删除此目标目录中本地没有的内容。”
 
 | `type` | `spec_json` |
 | --- | --- |
@@ -114,18 +117,26 @@
 - 将 `state=unused && managed && !external` 作为单卷删除入口的前端条件。显示确认时带上服务器和实际卷名，调用时仅传路径上的服务器 ID 与卷记录 ID。卷查询、刷新和删除接口均用空正文及空查询参数。后端会在同一 Engine 进行最终占用复查，停止的容器和只读挂载仍可能阻止删除。客户端保留服务端拒绝结果和刷新入口。
 - 删除返回 `200` 和更新后的卷记录，原清单行及历史继续保留。`state=absent,last_delete_result=deleted` 表示本次已删除，`state=absent,last_delete_result=absent` 表示现场确认已不存在。其他结果可能为 `in_use`、`unknown`、`failed`，删除时间 `last_delete_at` 仅有记录时返回。删除失败或网络结果不明时先读清单，再由用户决定是否重试。卸载动作与单卷删除分别确认和展示结果。
 
+## 映射目标交互（`M5` 契约）
+
+- 服务器“存储”页面并列展示「工作负载映射目标」与「Docker 卷」。`GET /servers/{id}/mapping-targets` 只读本地清单，返回按 `(server_id, target_path)` 归集的记录：`id`、`server_id`、`target_path`、`kind`（`file | directory`）、`reference_state`（`referenced | unreferenced | detached`）、`sync_state`（`configured_only | synced | unknown`）、`first_seen_at`、可选 `last_synced_at` / `last_delete_result` / `last_delete_at` 与 `references[]`。页面须将引用状态与同步结果分开呈现，卸载或 `force_local=true` 删库后历史仍可查（后者显示解除关联）。
+- 界面须严格区分「删除远端内容」与「删除历史记录」两个独立入口：
+  - **删除远端内容**：仅当 `sync_state === "synced"` 且 `reference_state !== "referenced"` 时开放入口；确认弹窗须展示完整绝对路径 `target_path`，目录类型须明确提示将递归删除目录当前全部内容（含同步后新增文件）。调用 `DELETE /servers/{id}/mapping-targets/{target_id}` 时必须设置 `Content-Type: application/json` 并发送 `{"confirm_target_path": target.target_path}`。成功返回更新后的目标记录（原行保留，读取 `last_delete_result` 区分 `deleted` / `absent` / `conflict` / `unknown` / `failed`）；超时或回执不明时先重新 `GET` 清单，不自动重试。
+  - **删除历史记录**：仅当 `reference_state !== "referenced"` 时允许调用 `DELETE /servers/{id}/mapping-targets/{target_id}/record`（空正文、空查询参数），仅清理本地历史行，不触碰远端服务器，返回 `{"data":{"deleted":true}}`。
+- 含 `data_mappings` 的 `deploy` 任务在 `GET /tasks/{id}` 中可查看失败阶段（`prepare | sync | deploy_workload`）及逐目标执行结果（`confirmed | unknown | not_started`）。创建或首次部署遇到 `namespace_residuals_exist` 时，展示 `details.paths` 并引导管理员先清理映射目标或手动清理目标机残留目录，不提供复用跳过入口。
+
 ## 结构化错误处置
 
 | HTTP 与 `code` | 前端处理 |
 | --- | --- |
 | `400 VALIDATION_ERROR` | 映射 `details.field`、`details.reason` 到表单或参数，保留通用错误入口。收到任务终态的同名错误时，保留任务输出并返回配置修正流程 |
 | `401 UNAUTHORIZED` | 提示校验或重新输入主密钥，暂停需鉴权的轮询 |
-| `404 NOT_FOUND` | 重新读列表或返回上一级。卷记录找不到与远端卷已不存在是不同结果 |
+| `404 NOT_FOUND` | 重新读列表或返回上一级。卷/映射目标记录找不到与远端对象已不存在（`absent`）是不同结果 |
 | `409 SSH_HOSTKEY_MISMATCH` | 展示 `details.expected_fingerprint`、`details.observed_fingerprint`。经核验后由用户显式选择重信，再发送 `confirm_change:true` |
 | `409 WORKLOAD_BUSY` | 读取 `details.active_task_id` 并跟踪已有任务 |
 | `409 WORKLOAD_REMOTE_ACTIVE` | 提供正常卸载流程 |
 | `409 SERVER_HAS_WORKLOADS` / `ARTIFACT_IN_USE` | 说明关联保护，提供相关资源入口。成品冲突可能附 `workload_ids` |
-| `409 CONFLICT` | 按场景与 `details.reason` 处理。卷接口常见 `workload_busy`、`server_offline`、`volume_protected`，刷新状态后再让用户决定 |
+| `409 CONFLICT` | 按场景与 `details.reason` 处理。卷与映射目标接口常见 `workload_busy`、`server_offline`、`volume_protected`、`mapping_target_in_use`、`mapping_target_path_conflict`、`mapping_target_not_deletable`、`namespace_residuals_exist`（附 `paths`），刷新状态或引导清理后再由用户决定 |
 | `413 PAYLOAD_TOO_LARGE` | 提示用户缩小请求，使用 `details.max_bytes`（若有） |
 | `422 REMOTE_PERMISSION_DENIED` / `DOCKER_UNAVAILABLE` | 提示核对服务器能力、远端权限和 Docker 状态，保留结构化原因 |
 | `502 SSH_AUTH_FAILED` / `SSH_CONNECT_FAILED`、`504 SSH_TIMEOUT` | 保留表单并提示核对连接或认证，刷新实际状态 |

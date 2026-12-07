@@ -55,8 +55,8 @@
   }
 }
 ```
-  - 一期 `servers`、`artifacts`、`workloads`、服务器下的 `docker-volumes` 列表全量返回并附 `meta.total`（不强制分页）；仅监控历史（时间范围 + 降采样 `step`）与 `tasks` 列表（`limit`/`offset`）分页。
-- **删除成功响应**：删除本地资源记录返回 HTTP `200 OK`，正文为 `{"data": {"deleted": true}}`。手动删除 Docker 卷只删除远端对象，本地历史保留，响应为更新后的卷记录（§4.2.1）。
+  - 一期 `servers`、`artifacts`、`workloads`、服务器下的 `docker-volumes` 与 `mapping-targets` 列表全量返回并附 `meta.total`（不强制分页）；仅监控历史（时间范围 + 降采样 `step`）与 `tasks` 列表（`limit`/`offset`）分页。
+- **删除成功响应**：删除本地资源记录（含映射目标历史记录 `DELETE .../mapping-targets/{target_id}/record`）返回 HTTP `200 OK`，正文为 `{"data": {"deleted": true}}`。手动删除远端 Docker 卷或远端映射目标只删除远端对象，本地历史保留，响应为更新后的记录（§4.2.1、§4.2.2）。
 - **异步任务受理**：工作负载 `actions/{action}` 端点返回 HTTP `202 Accepted`，`data` 为新创建的 `Task` 对象。
 
 ### 3.2 错误响应封包
@@ -78,10 +78,10 @@
 
 | HTTP 状态 | 错误码 | 含义 | 典型 `details` 字段 |
 | --- | --- | --- | --- |
-| `400` | `VALIDATION_ERROR` | 请求体格式非法、字段缺失或参数越界（含非法 `managed_root` / `slug` / 定时规则） | `field`, `reason` |
+| `400` | `VALIDATION_ERROR` | 请求体格式非法、字段缺失或参数越界（含非法 `managed_root` / `slug` / 定时规则 / `data_mappings` 路径与重叠 / `confirm_target_path` 不匹配） | `field`, `reason` |
 | `401` | `UNAUTHORIZED` | 缺少或无效的 Bearer Token | — |
-| `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载、任务或该服务器下的卷记录不存在 | `resource`, `id` |
-| `409` | `CONFLICT` | 资源唯一约束冲突、试图更改已绑定的部署目的地，在途探测及指纹确认时服务器端点已改变，或手动删除的历史卷仍被引用或受角色保护 | `field` 或 `server_id` |
+| `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载、任务或该服务器下的卷/映射目标记录不存在 | `resource`, `id` |
+| `409` | `CONFLICT` | 资源唯一约束冲突、试图更改已绑定的部署目的地、在途探测及指纹确认时服务器端点已改变、手动删除的历史卷仍被引用或受角色保护，或映射目标冲突/不可删/同 `slug` 存在残留 | `field`、`server_id`、`reason` 或 `paths` |
 | `409` | `SERVER_HAS_WORKLOADS` | 删除服务器时其下仍存在工作负载记录 | `server_id`, `workload_count` |
 | `409` | `ARTIFACT_IN_USE` | 删除成品时仍有工作负载期望配置或活跃异步任务引用该成品 | `artifact_id`, `workload_ids` |
 | `409` | `WORKLOAD_BUSY` | 目标工作负载已有进行中的 `pending`/`running` 异步任务 | `workload_id`, `active_task_id` |
@@ -121,7 +121,7 @@
 
 **服务器请求/响应约定**：
 - 创建请求体：`name`、`host`、`port`（默认 `22`）、`username`、`auth_type`（`password` | `private_key`）、`ssh_secret`、`ssh_passphrase`（可选）、`use_sudo`（默认 `false`）、`managed_root`（默认 `/opt/stackpier`）、`monitor_enabled`（默认 `true`）、`monitor_interval_sec`（默认沿用配置 `30`）。
-- 局部更新（`PATCH`）保留省略字段的原值。服务器上有已部署、已触及远端的工作负载，或有 `pending` / `running` 任务时，更改 `host`、`port` 或 `managed_root` 返回 `409 CONFLICT`。允许更改 `host` 或 `port` 时，清空指纹并将状态重置为 `unknown`，下次连接重新学习指纹。
+- 局部更新（`PATCH`）保留省略字段的原值。服务器上有已部署、已触及远端的工作负载，或有 `pending` / `running` 任务时，更改 `host`、`port` 或 `managed_root` 返回 `409 CONFLICT`。无工作负载且无活跃任务、仅留有独立 Docker 卷或映射目标历史记录时，允许修改 `managed_root`（已有映射目标历史保留原解析的完整绝对路径）及删除服务器（仅级联清理本地历史，不操作远端）。允许更改 `host` 或 `port` 时，清空指纹并将状态重置为 `unknown`，下次连接重新学习指纹。
 - 响应 DTO 明文回显：鉴权通过后的服务器查询接口全部明文返回 `ssh_secret`、`ssh_passphrase` 及完整元数据与 `capabilities`（但运行日志与错误详情仍严禁打印明文）。
 
 #### 4.2.1 独立 Docker 卷（里程碑 `M4`）
@@ -149,6 +149,32 @@
 
 - 服务器不存在或 `volume_id` 不属于该服务器时返回 `404 NOT_FOUND`，不按该字符串当 Docker 名称重试。**本地记录不存在**不同于**记录所指的远端卷已不存在**：若复查或删除时 Engine 明确报告该本地卷不存在，`DELETE` 返回 `200` 与 `state: "absent", last_delete_result: "absent"`；只有收到本次删除的明确回执才是 `state: "absent", last_delete_result: "deleted"`。两种结果均保留历史。
 - 有引用（包括点击后才新增的引用及 Engine 执行时的占用拒绝）、external 或无成功受管证据不能删。现场占用、角色受保护（`details.reason = volume_protected`）、同服务器有在途 Compose 部署/卸载（`workload_busy`）、服务器已标离线而需核验（`server_offline`）均返回 `409 CONFLICT`。无法核实 Engine/完整盘点时返回 `422 DOCKER_UNAVAILABLE`；传输或执行失败按相应结构化错误返回，不自动重发。刷新或删除失败后仍可 `GET` 查看历史与最后一次完整观测。
+
+#### 4.2.2 独立映射目标（里程碑 `M5`）
+
+三个端点均须管理员 Bearer Token；鉴权不通过返回 `401 UNAUTHORIZED`。端点严格区分「远端内容删除」与「删除历史记录」。
+
+| 方法与路径 | 同步语义 | 请求体与成功响应 |
+| --- | --- | --- |
+| `GET /api/v1/servers/{id}/mapping-targets` | 读取本地映射目标清单，不触发远端扫描 | 空正文与空查询参数；`200`，`data` 为映射目标记录数组，`meta.total` 为记录数 |
+| `DELETE /api/v1/servers/{id}/mapping-targets/{target_id}` | **远端内容删除**：经路径复述确认与现场复查后删除所选的一个远端文件或目录（对齐 Docker 卷删除语义，保留本地历史） | 必填 JSON 正文 `{"confirm_target_path": "<canonical_abs_path>"}`（`Content-Type: application/json`）；`200`，`data` 为更新后的映射目标记录（含 `last_delete_result`、`last_delete_at`），不是 `Task` 或 `deleted: true` |
+| `DELETE /api/v1/servers/{id}/mapping-targets/{target_id}/record` | **删除历史记录**：仅删除本地数据库中无有效引用的映射目标历史记录，不操作远端 | 空正文与空查询参数；`200`，`{"data": {"deleted": true}}` |
+
+**映射目标 DTO**（按 `(server_id, canonical_target_path)` 归集）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id`, `server_id`, `target_path`, `kind` | `id` 为平台记录 ID（用于 `{target_id}`）；`target_path` 为规范化完整绝对路径；`kind` 为 `file` \| `directory`。 |
+| `reference_state`, `sync_state` | 正交双状态：`reference_state` 为 `referenced` \| `unreferenced` \| `detached`；`sync_state` 为 `configured_only` \| `synced` \| `unknown`。 |
+| `first_seen_at`, `last_synced_at` | `first_seen_at` 为首次登记时间；`last_synced_at` 为最近一次确认写入时间（尚未确认写入则省略）。 |
+| `last_delete_result`, `last_delete_at` | 可选；有远端删除操作记录才返回。`last_delete_result` 为 `deleted`（本次确认删除）\| `absent`（现场确认目标已不存在）\| `conflict`（被占用或路径冲突拒绝）\| `unknown`（连接中断或回执不明）\| `failed`（执行失败）。 |
+| `references` | 关联工作负载历史数组，每项含 `workload_id`、`workload_slug`、`workload_name`、`raw_mapping`、`active`（布尔）、`detached`（布尔）、`updated_at`。工作负载卸载或 `?force_local=true` 仅删本地记录后历史保留，后者标记 `detached: true`。 |
+
+- **校验与错误语义**：
+  - 远端内容删除缺少 `confirm_target_path` 或与记录 `target_path` 不完全一致返回 `400 VALIDATION_ERROR`；
+  - 服务器不存在或 `target_id` 不属于该服务器返回 `404 NOT_FOUND`（区别于远端目标已不存在时的 `200` + `last_delete_result: "absent"`）；
+  - 以下情况返回 `409 CONFLICT` 并保持远端与本地现状不变：同服务器存在在途 `deploy`/`remove` 任务（`details.reason = workload_busy`）、目标仍被引用（`mapping_target_in_use`，删历史记录与删远端均适用）、存在同服务器有效映射相同或父子路径冲突（`mapping_target_path_conflict`，附 `paths[]`）、`sync_state` 为 `configured_only` 或 `unknown` 不具备远端删除凭据（`mapping_target_not_deletable`）、服务器已离线（`server_offline`）；
+  - 远端类型不符、路径别名/挂载点无法核实或存在容器/本地卷占用时拒绝删除并保留远端目标；超时或回执不明时如实记录 `unknown`，不宣告成功、不自动重试。
 
 ### 4.3 监控指标（里程碑 `M2`）
 
@@ -185,16 +211,21 @@
 
 `spec_json` 和 `env_json` 均为 JSON 对象。创建与更新请求也接受旧字段 `spec` 和 `env`。同一请求同时提供一对新旧字段时返回 `400 VALIDATION_ERROR`。工作负载响应同时提供两种字段名，值相同。
 
+四类工作负载另共用可选顶层字段 `data_mappings`（仅此单字段名，不设 `data_mappings_json` 别名），对象结构为 `{"file": ["<src>:<dst>"], "directory": ["<src>:<dst>"]}`（两键均可省略或为空数组）：
+- 创建时省略表示无映射；`PATCH` 时省略表示保留原配置，提交对象表示整体替换，提交 `{}` 表示清空全部映射；显式传入 `"data_mappings": null` 返回 `400 VALIDATION_ERROR`。
+- 修改 `data_mappings` 保存后仅更新期望配置与本地映射引用并递增 `config_revision`（使 `has_pending_changes` 反映变更），不读取本地文件、不触发远端操作。路径语法非法、含 `.` 或 `..`、首版远端目标以 `/` 开头、同批次或同服务器跨负载路径重叠、或命中受管部署产物时返回 `400 VALIDATION_ERROR`（路径与冲突细则见[远端运行时规范 §3.5](remote-runtime-spec.md#35-工作负载数据映射同步差集卸载与远端清理里程碑-m5)）。
+- **同 `slug` 残留禁用**：创建工作负载时，若同服务器已存在属于该 `slug` 受管目录且尚未确认清除远端内容（`sync_state` 为 `synced` 或 `unknown`，且 `last_delete_result` 非 `deleted` / `absent`）的映射目标历史，返回 `409 CONFLICT`（`details.reason = namespace_residuals_exist`，附 `paths[]`）；首次 `deploy` 远端目录非空时同样拒绝并列出残留路径，不提供复用确认流。
+
 ### 4.6 异步任务（里程碑 `M3`）
 
 | 方法与路径 | 说明 | 成功状态码 |
 | --- | --- | --- |
 | `GET /api/v1/tasks` | 列出异步任务（支持 `?server_id=`、`?workload_id=`、`?status=`、`?limit=`、`?offset=` 过滤分页） | `200` |
-| `GET /api/v1/tasks/{id}` | 查询单个任务状态、时间戳、输出日志与错误码（`remove` 成功后 `workload_id` 为空，但任务记录与 `payload_json` 目标快照保留可查） | `200` |
+| `GET /api/v1/tasks/{id}` | 查询单个任务状态、时间戳、输出日志、错误码及（涉及 `data_mappings` 部署时的）同步失败阶段与逐目标结果明细（`remove` 成功后 `workload_id` 为空，但任务记录与 `payload_json` 目标快照保留可查） | `200` |
 
 ---
 
-任务对象同时返回 `payload_json` 和兼容字段 `payload`。动作受理响应中的 `data.task_id` 与 `data.id` 相同，均可用于查询任务。
+任务对象同时返回 `payload_json` 和兼容字段 `payload`。动作受理响应中的 `data.task_id` 与 `data.id` 相同，均可用于查询任务。含 `data_mappings` 的 `deploy` 任务在 `GET /api/v1/tasks/{id}` 中返回同步阶段信息（失败阶段 `prepare` \| `sync` \| `deploy_workload`）及各目标执行结果（`confirmed` \| `unknown` \| `not_started`）。
 
 ## 5. 待评审事项
 
