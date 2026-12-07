@@ -219,9 +219,10 @@ func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.Execution
 	if err == nil {
 		remoteCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		composeChange := w.Type == TypeDockerCompose && (action == task.ActionDeploy || action == task.ActionRemove && !snap.PurgeVolumes)
-		if composeChange && action == task.ActionRemove {
-			// Wait for any manual scan/delete admitted before this task became
-			// visible. Later manual operations see the active task until commit.
+		if action == task.ActionDeploy || action == task.ActionRemove {
+			// Wait for any manual scan/delete (Docker volumes or mapping targets)
+			// admitted before this task became visible. Later manual operations
+			// see this active task until its terminal commit.
 			var unlock func()
 			unlock, err = o.servers.AcquireOperation(remoteCtx, w.ServerID)
 			if err == nil {

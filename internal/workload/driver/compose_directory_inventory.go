@@ -22,6 +22,14 @@ func (d *DockerComposeDriver) checkDirectoryInventory(ctx context.Context, targe
 }
 
 func (d *DockerComposeDriver) checkDirectoryInventoryForPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, volumes map[string]bool, project string) error {
+	return d.checkDirectoryInventoryWithScope(ctx, target, priv, dirs, volumes, project, project != "")
+}
+
+func (d *DockerComposeDriver) checkGlobalDirectoryInventoryForPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, volumes map[string]bool) error {
+	return d.checkDirectoryInventoryWithScope(ctx, target, priv, dirs, volumes, "", true)
+}
+
+func (d *DockerComposeDriver) checkDirectoryInventoryWithScope(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, volumes map[string]bool, project string, scanAll bool) error {
 	if len(dirs) == 0 && project == "" {
 		return nil
 	}
@@ -33,7 +41,7 @@ func (d *DockerComposeDriver) checkDirectoryInventoryForPaths(ctx context.Contex
 	checked := directoryReferencesUnknown()
 	err := exec.ExecDuplex(ctx, target, cLocaleCmd(priv.dockerEnv()+"docker system dial-stdio"), func(stream io.ReadWriter) error {
 		s := directorySession{ctx: ctx, stream: stream}
-		checked = s.inventory(priv.engine.ID, dirs, volumes, sources, project)
+		checked = s.inventory(priv.engine.ID, dirs, volumes, sources, project, scanAll)
 		return checked
 	})
 	if checked != nil {
@@ -66,7 +74,7 @@ func (s directorySession) get(path string, limit int64, dst any) error {
 
 var directoryAPIVersion = regexp.MustCompile(`^1\.[0-9]{1,3}$`)
 
-func (s *directorySession) inventory(engineID string, dirs []string, volumes, sources map[string]bool, project string) error {
+func (s *directorySession) inventory(engineID string, dirs []string, volumes, sources map[string]bool, project string, scanAll bool) error {
 	// This connection is read-only. Unlike a local-volume DELETE it needn't
 	// pin 1.41: newer managers may return cluster volumes, rejected by inspect.
 	var version struct{ ApiVersion boundString }
@@ -79,7 +87,7 @@ func (s *directorySession) inventory(engineID string, dirs []string, volumes, so
 		return directoryReferencesUnknown()
 	}
 	if len(dirs) > 0 {
-		if project != "" {
+		if scanAll {
 			if err := s.containerSources(dirs, project, volumes, sources); err != nil {
 				return err
 			}
@@ -110,7 +118,7 @@ func (s *directorySession) inventory(engineID string, dirs []string, volumes, so
 
 func (s directorySession) containerSources(dirs []string, project string, volumes, sources map[string]bool) error {
 	return walkBoundContainerSummaries(s.ctx, s.stream, s.api, func(c boundContainerSummary) error {
-		if c.Labels["com.docker.compose.project"] == project {
+		if project != "" && c.Labels["com.docker.compose.project"] == project {
 			return commandFailedError("verify managed project is absent", 1, "")
 		}
 		for _, m := range c.Mounts {
