@@ -51,7 +51,7 @@ HTTP 客户端（包括独立项目的 Web 前端）
 | 模块 | 唯一职责 | 不承担 |
 | --- | --- | --- |
 | `config` | 加载并校验 JSON 配置文件，提供脱敏配置摘要 | 写入数据库、管理业务状态 |
-| `store` | 初始化 SQLite 运行参数、执行嵌入式顺序迁移、同步 `master_key` 配置项 | 业务逻辑校验、HTTP 响应拼装 |
+| `store` | 初始化 SQLite、执行嵌入式迁移、同步 `master_key`，持久化 Compose 部署证据与 Docker 卷清单 | 业务逻辑校验、HTTP 响应拼装 |
 | `apperr` | 定义零内部依赖的结构化错误 `AppError` 与标准错误码常量 | 任何业务或传输实现 |
 | `auth` | 基于主密钥常量时间比较拦截受保护 HTTP 请求，提供 Token 核验处理器 | 用户管理、会话签发、数据库查询 |
 | `remote` / `remote/ssh` | 定义远端命令执行与文件传输抽象；通过 Go 原生 SSH/SFTP 实现连接复用、首次信任回调与指纹校验 | 业务表结构读写、驱动模板拼装 |
@@ -66,7 +66,7 @@ HTTP 客户端（包括独立项目的 Web 前端）
 
 ## 2. 状态所有权
 
-每类状态仅由单一权威模块写入，其他模块只读消费或通过拥有方接口变更：
+下表列出各类状态的写入职责。跨模块变更须遵守对应的事务边界，例如修改服务器端点时，原映射同步凭据须在同一事务中失效。
 
 | 状态 | 权威拥有方 | 持久化位置 | 其他组件可持有 |
 | --- | --- | --- | --- |
@@ -76,7 +76,7 @@ HTTP 客户端（包括独立项目的 Web 前端）
 | 成品二进制文件与元数据 | `artifact` | 本地 `<data_dir>/artifacts/<sha256>` + SQLite `artifacts` | `workload` 只按 `artifact_id` 只读引用 |
 | 工作负载期望配置、`config_revision`、`deployed_revision`、`observed_state` | `workload` | SQLite `workloads` | 目标服务器承载实际运行态；`observed_state` 为同步投影（服务器离线时明确呈现 `server_offline`） |
 | Docker 卷使用历史、声明角色与删除结果 | `workload` 协调、经 `store` 持久化 | SQLite 独立卷清单（[数据模型 §3.5.2](../spec/data-model-spec.md#352-独立-docker-卷清单与部署挂载证据012013)） | `driver` 只返回已绑定 Engine 上的限字段观测与命令结果；`api` 不接受客户端提供的 Engine 或卷名作为删除目标 |
-| 工作负载数据映射与映射目标历史 | `workload` 协调、经 `store` 持久化 | SQLite `workloads.data_mappings_json` 与映射目标历史表（[数据模型 §3.5.3](../spec/data-model-spec.md#353-工作负载映射目标与引用历史014里程碑-m5)） | `driver` 负责两阶段远端暂存同步、差集卸载与远端删除现场复查；`task` 在 `task_executions` 固化受理配置快照，并在重启中断恢复时将未确认目标保守标为 `unknown` |
+| 工作负载数据映射与映射目标历史 | `workload` 直接读写映射配置、引用、逐目标结果和删除回执；`server` 在端点变更事务中撤销原同步凭据，在 `managed_root` 变更时迁移草稿引用 | SQLite `workloads.data_mappings_json` 与映射目标历史表（[数据模型 §3.5.3](../spec/data-model-spec.md#353-工作负载映射目标与引用历史014里程碑-m5)） | `driver` 负责两阶段远端暂存同步、差集卸载与远端删除现场复查；`task` 在 `task_executions` 固化受理快照；恢复中断任务时，`workload` 在任务终态事务内保留 `confirmed`、`not_started`，将已开始但未确认的目标按 `unknown` 处理 |
 | 异步任务队列状态与执行输出 | `task` | SQLite `tasks` | 内存仅维护正在运行任务的互斥锁与 worker 槽位 |
 
 ---
@@ -89,18 +89,19 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 
 1. **配置加载与存储锁**：定位当前可执行文件同目录的 `config.json`（唯一配置位置；文件缺失时自动创建并填入默认值），加载并校验配置（格式与初始化细则见[数据模型规范 §1](../spec/data-model-spec.md#1-json-配置文件格式)），打印脱敏后的启动摘要；随后创建数据目录并获取 `<data_dir>/.stackpier.lock` 与 `<db_path>.lock` 文件锁，防止多实例共用存储。
 2. **存储初始化与迁移**：打开 SQLite 数据库，配置运行参数并按序执行未应用的嵌入式 SQL 迁移。
-3. **主密钥单向同步**：读取 SQLite `system_settings` 中的 `master_key`；若尚未记录或与配置文件值不一致，则以 JSON 配置文件为准覆盖写入 SQLite。
+3. **主密钥同步与服务装配**：以配置文件为准同步 SQLite `system_settings` 中 `key='master_key'` 的记录，随后创建 SSH 客户端，装配服务器、监控和工作负载服务。
 4. **脱敏历史初始化、成品清理与中断任务恢复**：初始化 `<data_dir>/.env-history.key` 并补齐既有在途部署的环境脱敏历史，清理残余成品临时文件与待回收摘要，再将数据库中异常遗留的 `pending`/`running` 任务统一置为 `failed`（错误码 `TASK_INTERRUPTED`）并释放对应成品引用。
-5. **组件装配与后台启动**：构建 `remote/ssh` 客户端、业务服务与 HTTP 路由，启动后台任务 worker、监控采集调度器、样本过期清理定时器与工作负载状态同步循环。
-6. **开始监听**：绑定配置的 TCP 监听地址，对外提供 `/api/v1/*` 服务。
+5. **任务队列与监听**：启动任务 worker，注册 HTTP 路由，绑定配置的 TCP 监听地址。
+6. **后台循环与 HTTP 服务**：监听绑定成功后启动工作负载状态刷新、监控采集及过期清理循环，然后对外提供 `/api/v1/*` 服务。
 
 ### 优雅退出
 
 收到 `SIGINT` 或 `SIGTERM` 后：
-1. 停止接收新 HTTP 请求（默认等待 5 秒完成在途短请求）；
-2. 取消后台调度器上下文（监控采集、状态同步、过期清理停止派发新批次）；
-3. 通知异步任务队列停止领取新任务，给在途任务短暂收尾窗口，超时后退出；
-4. 关闭 SSH 连接池与 SQLite 连接。
+
+1. 停止受理新探测并暂停任务领取，关闭 HTTP 监听，给在途 HTTP 请求最多 5 秒收尾。
+2. 取消后台调度器上下文，等待监控采集、过期清理和工作负载刷新循环退出。
+3. 给在途任务 5 秒收尾；超时后取消任务执行，等待 worker 写回终态并退出。
+4. 等待已受理探测及其延迟写入结束，再关闭 SSH、SQLite 并释放存储锁。
 
 ---
 
@@ -108,7 +109,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 
 ### 4.1 远端抽象层（`RemoteExecutor`）
 
-所有与目标服务器的交互必须经由 `internal/remote` 定义的统一接口（命令执行、文件上传/下载、HostKey 校验），不得在业务层或驱动层直接调用 `golang.org/x/crypto/ssh` 或外部 `os/exec`。
+`RemoteExecutor` 是远端抽象层的架构名称。`remote.Executor` 提供命令执行与主机公钥指纹读取，`remote.Uploader` 提供流式上传，`remote.StreamExecutor` / `remote.SplitStreamExecutor` 提供命令输出流，`remote.DuplexExecutor` 提供同一连接上的双向通信。业务层与驱动层须通过这些接口访问目标机。
 
 - **生产实现**：`internal/remote/ssh` 基于 Go 原生 SSH 与 SFTP，维护按服务器复用的长连接池与空闲回收机制，不依赖宿主机 `ssh`/`rsync` 命令行。
 - **测试替身**：传输层测试使用进程内真实 Go SSH Server；业务层与 HTTP 集成测试注入 Mock `RemoteExecutor`，不触碰真实网络主机。
@@ -143,8 +144,8 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 ### 4.7 部署文件同步与映射目标边界
 
 - **两阶段远端落盘**：`deploy` 同步由 `workload` / `driver` 经统一 `RemoteExecutor` 完成，零外部 `ssh`/`rsync` 依赖。阶段一全量扫描后端源（跟随软链并拦截循环链、断链与特殊文件）、上传至任务私有远端暂存区并校验目标碰撞与挂载点；阶段二按序写入正式目标（保留源权限、按 `run_user` 设属主）；全部成功后才进入工作负载新版程序部署。正式写入中断不承诺整批回滚，持久记录失败阶段与逐目标结果。
-- **受管边界与 Compose 外部 bind 分离**：首版 `data_mappings` 远端目标仅允许相对路径，严格位于 `<workload_dir>` 内，不突破 `D11`。Compose YAML 中指向 `<workload_dir>` 之外的外部 `bind` 挂载由管理员自行维护，StackPier 不阻断也不纳入管理、追踪或清理。
-- **保目标差集卸载与同服务器协调**：卸载保留受保护映射目标及必要父目录，差集清理 `<workload_dir>` 内其余文件与目录，挂载点与外部占用检查按实际待删范围执行；同 `slug` 存在残留时直接禁止重建或首次部署。服务器级「远端内容删除」与同服务器在途 `deploy`/`remove` 互斥并做串行写回协调；详见[运行时 §3.5](../spec/remote-runtime-spec.md#35-工作负载数据映射同步差集卸载与远端清理里程碑-m5)。
+- **受管边界与 Compose 外部 bind 分离**：首版 `data_mappings` 远端目标仅允许相对路径，严格位于 `<workload_dir>` 内，不突破 `D11`。通过路径核验的外部 `bind` 挂载由管理员维护，StackPier 的同步、追踪与卸载清理均排除这些路径。工作目录祖先和与受管树重叠的别名由驱动拦截，见[远端运行时规范 §3.3](../spec/remote-runtime-spec.md#33-docker_composedocker-compose-项目)。
+- **保目标差集卸载与同服务器协调**：卸载保留受保护映射目标及必要父目录，差集清理 `<workload_dir>` 内其余文件与目录，挂载点与外部占用检查按实际待删范围执行；同 `slug` 有 `synced` 或 `unknown` 的映射目标且尚无 `deleted` / `absent` 回执时阻止创建，首次部署时另行检查远端目录是否为空。服务器级「远端内容删除」与同服务器在途 `deploy`/`remove` 互斥并做串行写回协调；详见[运行时 §3.5](../spec/remote-runtime-spec.md#35-工作负载数据映射同步差集卸载与远端清理里程碑-m5)。
 
 ---
 
@@ -163,9 +164,9 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 - **部署修订与同步快照**：受理 `deploy` 时固定 `config_revision`、该版完整配置（含 `data_mappings` 快照）及其引用的成品；执行时重读后端本地源内容，即使修订号未变也执行同步。排队和执行期间允许编辑期望配置，活跃任务引用的成品受删除保护。部署成功仅将 `deployed_revision` 更新为实际部署的修订，失败时保留上次成功修订并持久化失败阶段与逐目标同步结果。
 - **同工作负载与同服务器互斥**：同一 `Workload` 同一时刻只允许存在一个 `pending` 或 `running` 状态的任务；并发提交返回 `409 Conflict`（`WORKLOAD_BUSY`）。同服务器存在在途 `deploy` 或 `remove` 时，映射目标远端内容删除返回 `409 Conflict`（`details.reason = workload_busy`）。
 - **全局并发限制**：不同服务器或同一服务器上的不同工作负载可并发执行，由固定大小的内存 worker 池控制上限（默认 `4`），避免突发大并发耗尽 SSH 连接或目标机 I/O。
-- **输出日志保护**：任务执行过程中的远端 stdout/stderr 流式追加并做长度上限控制（默认保留尾部 512 KB），防止失控输出撑爆 SQLite。
+- **输出日志保护**：任务执行过程中的远端 stdout/stderr 流式追加并做长度上限控制（默认保留尾部 512 KiB，即 524288 字节），防止失控输出撑爆 SQLite。
 - **监控与状态同步调度**：
-  - 监控采集调度器按每台服务器的 `monitor_interval_sec`（默认 30 秒）异步并发拉取，单次超时 10 秒，连续失败 3 次置为 `offline` 并退避重试，单机故障不阻塞其他服务器；
+  - 监控采集调度器按每台服务器的 `monitor_interval_sec`（默认 30 秒）异步并发拉取，单次超时 10 秒，连续失败 3 次置为 `offline` 并退避重试，单机故障不阻塞其他服务器。非默认 `probe_timeout_sec` 下后台采集时限的实现差异见[产品设计 §4.3](../product/product-design.md#43-持续状态监控)。
   - 监控过期清理任务每小时运行一次，删除早于 `monitor_retention_days`（默认 7 天）的样本；
   - 工作负载状态同步每 60 秒触发一次，变更任务完成也会唤醒刷新循环。每批按服务器分组，最多并发刷新 `task_max_concurrency` 台服务器，组内逐个同步，以免一台慢服务器占满并发槽位。离线服务器跳过 SSH，其工作负载对外显示 `server_offline`。
 
@@ -174,7 +175,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 ## 7. 安全边界
 
 - **传输与接口鉴权**：无用户管理与登录会话，所有受保护 `/api/v1/*` 接口必须通过 `Authorization: Bearer <master_key>` 校验（常量时间比较）；仅 `GET /api/v1/health` 免鉴权。
-- **存储与日志脱敏边界**：按已确认决策，主密钥、SSH 密码/私钥/口令与工作负载环境变量**明文存于 SQLite**（及配置文件），因此数据库文件与配置文件的宿主操作系统文件权限（建议 `0600`）构成静态保护边界；**运行日志、错误详情、任务输出与未鉴权响应严禁出现上述任何敏感明文**。历次已受理部署的环境变量值另经 `<data_dir>/.env-history.key` 加密存于 `workload_env_history`，确保环境轮换或同 `slug` 重建后仍能持续脱敏历史任务与远端日志输出。
+- **存储与日志脱敏边界**：按已确认决策，主密钥保存在 `config.json` 并单向同步到 SQLite；SSH 密码、私钥、口令及工作负载当前环境变量明文保存在 SQLite。数据库与配置文件的宿主操作系统权限（建议 `0600`）构成静态保护边界；**运行日志、错误详情、任务输出与未鉴权响应严禁出现上述任何敏感明文**。历次已受理部署的环境变量值另经 `<data_dir>/.env-history.key` 加密存于 `workload_env_history`，确保环境轮换或同 `slug` 重建后仍能持续脱敏历史任务与远端日志输出。
 - **API 响应明文策略**：经 Bearer Token 鉴权通过后的服务器与工作负载查询接口允许全部明文返回 `ssh_secret`、`ssh_passphrase` 与 `env_json`，方便个人客户端直接回填编辑。
 - **输入与路径安全**：严格校验 `managed_root`（拒绝 `/`、相对路径、`..`、空白与 Shell 元字符）、`slug`（仅 `[a-z0-9-]`）及 `data_mappings`（禁止 `.`/`..`、控制字符，首版远端目标仅允许相对路径且严格限定在 `<workload_dir>` 内）；所有拼入远端 Shell 的参数统一按单引号安全转义或经临时清单文件传递，杜绝命令注入与路径逃逸。本地源读取由 Linux 宿主机管理员自主授权，但同步文件内容严禁写入运行日志、错误详情与任务输出明文。
 - **远端环境隔离**：敏感环境变量写入远端 `<workload_dir>/.env`（权限 `0600`）并通过 `EnvironmentFile=` / `--env-file` 加载，不拼入 `ExecStart` 命令行。
@@ -196,7 +197,7 @@ stackpier/
     ├── store/                  # SQLite 打开、PRAGMA、嵌入式迁移与 system_settings
     │   └── migrations/         # 001_init.sql ...
     ├── auth/                   # 主密钥 Bearer Token 中间件与 /auth/verify
-    ├── remote/                 # Executor / FileTransfer 抽象接口与传输错误类型
+    ├── remote/                 # Executor、Uploader、流式与双工执行接口及传输错误类型
     │   └── ssh/                # Go 原生 SSH + SFTP 连接池实现
     ├── server/                 # 服务器台账、参数校验、连通探测与指纹管理
     ├── monitor/                # 7×24 主机探针、指标解析、定时调度与过期清理
@@ -234,7 +235,7 @@ stackpier/
 | `D09` | 非 `root` + `use_sudo` 按 `NOPASSWD: ALL` + `sudo -n` + SFTP 临时中转落盘 | 已确认 | 兼顾普通用户登录与系统目录写权限，逻辑统一；不兼容精细化命令白名单 `sudoers` |
 | `D10` | 同步 `probe`（10s 超时）采集能力标记，权限不足延迟到部署期拦截 | 已确认 | 允许纯监控机或仅 Docker 机无障碍接入，且不把异步任务引擎提前耦合进服务器基础切片 |
 | `D11` | 强隔离命名空间（`/opt/stackpier` + `stackpier-<slug>`）与关联删除保护 | 已确认 | 防止误伤系统与 1Panel 服务、防止产生远端孤儿服务；删除已部署负载需走异步 `remove` |
-| `D12` | 异步任务同 `Workload` 互斥、全局并发限制（默认 4）、日志尾部截断（512 KB）与启动中断恢复 | 已确认 | 避免同一工作负载竞态覆盖与重启后任务永久卡死 |
+| `D12` | 异步任务同 `Workload` 互斥、全局并发限制（默认 4）、日志尾部截断（默认 512 KiB）与启动中断恢复 | 已确认 | 避免同一工作负载竞态覆盖与重启后任务永久卡死 |
 | `D13` | 部署文件同步采用 `<workload_dir>` 内相对远端目标、两阶段远端暂存落盘、保目标差集卸载、同 `slug` 残留禁用与 Compose 外部 bind 自管边界 | 已确认 | 维持 `D11` 受管目录写删边界不外溢，同时解耦 Compose 宿主机既有挂载路径；通过差集清理与禁用残留复用消除卸载误删与同名覆盖歧义，路径复述确认与现场复查守住不可逆远端删除护栏 |
 
 ---

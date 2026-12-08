@@ -51,20 +51,21 @@
   - `PRAGMA busy_timeout = 5000;`
   - 写连接限制为单写并发（如 `db.SetMaxOpenConns(1)`、`db.SetMaxIdleConns(1)`），防止多 goroutine 并发写触发 `SQLITE_BUSY`。
 - **嵌入式顺序迁移**：
-  - 迁移文件存放于 `internal/store/migrations/`（如 `001_init.sql`、`002_metrics.sql`），经 `//go:embed` 嵌入二进制；
+  - 迁移文件存放于 `internal/store/migrations/`（如 `001_init.sql`、`002_servers.sql`、`003_metric_samples.sql`），经 `//go:embed` 嵌入二进制；
   - 由 `schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)` 跟踪已执行版本；
   - 启动时按文件名升序在事务内幂等应用未执行脚本，重复打开数据库不报错。
   - 自 `011_compose_volume_evidence.sql` 起，每条新版写连接（含重连）须声明连接私有的 `temp.stackpier_writer_011` 标记。库内触发器拒绝无该标记的连接创建、修改、删除 Compose 工作负载，以及受理或领取其任务（包括升级前已排队的任务）。旧程序不知道新版迁移号，单靠 `schema_migrations` 不能提供降级写保护。标记用于版本兼容，不是抵抗拥有数据库写权限者的安全边界；降级运行应恢复升级前一致备份。
   - `012_docker_volume_inventory.sql` 顺序追加，不修改 `011`。新版物理写连接同时设置 `temp.stackpier_writer_011` 与 `temp.stackpier_writer_012`（含重连）。只有 `011` 标记的旧连接即使升级前已准备好语句，升级后也不能增改删 Compose 工作负载、受理或领取其任务、准备或确认其部署尝试，或删除仍有卷历史/角色的服务器。升级不创建挂载观测，不恢复任何旧卸载清单。
   - `013_compose_deployed_mounts.sql` 追加最近成功部署的实际卷挂载表。普通卷历史仍可刷新，但不作为匿名卷控制回执。升级不改变已有卷记录，也不为旧部署补造回执。
   - `014_workload_data_mappings.sql`（里程碑 `M5`）顺序追加，不修改 `011`–`013`。新版物理写连接同时设置 `temp.stackpier_writer_011`、`temp.stackpier_writer_012` 与 `temp.stackpier_writer_014`（含重连）。库内触发器拒绝未声明 `temp.stackpier_writer_014` 的旧版写连接创建、修改、删除带 `data_mappings` 的工作负载，受理或领取其任务，或删除映射目标历史，防止旧程序绕过保目标差集卸载、同 `slug` 残留保护与映射清理约束。升级将既有工作负载的 `data_mappings_json` 默认置为 `'{}'`，不回造任何映射目标记录。
-  - `015_mapping_deletion_evidence.sql`（里程碑 `M5`）顺序追加，为 `workloads` 增加可空列 `deployed_config_paths_json`（持久化 `binary` 工作负载当前已部署的 `config_files` 路径，升级后对非干净已部署记录保持 `NULL` 按 fail-closed 保护）并新增服务器级 `compose_engine_history(server_id, endpoint, engine_id)`（含 `ON DELETE CASCADE` 与历史回填触发器），用于在最后一个 Compose 工作负载卸载后仍为远端映射目标删除保留已绑定 Engine 占用复查依据，并继续受 `temp.stackpier_writer_014` 降级写保护约束。
+  - `015_mapping_deletion_evidence.sql` 增加 `workloads.deployed_config_paths_json`。升级时仅对 `deployed_revision > 0` 且 `config_revision = deployed_revision` 的 `binary` 回填可确认的配置路径，已部署但有待发布修改的记录保留 `NULL`。旧写连接推进部署修订而路径列值未变时，触发器将其置为 `NULL`。新表 `compose_engine_history` 从已有工作负载绑定、卷起点、部署尝试、卷清单和角色回填 Engine 身份，后续绑定继续登记。更新、删除历史及删除仍有此历史的服务器沿用 `014` 写连接标记。
+  - `015` 的路径回填依赖旧 `config_files` 符合工作负载校验规则。若历史数组元素缺少 `path` 或类型异常，当前迁移可能产生空数组或执行失败；这类记录的空数组不能证明旧部署没有配置文件。
 
 ---
 
 ## 3. 数据表 Schema
 
-主键默认采用 UUID v4 字符串 `TEXT PRIMARY KEY`；所有时间戳字段统一存储上海时区（`Asia/Shanghai`）的 RFC 3339 字符串 `TEXT`（例如 `2026-11-30T13:30:00+08:00`，固定 `+08:00` 偏移可保证字典序与时间顺序严格一致）。所有表名与列名必须为英文 `snake_case`。
+服务器、工作负载、成品、任务、Docker 卷清单记录及映射目标的 `id` 由后端生成 UUID v4，存为 `TEXT`。`metric_samples.id` 与 `docker_volume_delete_results.id` 为整数，迁移版本使用完整 SQL 文件名，关联与历史表的复合键见各表说明。时间戳统一存为上海时区（`Asia/Shanghai`）的 RFC 3339 字符串 `TEXT`，例如 `2026-11-30T13:30:00+08:00`；卷观测时间的精度见 §3.5.2。所有表名与列名必须为英文 `snake_case`。
 
 ### 3.1 `system_settings`（里程碑 `M0`）
 
@@ -137,7 +138,7 @@
 
 **索引与待回收表**：
 - `CREATE INDEX artifacts_sha256_idx ON artifacts(sha256);`
-- `artifact_pending_deletes(sha256 TEXT PRIMARY KEY, created_at TEXT NOT NULL)`：当最后一条成品记录已提交删除但底层文件物理删除失败时登记待回收摘要，由启动清理与后续成品操作自动重试。
+- `artifact_pending_deletes(sha256 TEXT PRIMARY KEY, created_at TEXT NOT NULL)`：保存待回收的文件摘要。登记与删除最后一条成品元数据在同一事务提交，回收流程见 §5.1。
 
 ### 3.5 `workloads`（里程碑 `M3`–`M5`）
 
@@ -158,7 +159,8 @@
 | `observed_state` | `TEXT NOT NULL DEFAULT 'unknown'` | 见 §4.2 |
 | `last_synced_at` | `TEXT` | 最近一次远端状态同步时间（可空） |
 | `sync_generation` | `INTEGER NOT NULL DEFAULT 0` | 同步观测世代号，防止过期的远端探测覆写较新观测或任务终态 |
-| `remote_touched` | `INTEGER NOT NULL DEFAULT 0` | 是否已进入远端变更阶段（`0`/`1`），用于拦截首次部署中途失败后绕过卸载直接删除记录 |
+| `remote_touched` | `INTEGER NOT NULL DEFAULT 0` | 是否已进入远端变更阶段（`0`/`1`）。映射准备失败保留原值，写正式目标前先置 `1`，用于阻止中途失败后直接删除草稿 |
+| `deployed_config_paths_json` | `TEXT`（可空，`015`） | `binary` 受管配置的相对路径 JSON 数组。`[]` 表示已确认没有配置路径；`NULL` 表示缺少证据。部署中途失败时的保护范围见 §3.5.3 |
 | `compose_endpoint` | `TEXT NOT NULL DEFAULT ''` | Compose 首次部署绑定的目标机 Unix socket 端点 |
 | `compose_engine_id` | `TEXT NOT NULL DEFAULT ''` | 与端点同时绑定的 Docker Engine ID。已部署或已触及远端的旧记录若缺少绑定信息，驱动拒绝操作，防止接管其他 Engine 上的同名项目 |
 | `created_at` | `TEXT NOT NULL` | 创建时间 |
@@ -173,7 +175,7 @@
 
 | 表 | 键与证据 | 写入时机 |
 | --- | --- | --- |
-| `compose_volume_origins` | `workload_id` 主键，`complete`（0/1）、`endpoint`、`engine_id` | 迁移时对所有已有 Compose 记录保守登记不完整，不回填任何卷。仅新草稿通过原有空项目检查后，可在首次绑定 Engine、置 `remote_touched` 的同一事务登记完整起点。起点缺失按不完整处理，后续部署成功不提升可信度。 |
+| `compose_volume_origins` | `workload_id` 主键，`complete`（0/1）、`endpoint`、`engine_id` | 迁移时对所有已有 Compose 记录保守登记不完整，不回填任何卷。仅新草稿通过原有空项目检查后，在首次绑定 Engine 的事务中登记完整起点。无映射的草稿在该事务置 `remote_touched=1`；已进入映射写入的草稿凭本次工作负载的映射证据继续绑定。起点缺失按不完整处理，后续部署成功不提升可信度。 |
 | `compose_volume_attempts` | 主键 `(workload_id, attempt_id)`；`endpoint`、`engine_id`、`revision`、`confirmed`（0/1） | 在可能变更卷的远端动作前，以唯一尝试 ID（如任务 ID）登记实际使用的有效模型修订。同修订重试不覆盖旧尝试；不依赖任务保留期。 |
 | `compose_volume_items` | 主键 `(workload_id, attempt_id, logical_name)`；`actual_name`、`role`（`managed` / `external`）、`instance` | 与尝试同事务登记逻辑卷及实际名称。external 排除按实际名生效；`instance` 是 `011` 的兼容字段，不作为新部署或清理的前提。 |
 
@@ -186,7 +188,7 @@
 | 表 | 数据来源与作用 | 不能据此推断 |
 | --- | --- | --- |
 | `compose_deployed_volume_bindings` | 主键 `(workload_id,service,target)`；在成功发布修订上保存 `endpoint`, `engine_id`, `revision`, `name`, `read_only`。只存该工作负载最近成功模型的直接命名卷绑定，供更新时逐项核验退休挂载，随工作负载删除。 | 不是卷资产或现场使用者；升级时为空，不能从 `011` 补造旧服务的挂载目标/方式，也不能读不可信的旧 YAML 补齐。 |
-| `docker_volumes` | 仅观察到 StackPier 已部署容器的实际卷挂载才建档。`id` 为主键，`UNIQUE(server_id,endpoint,engine_id,name)`。`first_seen_at` / `last_seen_at` 是挂载观测时间；`state` / `state_at` 是当前观测及其时间；`last_checked_state` / `last_checked_at` 是最后完整核查的结果及时间（尚无则为空串）。 | YAML 未使用的声明、第三方独有卷、bind/tmpfs 不是资产。同名重建按名管理，不是同一卷实例的证明。 |
+| `docker_volumes` | 仅观察到 StackPier 已部署容器的实际卷挂载才建档。`id` 为主键，`UNIQUE(server_id,endpoint,engine_id,name)`。`first_seen_at` / `last_seen_at` 是挂载观测时间；`state` / `state_at` 是当前观测及其时间；`last_checked_state` / `last_checked_at` 是最后完整核查的结果及时间（尚无则为空串）。`last_no_refs_at` 保存最近一次确认 `unused` 或 `absent` 的时间，查询当前使用者时排除该时间及以前的挂载观测。 | YAML 未使用的声明、第三方独有卷、bind/tmpfs 不是资产。同名重建按名管理，不是同一卷实例的证明。 |
 | `docker_volume_mount_scans` | 以 `(workload_id,endpoint,engine_id)` 保存该项目最近成功采样时间 `scanned_at`，包括完整空集。随工作负载删除。 | 单个项目的空集不能证明整个 Engine 无引用。 |
 | `docker_volume_mounts` | 主键 `(volume_id,workload_id,project_name,container_id,destination,read_only)`，保存 `workload_slug`、`workload_name` 快照及 `first_seen_at` / `last_seen_at`。`read_only=1` 为只读，`0` 为读写；与最近项目扫描比对区分当前与历史使用者。重复采样不重复建使用者。 | 平台外占用只影响卷状态，不把外部容器详情或它的其他卷写成使用者。挂载只读仍是引用；读写方式不决定受管角色。 |
 | `compose_volume_deploy_sources` | 保存已确认且成功的部署任务 ID 及其 Engine 绑定，不依赖任务日志保留期限。 | 可依据 `011` 中可信的成功部署回填来源，不能回填容器身份。 |
@@ -205,12 +207,14 @@
 | --- | --- | --- |
 | `workload_mapping_targets` | `id TEXT PRIMARY KEY`、`server_id REFERENCES servers(id) ON DELETE CASCADE`、`target_path`（规范化绝对路径）、`kind`（`file` \| `directory`）、`workload_slug`（所属受管目录 slug，便于同 `slug` 残留判定）、`sync_state`（`configured_only` \| `synced` \| `unknown`）、`first_seen_at`、`last_synced_at`、`last_delete_result`、`last_delete_at`；唯一约束 `UNIQUE(server_id, target_path)` | 按服务器与解析后规范化目标路径归集持久化同步目标。工作负载卸载或 `?force_local=true` 删库时**不级联删除**；仅管理员调用删除历史记录端点（无有效引用时）或显式删除无工作负载的服务器时清理本地记录，绝不因删库操作远端。 |
 | `workload_mapping_refs` | `target_id REFERENCES workload_mapping_targets(id) ON DELETE CASCADE`、`workload_id`（逻辑归属，不级联删除）、`workload_slug`、`workload_name`、`raw_mapping`、`active`（0/1）、`detached`（0/1）、`updated_at`；主键 `(target_id, workload_id)` | 记录历代工作负载对目标的引用与解除关联状态。移除配置项或正常卸载将 `active` 置 `0`；`?force_local=true` 仅删本地记录时将 `active` 置 `0` 且 `detached` 置 `1`。目标的 `reference_state` 由有效引用与 `detached` 推导。 |
-| `task_mapping_results` | `task_id REFERENCES tasks(id) ON DELETE CASCADE`、`seq`、`target_path`、`kind`、`raw_mapping`、`result`（`confirmed` \| `unknown` \| `not_started`）、`updated_at`；主键 `(task_id, target_path)` | 持久化单次 `deploy` 任务中各映射目标的执行状态与失败阶段（失败阶段 `prepare` \| `sync` \| `deploy_workload` 记于任务元数据或 `tasks` 扩展列），供 `GET /api/v1/tasks/{id}` 返回；后端重启恢复将遗留任务置为 `TASK_INTERRUPTED` 时，同步将已开始写入且未确认的目标记为 `unknown` 并回写 `workload_mapping_targets.sync_state = 'unknown'`。 |
-| `compose_engine_history`（`015`） | `server_id REFERENCES servers(id) ON DELETE CASCADE`、`endpoint`、`engine_id`、`recorded_at`；主键 `(server_id, endpoint, engine_id)` | 记录服务器历史上绑定过的 Compose Engine 身份。即使该服务器最后一个 Compose 工作负载已卸载，远端删除映射目标前仍据此在已绑定 Engine 上复查容器与本地卷占用，防止删除仍被外部容器挂载的目标目录。 |
+| `task_mapping_results` | `task_id REFERENCES tasks(id) ON DELETE CASCADE`、`seq`、`target_path`、`kind`、`raw_mapping`、`result`（`confirmed` \| `unknown` \| `not_started`）、`updated_at`；主键 `(task_id, target_path)` | 保存单次 `deploy` 任务的逐目标执行结果，与 `tasks.sync_failure_stage` 一同供 `GET /api/v1/tasks/{id}` 返回；后端重启恢复将遗留任务置为 `TASK_INTERRUPTED` 时，同步将已开始写入且未确认的目标记为 `unknown` 并回写 `workload_mapping_targets.sync_state = 'unknown'`。 |
+| `compose_engine_history`（`015`） | `server_id REFERENCES servers(id) ON DELETE CASCADE`、`endpoint TEXT NOT NULL`、`engine_id TEXT NOT NULL`；主键 `(server_id, endpoint, engine_id)` | 记录服务器历史上绑定过的 Compose Engine 身份。即使该服务器最后一个 Compose 工作负载已卸载，远端删除映射目标前仍据此在已绑定 Engine 上复查容器与本地卷占用，防止删除仍被外部容器挂载的目标目录。 |
 
-- **执行快照与活动产物保护**：`task_executions.input_json` 在 `deploy` 受理时同步固化该次任务的 `data_mappings` 配置快照，执行时按快照重读后端源内容；`workloads.deployed_config_paths_json`（`015`）持久化 `binary` 工作负载已部署的受管配置文件路径，远端删除历史映射目标前用于防止与同目录活动受管产物发生路径碰撞（非空校验缺失时 fail-closed）。
+- **执行快照与活动产物保护**：`task_executions.input_json` 在 `deploy` 受理时同步固化该次任务的 `data_mappings` 配置快照，执行时按快照重读后端源内容；远端删除历史映射目标前须核对同目录的期望配置和 `deployed_config_paths_json`。`binary` 开始修改部署产物前，将本次尝试的配置路径并入已知路径；成功提交部署后，以实际发布修订的路径替换。对已部署或已触及远端而路径证据为 `NULL` 的 `binary` 工作负载，拒绝删除其目录内的目标，直至成功部署重新建立证据。
 
 ### 3.6 `tasks`（里程碑 `M3`）
+
+`014` 为任务增加映射同步失败阶段，逐目标结果见 §3.5.3。
 
 | 列名 | 类型与约束 | 说明 |
 | --- | --- | --- |
@@ -223,6 +227,7 @@
 | `output` | `TEXT NOT NULL DEFAULT ''` | 远端命令输出日志（受最大长度上限截断保护） |
 | `error_code` | `TEXT NOT NULL DEFAULT ''` | 失败时的标准错误码 |
 | `error_message` | `TEXT NOT NULL DEFAULT ''` | 失败时的脱敏错误摘要 |
+| `sync_failure_stage` | `TEXT NOT NULL DEFAULT ''`（`014`） | 带映射的部署任务失败阶段为 `prepare`、`sync` 或 `deploy_workload`。空串表示未记录映射失败阶段 |
 | `started_at` | `TEXT` | 开始执行时间 |
 | `finished_at` | `TEXT` | 结束时间 |
 | `created_at` | `TEXT NOT NULL` | 创建入队时间 |
@@ -258,7 +263,7 @@
 ### 4.4 映射目标与任务同步状态（里程碑 `M5`）
 
 - **`reference_state`**（由 `workload_mapping_refs` 推导）：`referenced`（存在 `active = 1` 的关联）| `unreferenced`（无 `active = 1` 且非解除关联）| `detached`（无 `active = 1` 且最近关联因 `force_local=true` 解除关联）。
-- **`sync_state`**：`configured_only` | `synced` | `unknown`。首次配置保存为 `configured_only`；进入阶段二写入即标为进行中，写入确认后置 `synced`，中途失败/回执丢失/进程重启中断保守置 `unknown`；后续完整成功同步可恢复为 `synced`。
+- **`sync_state`**：`configured_only` | `synced` | `unknown`。新目标保存为 `configured_only`。阶段二逐项写入前先将该目标置为 `unknown`，收到写入回执后置 `synced`。中断时保留已确认与尚未开始目标的原状态，仅进行中目标保持 `unknown`。服务器 `host` 或 `port` 改变时，原 `synced` 凭据降为 `unknown`；后续成功同步可重新建立凭据。
 - **`last_delete_result`**：`deleted` | `absent` | `conflict` | `unknown` | `failed`（仅执行远端内容删除后记录；删除历史记录不写入此值而是删除本地行）。
 - **任务同步阶段与逐目标结果**：失败阶段为 `prepare` | `sync` | `deploy_workload`；逐目标结果为 `confirmed` | `unknown` | `not_started`。
 
@@ -270,7 +275,7 @@
 
 - 成品文件保存在本地磁盘（已确认）：`<data_dir>/artifacts/<sha256>`。
 - 写入流程：先流式写入 `<data_dir>/artifacts/.tmp-<uuid>` 并同步计算 SHA-256 与校验字节上限；超过上限立即删除临时文件并返回 `413 PAYLOAD_TOO_LARGE`；校验通过后若目标 `<sha256>` 文件不存在则原子重命名落盘，已存在则复用底层文件并登记新的 `artifacts` 元数据记录。
-- 删除成品元数据记录时，仅当数据库不再有任何其他 `artifacts` 记录引用相同 `sha256` 时，才物理删除磁盘文件；若物理删除失败则写入 `artifact_pending_deletes`，在启动清理及后续成品操作中重试。
+- 删除成品元数据记录时，仅当数据库不再有任何其他 `artifacts` 记录引用相同 `sha256` 时，才物理删除磁盘文件。删除最后一条引用时，同事务写入 `artifact_pending_deletes`，提交后尝试删除文件。成功回收或确认文件已不存在后清除待回收行；失败或进程中断时，由启动清理及后续成品操作重试。
 
 ### 5.2 历史脱敏密钥与存储锁
 

@@ -7,6 +7,7 @@
 | 本次任务 | 先读什么 |
 | --- | --- |
 | 了解项目定位、当前范围与技术栈 | [根 README](../README.md) |
+| 浏览已实现功能、按方法或路径筛选 HTTP 接口 | [已实现功能清单（HTML，可在浏览器中打开）](implemented-features.html) |
 | 明确阶段门、需求变更、接口调整或验收方式 | [开发流程](development-workflow.md) |
 | 处理分支、提交类型、首次提交、worktree 与收尾 | [工作区与版本管理](workspace.md) |
 | 维护规范、放置规则、ID 规则、子目录文档或过程稿边界 | [规范维护](documentation.md) |
@@ -15,6 +16,7 @@
 | 确认模块边界、状态所有权、执行/存储/并发机制与架构决定 | [系统架构设计](architecture/architecture-design.md) |
 | 查阅 HTTP 端点与错误码 / 配置与 SQLite Schema / 远端落盘格式 | [API 协议规范](spec/api-protocol-spec.md)、[数据模型规范](spec/data-model-spec.md)、[远端运行时规范](spec/remote-runtime-spec.md) |
 | 设计测试、核对发布门槛或执行里程碑验收 | [验收与测试规范](acceptance/acceptance-spec.md) |
+| 查阅里程碑的实际验收结果与未测范围 | [M4 本地复验](acceptance/m4-local-verification.md)、[M4 首轮实机验收](acceptance/m4-linux-verification.md)、[M4 Linux 复验](acceptance/m4-linux-reverification.md)、[M4 合并后定向复验](acceptance/m4-final-verification.md)、[M4 合入主分支前复验](acceptance/m4-merge-verification.md)、[M5 Linux 实机验收](acceptance/m5-linux-verification.md) |
 
 ## 工程规范
 

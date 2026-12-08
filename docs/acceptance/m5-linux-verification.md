@@ -54,6 +54,9 @@
 
 ## 四、验收范围与边界说明
 
+- 上表按包记录测试结果。`ff150e3` 的 Git 树未包含 `vendor/`，记录未说明实机如何准备 `-mod=vendor` 所用依赖，也未列出 `STACKPIER_TEST_COMPOSE` 的设置或可选 Compose 回放用例的逐项运行、跳过情况。
+- 本轮 `systemd_timer` 的运行证据来自手动 `trigger` 和 journal 输出。现存 M4、M5 记录均未记载后端停机或断网期间跨过计划触发点的直接观测；该场景的产品约定见[产品设计 WF-04](../product/product-design.md#wf-04本机定时任务部署开关与立即手动触发)。
+
 - 实机覆盖单台 Debian 13 主机与上述 systemd / Docker Engine / Compose 版本；进程崩溃恢复、非特权 sudo、真实 `tmpfs`/`mount --bind` 挂载与四类工作负载同步/差集卸载均已实机闭环。
 - 远端删除的现场复查与递归删除并非内核级原子操作，仍要求二者之间宿主机挂载关系保持稳定（见[远端运行时规范](../spec/remote-runtime-spec.md)）。
 - 升级自旧库的 `binary` 工作负载在未完成新一次部署前，`workloads.deployed_config_paths_json` 为 `NULL` 时按 fail-closed 策略保守拦截其 `<workload_dir>` 下历史映射目标的远端删除，直至部署刷新或卸载工作负载。完整验收标准见[验收与测试规范 §4](acceptance-spec.md#4-验收条目矩阵)。

@@ -35,15 +35,15 @@
 | 配置修订号 | `Config Revision`（`config_revision`） | 工作负载在数据库中的期望配置版本号；每次修改配置时单调递增。 |
 | 已部署修订号 | `Deployed Revision`（`deployed_revision`） | 已成功下发并在目标服务器生效的配置修订号；从未部署成功的草稿为 `0`。 |
 | 主机指纹 | `HostKey Fingerprint`（`host_key_fingerprint`） | 目标服务器 SSH 公钥的 SHA-256 指纹（`SHA256:...`），首次连接自动信任并保存，后续每次连接强制比对；重装或换密钥后由用户以布尔确认重信覆盖。 |
-| 能力标记 | `Capabilities`（`capabilities_json`） | 通过 `Probe` 探测记录的目标机可执行能力集合（`sudo`、`systemd`、`docker_compose` 是否可用）。 |
+| 能力标记 | Go `server.Capabilities`，HTTP `capabilities`，SQLite `servers.capabilities_json` | 通过 `Probe` 探测记录的目标机可执行能力集合（`sudo`、`systemd`、`docker_compose` 是否可用）。 |
 | 引用状态 | `Reference State`（`reference_state`） | 映射目标与有效工作负载配置之间的关联状态：`referenced`（仍有有效映射引用）、`unreferenced`（有效映射已移除或负载已卸载）、`detached`（关联负载经强制删库解除关联）。 |
-| 同步结果 | `Sync State`（`sync_state`） | 映射目标可证实的远端写入证据级别：`configured_only`（仅配置过）、`synced`（至少一次已确认写入）、`unknown`（开始写入后中断或回执丢失）。 |
+| 同步结果 | `Sync State`（`sync_state`） | 映射目标的远端写入证据。`configured_only` 表示仅有配置，`synced` 表示已确认写入，`unknown` 表示写入结果或原证据的适用性无法确认。判断能否删除还需查看引用状态和最近删除回执。 |
 
 ## 3. 远端与边界概念
 
 | 术语 | 英文标识 | 定义 |
 | --- | --- | --- |
-| 远端执行器 | `RemoteExecutor` | 后端隔离网络与远端文件/命令执行的统一抽象接口，生产由纯 Go SSH/SFTP 客户端实现，测试中由进程内 SSH Server 或 Mock 替换。 |
+| 远端执行器 | 架构名称 `RemoteExecutor` | Go 接口 `remote.Executor` 负责命令执行与主机密钥读取，`remote.Uploader` 负责文件上传。生产使用纯 Go SSH/SFTP 客户端，测试使用进程内 SSH Server 或替身。 |
 | 受管根目录 | `managed_root` | 每台服务器存放工作负载文件与版本的专属根目录，默认 `/opt/stackpier`。受管 systemd 单元安装在系统单元目录，部署中转文件使用任务私有暂存目录，详见[远端运行时规范 §2](spec/remote-runtime-spec.md#2-受管命名空间与路径约束)及[系统架构设计 §4.3](architecture/architecture-design.md#43-非-root-与-sudo-执行模型)。 |
 | 工作负载远端独占目录 | `<workload_dir>` | 目标服务器上归属单个工作负载的专属目录 `<managed_root>/workloads/<slug>/`，也是首版 `data_mappings` 远端相对目标的解析起点。 |
 | 受管命名空间 | Managed Namespace | 由 `<managed_root>/workloads/<slug>/` 目录、`stackpier-<slug>.service` / `.timer` 单元名及 `docker compose -p stackpier-<slug>` 项目名共同构成的操作边界，用于与系统服务及 1Panel 彻底隔离。 |
@@ -67,6 +67,6 @@
 | 卸载移除 | `remove` | 指清理目标机受管资源并删除记录的异步动作；纯本地删除草稿或强制清理称「删除记录」 |
 | 手动触发 | `trigger` | 专指立即执行一次 `systemd_timer` 对应的 `.service` |
 | 数据映射 | `data_mappings` | 四类工作负载共用的可选顶层字段；不称「挂载配置」「卷映射」 |
-| 映射目标 | `MappingTarget` / `mapping_targets` | 服务器级独立资源，路径用 `/servers/{id}/mapping-targets` |
+| 映射目标 | Go `workload.MappingTarget`，SQLite `workload_mapping_targets` | 服务器级资源，API 路径为 `/servers/{id}/mapping-targets`，按 `(server_id, target_path)` 唯一标识一条路径记录。 |
 | 远端内容删除 | `DELETE .../mapping-targets/{target_id}` | 经路径复述确认与现场复查删除目标机文件/目录并保留本地历史；不与工作负载 `remove` 或「删除历史记录」混称 |
 | 删除历史记录 | `DELETE .../mapping-targets/{target_id}/record` | 仅删除无有效引用的本地映射目标历史记录，不操作远端；不统称「手动移除」 |

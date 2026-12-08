@@ -1,5 +1,7 @@
 # M4 后端实机验收记录
 
+> 版本说明：下文 `AT-11` 显式清卷的观测适用于 `91b05aa` 和 `6b36f71`。`4df4da9` 将合同改为保卷卸载及独立单卷删除。现行 M4 放行证据见[合入前复验](m4-merge-verification.md)。
+
 前两轮验收运行版本 `91b05aa`，目标为一台隔离的 Debian GNU/Linux 13（x86-64）虚拟机，后端使用零 CGO 的 Linux amd64 二进制。目标机使用 systemd 257.13、Docker Engine 26.1.5 和 Docker Compose 2.26.1。测试通过授权 SSH 账号管理专属资源，后端 HTTP 仅监听回环地址，使用独立配置、数据目录和 SQLite 数据库。两轮均使用既有测试镜像。
 
 ## 监控与四类工作负载

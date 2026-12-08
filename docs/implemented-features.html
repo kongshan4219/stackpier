@@ -139,10 +139,10 @@
       <h1>已实现功能</h1>
       <p class="hero-text">从接入 Linux 服务器、查看资源指标，到部署和维护工作负载。</p>
       <dl class="overview">
-        <div><dt>后端里程碑</dt><dd>M0–M4</dd></div>
+        <div><dt>后端里程碑</dt><dd>M0–M5</dd></div>
         <div><dt>工作负载类型</dt><dd>4</dd></div>
-        <div><dt>HTTP 操作</dt><dd>28</dd></div>
-        <div><dt>源码基准</dt><dd><code>2436ac3</code></dd></div>
+        <div><dt>HTTP 操作</dt><dd>31</dd></div>
+        <div><dt>源码基准</dt><dd><code>d28c0b0</code></dd></div>
       </dl>
     </div>
   </header>
@@ -156,6 +156,7 @@
         <li><a href="#artifacts">二进制成品</a></li>
         <li><a href="#workloads">工作负载</a></li>
         <li><a href="#volumes">Docker 卷管理</a></li>
+        <li><a href="#mappings">部署文件与映射目标</a></li>
         <li><a href="#tasks">异步任务</a></li>
         <li><a href="#api">API 索引</a></li>
         <li><a href="#sources">资料依据</a></li>
@@ -182,9 +183,9 @@
           <p class="intro">集中登记多台 Linux 服务器，通过 SSH／SFTP 连接目标机。</p>
           <dl class="fact-grid">
             <div class="fact"><dt>服务器台账</dt><dd>创建、列表、详情、局部修改与删除。支持密码或私钥登录、可选私钥口令、免密 <code>sudo</code>、受管目录和单机监控设置。</dd></div>
-            <div class="fact"><dt>连通与能力探测</dt><dd>同步获取系统版本、架构、CPU 核数、总内存，并识别 <code>sudo</code>、<code>systemd</code>、Docker Compose 能力。探测上限 10 秒。缺少个别能力会体现在结果里。</dd></div>
+            <div class="fact"><dt>连通与能力探测</dt><dd>同步获取系统版本、架构、CPU 核数、总内存，并识别 <code>sudo</code>、<code>systemd</code>、Docker Compose 能力。探测超时默认为 10 秒，可通过后端配置缩短。缺少个别能力会体现在结果里。</dd></div>
             <div class="fact"><dt>SSH 主机身份</dt><dd>首次连接保存 HostKey 指纹，后续连接比对。指纹不同时拒绝连接，用户显式确认后可重新抓取并保存。</dd></div>
-            <div class="fact"><dt>目标变更与删除保护</dt><dd>工作负载已触及远端或有活跃任务时，保护主机、端口和受管根目录。仍有关联工作负载时拒绝删除服务器。删除获准后会清理该服务器的本地卷历史，并保留远端卷。</dd></div>
+            <div class="fact"><dt>目标变更与删除保护</dt><dd>工作负载已触及远端或有活跃任务时，保护主机、端口和受管根目录。仍有关联工作负载时拒绝删除服务器。删除获准后会清理该服务器的本地卷与映射目标历史，远端卷和文件继续保留。</dd></div>
           </dl>
         </section>
 
@@ -214,14 +215,14 @@
 
         <section class="feature-section" id="workloads" aria-labelledby="workloads-title">
           <header class="section-head">
-            <h2 id="workloads-title">工作负载</h2><span class="milestone">M3–M4</span>
+            <h2 id="workloads-title">工作负载</h2><span class="milestone">M3–M5</span>
           </header>
           <p class="intro">按服务器和类型管理配置、发布、运行状态与日志。目标机通过受管路径、单元名或 Compose 项目名隔离。</p>
           <dl class="fact-grid">
             <div class="fact"><dt>配置与发布</dt><dd>创建、列表、详情和局部更新，支持按服务器及类型过滤。可配置发布后的期望状态。编辑会递增 <code>config_revision</code>，<code>has_pending_changes</code> 标出尚未下发的变更，显式部署成功后更新 <code>deployed_revision</code>。</dd></div>
             <div class="fact"><dt>状态同步</dt><dd>默认每 60 秒批量同步，也在操作完成后回查并支持手动刷新单项。状态观测成功后更新同步时间，服务器离线时显示 <code>server_offline</code>。</dd></div>
             <div class="fact"><dt>运行日志</dt><dd>从目标机读取近期日志，默认 200 行，上限 2,000 行。systemd 类型读取 journal，Compose 类型读取项目日志。</dd></div>
-            <div class="fact"><dt>卸载与本地删除</dt><dd>异步卸载先确认受管资源已清理，再删除记录。目录有挂载、被引用或无法核实时，保留目录和记录。未触及远端的草稿可直接删，显式 <code>force_local=true</code> 可仅删本地记录。</dd></div>
+            <div class="fact"><dt>卸载与本地删除</dt><dd>异步卸载保留已同步或状态未知的映射目标，清理其余受管内容后删除工作负载记录。检测到待删范围有挂载或占用时，卸载失败并保留记录。未触及远端的草稿可通过本地删除接口直接删，显式 <code>force_local=true</code> 可仅删本地记录。</dd></div>
           </dl>
           <h3 class="subhead">四类工作负载</h3>
           <div class="type-grid">
@@ -240,7 +241,7 @@
             <article class="type-card">
               <p class="type-name"><code>docker_compose</code></p>
               <h4>Docker Compose 项目</h4>
-              <p>提交 Compose YAML 与环境变量，可在启动前拉取成品镜像。部署先校验候选配置并绑定 Docker Engine。启停和更新检查实际卷挂载，核验后可移除旧服务或挂载关系并保留旧卷。更新失败时保留上次成功修订。</p>
+              <p>提交 Compose YAML 与环境变量，可在启动前拉取成品镜像。部署先校验候选配置并绑定 Docker Engine。启停和更新检查实际卷挂载，核验后可移除旧服务或挂载关系并保留旧卷。更新失败时保留上次成功修订。指向工作负载目录外的 bind 挂载由用户管理。</p>
               <p class="type-actions"><strong>支持操作</strong> 部署、启动、停止、重启、日志、同步、保卷卸载</p>
             </article>
             <article class="type-card">
@@ -266,9 +267,22 @@
           </dl>
         </section>
 
+        <section class="feature-section" id="mappings" aria-labelledby="mappings-title">
+          <header class="section-head">
+            <h2 id="mappings-title">部署文件与映射目标</h2><span class="milestone">M5</span>
+          </header>
+          <p class="intro">四类工作负载都可通过 <code>data_mappings</code> 将后端主机上的文件或目录同步到目标机的工作负载目录。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>部署时同步</dt><dd>每次部署按受理时的映射配置重新读取源内容。整批暂存并校验后逐目标写入，写入全部确认后才发布工作负载。目录按源内容镜像，会清除目标目录中源端没有的条目。</dd></div>
+            <div class="fact"><dt>部分失败</dt><dd>任务详情记录失败阶段与各目标结果。已写入的目标可能保留新内容，工作负载保留上次成功部署的修订号。</dd></div>
+            <div class="fact"><dt>目标清单与残留</dt><dd>按服务器查询本地记录，可查看目标的引用、同步状态与删除回执。同一工作负载目录留有尚未确认清除的同步历史时，创建同名 <code>slug</code> 会被拒绝。首次部署还会检查远端目录是否为空。</dd></div>
+            <div class="fact"><dt>远端删除与历史清理</dt><dd>删除远端内容须复述目标的完整路径。后端核验同步证据、引用及现场占用后处理单个目标并保留历史。单独删除无有效引用的本地历史记录会保留远端内容。</dd></div>
+          </dl>
+        </section>
+
         <section class="feature-section" id="tasks" aria-labelledby="tasks-title">
           <header class="section-head">
-            <h2 id="tasks-title">异步任务</h2><span class="milestone">M3–M4</span>
+            <h2 id="tasks-title">异步任务</h2><span class="milestone">M3–M5</span>
           </header>
           <p class="intro">部署、启停、重启、触发和卸载通过队列执行。受理返回 HTTP <code>202</code> 和任务 ID，可轮询任务。</p>
           <dl class="fact-grid">
@@ -316,6 +330,9 @@
                 <tr data-domain="Docker 卷管理"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/docker-volumes</code></th><td class="http-status">200</td><td>读取本地 Docker 卷清单</td></tr>
                 <tr data-domain="Docker 卷管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/docker-volumes/refresh</code></th><td class="http-status">200</td><td>现场核对卷及引用状态</td></tr>
                 <tr data-domain="Docker 卷管理"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/docker-volumes/{volume_id}</code></th><td class="http-status">200</td><td>现场复查后删除选定卷，返回卷记录与结果</td></tr>
+                <tr data-domain="映射目标"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/mapping-targets</code></th><td class="http-status">200</td><td>读取本地映射目标清单</td></tr>
+                <tr data-domain="映射目标"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/mapping-targets/{target_id}</code></th><td class="http-status">200</td><td>确认路径并现场复查后删除远端目标，保留历史</td></tr>
+                <tr data-domain="映射目标"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/mapping-targets/{target_id}/record</code></th><td class="http-status">200</td><td>删除无有效引用的本地历史记录</td></tr>
                 <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks</code></th><td class="http-status">200</td><td>按条件分页查询任务</td></tr>
                 <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks/{id}</code></th><td class="http-status">200</td><td>查询单项任务及输出</td></tr>
             </tbody>
@@ -330,7 +347,8 @@
             <li><a href="spec/api-protocol-spec.md">API 协议与错误码</a></li>
             <li><a href="spec/data-model-spec.md">配置与数据模型</a></li>
             <li><a href="spec/remote-runtime-spec.md">目标机运行规则</a></li>
-            <li><a href="acceptance/m4-merge-verification.md">M4 最终验收记录</a></li>
+            <li><a href="acceptance/m4-merge-verification.md">M4 合入前复验记录</a></li>
+            <li><a href="acceptance/m5-linux-verification.md">M5 Linux 实机验收记录</a></li>
           </ul>
         </section>
     </main>
