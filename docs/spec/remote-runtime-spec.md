@@ -63,7 +63,7 @@
 - **受管 Docker Compose 项目名**：`-p stackpier-<slug>`。
 - **驱动防御断言**：写入、启停、读取日志或删除前校验目标单元或项目名称及受管路径。三种 systemd 负载和已绑定 Engine 的 Compose 负载在卸载变更前检查 `/proc/self/mountinfo`，执行目录清理前再次检查。存在需保留的映射目标时按 §3.5 实施保目标差集清理，挂载点与外部占用检查按**实际待删除的路径集合**执行（无保留目标时按整目录检查）；待删区域本身或其下存在挂载点、外部占用或无法完成检查时，不得删除该目录且任务不得报卸载成功，保留目录及工作负载记录供重试。Compose 还要按待删范围检查 §3.3 所列的 Engine 侧路径占用。未触及远端的 Compose 草稿须只读确认目录及项目的容器、网络和卷均不存在，方可完成保卷卸载。若有本工作负载进入映射写入的证据、尚无成功部署且尚未绑定 Engine，则须确认正式 `compose.yaml` 和 `.env` 不存在且项目资源为空，再对实际待删范围复查 Engine 占用和宿主挂载点，按 §3.5 保留映射目标。两种卸载均不得绑定 Engine 或接管同名项目。
 
-**systemd 卸载的实现边界。** 对未部署且从未进入远端变更阶段的草稿，三种 systemd 驱动执行 `remove` 时必须保留远端原有数据。此类草稿也可使用工作负载的本地删除接口。卸载对占用的复查限于宿主挂载表；Docker Engine 的引用检查在 Compose 驱动中执行。`binary` 和 `systemd_service` 卸载时清理本工作负载的受管单元和目录，独立登记的工作负载各自管理。当前若停止 A 的错误提到某个依赖 B 缺失，驱动可能误判 A 已不存在，继续删除 A 的单元文件和目录。这条错误路径影响的是 A 自身的清理时机。
+**systemd 卸载的实现边界。** 对未部署且从未进入远端变更阶段的草稿，三种 systemd 驱动执行 `remove` 时必须保留远端原有数据。此类草稿也可使用工作负载的本地删除接口。卸载对占用的复查限于宿主挂载表；Docker Engine 的引用检查在 Compose 驱动中执行。`binary` 和 `systemd_service` 卸载时清理本工作负载的受管单元和目录，独立登记的工作负载各自管理。停用或停止失败且诊断提示单元缺失时，驱动按本次操作的准确单元名查询 systemd。只有 `Id` 匹配、`LoadState=not-found` 且 `FragmentPath` 明确为空，才可按单元已不存在继续清理。目标仍存在或无法确认时，卸载任务失败，保留单元文件、工作目录与工作负载记录。
 
 ### 2.3 环境变量文件合同
 
@@ -141,7 +141,7 @@
   - `start` / `stop`：`systemctl enable --now` / `disable --now stackpier-<slug>.timer`（`observed_state` 为 `enabled` / `disabled`）
   - `trigger`：`systemctl start stackpier-<slug>.service` 立即执行一次受管服务。动作结束后和单独同步时均查询 `.timer`，已启用的计划在 oneshot 退出后仍显示 `enabled`。
   - 日志：`journalctl -u stackpier-<slug>.service -n <lines> --no-pager`
-  - 卸载（`remove`）：停用 `.timer`、停止 `.service`，再删除两个单元文件 → `systemctl daemon-reload` → 按 §3.5 清理 `<workload_dir>`（无保留映射目标时删除整目录，有保留目标时执行差集全删）。停用或停止失败时，缺失类诊断不等于目标单元不存在；只有按准确单元名回查，确认 `Id` 匹配、`LoadState=not-found` 且 `FragmentPath` 为空，才可按已不存在继续。否则保留文件、目录和工作负载记录，报告失败。
+  - 卸载（`remove`）：停用 `.timer`、停止 `.service`，再删除两个单元文件 → `systemctl daemon-reload` → 按 §3.5 清理 `<workload_dir>`（无保留映射目标时删除整目录，有保留目标时执行差集全删）。停用或停止失败时按 [§2.2](#22-slug-与受管命名空间规则) 分别核验本次操作的单元。
 
 ### 3.5 工作负载数据映射同步、差集卸载与远端清理（里程碑 `M5`）
 

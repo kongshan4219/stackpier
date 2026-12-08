@@ -624,19 +624,8 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 
 	// Step 1: disable --now (tolerate already-absent unit, never swallow permission/transport errors).
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] disabling %s", ns.UnitName))
-	disableCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl disable --now -- %s", ShellQuote(ns.UnitName)))
-	disableOut, disableCode, err := d.execStreaming(ctx, req.Target, disableCmd, req.Output)
-	if err != nil {
-		return mapRemoteError(err)
-	}
-	if disableCode != 0 {
-		if isPermissionDeniedOutput(disableOut) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while disabling systemd unit")
-		}
-		if !isUnitNotFoundOutput(disableOut) {
-			return commandFailedError("systemctl disable --now", disableCode, disableOut)
-		}
-		writeOutputLine(req.Output, fmt.Sprintf("[remove] unit %s already absent, continuing cleanup", ns.UnitName))
+	if err := d.runRemovalAction(ctx, req, needSudo, "systemctl disable --now", ns.UnitName, ns.UnitPath, "unit_name"); err != nil {
+		return err
 	}
 
 	// Step 2: remove the validated unit file.
@@ -665,6 +654,44 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 		return err
 	}
 
+	return nil
+}
+
+func (d *SystemdDriver) runRemovalAction(ctx context.Context, req ControlRequest, sudo bool, action, unitName, unitPath, field string) error {
+	unit := ShellQuote(unitName)
+	cmd := cLocaleCmd(sudoPrefix(sudo) + action + " -- " + unit)
+	out, code, err := d.execStreaming(ctx, req.Target, cmd, req.Output)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	if code == 0 {
+		return nil
+	}
+	if isHostPermissionDeniedOutput(out) {
+		return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied during "+action)
+	}
+	if isSystemdMissingOutput(out) {
+		return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
+	}
+	if code == 126 || code == 127 || !isUnitNotFoundOutput(out) {
+		return commandFailedError(action, code, out)
+	}
+
+	// The diagnostic may refer to a missing dependency. Only the manager's
+	// current identity for the action's own unit can authorize cleanup.
+	show := cLocaleCmd(sudoPrefix(sudo) + "systemctl show --all -p Id -p FragmentPath -p LoadState -- " + unit)
+	res, err := d.exec.Exec(ctx, req.Target, show)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	absent, err := validateManagedSingleUnit(res, unitName, unitPath, field, true)
+	if err != nil {
+		return err
+	}
+	if !absent {
+		return commandFailedError(action, code, out)
+	}
+	writeOutputLine(req.Output, fmt.Sprintf("[remove] unit %s already absent, continuing cleanup", unitName))
 	return nil
 }
 

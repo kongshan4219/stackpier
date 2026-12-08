@@ -1508,6 +1508,42 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 		}
 	})
 
+	const recheck = "LC_ALL=C systemctl show --all -p Id -p FragmentPath -p LoadState -- 'stackpier-demo.service'"
+	for _, tc := range []struct {
+		name string
+		show remote.CommandResult
+	}{
+		{"target still loaded", remote.CommandResult{Stdout: "Id=stackpier-demo.service\nFragmentPath=/etc/systemd/system/stackpier-demo.service\nLoadState=loaded\n"}},
+		{"different unit missing", remote.CommandResult{ExitCode: 4, Stdout: "Id=helper.service\nFragmentPath=\nLoadState=not-found\n"}},
+		{"target status unavailable", remote.CommandResult{ExitCode: 1, Stderr: "Failed to connect to bus"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checked := false
+			rm := &mockStreamRemote{execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case strings.Contains(cmd, "CAP_SYSTEMD="):
+					return preflightResponse(true, 0, true), nil
+				case strings.Contains(cmd, "/proc/self/mountinfo"):
+					return remote.CommandResult{}, nil
+				case strings.Contains(cmd, "systemctl disable --now"):
+					return remote.CommandResult{ExitCode: 1, Stderr: "Unit helper.service not loaded."}, nil
+				case cmd == recheck:
+					checked = true
+					return tc.show, nil
+				default:
+					t.Fatalf("unexpected command during removal: %s", cmd)
+					return remote.CommandResult{}, nil
+				}
+			}}
+			err := driver.NewSystemdDriver(rm, nil).Remove(ctx, driver.ControlRequest{
+				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
+			})
+			if err == nil || !checked {
+				t.Fatalf("expected failed removal after checking target identity, checked=%v err=%v", checked, err)
+			}
+		})
+	}
+
 	t.Run("absent unit tolerates disable --now not-found and cleans remaining files", func(t *testing.T) {
 		rm := &mockStreamRemote{}
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
@@ -1516,6 +1552,8 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "systemctl disable --now"):
 				return remote.CommandResult{Stderr: "Failed to disable unit: Unit file stackpier-demo.service does not exist.\n", ExitCode: 1}, nil
+			case cmd == recheck:
+				return remote.CommandResult{Stdout: "Id=stackpier-demo.service\nFragmentPath=\nLoadState=not-found\n", ExitCode: 4}, nil
 			default:
 				return remote.CommandResult{ExitCode: 0}, nil
 			}

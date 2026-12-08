@@ -454,6 +454,33 @@ func TestSystemdHTTP(t *testing.T) {
 	}
 }
 
+func TestSystemdRemovePreservesServiceWhenDependencyIsMissing(t *testing.T) {
+	e := setupM4APIEnv(t)
+	srv := e.createServer(t, "fixture", "localhost", "root", false)
+	w := e.createWorkload(t, fmt.Sprintf(`{"server_id":%q,"slug":"app","name":"app","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, srv.ID))
+	run := func(action, status string) {
+		t.Helper()
+		job := e.enqueueAction(t, w.ID, action, "")
+		e.waitTask(t, job.ID, status)
+	}
+	run("deploy", "succeeded")
+
+	e.host.setFailure("systemctl disable --now -- 'stackpier-app.service'", "Failed to stop stackpier-app.service: Unit dependency.service not loaded.")
+	run("remove", "failed")
+	e.getWorkload(t, w.ID)
+	for _, name := range []string{"/etc/systemd/system/stackpier-app.service", "/opt/stackpier/workloads/app/.env"} {
+		if _, ok := e.host.installedFile(srv.ID, name); !ok {
+			t.Fatalf("failed remove deleted %s", name)
+		}
+	}
+
+	e.host.setFailure("", "")
+	run("remove", "succeeded")
+	if rec := doJSONRequest(t, e.handler, http.MethodGet, workloadsURL+"/"+w.ID, m4TestMasterKey, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET workload after retry = %d, want 404", rec.Code)
+	}
+}
+
 func TestPartialDeploymentAndRecreatedJournal(t *testing.T) {
 	for _, force := range []bool{false, true} {
 		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
