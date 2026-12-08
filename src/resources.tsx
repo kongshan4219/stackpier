@@ -488,11 +488,11 @@ function TaskDetail({ api, id, refresh }: { api: Api; id: string; refresh: numbe
         {task?.action === "deploy" && task.status === "failed" && task.error_code === "CONFLICT" &&
           /\(reason=namespace_residuals_exist[;)]/.test(task.error_message) && (
           <aside className="resources-feedback" aria-labelledby="residual-cleanup-heading">
-            <h3 id="residual-cleanup-heading">首次部署因远端目录残留被拦截</h3>
+            <h3 id="residual-cleanup-heading">首次部署复查发现工作目录路径已被占用</h3>
             <ol>
               <li>在目标服务器核对失败原因中列出的路径，确认文件归属并备份需要保留的数据。</li>
               <li>在<a className="resources-link" href={`#/volumes/${encodeURIComponent(task.server_id)}`}>映射目标清单</a>核对历史目标。对已解除引用且可删除的目标，可使用“删除远端内容”。“删除历史记录”只清理本地记录。</li>
-              <li>请管理员核查并清理目录内其余残留。确认工作负载目录为空或已移除后，再发起部署。</li>
+              <li>请管理员处理已核实的残留，确认工作目录路径本身已不存在后，再发起部署。空目录、文件及符号链接（含断链）都会阻止首次部署。</li>
             </ol>
           </aside>
         )}

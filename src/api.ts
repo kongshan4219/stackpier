@@ -44,19 +44,27 @@ export function makeApi(token?: string, onUnauthorized?: () => void, sessionSign
         headers,
         signal,
         cache: "no-store",
-        redirect: "error",
+        redirect: "manual",
       });
     } catch (error) {
       if (signal?.aborted) throw error;
       throw new ApiError(0, "NETWORK_ERROR", "无法连接 StackPier 后端，请检查网络与代理配置。");
     }
 
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      throw new ApiError(response.status, "UNEXPECTED_REDIRECT", "API 请求被重定向，请检查代理地址并核对操作结果。");
+    }
     if (response.status === 401) onUnauthorized?.();
-    const payload: unknown = await response.json().catch(() => undefined);
+    const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+    const payload: unknown = mediaType === "application/json" || mediaType?.endsWith("+json")
+      ? await response.json().catch(() => undefined)
+      : undefined;
     if (!response.ok) {
       const error = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
       const code = typeof error?.code === "string" ? error.code : "HTTP_ERROR";
-      const message = typeof error?.message === "string" ? error.message : "后端请求失败（HTTP " + response.status + "）。";
+      const allow = response.status === 405 && response.headers.get("Allow");
+      const fallback = allow ? `接口不支持此请求方法（HTTP 405），允许的方法为 ${allow}。` : `后端请求失败（HTTP ${response.status}）。`;
+      const message = typeof error?.message === "string" ? error.message : fallback;
       throw new ApiError(response.status, code, message, isRecord(error?.details) ? error.details : undefined);
     }
     if (!isRecord(payload) || !("data" in payload)) {

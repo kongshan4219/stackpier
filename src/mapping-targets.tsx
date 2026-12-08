@@ -47,7 +47,8 @@ export function MappingTargetInventory({ api, server, refresh, readOnly }: {
       let receipt: string;
       if (action === "remote") {
         const { data } = await api<MappingTarget>(endpoint, { ...options, ...jsonBody({ confirm_target_path: confirmPath }) });
-        if (data?.id !== item.id || data.server_id !== server.id || data.target_path !== confirmPath || !data.last_delete_result) {
+        if (data?.id !== item.id || data.server_id !== server.id || data.target_path !== confirmPath ||
+          (data.last_delete_result !== "deleted" && data.last_delete_result !== "absent")) {
           throw new Error("远端删除回执不完整。");
         }
         receipt = mappingDeleteResultLabels[data.last_delete_result] ?? data.last_delete_result;
@@ -58,7 +59,7 @@ export function MappingTargetInventory({ api, server, refresh, readOnly }: {
       }
       operations.set({ revision: revision + 1, message: `${item.target_path} · ${receipt}` });
     } catch (failure) {
-      operations.set({ revision: revision + 1, error: failure, message: `请在清单中核对 ${item.target_path} 的最新记录。` });
+      operations.set({ revision: revision + 1, error: failure, message: `请核对 ${item.target_path} 的最新记录和回执时间。` });
     }
   }
 

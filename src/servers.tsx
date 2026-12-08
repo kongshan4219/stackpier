@@ -585,7 +585,11 @@ function MetricHistory({ api, path, range, refresh, revision, interval }: {
               );
             })}
           </div>
-          <p className="servers-history-dates muted"><span>{formatDate(new Date(data.from).toISOString())}</span><span>{formatDate(new Date(data.to).toISOString())}</span></p>
+          <p className="servers-history-dates muted">
+            <span>{formatDate(new Date(Math.min(data.from, data.samples[0].time)).toISOString())}</span>
+            <span>每 {range.step / 60} 分钟汇总，时间为区间起点</span>
+            <span>{formatDate(new Date(data.to).toISOString())}</span>
+          </p>
         </>
       ) : <Empty title="此时间范围内暂无样本" />)}
     </>

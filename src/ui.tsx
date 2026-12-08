@@ -71,7 +71,9 @@ export function Empty({ title, description, children }: {
 const errorLabels: Record<string, string> = {
   UNAUTHORIZED: "主密钥无效或会话失效，请重新连接。",
   NOT_FOUND: "未找到这项资源，它可能已被移除。",
-  SSH_AUTH_FAILED: "SSH 认证失败。",
+  SSH_AUTH_FAILED: "SSH 认证失败，请核对目标服务器的账号和凭据。",
+  SSH_HOSTKEY_MISMATCH: "SSH 主机指纹与已信任的指纹不符，请先核实目标服务器身份。",
+  REMOTE_PERMISSION_DENIED: "远端权限不足，请核对 SSH 账号的路径访问权限及 sudo 配置。",
   SSH_CONNECT_FAILED: "无法连接目标服务器。",
   SSH_TIMEOUT: "SSH 请求超时。",
   ARTIFACT_IN_USE: "该成品仍被工作负载或任务引用。",
@@ -80,7 +82,7 @@ const errorLabels: Record<string, string> = {
 };
 
 const mappingErrors: Record<string, string> = {
-  namespace_residuals_exist: "此工作负载标识下仍有残留。请在服务器存储中核对映射目标，并清理目标机上的残留内容后重试。",
+  namespace_residuals_exist: "此服务器上的工作负载标识已有路径占用或历史映射残留。请核对下列路径和服务器存储中的映射目标。确认数据归属后，由管理员处理残留，使工作目录路径不存在。空目录和符号链接（含断链）也算占用。",
   mapping_target_occupied: "目标路径仍被容器或卷使用。",
   mapping_target_in_use: "当前工作负载配置仍引用此路径。",
   mapping_target_not_deletable: "该目标当前不具备远端删除条件，请核对同步状态和最近删除回执。",

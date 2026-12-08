@@ -37,6 +37,8 @@ function actionLabel(action: string, timer: boolean) {
 const workloadsRoute = "#/workloads";
 const workloadPath = (id: string) => `/workloads/${encodeURIComponent(id)}`;
 const taskPath = (id: string) => `/tasks/${encodeURIComponent(id)}`;
+// Saving may wait for the server operation lock and a configurable SSH probe.
+const saveTimeoutMs = 120_000;
 
 type ServerTarget = Pick<Server, "id" | "name" | "host">;
 type WorkloadDetailData = Workload & { spec_json?: Record<string, unknown>; spec?: Record<string, unknown> };
@@ -104,13 +106,28 @@ function isDefinitiveRejection(error: unknown) {
     && error.status !== 408 && error.code !== "HTTP_ERROR" && error.code !== "WORKLOAD_BUSY";
 }
 
+function workloadErrorField(error: unknown) {
+  const field = error instanceof ApiError ? error.details?.field : undefined;
+  return typeof field === "string" ? field.replace(/^(spec|env)(?=\.|$)/, "$1_json") : undefined;
+}
+
+function isSaveRejection(error: unknown) {
+  if (!(error instanceof ApiError)) return false;
+  return isDefinitiveRejection(error)
+    || error.code === "SSH_AUTH_FAILED" || error.code === "SSH_CONNECT_FAILED" || error.code === "SSH_TIMEOUT"
+    || (error.code === "INTERNAL_ERROR" && error.details?.step === "check workload directory absent");
+}
+
 type LoadState<T> = { api: Api; path: string; version: string | number; data?: T; error?: unknown };
 
 function useLoad<T, Result>(api: Api, path: string | undefined, version: string | number, select: (data: T) => Result) {
   const [state, setState] = useState<LoadState<Result>>();
 
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setState(undefined);
+      return;
+    }
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
     api<T>(path, { signal }).then(({ data }) => {
@@ -218,8 +235,8 @@ function WorkloadList({ api, refresh, readOnly, servers }: ListProps) {
             <button type="button" className="button ghost" disabled={workloads.loading} onClick={() => setReload(reload + 1)}>
               <Icon name="refresh" size={16} />刷新列表
             </button>
-            {!readOnly && (
-              <button type="button" className="button primary" aria-expanded={creating} onClick={() => setShowCreate(!creating)}>
+            {!readOnly && !creating && (
+              <button type="button" className="button primary" onClick={() => setShowCreate(true)}>
                 <Icon name="plus" size={16} />新建工作负载
               </button>
             )}
@@ -407,11 +424,14 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
     if (action === "remove") {
       if (!item || !window.confirm([
         `确认从 ${server?.name ?? item.server_id} 卸载「${item.name}」（${item.slug}）？`,
-        "卸载会清理运行资源，并删除工作目录中受保护映射目标以外的内容。已同步或同步状态未知的当前及历史映射目标将保留。",
+        ...(item.deployed_revision === 0 ? [item.type === "docker_compose"
+          ? "若草稿从未进入远端变更，后端只读确认工作目录以及同名项目的容器、网络和卷均不存在，才会完成卸载。"
+          : "若草稿从未进入远端变更，卸载仅删除本地工作负载记录，保留远端原有数据。"] : []),
+        "对于已进入远端变更的工作负载，卸载会清理受管运行资源和工作目录。目录内受保护的当前及历史映射目标和必要的父目录将保留，其余内容将删除。",
+        "若无法确认清理安全，任务会失败并保留工作负载记录。",
         ...(item.type === "docker_compose" ? ["Docker 卷将保留。"] : []),
         "任务成功后将删除工作负载记录。",
       ].join("\n\n"))) return;
-      setShowEdit(false);
     }
     operations.set(id, { kind: "submitting", action });
     if (action === "deploy") setSaved(false);
@@ -519,7 +539,7 @@ function WorkloadDetail({ api, id, refresh, readOnly, serverTargets, operations 
             <section className="panel workloads-actions">
               <h3>运行操作</h3>
               {!!item.data_mappings?.directory?.length && <DirectoryMirrorWarning />}
-              {item.deployed_revision === 0 && <p className="muted">首次部署成功后可用{timer ? "计划控制和手动触发" : "启停和重启"}。</p>}
+              {item.deployed_revision === 0 && <p className="muted">首次部署会复查草稿的工作目录。部署成功后可用{timer ? "计划控制和手动触发" : "启停和重启"}。</p>}
               <div className="workloads-controls">
                 {actions.map((action) => (
                   <button key={action} type="button" className={action === "deploy" ? "button primary" : "button"}
@@ -717,18 +737,26 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
   const [type, setType] = useState<WorkloadType>("binary");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [uncertain, setUncertain] = useState(false);
+  const [serverId, setServerId] = useState(initialServer);
+  const [slug, setSlug] = useState("");
+  const [lookup, setLookup] = useState<{ serverId: string; slug: string }>();
+  const [lookupAttempt, setLookupAttempt] = useState(0);
+  const lookupPath = lookup ? `/workloads?${new URLSearchParams({ server_id: lookup.serverId })}` : undefined;
+  const checked = useLoad(api, lookupPath, lookupAttempt, selectWorkloads);
+  const found = lookup && checked.data?.find((row) => row.server_id === lookup.serverId && row.slug === lookup.slug);
+  const lookupBlocked = lookup && (checked.loading || checked.error !== undefined
+    || (found && serverId === lookup.serverId && slug === lookup.slug));
   const submitting = useRef(false);
   const artifacts = useLoad(api, type === "binary" ? "/artifacts" : undefined, refresh, selectArtifacts);
   const artifactUnavailable = type === "binary" && (artifacts.loading || !artifacts.data?.length);
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || artifactUnavailable) return;
+    if (submitting.current || artifactUnavailable || lookupBlocked) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
     setError(undefined);
-    setUncertain(false);
+    setLookup(undefined);
     try {
       const spec_json = readPrimarySpec(type, fields);
       const mappings = readMappings(fields);
@@ -737,8 +765,8 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
       const { data } = await api<Workload>("/workloads", {
         method: "POST",
         ...jsonBody({
-          server_id: fields.get("server_id"),
-          slug: fields.get("slug"),
+          server_id: serverId,
+          slug,
           name: String(fields.get("name") ?? "").trim(),
           description: String(fields.get("description") ?? "").trim(),
           type,
@@ -746,19 +774,24 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
           spec_json,
           ...(Object.keys(mappings).length ? { data_mappings: mappings } : {}),
         }),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(saveTimeoutMs),
       });
-      if (typeof data?.id !== "string" || !data.id) throw new Error("创建响应缺少工作负载 ID。");
+      if (!data?.id || typeof data.id !== "string" || data.server_id !== serverId || data.slug !== slug) {
+        throw new Error("创建回执无法确认目标工作负载。");
+      }
       if (form.isConnected) window.location.hash = `#${workloadPath(data.id)}`;
     } catch (failure) {
-      setUncertain(submitting.current && !isDefinitiveRejection(failure));
+      if (submitting.current && !isSaveRejection(failure)) {
+        setLookupAttempt((attempt) => attempt + 1);
+        setLookup({ serverId, slug });
+      }
       setError(failure);
       submitting.current = false;
       setSaving(false);
     }
   }
 
-  const errorField = error instanceof ApiError ? error.details?.field : undefined;
+  const errorField = workloadErrorField(error);
 
   return (
     <section className="panel workloads-form">
@@ -767,12 +800,12 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
         <fieldset className="form-grid" disabled={saving}>
           <label className="field"><span>名称</span><input name="name" required /></label>
           <label className="field"><span>目标服务器</span>
-            <select name="server_id" required defaultValue={initialServer}>
+            <select name="server_id" required value={serverId} onChange={(event) => setServerId(event.target.value)}>
               <option value="" disabled>{servers.loading ? "正在读取服务器…" : "请选择服务器"}</option>
               {servers.data?.map((server) => <option key={server.id} value={server.id}>{server.name} · {server.host}</option>)}
             </select>
           </label>
-          <label className="field"><span>标识</span><input name="slug" required pattern={'[a-z0-9][a-z0-9\\-]{0,47}'} maxLength={48} />
+          <label className="field"><span>标识</span><input name="slug" required value={slug} onChange={(event) => setSlug(event.target.value)} pattern={'[a-z0-9][a-z0-9\\-]{0,47}'} maxLength={48} />
             <small className="muted">小写字母、数字和连字符，最多 48 位，以字母或数字开头。</small>
           </label>
           <label className="field"><span>类型</span>
@@ -785,13 +818,23 @@ function CreateWorkload({ api, refresh, servers, initialServer, onClose }: Pick<
           <WorkloadSpecFields type={type} artifacts={artifacts} />
           <MappingFields />
         </fieldset>
+        <p className="muted">显示名称可以重复。保存时会核验目标服务器上的标识和工作目录；已有空目录、文件或符号链接也算占用。</p>
         {servers.error !== undefined && <ErrorNotice error={servers.error} />}
         {type === "binary" && artifacts.error !== undefined && <ErrorNotice error={artifacts.error} />}
         {error !== undefined && <ErrorNotice error={error} />}
         {typeof errorField === "string" && <p className="muted">请检查字段 <code>{errorField}</code>。</p>}
-        {uncertain && <p className="muted">请刷新列表，通过目标和标识检查配置是否已创建，再决定是否重试。</p>}
+        {lookup && <div className="workloads-notice">
+          <p role="status">创建回执不明。{checked.loading ? "正在核对" : "查证目标"}服务器 {servers.data?.find((s) => s.id === lookup.serverId)?.name ?? lookup.serverId} 上的标识 <code>{lookup.slug}</code>。
+            {!checked.loading && checked.error === undefined && (found
+              ? <> 已有同标识记录，请<a href={`#${workloadPath(found.id)}`}>查看配置</a>并核对。</>
+              : " 当前未找到记录，可再次核对或手动重试创建。")}
+          </p>
+          {checked.error !== undefined && <ErrorNotice error={checked.error} />}
+          <button type="button" className="button ghost" disabled={checked.loading}
+            onClick={() => setLookupAttempt((attempt) => attempt + 1)}>核对创建状态</button>
+        </div>}
         <div className="workloads-controls">
-          <button type="submit" className="button primary" disabled={saving || !servers.data?.length || artifactUnavailable}>
+          <button type="submit" className="button primary" disabled={saving || !servers.data?.length || artifactUnavailable || Boolean(lookupBlocked)}>
             {saving ? "保存中…" : "创建配置"}
           </button>
           <button type="button" className="button ghost" disabled={saving} onClick={onClose}>取消</button>
@@ -891,6 +934,13 @@ function EditWorkload({ api, id, refresh, onClose, onSaved }: {
   );
 }
 
+function selectRevision(data: Workload) {
+  if (!data?.id || !Number.isInteger(data.config_revision) || data.config_revision < 1) {
+    throw new Error("无法确认最新配置修订。");
+  }
+  return { id: data.id, revision: data.config_revision };
+}
+
 function WorkloadEditor({ api, item, refresh, onClose, onSaved }: {
   api: Api;
   item: EditableWorkload;
@@ -898,30 +948,36 @@ function WorkloadEditor({ api, item, refresh, onClose, onSaved }: {
   onClose: (refreshDetail?: boolean) => void;
   onSaved: () => void;
 }) {
-  const [state, setState] = useState<"idle" | "saving" | "uncertain" | "checking" | "stale">("idle");
+  const [saving, setSaving] = useState(false);
+  const [checkAttempt, setCheckAttempt] = useState(0);
   const [error, setError] = useState<unknown>();
   const inFlight = useRef(false);
   const path = workloadPath(item.id);
   const artifacts = useLoad(api, item.type === "binary" ? "/artifacts" : undefined, refresh, selectArtifacts);
   const additionalSpec = Object.fromEntries(Object.entries(item.spec_json)
     .filter(([key]) => !primarySpecFields[item.type].includes(key)));
-  const busy = state === "saving" || state === "checking";
-  const errorField = error instanceof ApiError ? error.details?.field : undefined;
+  const checked = useLoad(api, checkAttempt ? path : undefined, checkAttempt, selectRevision);
+  const checking = checkAttempt > 0 && checked.loading;
+  const revision = checkAttempt > 0 && !checking && checked.error === undefined && checked.data?.id === item.id
+    ? checked.data.revision : undefined;
+  const busy = saving || checking;
+  const canSave = !busy && (checkAttempt === 0 || revision === item.config_revision);
+  const errorField = workloadErrorField(error);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || state !== "idle") return;
+    if (inFlight.current || !canSave) return;
     const form = event.currentTarget;
     setError(undefined);
     try {
       const patch = workloadPatch(item, new FormData(form));
       if (!Object.keys(patch).length) throw new Error("没有需要保存的变更。");
       inFlight.current = true;
-      setState("saving");
+      setSaving(true);
       const { data } = await api<Workload>(path, {
         method: "PATCH",
         ...jsonBody(patch),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(saveTimeoutMs),
       });
       if (data?.id !== item.id || !Number.isInteger(data.config_revision) || data.config_revision <= item.config_revision) {
         throw new Error("保存响应中缺少新的配置修订。");
@@ -929,26 +985,11 @@ function WorkloadEditor({ api, item, refresh, onClose, onSaved }: {
       if (form.isConnected) onSaved();
     } catch (failure) {
       setError(failure);
-      setState(inFlight.current && !isDefinitiveRejection(failure) ? "uncertain" : "idle");
+      if (inFlight.current && !isSaveRejection(failure)) setCheckAttempt((attempt) => attempt + 1);
+      else setCheckAttempt(0);
     } finally {
       inFlight.current = false;
-    }
-  }
-
-  async function checkSavedRevision() {
-    if (inFlight.current || state !== "uncertain") return;
-    inFlight.current = true;
-    setState("checking");
-    setError(undefined);
-    try {
-      const { data } = await api<Workload>(path, { signal: AbortSignal.timeout(10_000) });
-      if (data?.id !== item.id || !Number.isInteger(data.config_revision)) throw new Error("无法确认最新配置修订。");
-      setState(data.config_revision === item.config_revision ? "idle" : "stale");
-    } catch (failure) {
-      setError(failure);
-      setState("uncertain");
-    } finally {
-      inFlight.current = false;
+      setSaving(false);
     }
   }
 
@@ -977,21 +1018,27 @@ function WorkloadEditor({ api, item, refresh, onClose, onSaved }: {
           </label>
         </details>
       </fieldset>
+      {item.deployed_revision === 0 && <p className="muted">尚未写入远端的草稿，保存时会复查 <code>{item.slug}</code> 对应的工作目录。核验失败时保留原配置和修订号。</p>}
       {artifacts.error !== undefined && <ErrorNotice error={artifacts.error} />}
       {error !== undefined && <ErrorNotice error={error} />}
       {typeof errorField === "string" && <p className="muted">请检查字段 <code>{errorField}</code>。</p>}
-      {state === "uncertain" && <p className="muted" role="status">保存结果待确认。请先检查服务器上的配置修订。</p>}
-      {state === "stale" && <p className="muted" role="status">服务器上的配置修订已更新。请关闭表单后重新打开，读取最新配置。</p>}
+      {checkAttempt > 0 && <div className="workloads-notice">
+        <p role="status">保存回执不明。{checking ? "正在读取最新配置修订…" : revision === undefined
+          ? "暂时无法确认最新配置，请再次核对。" : revision === item.config_revision
+          ? `当前仍为修订 ${revision}，可核对后手动重试。`
+          : `当前为修订 ${revision}，编辑时为修订 ${item.config_revision}。请保留需要的输入，重新打开编辑器核对最新配置。`}</p>
+        {checked.error !== undefined && <ErrorNotice error={checked.error} />}
+      </div>}
       <div className="workloads-controls">
-        <button type="submit" className="button primary" disabled={state !== "idle"}>
-          {state === "saving" ? "保存中…" : "保存配置"}
+        <button type="submit" className="button primary" disabled={!canSave}>
+          {saving ? "保存中…" : "保存配置"}
         </button>
-        {(state === "uncertain" || state === "checking") && (
-          <button type="button" className="button" disabled={busy} onClick={() => { void checkSavedRevision(); }}>
-            {state === "checking" ? "检查中…" : "核对保存状态"}
+        {checkAttempt > 0 && (
+          <button type="button" className="button" disabled={busy} onClick={() => setCheckAttempt((attempt) => attempt + 1)}>
+            {checking ? "检查中…" : "核对保存状态"}
           </button>
         )}
-        <button type="button" className="button ghost" disabled={busy} onClick={() => onClose(state !== "idle")}>取消</button>
+        <button type="button" className="button ghost" disabled={busy} onClick={() => onClose(checkAttempt > 0)}>取消</button>
       </div>
     </form>
   );
