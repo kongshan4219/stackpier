@@ -16,6 +16,7 @@
 | 确认模块边界、状态所有权、执行/存储/并发机制与架构决定 | [系统架构设计](architecture/architecture-design.md) |
 | 查阅 HTTP 端点与错误码 / 配置与 SQLite Schema / 远端落盘格式 | [API 协议规范](spec/api-protocol-spec.md)、[数据模型规范](spec/data-model-spec.md)、[远端运行时规范](spec/remote-runtime-spec.md) |
 | 设计测试、核对发布门槛或执行里程碑验收 | [验收与测试规范](acceptance/acceptance-spec.md) |
+| 核对 systemd 卸载时的缺失诊断、目标身份与重试结果 | [systemd 卸载目标身份实机复验](acceptance/systemd-remove-unit-verification.md) |
 | 查阅里程碑的实际验收结果与未测范围 | [M4 本地复验](acceptance/m4-local-verification.md)、[M4 首轮实机验收](acceptance/m4-linux-verification.md)、[M4 Linux 复验](acceptance/m4-linux-reverification.md)、[M4 合并后定向复验](acceptance/m4-final-verification.md)、[M4 合入主分支前复验](acceptance/m4-merge-verification.md)、[M5 Linux 实机验收](acceptance/m5-linux-verification.md) |
 
 ## 工程规范
