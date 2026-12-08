@@ -327,12 +327,12 @@ func TestComposeRemoveUnboundMappingDraftBlockedByGlobalEngineVolume(t *testing.
 }
 
 func TestComposeFirstDeployWithoutMappingsChecksExistingDirectory(t *testing.T) {
-	for _, nonempty := range []bool{false, true} {
-		name := "empty"
-		if nonempty {
-			name = "residual"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"empty", apperr.CodeConflict},
+		{"residual", apperr.CodeConflict},
+		{"unverifiable", apperr.CodeSSHAuthFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newMappingOpsHarness(t, true)
 			seedM4Server(t, h.db, "srv-1", server.StatusOnline)
 			old := createComposeMappingDraft(t, h, nil)
@@ -341,28 +341,24 @@ func TestComposeFirstDeployWithoutMappingsChecksExistingDirectory(t *testing.T) 
 			}
 			w := createComposeMappingDraft(t, h, nil)
 			const dir = "/opt/stackpier/workloads/app"
-			h.remote.failCmdSubstr = "test ! -e '" + dir + "'"
-			if nonempty {
+			switch tc.name {
+			case "empty":
+				h.remote.dirExists = true
+			case "residual":
 				h.remote.dirResiduals = []string{dir + "/.old", dir + "/data"}
+			case "unverifiable":
+				h.remote.transportErrSubstr = "STACKPIER_CHECK_DIR_ABSENT"
 			}
 			dep, err := h.ops.Enqueue(t.Context(), w.ID, task.ActionDeploy, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			done := waitM4Task(t, h.tasks, dep.ID)
-			if !nonempty {
-				if done.Status != task.StatusSucceeded {
-					t.Fatalf("empty directory: %s %s", done.ErrorCode, done.ErrorMessage)
-				}
-				return
+			if done.Status != task.StatusFailed || done.ErrorCode != tc.code || queryWorkloadRemoteTouched(t, h.db, w.ID) {
+				t.Fatalf("task status=%s code=%s message=%s, want untouched draft and failed %s", done.Status, done.ErrorCode, done.ErrorMessage, tc.code)
 			}
-			if done.ErrorCode != apperr.CodeConflict || queryWorkloadRemoteTouched(t, h.db, w.ID) {
-				t.Fatalf("residual directory: %s %s", done.ErrorCode, done.ErrorMessage)
-			}
-			for _, part := range append([]string{"namespace_residuals_exist"}, h.remote.dirResiduals...) {
-				if !strings.Contains(done.ErrorMessage, part) {
-					t.Errorf("task error %q missing %q", done.ErrorMessage, part)
-				}
+			if tc.code == apperr.CodeConflict && (!strings.Contains(done.ErrorMessage, "namespace_residuals_exist") || !strings.Contains(done.ErrorMessage, dir)) {
+				t.Errorf("task error %q missing conflict reason or occupied path %s", done.ErrorMessage, dir)
 			}
 			if len(done.MappingResults) != 0 || done.SyncFailureStage != "" {
 				t.Fatal("unmapped task reported mapping failure fields")

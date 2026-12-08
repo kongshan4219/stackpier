@@ -77,6 +77,8 @@ func (f *runtimeFakeRemote) Exec(_ context.Context, _ remote.Target, cmd string)
 	f.mu.Unlock()
 
 	switch {
+	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT"):
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_ABSENT\n"}, nil
 	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY"):
 		return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
 	case strings.Contains(cmd, "probe_client DIRECT"):

@@ -343,8 +343,12 @@ func PathsOverlap(a, b string) bool {
 	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func checkNamespaceMappingResidualsTx(ctx context.Context, tx *sql.Tx, serverID, workloadDir string) error {
-	rows, err := tx.QueryContext(ctx, `
+type rowsQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func checkNamespaceMappingResiduals(ctx context.Context, db rowsQuerier, serverID, workloadDir string) error {
+	rows, err := db.QueryContext(ctx, `
 		SELECT target_path
 		FROM workload_mapping_targets
 		WHERE server_id = ?

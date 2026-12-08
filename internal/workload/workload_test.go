@@ -15,6 +15,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/workload"
+	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
 func openTestDB(t *testing.T) *sql.DB {
@@ -63,6 +64,18 @@ func assertAppError(t *testing.T, err error, wantStatus int, wantCode string) *a
 		t.Fatalf("AppError = (%d, %q, %q, %#v), want (%d, %q)", appErr.Status, appErr.Code, appErr.Message, appErr.Details, wantStatus, wantCode)
 	}
 	return appErr
+}
+
+func absentDraftDirectory(context.Context, string, driver.WorkloadRef) error { return nil }
+
+func TestDraftSaveRequiresDirectoryCheck(t *testing.T) {
+	db := openTestDB(t)
+	seedServer(t, db, "srv", "online")
+	svc := workload.NewService(db, nil, nil)
+	in := workload.CreateInput{ServerID: "srv", Slug: "draft", Name: "Draft", Type: workload.TypeSystemdService, Spec: json.RawMessage(`{"exec_start":"/bin/true"}`)}
+	if _, err := svc.Create(t.Context(), in); err == nil {
+		t.Fatal("Create saved a draft without verifying the remote directory")
+	}
 }
 
 func TestManagedNamespaceHelpers(t *testing.T) {
@@ -136,7 +149,7 @@ func TestService_SpecValidationAndNormalization(t *testing.T) {
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
 	seedArtifact(t, db, "art-1")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	// Binary defaults & normalization: mode "600" -> "0600", omitted mode -> "0644", omitted restart_policy -> "on-failure".
 	created, err := svc.Create(context.Background(), workload.CreateInput{
@@ -330,7 +343,7 @@ func TestService_ArtifactReferenceCheckAndDeployHelpers(t *testing.T) {
 	seedServer(t, db, "srv-1", "online")
 	seedArtifact(t, db, "art-1")
 	seedArtifact(t, db, "art-2")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	w1, err := svc.Create(context.Background(), workload.CreateInput{
 		ServerID: "srv-1", Slug: "app-1", Name: "App 1", Type: workload.TypeBinary,
@@ -469,7 +482,7 @@ func TestStrictJSONRejectsCaseVariantKeys(t *testing.T) {
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
 	seedArtifact(t, db, "art-1")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	specCases := []struct {
 		name string
@@ -525,7 +538,7 @@ func TestService_SystemdBackslashAndExecStartValidation(t *testing.T) {
 
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	badInputs := []struct {
 		name string
@@ -703,7 +716,7 @@ func TestService_ConfigFilesPrefixConflictAndSafeCharset(t *testing.T) {
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
 	seedArtifact(t, db, "art-1")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	badCases := []struct {
 		name string
@@ -786,7 +799,7 @@ func TestService_EmptyPatchRejectedWithoutRevisionIncrement(t *testing.T) {
 
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	created, err := svc.Create(context.Background(), workload.CreateInput{
 		ServerID: "srv-1",
@@ -833,7 +846,7 @@ func TestService_ApplyDeploySuccessTxPreservesConcurrentPatchRevision(t *testing
 
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	created, err := svc.Create(context.Background(), workload.CreateInput{
 		ServerID: "srv-1",
@@ -903,7 +916,7 @@ func TestService_ForeignKeyConstraintFallbackMapsToNotFound(t *testing.T) {
 	t.Run("create missing server fk race", func(t *testing.T) {
 		db := openTestDB(t)
 		seedServer(t, db, "srv-fk", "online")
-		svc := workload.NewService(db, nil)
+		svc := workload.NewService(db, nil, absentDraftDirectory)
 
 		if _, err := db.ExecContext(context.Background(), `
 			CREATE TRIGGER race_delete_server BEFORE INSERT ON workloads
@@ -932,7 +945,7 @@ func TestService_ForeignKeyConstraintFallbackMapsToNotFound(t *testing.T) {
 		db := openTestDB(t)
 		seedServer(t, db, "srv-fk", "online")
 		seedArtifact(t, db, "art-fk")
-		svc := workload.NewService(db, nil)
+		svc := workload.NewService(db, nil, absentDraftDirectory)
 
 		if _, err := db.ExecContext(context.Background(), `
 			CREATE TRIGGER race_delete_artifact_create BEFORE INSERT ON workload_artifact_refs
@@ -962,7 +975,7 @@ func TestService_ForeignKeyConstraintFallbackMapsToNotFound(t *testing.T) {
 		seedServer(t, db, "srv-fk", "online")
 		seedArtifact(t, db, "art-1")
 		seedArtifact(t, db, "art-2")
-		svc := workload.NewService(db, nil)
+		svc := workload.NewService(db, nil, absentDraftDirectory)
 
 		w, err := svc.Create(context.Background(), workload.CreateInput{
 			ServerID: "srv-fk",
@@ -999,7 +1012,7 @@ func TestService_EnvValidationErrorDoesNotEchoSensitiveValues(t *testing.T) {
 
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	const secretVal = "TOP_SECRET_CREDENTIAL_847291"
 	cases := []struct {
@@ -1035,7 +1048,7 @@ func TestWorkload_DockerComposeSpecAndPatch(t *testing.T) {
 
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	const composeYAML = "services:\n  web:\n    image: nginx:alpine\n"
 	created, err := svc.Create(context.Background(), workload.CreateInput{
@@ -1215,7 +1228,7 @@ func TestWorkload_SystemdTimerSpecAndPatch(t *testing.T) {
 
 	db := openTestDB(t)
 	seedServer(t, db, "srv-1", "online")
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 
 	// 1. ExecStart-only defaults: desired_state="enabled", schedule_type="on_calendar", persistent=true.
 	timerExec, err := svc.Create(context.Background(), workload.CreateInput{

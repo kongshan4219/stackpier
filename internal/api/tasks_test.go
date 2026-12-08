@@ -20,6 +20,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload"
+	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
 const (
@@ -48,7 +49,7 @@ func setupTaskAPIEnv(t *testing.T, runner task.Runner) *taskAPIEnv {
 	logger := slog.New(slog.NewTextHandler(&apiSyncBuffer{}, nil))
 	serverRepo := server.NewRepository(db)
 	serverSvc := server.NewService(serverRepo, &countingRemoteExecutor{}, 30, 10, logger)
-	workloadSvc := workload.NewService(db, logger)
+	workloadSvc := workload.NewService(db, logger, func(context.Context, string, driver.WorkloadRef) error { return nil })
 	taskSvc := task.NewService(
 		db,
 		runner,

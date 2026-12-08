@@ -17,6 +17,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/artifact"
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/server"
+	"github.com/kongshan4219/stackpier/internal/workload/driver"
 	"modernc.org/sqlite"
 )
 
@@ -30,18 +31,22 @@ const (
 // with 409 WORKLOAD_BUSY.
 type ActiveTaskCheck func(ctx context.Context, tx *sql.Tx, workloadID string) (activeTaskID string, err error)
 
+// DraftDirectoryCheck verifies the canonical workload directory is absent on the target.
+type DraftDirectoryCheck func(ctx context.Context, workloadType string, ref driver.WorkloadRef) error
+
 // Service manages workload configuration persistence, validation, and artifact references.
 type Service struct {
-	db      *sql.DB
-	servers *server.Repository
-	logger  *slog.Logger
+	db             *sql.DB
+	servers        *server.Repository
+	logger         *slog.Logger
+	checkDirectory DraftDirectoryCheck
 
 	checkMu         sync.RWMutex
 	activeTaskCheck ActiveTaskCheck
 }
 
 // NewService constructs a workload domain service backed by db.
-func NewService(db *sql.DB, logger *slog.Logger) *Service {
+func NewService(db *sql.DB, logger *slog.Logger, check DraftDirectoryCheck) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -50,9 +55,10 @@ func NewService(db *sql.DB, logger *slog.Logger) *Service {
 		servers = server.NewRepository(db)
 	}
 	return &Service{
-		db:      db,
-		servers: servers,
-		logger:  logger,
+		db:             db,
+		servers:        servers,
+		logger:         logger,
+		checkDirectory: check,
 	}
 }
 
@@ -91,9 +97,36 @@ const workloadSelectJoinColumns = `
 	s.status
 `
 
-// Create validates input, verifies server/artifact existence and per-server slug uniqueness
-// inside a single transaction, inserts the workload draft (deployed_revision = 0), and records
-// its artifact reference when type is binary.
+// beginConfigWrite runs under the repository's server gate. SSH may need the only SQLite
+// connection to persist a learned host key. Finish local reads before invoking the driver.
+func (s *Service) beginConfigWrite(ctx context.Context, srv server.Server, workloadType, slug string, pristine bool) (*sql.Tx, error) {
+	if !pristine {
+		return s.db.BeginTx(ctx, nil)
+	}
+	dir := WorkloadDir(srv.ManagedRoot, slug)
+	if err := checkNamespaceMappingResiduals(ctx, s.db, srv.ID, dir); err != nil {
+		return nil, err
+	}
+	if s.checkDirectory == nil {
+		return nil, errors.New("draft directory check is not configured")
+	}
+	ref := driver.WorkloadRef{Target: s.servers.RemoteTarget(srv), ManagedRoot: srv.ManagedRoot, Slug: slug, WorkloadDir: dir}
+	if err := s.checkDirectory(ctx, workloadType, ref); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	// A task can publish mapping history while the remote check is in flight.
+	if err := checkNamespaceMappingResiduals(ctx, tx, srv.ID, dir); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// Create validates the draft namespace and atomically records configuration and references.
 func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -149,17 +182,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 	}
 	defer release()
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Workload{}, fmt.Errorf("begin create workload tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	var serverStatus, managedRoot string
-	err = tx.QueryRowContext(ctx, `SELECT status, managed_root FROM servers WHERE id = ?`, serverID).Scan(&serverStatus, &managedRoot)
-	if errors.Is(err, sql.ErrNoRows) {
+	srv, err := s.servers.GetByID(ctx, serverID)
+	if errors.Is(err, server.ErrNotFound) {
 		return Workload{}, resourceNotFound("server", serverID)
 	}
 	if err != nil {
@@ -170,7 +194,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 	if in.DataMappings != nil {
 		inputDM = *in.DataMappings
 	}
-	normDM, parsedEntries, err := ParseAndValidateDataMappings(inputDM, in.Type, specJSON, managedRoot, in.Slug)
+	normDM, parsedEntries, err := ParseAndValidateDataMappings(inputDM, in.Type, specJSON, srv.ManagedRoot, in.Slug)
 	if err != nil {
 		return Workload{}, err
 	}
@@ -181,7 +205,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 
 	if artifactID != "" {
 		var exists int
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM artifacts WHERE id = ?`, artifactID).Scan(&exists)
+		err = s.db.QueryRowContext(ctx, `SELECT 1 FROM artifacts WHERE id = ?`, artifactID).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Workload{}, resourceNotFound("artifact", artifactID)
 		}
@@ -191,7 +215,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 	}
 
 	var dup int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM workloads WHERE server_id = ? AND slug = ?`, serverID, in.Slug).Scan(&dup)
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM workloads WHERE server_id = ? AND slug = ?`, serverID, in.Slug).Scan(&dup)
 	if err == nil {
 		return Workload{}, slugConflictError()
 	}
@@ -199,9 +223,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		return Workload{}, fmt.Errorf("check slug uniqueness: %w", err)
 	}
 
-	if err := checkNamespaceMappingResidualsTx(ctx, tx, serverID, WorkloadDir(managedRoot, in.Slug)); err != nil {
+	tx, err := s.beginConfigWrite(ctx, srv, in.Type, in.Slug, true)
+	if err != nil {
 		return Workload{}, err
 	}
+	defer tx.Rollback()
 	if err := checkCrossWorkloadMappingConflictsTx(ctx, tx, serverID, "", parsedEntries); err != nil {
 		return Workload{}, err
 	}
@@ -267,7 +293,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Workload, error) 
 		return Workload{}, fmt.Errorf("commit create workload tx: %w", err)
 	}
 
-	finalizeWorkloadDTO(&w, serverStatus)
+	finalizeWorkloadDTO(&w, srv.Status)
 	s.logger.Info("workload created",
 		slog.String("workload_id", w.ID),
 		slog.String("server_id", w.ServerID),
@@ -384,7 +410,7 @@ func (s *Service) GetByIDTx(ctx context.Context, tx *sql.Tx, id string) (Workloa
 }
 
 // Patch updates mutable desired configuration fields (name, description, spec, env, desired_state),
-// increments config_revision without modifying deployed_revision or calling remote hosts,
+// verifies the directory for untouched drafts, increments config_revision,
 // and updates workload_artifact_refs within the same transaction.
 func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload, error) {
 	if ctx == nil {
@@ -413,28 +439,13 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 	}
 	defer release()
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	existing, err := s.Get(ctx, id)
 	if err != nil {
-		return Workload{}, fmt.Errorf("begin patch workload tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	row := tx.QueryRowContext(ctx,
-		`SELECT `+workloadSelectJoinColumns+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
-		id,
-	)
-	existing, serverStatus, err := scanWorkloadWithServerStatus(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Workload{}, resourceNotFound("workload", id)
-	}
-	if err != nil {
-		return Workload{}, fmt.Errorf("query workload for patch: %w", err)
+		return Workload{}, err
 	}
 
-	var managedRoot string
-	if err := tx.QueryRowContext(ctx, `SELECT managed_root FROM servers WHERE id = ?`, existing.ServerID).Scan(&managedRoot); err != nil {
+	srv, err := s.servers.GetByID(ctx, existing.ServerID)
+	if err != nil {
 		return Workload{}, fmt.Errorf("query server managed_root for patch: %w", err)
 	}
 
@@ -476,7 +487,7 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		}
 		if artifactID != "" {
 			var exists int
-			err = tx.QueryRowContext(ctx, `SELECT 1 FROM artifacts WHERE id = ?`, artifactID).Scan(&exists)
+			err = s.db.QueryRowContext(ctx, `SELECT 1 FROM artifacts WHERE id = ?`, artifactID).Scan(&exists)
 			if errors.Is(err, sql.ErrNoRows) {
 				return Workload{}, resourceNotFound("artifact", artifactID)
 			}
@@ -493,14 +504,9 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		next.DataMappings = in.DataMappings.Clone()
 	}
 	if in.DataMappings != nil || (in.Spec != nil && !next.DataMappings.IsEmpty()) {
-		normDM, entries, err := ParseAndValidateDataMappings(next.DataMappings, existing.Type, next.Spec, managedRoot, existing.Slug)
+		normDM, entries, err := ParseAndValidateDataMappings(next.DataMappings, existing.Type, next.Spec, srv.ManagedRoot, existing.Slug)
 		if err != nil {
 			return Workload{}, err
-		}
-		if in.DataMappings != nil {
-			if err := checkCrossWorkloadMappingConflictsTx(ctx, tx, existing.ServerID, existing.ID, entries); err != nil {
-				return Workload{}, err
-			}
 		}
 		next.DataMappings = normDM
 		parsedEntries = entries
@@ -518,6 +524,23 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		return Workload{}, fmt.Errorf("marshal patched data_mappings: %w", err)
 	}
 
+	var pristine bool
+	if err := s.db.QueryRowContext(ctx, `SELECT deployed_revision=0 AND remote_touched=0 FROM workloads WHERE id=?`, id).Scan(&pristine); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Workload{}, resourceNotFound("workload", id)
+		}
+		return Workload{}, err
+	}
+	tx, err := s.beginConfigWrite(ctx, srv, existing.Type, existing.Slug, pristine)
+	if err != nil {
+		return Workload{}, err
+	}
+	defer tx.Rollback()
+	if in.DataMappings != nil {
+		if err := checkCrossWorkloadMappingConflictsTx(ctx, tx, existing.ServerID, existing.ID, parsedEntries); err != nil {
+			return Workload{}, err
+		}
+	}
 	next.ConfigRevision = existing.ConfigRevision + 1
 	next.UpdatedAt = clock.FormatRFC3339(clock.Now())
 
@@ -543,6 +566,11 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		id,
 	); err != nil {
 		return Workload{}, fmt.Errorf("update workload: %w", err)
+	}
+	// Task completion or deletion may have raced the SSH read.
+	next, _, err = s.GetByIDTx(ctx, tx, id)
+	if err != nil {
+		return Workload{}, err
 	}
 
 	if newArtifactID != "" {
@@ -578,7 +606,6 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Workload
 		return Workload{}, fmt.Errorf("commit patch workload tx: %w", err)
 	}
 
-	finalizeWorkloadDTO(&next, serverStatus)
 	s.logger.Info("workload patched",
 		slog.String("workload_id", next.ID),
 		slog.Int("config_revision", next.ConfigRevision),

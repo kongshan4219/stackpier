@@ -56,13 +56,14 @@
 
 - `slug` 正则：`^[a-z0-9][a-z0-9-]{0,47}$`（1–48 位小写字母、数字与连字符，以字母或数字开头），在同一 `server_id` 内唯一。
 - **远端独占目录**：`<managed_root>/workloads/<slug>/`（简称 `<workload_dir>`，同时作为首版 `data_mappings` 远端相对目标的解析起点）。
+- 新建草稿，或编辑 `deployed_revision = 0` 且 `remote_touched = 0` 的草稿时，须在保存前只读确认 `<workload_dir>` 路径不存在。路径上有目录（含空目录）、文件或符号链接（含断链），均视为占用。无法核验时也拒绝保存。此检查不改变 `remote_touched`。已部署或已进入远端变更阶段的工作负载可编辑自身配置。首次部署任务须在进入远端变更前复查同一路径，即使未配置映射也须复查。路径已被占用或无法核验时，任务失败。
 - **受管 `systemd` 单元名**：
   - 服务单元：`/etc/systemd/system/stackpier-<slug>.service`
   - 定时单元：`/etc/systemd/system/stackpier-<slug>.timer`
 - **受管 Docker Compose 项目名**：`-p stackpier-<slug>`。
 - **驱动防御断言**：写入、启停、读取日志或删除前校验目标单元或项目名称及受管路径。三种 systemd 负载和已绑定 Engine 的 Compose 负载在卸载变更前检查 `/proc/self/mountinfo`，执行目录清理前再次检查。存在需保留的映射目标时按 §3.5 实施保目标差集清理，挂载点与外部占用检查按**实际待删除的路径集合**执行（无保留目标时按整目录检查）；待删区域本身或其下存在挂载点、外部占用或无法完成检查时，不得删除该目录且任务不得报卸载成功，保留目录及工作负载记录供重试。Compose 还要按待删范围检查 §3.3 所列的 Engine 侧路径占用。未触及远端的 Compose 草稿须只读确认目录及项目的容器、网络和卷均不存在，方可完成保卷卸载。若有本工作负载进入映射写入的证据、尚无成功部署且尚未绑定 Engine，则须确认正式 `compose.yaml` 和 `.env` 不存在且项目资源为空，再对实际待删范围复查 Engine 占用和宿主挂载点，按 §3.5 保留映射目标。两种卸载均不得绑定 Engine 或接管同名项目。
 
-**systemd 卸载的实现边界。** 三种 systemd 驱动目前都会对从未写入远端的草稿执行远端卸载流程，可能清理既有目录。此类草稿可使用工作负载的本地删除接口。卸载对占用的复查限于宿主挂载表；Docker Engine 的引用检查在 Compose 驱动中执行。`binary` 和 `systemd_service` 对停止失败的诊断也有歧义，依赖项缺失可能被判为目标单元缺失，导致清理继续。
+**systemd 卸载的实现边界。** 对未部署且从未进入远端变更阶段的草稿，三种 systemd 驱动执行 `remove` 时必须保留远端原有数据。此类草稿也可使用工作负载的本地删除接口。卸载对占用的复查限于宿主挂载表；Docker Engine 的引用检查在 Compose 驱动中执行。`binary` 和 `systemd_service` 对停止失败的诊断也有歧义，依赖项缺失可能被判为目标单元缺失，导致清理继续。
 
 ### 2.3 环境变量文件合同
 
@@ -150,7 +151,7 @@
   - **远端目标（首版）**：仅允许无前导 `/` 的相对路径，直接拼接到 `<workload_dir>/`（禁止 `/` 开头，不突破 `managed_root` 命名空间）。不创建按工作负载 ID 分配的数据根，不注入 `STACKPIER_DATA_DIR`。
 - **触发时机与同 `slug` 残留兜底**：
   - 仅在 `deploy` 执行时按任务受理快照重读后端源内容并同步（`config_revision == deployed_revision` 同样同步）；`start`、`stop`、`restart`、`trigger`、状态同步与 `remove` 均不触发。
-  - 创建同 `slug` 的工作负载时核对本地映射历史；创建通过后，首次 `deploy` 任务在进入远端变更前再检查 `<workload_dir>`。远端目录非空时，已受理的任务以 `error_code=CONFLICT` 失败，`error_message` 记录原因 `namespace_residuals_exist` 和残留路径，管理员须先清理目录再部署。
+  - 创建同 `slug` 的工作负载时核对本地映射历史。首次 `deploy` 按 §2.2 复查 `<workload_dir>` 时发现占用，已受理的任务以 `error_code=CONFLICT` 失败，`error_message` 记录原因 `namespace_residuals_exist` 和占用路径。
 - **阶段一（准备整批数据）**：
   - 不配置单文件或整批同步体积/文件数上限。扫描后端本地源时**跟随符号链接**并按目标普通文件/目录内容读取；遇到源缺失、断链、循环符号链接、类型不符、特殊文件（FIFO/socket/设备文件）、不可读或扫描不完整时部署失败，所有正式目标保持原状。
   - 全量数据经 `RemoteExecutor`（纯 Go SSH/SFTP）传输至任务私有远端暂存区 `/tmp/stackpier-stage-<task_id>-<rand>`（无论成败均须清理），校验内容摘要、权限位与目录清单（含空子目录）。

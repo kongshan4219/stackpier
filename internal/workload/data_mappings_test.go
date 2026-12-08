@@ -20,7 +20,7 @@ func setupDataMappingTestEnv(t *testing.T) (*sql.DB, *workload.Service, string, 
 	artID := "art-dm-1"
 	seedServer(t, db, srvID, "online")
 	seedArtifact(t, db, artID)
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 	return db, svc, srvID, artID
 }
 
@@ -233,6 +233,9 @@ func TestDataMappings_LifecycleRefsAndSameSlugResiduals(t *testing.T) {
 
 	// Simulate target /opt/stackpier/workloads/svc-map/config/a.yaml was synced.
 	targetA := "/opt/stackpier/workloads/svc-map/config/a.yaml"
+	if _, err := db.ExecContext(ctx, `UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE workload_mapping_targets SET sync_state='synced', last_synced_at='2026-01-01T00:00:00+08:00' WHERE server_id=? AND target_path=?`, srvID, targetA); err != nil {
 		t.Fatalf("mark targetA synced: %v", err)
 	}

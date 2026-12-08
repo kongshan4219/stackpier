@@ -374,6 +374,13 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 		}, nil
 	}
 
+	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT") {
+		if len(h.dirResiduals) > 0 {
+			return remote.CommandResult{Stdout: "STACKPIER_DIR_EXISTS\n"}, nil
+		}
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_ABSENT\n"}, nil
+	}
+
 	// First-deploy residual check of the workload directory.
 	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
 		if len(h.dirResiduals) > 0 {

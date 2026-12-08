@@ -18,7 +18,7 @@ import (
 )
 
 type dataMappingDriver interface {
-	CheckWorkloadDirEmpty(ctx context.Context, target remote.Target, managedRoot, slug, workloadDir string) error
+	CheckWorkloadDirAbsent(ctx context.Context, target remote.Target, managedRoot, slug, workloadDir string) error
 	SyncDataMappings(ctx context.Context, req driver.SyncDataMappingsRequest) (driver.SyncDataMappingsResult, error)
 }
 
@@ -70,7 +70,7 @@ func (o *Operations) syncDeployMappings(ctx context.Context, e *task.Execution, 
 	}
 	workloadDir := WorkloadDir(ref.ManagedRoot, w.Slug)
 	if firstDeploy {
-		if err := drv.CheckWorkloadDirEmpty(ctx, ref.Target, ref.ManagedRoot, w.Slug, workloadDir); err != nil {
+		if err := drv.CheckWorkloadDirAbsent(ctx, ref.Target, ref.ManagedRoot, w.Slug, workloadDir); err != nil {
 			return fail(task.SyncFailureStagePrepare, err)
 		}
 	}

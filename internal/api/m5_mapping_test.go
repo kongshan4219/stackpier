@@ -170,6 +170,17 @@ func (h *m5MappingHost) Exec(ctx context.Context, target remote.Target, cmd stri
 		}
 		return remote.CommandResult{Stdout: "UID=0\nUSER=root\nSUDO_OK=true\n"}, nil
 
+	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT"):
+		recordCmd()
+		m := m5CheckDirEmptyRe.FindStringSubmatch(cmd)
+		if len(m) != 2 {
+			return remote.CommandResult{}, fmt.Errorf("missing workload directory in probe")
+		}
+		if h.hasRemoteTarget(target.ServerID, m[1]) || len(h.residualsUnder(target.ServerID, m[1])) > 0 {
+			return remote.CommandResult{Stdout: "STACKPIER_DIR_EXISTS\n"}, nil
+		}
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_ABSENT\n"}, nil
+
 	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY"):
 		recordCmd()
 		wd := ""
@@ -324,7 +335,7 @@ func (h *m5MappingHost) residualsUnder(serverID, wd string) []string {
 	found := make(map[string]struct{})
 	h.m5Mu.Lock()
 	for p := range h.remoteTargets[serverID] {
-		if p == wd || strings.HasPrefix(p, prefix) {
+		if strings.HasPrefix(p, prefix) {
 			rel := strings.TrimPrefix(p, prefix)
 			top := strings.SplitN(rel, "/", 2)[0]
 			if top != "" {
@@ -803,6 +814,91 @@ func TestM5_MappingTargetEndpointsAuthAndStrictProtocol(t *testing.T) {
 	}
 }
 
+func TestDraftNamespaceCreateAndPatchHTTP(t *testing.T) {
+	env := setupM5APIEnv(t)
+	srv := env.createServer(t, "primary", "192.0.2.53", "root", false)
+	peer := env.createServer(t, "peer", "192.0.2.54", "root", false)
+	const body = `{"server_id":%q,"slug":"draft","name":"Display Name","type":"systemd_service","spec":{"exec_start":"/bin/true"},"data_mappings":{"file":["src:data"]}}`
+	const dir = "/opt/stackpier/workloads/draft"
+	env.host.setRemoteTarget(srv.ID, dir, workload.MappingKindDirectory)
+	post := func() *httptest.ResponseRecorder {
+		return doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, m4TestMasterKey, fmt.Sprintf(body, srv.ID))
+	}
+	assertOccupied := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		details := decodeAPIError(t, rec, http.StatusConflict, apperr.CodeConflict)
+		paths, _ := details["paths"].([]any)
+		if details["reason"] != "namespace_residuals_exist" || len(paths) != 1 || paths[0] != dir {
+			t.Fatalf("occupied directory details = %#v", details)
+		}
+	}
+	assertOccupied(post())
+	env.createWorkload(t, fmt.Sprintf(body, peer.ID))
+	env.host.removeRemoteTarget(srv.ID, dir)
+	w := decodeWorkloadData(t, post(), http.StatusCreated)
+	env.host.setRemoteTarget(srv.ID, dir, workload.MappingKindDirectory)
+	before := env.host.commandCount()
+	dup := decodeAPIError(t, post(), http.StatusConflict, apperr.CodeConflict)
+	if dup["field"] != "slug" || env.host.commandCount() != before {
+		t.Fatalf("local duplicate should precede SSH: %#v", dup)
+	}
+	patch := func() *httptest.ResponseRecorder {
+		return doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+w.ID, m4TestMasterKey, `{"name":"renamed","data_mappings":{}}`)
+	}
+	assertOccupied(patch())
+	got := decodeWorkloadData(t, doJSONRequest(t, env.handler, http.MethodGet, workloadsURL+"/"+w.ID, m4TestMasterKey, ""), http.StatusOK)
+	if got.ConfigRevision != 1 || got.Name != w.Name || !slices.Equal(got.DataMappings.File, w.DataMappings.File) {
+		t.Fatalf("failed save modified draft: %+v", got)
+	}
+	targets, _ := env.listMappingTargets(t, srv.ID)
+	if len(targets) != 1 || targets[0].ReferenceState != workload.MappingRefStateReferenced {
+		t.Fatalf("failed save modified mapping references: %+v", targets)
+	}
+	if _, err := env.db.Exec(`UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	before = env.host.commandCount()
+	updated := decodeWorkloadData(t, patch(), http.StatusOK)
+	if updated.ConfigRevision != 2 || updated.DeployedRevision != 0 || env.host.commandCount() != before {
+		t.Fatalf("touched draft save = %+v, remote calls = %d", updated, env.host.commandCount()-before)
+	}
+}
+
+func TestFirstDeployRejectsEmptyDirectoryCreatedAfterDraftSave(t *testing.T) {
+	env := setupM5APIEnv(t)
+	srv := env.createServer(t, "draft-host", "192.0.2.54", "root", false)
+	env.probeServerOK(t, srv.ID)
+	env.writeSourceFile(t, "src", "fixture", 0o600)
+	w := env.createWorkload(t, fmt.Sprintf(`{"server_id":%q,"slug":"draft","name":"Draft","type":"systemd_service","spec":{"exec_start":"/bin/true"},"data_mappings":{"file":["src:data"]}}`, srv.ID))
+	const dir = "/opt/stackpier/workloads/draft"
+	env.host.setRemoteTarget(srv.ID, dir, workload.MappingKindDirectory)
+	before := env.host.commandCount()
+	queued := env.enqueueAction(t, w.ID, task.ActionDeploy, "")
+	done := env.waitTask(t, queued.ID, task.StatusFailed)
+	if done.ErrorCode != apperr.CodeConflict || !strings.Contains(done.ErrorMessage, "namespace_residuals_exist") || !strings.Contains(done.ErrorMessage, dir) {
+		t.Fatalf("task error = %s %s, want conflict identifying %s", done.ErrorCode, done.ErrorMessage, dir)
+	}
+	if done.SyncFailureStage != task.SyncFailureStagePrepare || len(done.MappingResults) != 1 || done.MappingResults[0].Result != task.MappingResultNotStarted {
+		t.Fatalf("stage = %q, results = %+v", done.SyncFailureStage, done.MappingResults)
+	}
+	var revision, touched int
+	if err := env.db.QueryRow(`SELECT deployed_revision, remote_touched FROM workloads WHERE id = ?`, w.ID).Scan(&revision, &touched); err != nil {
+		t.Fatal(err)
+	}
+	if revision != 0 || touched != 0 || env.host.hasRemoteTarget(srv.ID, dir+"/data") {
+		t.Fatalf("blocked deploy changed state: revision=%d touched=%d target exists=%t", revision, touched, env.host.hasRemoteTarget(srv.ID, dir+"/data"))
+	}
+	cmds := env.host.commandsFor(srv.ID)[before:]
+	if len(cmds) == 0 || !strings.Contains(cmds[0], "STACKPIER_CHECK_DIR_ABSENT") {
+		t.Fatalf("missing first-deploy directory check: %v", cmds)
+	}
+	for _, cmd := range cmds[1:] {
+		if !strings.Contains(cmd, "systemctl show") {
+			t.Fatalf("unexpected command after prepare failure: %s", cmd)
+		}
+	}
+}
+
 func TestM5_SEC05_WorkloadDataMappingsValidationAndStrictJSON(t *testing.T) {
 	env := setupM5APIEnv(t)
 	srv := env.createServer(t, "m5-sec05", "192.0.2.53", "root", false)
@@ -910,8 +1006,14 @@ func TestM5_SEC05_WorkloadDataMappingsValidationAndStrictJSON(t *testing.T) {
 		t.Fatalf("PATCH {} should clear mappings and bump revision: %+v", cleared.Data)
 	}
 
-	if env.host.commandCount() != beforeCmds {
-		t.Fatalf("create/patch data_mappings must not trigger remote commands, ran %d", env.host.commandCount()-beforeCmds)
+	commands := env.host.commandsFor(srv.ID)[beforeCmds:]
+	if len(commands) != 3 {
+		t.Fatalf("got %d remote commands, want a directory check for each valid save", len(commands))
+	}
+	for _, cmd := range commands {
+		if !strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT") {
+			t.Fatalf("unexpected command during draft save: %s", cmd)
+		}
 	}
 }
 
@@ -1178,6 +1280,7 @@ func TestM5_AT16_DiffRemoveResidualGuardAndTargetLifecycle(t *testing.T) {
 	}
 
 	// 3. Same-slug recreate is blocked with 409 namespace_residuals_exist and lists paths.
+	beforeRecreate := env.host.commandCount()
 	recRecreate := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, m4TestMasterKey, fmt.Sprintf(`{
 		"server_id": %q,
 		"slug": "lifecycle",
@@ -1186,6 +1289,9 @@ func TestM5_AT16_DiffRemoveResidualGuardAndTargetLifecycle(t *testing.T) {
 		"spec": {"exec_start": "/usr/bin/app"}
 	}`, srv.ID))
 	detRes := decodeAPIError(t, recRecreate, http.StatusConflict, apperr.CodeConflict)
+	if env.host.commandCount() != beforeRecreate {
+		t.Fatal("local residual history should reject creation before SSH")
+	}
 	if detRes["reason"] != "namespace_residuals_exist" {
 		t.Fatalf("details.reason = %v, want namespace_residuals_exist", detRes["reason"])
 	}

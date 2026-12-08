@@ -208,6 +208,8 @@
 | `POST /api/v1/workloads/{id}/sync` | 有 `pending` / `running` 任务时直接返回当前工作负载。其余情况读取远端状态，服务器离线时返回 `server_offline`。最近成功观测时间见 `last_synced_at` | `200` |
 | `GET /api/v1/workloads/{id}/logs?lines=200` | 读取目标机近期日志（默认 `200` 行，单次上限 `2000` 行） | `200` |
 
+四类工作负载的 `POST` 创建，以及对 `deployed_revision = 0` 且 `remote_touched = 0` 的草稿执行的 `PATCH`，均须在保存前只读核验同一服务器上由 `slug` 确定的工作目录路径。显示名称不参与占用判断。路径已有目录（含空目录）、文件或符号链接时返回 `409 CONFLICT`，`error.details.reason=namespace_residuals_exist`，`error.details.paths` 含被占用的工作目录路径。无法核验时返回对应的连接、权限或检查错误。`POST` 不创建记录，`PATCH` 保留原配置、修订号及映射引用。已部署或已进入远端变更阶段的工作负载可编辑自身配置。
+
 四类工作负载都支持 `deploy`、`start`、`stop` 和 `remove`。`restart` 仅适用于常驻类，`trigger` 仅适用于 `systemd_timer`。尚未成功部署的工作负载只能受理 `deploy` 或 `remove`。动作名和请求体合法后，若同一工作负载已有活跃任务，返回 `409 WORKLOAD_BUSY`。通过互斥检查后，对该负载不适用的动作或参数在入队前返回 `400 VALIDATION_ERROR`。`remove` 接受省略或 `false` 的 `purge_volumes`；`true` 在入队前返回 `400 VALIDATION_ERROR`。Compose 卸载始终保卷。管理员经服务器下的独立 `docker-volumes` 资源列出、刷新及手动删除单卷，不在工作负载动作中清卷。
 
 五段 Cron 的字段之间仅允许 ASCII 空格（U+0020）；以 Tab（U+0009）分隔等非法五段 Cron 在创建或 PATCH 时返回 `400 VALIDATION_ERROR`。需要目标机判断的原生 `OnCalendar` 在部署时校验。动作已受理后，客户端通过任务终态 `failed` 和 `error_code = VALIDATION_ERROR` 取得校验失败的结果。
@@ -216,9 +218,9 @@
 
 四类工作负载另共用可选顶层字段 `data_mappings`（仅此单字段名，不设 `data_mappings_json` 别名），对象结构为 `{"file": ["<src>:<dst>"], "directory": ["<src>:<dst>"]}`（两键均可省略或为空数组）：
 - 创建时省略表示无映射。`PATCH` 省略该字段保留原映射，提交对象则整体替换：`{"data_mappings":{}}` 清空映射，`{"data_mappings":null}` 返回 `400 VALIDATION_ERROR`。请求体仅为 `{}` 时同样返回 `400 VALIDATION_ERROR`（`details.field=body`、`details.reason=empty_patch`）。
-- 修改 `data_mappings` 保存后仅更新期望配置与本地映射引用并递增 `config_revision`（使 `has_pending_changes` 反映变更），不读取本地文件、不触发远端操作。路径语法非法、含 `.` 或 `..`、首版远端目标以 `/` 开头、同批次或同服务器跨负载路径重叠、或命中受管部署产物时返回 `400 VALIDATION_ERROR`（路径与冲突细则见[远端运行时规范 §3.5](remote-runtime-spec.md#35-工作负载数据映射同步差集卸载与远端清理里程碑-m5)）。
+- 修改 `data_mappings` 保存后仅更新期望配置与本地映射引用并递增 `config_revision`（使 `has_pending_changes` 反映变更），不读取映射源文件或向远端写入内容。路径语法非法、含 `.` 或 `..`、首版远端目标以 `/` 开头、同批次或同服务器跨负载路径重叠、或命中受管部署产物时返回 `400 VALIDATION_ERROR`（路径与冲突细则见[远端运行时规范 §3.5](remote-runtime-spec.md#35-工作负载数据映射同步差集卸载与远端清理里程碑-m5)）。
 - `src` 位于后端主机，相对路径以其可执行文件所在目录为基准。每次 `deploy` 受理时固定映射配置，执行时重读源内容并同步，`has_pending_changes=false` 时也执行目录镜像。
-- **同 `slug` 残留禁用**：创建工作负载时，同服务器该目录下的 `synced` / `unknown` 历史目标若尚无 `deleted` / `absent` 回执，返回 HTTP `409 CONFLICT`，附 `error.details.reason=namespace_residuals_exist` 和 `error.details.paths`。首次 `deploy` 在 HTTP `202` 受理后检查远端目录，发现残留则任务以 `status=failed`、`error_code=CONFLICT` 结束，原因和路径写入 `error_message`。两种情况都须先清理残留，无复用入口。见[验收规范 AT-15 / AT-16](../acceptance/acceptance-spec.md#at-15--at-16-映射同步与目标清理必测对照wkl-08)。
+- **同 `slug` 残留禁用**：创建工作负载时，同服务器该目录下的 `synced` / `unknown` 历史目标若尚无 `deleted` / `absent` 回执，返回 HTTP `409 CONFLICT`，附 `error.details.reason=namespace_residuals_exist` 和 `error.details.paths`。首次 `deploy` 在 HTTP `202` 受理后复查工作目录路径，发现占用（含空目录）时，任务以 `status=failed`、`error_code=CONFLICT` 结束，原因和路径写入 `error_message`。无法核验时任务也须失败。见[验收规范 AT-15 / AT-16](../acceptance/acceptance-spec.md#at-15--at-16-映射同步与目标清理必测对照wkl-08)。
 
 ### 4.6 异步任务（里程碑 `M3`）
 

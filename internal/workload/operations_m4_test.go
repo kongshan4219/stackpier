@@ -66,6 +66,8 @@ type m4FakeRemote struct {
 	installed    map[string]bool   // serverID/unit -> true
 	journalLogs  map[string]string // unit -> logs output
 
+	dirExists          bool
+	dirResiduals       []string
 	failCmdSubstr      string
 	failCmdErrText     string
 	transportErrSubstr string
@@ -161,8 +163,20 @@ func (f *m4FakeRemote) Exec(ctx context.Context, target remote.Target, cmd strin
 		}, nil
 	}
 
-	// First-deploy residual check of the workload directory.
+	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT") {
+		if f.dirExists || len(f.dirResiduals) != 0 {
+			return remote.CommandResult{Stdout: "STACKPIER_DIR_EXISTS\n"}, nil
+		}
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_ABSENT\n"}, nil
+	}
 	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
+		if len(f.dirResiduals) != 0 {
+			var out strings.Builder
+			for _, p := range f.dirResiduals {
+				fmt.Fprintf(&out, "STACKPIER_DIR_RESIDUAL|%s\n", p)
+			}
+			return remote.CommandResult{Stdout: out.String()}, nil
+		}
 		return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
 	}
 
@@ -470,7 +484,7 @@ func newM4Harness(t *testing.T, maxConc int) *m4TestHarness {
 	db := openTestDB(t)
 	dataDir := t.TempDir()
 	servers := server.NewRepository(db)
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 	tasks := task.NewService(db, nil, task.WithMaxConcurrency(maxConc))
 	svc.SetActiveTaskCheck(tasks.ActiveTaskIDTx)
 	fake := newM4FakeRemote()
@@ -541,6 +555,37 @@ func waitM4Task(t *testing.T, ts *task.Service, taskID string) task.Task {
 
 func boolPtr(v bool) *bool { return &v }
 
+func TestRemoveUntouchedSystemdDraftOnlyDeletesLocalRecord(t *testing.T) {
+	h := newMappingOpsHarness(t, true)
+	ctx := context.Background()
+	seedM4Server(t, h.db, "srv-1", server.StatusOnline)
+	seedArtifact(t, h.db, "art-1")
+	for _, tc := range []struct{ typ, spec string }{
+		{workload.TypeBinary, `{"artifact_id":"art-1"}`},
+		{workload.TypeSystemdService, `{"exec_start":"/bin/true"}`},
+		{workload.TypeSystemdTimer, `{"exec_start":"/bin/true","schedule_type":"on_calendar","schedule":"daily"}`},
+	} {
+		t.Run(tc.typ, func(t *testing.T) {
+			w, err := h.svc.Create(ctx, workload.CreateInput{ServerID: "srv-1", Slug: "draft", Name: "Draft", Type: tc.typ, Spec: json.RawMessage(tc.spec)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.remote.clearCommands()
+			job, err := h.ops.Enqueue(ctx, w.ID, task.ActionRemove, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := waitM4Task(t, h.tasks, job.ID)
+			if count := len(h.remote.commandsFor("srv-1")); count != 0 {
+				t.Fatalf("untouched draft removal issued %d remote commands", count)
+			}
+			if done.Status != task.StatusSucceeded || done.WorkloadID != nil {
+				t.Fatalf("remove status=%s workload_id=%v error=%s", done.Status, done.WorkloadID, done.ErrorMessage)
+			}
+		})
+	}
+}
+
 func TestOperationsM4_ActionValidationMatrix(t *testing.T) {
 	t.Parallel()
 
@@ -550,7 +595,7 @@ func TestOperationsM4_ActionValidationMatrix(t *testing.T) {
 	seedArtifact(t, db, "art-1")
 
 	servers := server.NewRepository(db)
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 	tasks := task.NewService(db, nil)
 	fake := newM4FakeRemote()
 	ops := workload.NewOperations(
@@ -704,7 +749,7 @@ func TestOperationsM4_NilDriverGuards(t *testing.T) {
 		dataDir := t.TempDir()
 		seedM4Server(t, db, "srv-1", server.StatusOnline)
 		servers := server.NewRepository(db)
-		svc := workload.NewService(db, nil)
+		svc := workload.NewService(db, nil, absentDraftDirectory)
 		tasks := task.NewService(db, nil, task.WithMaxConcurrency(1))
 		fake := newM4FakeRemote()
 
@@ -761,7 +806,7 @@ func TestOperationsM4_NilDriverGuards(t *testing.T) {
 		seedM4Server(t, db, "srv-1", server.StatusOnline)
 		seedArtifact(t, db, "art-nil")
 		servers := server.NewRepository(db)
-		svc := workload.NewService(db, nil)
+		svc := workload.NewService(db, nil, absentDraftDirectory)
 		tasks := task.NewService(db, nil, task.WithMaxConcurrency(1))
 		fake := newM4FakeRemote()
 

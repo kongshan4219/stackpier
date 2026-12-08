@@ -65,7 +65,7 @@ func newVolumeOperations(t *testing.T, exec remote.Executor) volumeOperations {
 	if _, err := db.Exec(`INSERT INTO docker_volume_roles SELECT server_id,endpoint,engine_id,name,'managed' FROM docker_volumes`); err != nil {
 		t.Fatal(err)
 	}
-	ops := workload.NewOperations(workload.NewService(db, nil), nil, repo, nil, driver.NewDockerComposeDriver(exec, nil), config.Config{})
+	ops := workload.NewOperations(workload.NewService(db, nil, nil), nil, repo, nil, driver.NewDockerComposeDriver(exec, nil), config.Config{})
 	return volumeOperations{db, repo, svc, ops, s.ID}
 }
 

@@ -17,10 +17,12 @@ import (
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/workload"
+	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
 const (
@@ -34,10 +36,13 @@ type countingRemoteExecutor struct {
 	fetchHostCalls int
 }
 
-func (c *countingRemoteExecutor) Exec(context.Context, remote.Target, string) (remote.CommandResult, error) {
+func (c *countingRemoteExecutor) Exec(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
 	c.mu.Lock()
 	c.execCalls++
 	c.mu.Unlock()
+	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT") {
+		return remote.CommandResult{Stdout: "STACKPIER_DIR_ABSENT\n"}, nil
+	}
 	return remote.CommandResult{}, nil
 }
 
@@ -80,7 +85,7 @@ func setupWorkloadTestEnv(t *testing.T) *workloadTestEnv {
 	exec := &countingRemoteExecutor{}
 	serverRepo := server.NewRepository(db)
 	serverSvc := server.NewService(serverRepo, exec, 30, 10, logger)
-	workloadSvc := workload.NewService(db, logger)
+	workloadSvc := workload.NewService(db, logger, workload.NewDraftDirectoryCheck(driver.NewSystemdDriver(exec, nil), driver.NewDockerComposeDriver(exec, nil), config.Config{}))
 	artifactSvc := artifact.NewService(db, dir, 1024*1024, workloadSvc.ArtifactReferenceCheck())
 
 	handler := api.NewRouter(workloadAPIKey, logger, func(mux *http.ServeMux) {
@@ -468,8 +473,8 @@ func TestWorkloads_PatchIncrementsConfigRevisionOnlyAndZeroRemoteCalls(t *testin
 	if strings.Contains(env.logs.String(), secretEnvVal) {
 		t.Fatalf("logs leaked env secret value: %s", env.logs.String())
 	}
-	if env.exec.totalCalls() != 0 {
-		t.Fatalf("remote executor calls = %d, want 0", env.exec.totalCalls())
+	if env.exec.totalCalls() != 1 {
+		t.Fatalf("remote executor calls = %d, want only the create check", env.exec.totalCalls())
 	}
 
 	// PATCH clearing env with {} must persist {} and serialize as {}.
@@ -491,8 +496,8 @@ func TestWorkloads_PatchIncrementsConfigRevisionOnlyAndZeroRemoteCalls(t *testin
 		rec := doJSONRequest(t, env.handler, http.MethodPatch, workloadsURL+"/"+created.ID, workloadAPIKey, body)
 		decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
 	}
-	if env.exec.totalCalls() != 0 {
-		t.Fatalf("remote executor calls after patches = %d, want 0", env.exec.totalCalls())
+	if env.exec.totalCalls() != 1 {
+		t.Fatalf("remote executor calls after patches = %d, want only the create check", env.exec.totalCalls())
 	}
 }
 
@@ -903,7 +908,7 @@ func TestWorkloads_DockerComposeAndSystemdTimerCreateAndPatch(t *testing.T) {
 	if composeList[0].ConfigRevision != 2 || timerList[0].ConfigRevision != 2 {
 		t.Fatal("invalid PATCH advanced configuration revision")
 	}
-	if env.exec.totalCalls() != 0 {
-		t.Fatalf("remote executor calls = %d, want 0", env.exec.totalCalls())
+	if env.exec.totalCalls() != 4 {
+		t.Fatalf("remote executor calls = %d, want four draft checks", env.exec.totalCalls())
 	}
 }

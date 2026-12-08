@@ -98,7 +98,7 @@
 ### 状态与动作
 
 - 把 `desired_state`（部署期望）、`observed_state`（远端观测）和 `Task.status`（操作状态）建成独立字段。常驻类型的期望值为 `running | stopped`，默认 `running`。Timer 为 `enabled | disabled`，默认 `enabled`。观测值为 `unknown | deploying | running | stopped | failed | enabled | disabled | removing | server_offline`。所属服务器离线时使用 `server_offline`，同步时间 `last_synced_at` 可为空或指向最后一次成功观测。
-- 新建 `config_revision=1`、`deployed_revision=0`。以 `has_pending_changes` 表示修订差异。保存配置只更新期望修订。部署使用受理时的配置，执行时重读映射源文件，成功后回读 `deployed_revision`。有映射时，即使修订相同也应保留重新部署入口和目录镜像提示。
+- 新建 `config_revision=1`、`deployed_revision=0`。以 `has_pending_changes` 表示修订差异。新建草稿或编辑未部署且从未进入远端变更阶段的草稿时，后端在保存前核验目标服务器上 `slug` 对应的工作目录。空目录、非空目录、文件和链接都算占用。占用或无法核验时，保留表单输入并显示接口错误，修订号仅在保存成功后更新。显示名称可重复。已部署或已触及远端的半成品可编辑自身配置。部署使用受理时的配置，执行时重读映射源文件，成功后回读 `deployed_revision`。有映射时，即使修订相同也应保留重新部署入口和目录镜像提示。
 - 四类共用 `deploy`、`start`、`stop`、`remove`。`restart` 用于常驻类型，`trigger` 仅用于 `systemd_timer`。Timer 的 `start`/`stop` 开关计划，`trigger` 手动执行一次服务。首次成功部署前仅 `deploy`、`remove` 可受理。五段 Cron 使用 ASCII 空格分隔，Tab 会在保存时拒绝，`OnCalendar` 由目标机在部署阶段校验。
 - 动作请求通常无正文。`remove` 兼容 `{"purge_volumes":false}`，常规卸载省略正文即可。`purge_volumes:true` 会被拒绝。卸载 Compose 始终保卷，若目录或 Timer 单元清理无法确认，任务可能失败并保留工作负载记录。
 - `DELETE /workloads/{id}` 用于未触及远端且无活跃任务的草稿。遇到 `WORKLOAD_REMOTE_ACTIVE` 后改用卸载流程。`deployed_revision=0` 也可能已触及远端。仅当用户明确要清理本地记录时提供 `force_local=true`，该操作不处理远端资源且仍受活跃任务限制。
@@ -137,7 +137,7 @@
 | `409 WORKLOAD_BUSY` | 读取 `details.active_task_id` 并跟踪已有任务 |
 | `409 WORKLOAD_REMOTE_ACTIVE` | 提供正常卸载流程 |
 | `409 SERVER_HAS_WORKLOADS` / `ARTIFACT_IN_USE` | 说明关联保护，提供相关资源入口。成品冲突可能附 `workload_ids` |
-| `409 CONFLICT` | 卷与映射目标按 `details.reason` 提示占用、离线或删除保护，如 `volume_protected`、`mapping_target_not_deletable`、`mapping_target_path_conflict`、`mapping_target_occupied`；刷新清单后再确认。创建工作负载遇到 `namespace_residuals_exist` 时展示 `details.paths`，引导清理残留；首次部署已受理后发现残留则展示失败任务的 `error_message`。两种场景均无复用入口 |
+| `409 CONFLICT` | 卷与映射目标按 `details.reason` 提示占用、离线或删除保护，如 `volume_protected`、`mapping_target_not_deletable`、`mapping_target_path_conflict`、`mapping_target_occupied`；刷新清单后再确认。保存草稿遇到 `namespace_residuals_exist` 时展示返回的 `details.paths`。首次部署受理后若目录被占用，展示失败任务的 `error_message`。不提供强制复用入口 |
 | `413 PAYLOAD_TOO_LARGE` | 提示用户缩小请求，使用 `details.max_bytes`（若有） |
 | `422 REMOTE_PERMISSION_DENIED` / `DOCKER_UNAVAILABLE` | 提示核对服务器能力、远端权限和 Docker 状态，保留结构化原因 |
 | `502 SSH_AUTH_FAILED` / `SSH_CONNECT_FAILED`、`504 SSH_TIMEOUT` | 保留表单并提示核对连接或认证，刷新实际状态 |

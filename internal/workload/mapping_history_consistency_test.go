@@ -145,6 +145,9 @@ func TestMappingHistoryPatchWaitsForInFlightRemoteDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.db.Exec(`UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.db.Exec(`UPDATE workload_mapping_targets SET sync_state='synced', last_synced_at='2026-04-01T10:00:00+08:00'`); err != nil {
 		t.Fatal(err)
 	}
@@ -228,6 +231,9 @@ func TestMappingHistoryKindChangeRevokesDelete(t *testing.T) {
 			draft.DataMappings = &tc.start
 			w, err := h.svc.Create(t.Context(), draft)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.db.Exec(`UPDATE workloads SET remote_touched=1 WHERE id=?`, w.ID); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := h.db.Exec(`UPDATE workload_mapping_targets SET sync_state='synced', last_synced_at='2026-04-01T10:00:00+08:00'`); err != nil {

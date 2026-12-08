@@ -26,6 +26,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload"
+	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
 type noopRemote struct{}
@@ -130,7 +131,7 @@ func setupIntegrationEnv(t *testing.T, runner task.Runner, opts ...task.Option) 
 	}, opts...)
 	taskSvc := task.NewService(db, runner, taskOpts...)
 
-	workloadSvc := workload.NewService(db, logger)
+	workloadSvc := workload.NewService(db, logger, func(context.Context, string, driver.WorkloadRef) error { return nil })
 	workloadSvc.SetActiveTaskCheck(taskSvc.ActiveTaskIDTx)
 
 	artifactSvc := artifact.NewService(db, dir, 1024*1024, combinedArtifactRefCheck(workloadSvc, taskSvc))

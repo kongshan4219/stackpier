@@ -39,6 +39,33 @@ func NewOperations(w *Service, t *task.Service, s *server.Repository, sd *driver
 	return &Operations{workloads: w, tasks: t, servers: s, systemd: sd, compose: cd, cfg: c}
 }
 
+// NewDraftDirectoryCheck uses the same target-specific drivers and probe deadline as live operations.
+func NewDraftDirectoryCheck(sd *driver.SystemdDriver, cd *driver.DockerComposeDriver, cfg config.Config) DraftDirectoryCheck {
+	return func(ctx context.Context, workloadType string, ref driver.WorkloadRef) error {
+		probe, cancel := queryContext(ctx, cfg.ProbeTimeoutSec)
+		defer cancel()
+		var err error
+		switch workloadType {
+		case TypeBinary, TypeSystemdService, TypeSystemdTimer:
+			if sd == nil {
+				return errors.New("systemd driver is not configured")
+			}
+			err = sd.CheckWorkloadDirAbsent(probe, ref.Target, ref.ManagedRoot, ref.Slug, ref.WorkloadDir)
+		case TypeDockerCompose:
+			if cd == nil {
+				return errors.New("docker compose driver is not configured")
+			}
+			err = cd.CheckWorkloadDirAbsent(probe, ref.Target, ref.ManagedRoot, ref.Slug, ref.WorkloadDir)
+		default:
+			return validationError("type", "unsupported", "unsupported workload type")
+		}
+		if err != nil {
+			return redactOperationError(err, []string{cfg.MasterKey, ref.Target.Secret, ref.Target.Passphrase})
+		}
+		return nil
+	}
+}
+
 func (o *Operations) requireSystemdDriver() (*driver.SystemdDriver, error) {
 	if o == nil || o.systemd == nil {
 		return nil, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "systemd driver is not configured", nil)
@@ -528,6 +555,17 @@ func (o *Operations) execute(ctx context.Context, e *task.Execution, s execution
 		if s.PurgeVolumes {
 			return "", unsupportedPurge()
 		}
+		if w.Type != TypeDockerCompose && w.DeployedRevision == 0 {
+			touched, err := o.loadWorkloadRemoteTouched(ctx, w.ID)
+			if err != nil {
+				return "", err
+			}
+			if !touched {
+				// Validate the stored namespace locally. A pristine draft owns no remote resources.
+				_, err := driver.ValidateNamespace(ref.ManagedRoot, w.Slug, "", ref.WorkloadDir)
+				return "", err
+			}
+		}
 		protected, err := o.loadProtectedMappingTargets(ctx, w.ServerID, WorkloadDir(ref.ManagedRoot, w.Slug))
 		if err != nil {
 			return "", err
@@ -898,7 +936,10 @@ func (o *Operations) readLogsByType(ctx context.Context, workloadType string, re
 }
 
 func (o *Operations) queryContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	timeoutSec := o.cfg.ProbeTimeoutSec
+	return queryContext(ctx, o.cfg.ProbeTimeoutSec)
+}
+
+func queryContext(ctx context.Context, timeoutSec int) (context.Context, context.CancelFunc) {
 	if timeoutSec <= 0 {
 		timeoutSec = config.DefaultProbeTimeoutSec
 	}

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -28,7 +27,6 @@ type mappingOpsRemote struct {
 	*m4FakeRemote
 
 	mapMu              sync.Mutex
-	dirResiduals       []string
 	failApplySubstr    string
 	failApplyExitCode  int
 	failApplyStderr    string
@@ -50,22 +48,14 @@ func newMappingOpsRemote() *mappingOpsRemote {
 }
 
 func (r *mappingOpsRemote) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY") {
+	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT") {
 		r.mapMu.Lock()
 		hook := r.beforeCheckHook
-		residuals := append([]string(nil), r.dirResiduals...)
 		r.mapMu.Unlock()
 		if hook != nil {
 			hook(cmd)
 		}
-		if len(residuals) > 0 {
-			var b strings.Builder
-			for _, p := range residuals {
-				fmt.Fprintf(&b, "STACKPIER_DIR_RESIDUAL|%s\n", p)
-			}
-			return remote.CommandResult{Stdout: b.String()}, nil
-		}
-		return remote.CommandResult{Stdout: "STACKPIER_DIR_EMPTY\n"}, nil
+		return r.m4FakeRemote.Exec(ctx, target, cmd)
 	}
 
 	if strings.Contains(cmd, "STACKPIER_SYNC_PROBE") {
@@ -155,7 +145,7 @@ func newMappingOpsHarness(t *testing.T, startWorker bool) *mappingOpsHarness {
 	dataDir := t.TempDir()
 	sourceRoot := t.TempDir()
 	servers := server.NewRepository(db)
-	svc := workload.NewService(db, nil)
+	svc := workload.NewService(db, nil, absentDraftDirectory)
 	tasks := task.NewService(db, nil, task.WithMaxConcurrency(2))
 	svc.SetActiveTaskCheck(tasks.ActiveTaskIDTx)
 	fake := newMappingOpsRemote()
@@ -508,7 +498,6 @@ func TestOperationsM5_Stage1PrepareFailureLeavesRemoteUntouched(t *testing.T) {
 		ctx := context.Background()
 		seedM4Server(t, h.db, "srv-1", server.StatusOnline)
 		writeMappingSource(t, h.sourceRoot, "ok.conf", "ok")
-		h.remote.dirResiduals = []string{"/opt/stackpier/workloads/res-fail/leftover.dat"}
 
 		w, err := h.svc.Create(ctx, workload.CreateInput{
 			ServerID:     "srv-1",
@@ -524,6 +513,7 @@ func TestOperationsM5_Stage1PrepareFailureLeavesRemoteUntouched(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Create failed: %v", err)
 		}
+		h.remote.dirResiduals = []string{"/opt/stackpier/workloads/res-fail/leftover.dat"}
 
 		tsk, err := h.ops.Enqueue(ctx, w.ID, task.ActionDeploy, nil)
 		if err != nil {
@@ -540,7 +530,7 @@ func TestOperationsM5_Stage1PrepareFailureLeavesRemoteUntouched(t *testing.T) {
 			t.Fatalf("MappingResults=%+v, want 1 not_started", done.MappingResults)
 		}
 		if queryWorkloadRemoteTouched(t, h.db, w.ID) {
-			t.Fatalf("remote_touched must stay false when dir-empty check rejects")
+			t.Fatalf("remote_touched must stay false when the workload directory exists")
 		}
 	})
 }

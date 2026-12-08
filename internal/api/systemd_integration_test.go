@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/kongshan4219/stackpier/internal/api"
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/server"
@@ -94,6 +95,8 @@ func (m *systemdHost) Exec(ctx context.Context, target remote.Target, cmd string
 		return remote.CommandResult{}, &remote.AuthError{Message: "login s3cr3t secret-four fixture-pass " + workloadAPIKey}
 	case m.fail != "" && strings.Contains(cmd, m.fail):
 		return remote.CommandResult{ExitCode: 1, Stderr: "s3cr3t " + workloadAPIKey + " secret-four " + m.echo}, nil
+	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT"):
+		out = "STACKPIER_DIR_ABSENT"
 	case strings.Contains(cmd, "STACKPIER_CHECK_DIR_EMPTY"):
 		out = "STACKPIER_DIR_EMPTY"
 	case strings.Contains(cmd, "CAP_SYSTEMD"):
@@ -573,6 +576,41 @@ func TestSystemdRefreshOnCompletion(t *testing.T) {
 	}
 }
 
+func TestDraftSaveSSHFailureAndFirstUseTrust(t *testing.T) {
+	e, host, _ := setupSystemd(t)
+	srv := e.createServer(t, "fixture", "localhost")
+	body := fmt.Sprintf(`{"server_id":%q,"slug":"draft","name":"Draft","type":"systemd_service","spec":{"exec_start":"/bin/true"}}`, srv.ID)
+	failCheck := func(fail bool) {
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		host.transportError = ""
+		if fail {
+			host.transportError = "STACKPIER_CHECK_DIR_ABSENT"
+		}
+	}
+	assertAuthFailure := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		decodeAPIError(t, rec, http.StatusBadGateway, apperr.CodeSSHAuthFailed)
+		if strings.Contains(rec.Body.String(), workloadAPIKey) || strings.Contains(rec.Body.String(), "s3cr3t") {
+			t.Fatal("draft check exposed credentials")
+		}
+	}
+	failCheck(true)
+	assertAuthFailure(doJSONRequest(t, e.handler, http.MethodPost, workloadsURL, workloadAPIKey, body))
+	var fingerprint string
+	if err := e.db.QueryRow(`SELECT host_key_fingerprint FROM servers WHERE id=?`, srv.ID).Scan(&fingerprint); err != nil || fingerprint != "SHA256:fixture" {
+		t.Fatalf("first-use fingerprint = %q, error = %v", fingerprint, err)
+	}
+	failCheck(false)
+	w := decodeWorkloadData(t, doJSONRequest(t, e.handler, http.MethodPost, workloadsURL, workloadAPIKey, body), http.StatusCreated)
+	failCheck(true)
+	assertAuthFailure(doJSONRequest(t, e.handler, http.MethodPatch, workloadsURL+"/"+w.ID, workloadAPIKey, `{"name":"changed"}`))
+	got := decodeWorkloadData(t, doJSONRequest(t, e.handler, http.MethodGet, workloadsURL+"/"+w.ID, workloadAPIKey, ""), http.StatusOK)
+	if got.Name != w.Name || got.ConfigRevision != w.ConfigRevision {
+		t.Fatalf("draft after SSH failure = %+v", got)
+	}
+}
+
 func TestSystemdNamespaceRejection(t *testing.T) {
 	e, host, _ := setupSystemd(t)
 	s := e.createServer(t, "fixture", "localhost")
@@ -601,7 +639,7 @@ func TestSystemdNamespaceRejection(t *testing.T) {
 	decodeWorkloadData(t, doJSONRequest(t, e.handler, "GET", u, workloadAPIKey, ""), 200)
 	host.mu.Lock()
 	defer host.mu.Unlock()
-	if len(host.commands) != 0 || len(host.files) != 0 {
+	if len(host.commands) != 1 || !strings.Contains(host.commands[0], "STACKPIER_CHECK_DIR_ABSENT") || len(host.files) != 0 {
 		t.Fatal("invalid namespace reached remote")
 	}
 }

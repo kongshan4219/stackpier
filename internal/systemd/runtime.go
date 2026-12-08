@@ -25,7 +25,9 @@ type Runtime struct {
 }
 
 func New(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.Executor, logger *slog.Logger) *Runtime {
-	w := workload.NewService(db, logger)
+	sd := driver.NewSystemdDriver(exec, nil)
+	cd := driver.NewDockerComposeDriver(exec, nil)
+	w := workload.NewService(db, logger, workload.NewDraftDirectoryCheck(sd, cd, cfg))
 	completed := make(chan struct{}, 1)
 	t := task.NewService(db, nil, task.WithCompletionSignal(completed), task.WithLogger(logger), task.WithMaxConcurrency(cfg.TaskMaxConcurrency), task.WithOutputMaxBytes(cfg.TaskOutputMaxBytes))
 	w.SetActiveTaskCheck(t.ActiveTaskIDTx)
@@ -35,8 +37,8 @@ func New(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.
 		w,
 		t,
 		servers,
-		driver.NewSystemdDriver(exec, nil),
-		driver.NewDockerComposeDriver(exec, nil),
+		sd,
+		cd,
 		cfg,
 	)
 	t.SetRunner(o)

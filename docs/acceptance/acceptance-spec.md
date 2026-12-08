@@ -97,7 +97,7 @@ M5 已在 `d28c0b0` 合入。第一轮四类负载、映射同步与清理的实
 | `AT-12` | `M4` | `WKL-04` | 创建 `systemd_timer` 工作负载（非法规则 vs 合法原生 `OnCalendar` vs 合法 5 段 Cron）→ `deploy` → `stop`/`start` 开关 → `trigger` 手动触发 → 查 `logs` → `remove` | 五段 Cron 在创建、PATCH 与直接转换时均接受空格分隔，Tab 分隔返回 `VALIDATION_ERROR`；原生 `OnCalendar` 与标准 5 段 Cron 均正确转换并经 `systemd-analyze calendar` 校验落地 `stackpier-<slug>.service` + `.timer`；启停控制 `.timer` 状态（`enabled`/`disabled`）；`trigger` 触发 `.service` 执行；日志来自 `journalctl`；卸载时若未确认停用或停止成功，也未结构化确认目标单元已缺失，任务失败并保留两个单元文件、工作目录和记录 |
 | `AT-13` | `M4` | `WKL-05` | 在线服务器触发批量/单工作负载 `sync`；随后将服务器置为 `offline` 再查询/同步工作负载 | 在线同步更新 `observed_state` 与 `last_synced_at`；服务器处于 `offline` 时明确标识为 `server_offline`，不使用上次同步结果 |
 | `AT-14` | `M3` | `TSK-01` | 发起部署/启停/卸载等变更动作并轮询 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}` | 接口立即返回 `202` 与 `task_id`；任务状态沿 `pending` → `running` → `succeeded`/`failed` 演进，记录时间戳、脱敏后的有界输出与失败错误码；`remove` 完成后 `tasks.workload_id` 置空但任务记录与 `payload_json` 快照保留可查 |
-| `AT-15` | `M5` | `WKL-08`, `WKL-06`, `TSK-01`, `TSK-02` | 四类工作负载配置与编辑 `data_mappings`、同修订重复 `deploy`、源扫描失败与空源目录镜像、写入中断与进程重启恢复、同 `slug` 残留禁用，以及 Compose 同步与外部自管 bind 挂载协作 | 保存更新递增 `config_revision` 不触碰远端，`null` 返回 `400`；无映射负载保持原流程；`deploy` 重读源内容且阶段一失败不改正式目标（`remote_touched` 保持原值，未触及远端的草稿仍为 `0`）；阶段二中断/重启保留上次 `deployed_revision`、置 `remote_touched = 1` 并按目标记录 `confirmed` / `unknown` / `not_started`；同 `slug` 的本地残留历史阻止创建，远端目录非空导致首次部署任务失败；通过路径核验的外部 bind 挂载由管理员自管 |
+| `AT-15` | `M5` | `WKL-08`, `WKL-06`, `TSK-01`, `TSK-02` | 四类工作负载配置与编辑 `data_mappings`、同修订重复 `deploy`、源扫描失败与空源目录镜像、写入中断与进程重启恢复、同 `slug` 残留禁用，以及 Compose 同步与外部自管 bind 挂载协作 | 保存成功递增 `config_revision`，不写远端，`null` 返回 `400`；无映射负载保持原流程；`deploy` 重读源内容且阶段一失败不改正式目标（`remote_touched` 保持原值，未触及远端的草稿仍为 `0`）；阶段二中断/重启保留上次 `deployed_revision`、置 `remote_touched = 1` 并按目标记录 `confirmed` / `unknown` / `not_started`；同 `slug` 的本地残留历史阻止创建，草稿保存及首次部署均须确认工作目录路径不存在；通过路径核验的外部 bind 挂载由管理员自管 |
 | `AT-16` | `M5` | `WKL-08`, `WKL-01`–`WKL-04` | 移除映射与目录镜像覆盖、保目标差集卸载（含待删区 vs 保留区挂载点/占用对照）、强制删本地记录解除关联、独立映射目标列表与远端内容删除/删除历史记录分离、无负载服务器改 `managed_root`/删库及 `014` 升级降级写保护 | 卸载保留受保护映射目标及父目录并差集删其余受管产物与非映射运行文件；保留子树挂载/占用不阻断卸载，待删区挂载/占用阻断卸载；`DELETE .../record` 仅清本地不动远端；`DELETE .../{target_id}` 经路径复述与现场复查执行远端删并区分 `deleted`/`absent`/`unknown`；无负载服务器删库仅清本地历史；旧版写连接被 `014` 触发器拦截 |
 
 `AT-08` 的查询与去重证据见 [成品 HTTP 集成测试](../../internal/api/artifacts_test.go)。`TestArtifactEmptyListAndDeleteNotFound` 核对空列表；`TestArtifactSharedFile` 核对相同内容对应两个元数据 ID、共享一份磁盘文件，并按 ID 查询详情、核对删除后的 `404`。
@@ -122,12 +122,15 @@ M5 已在 `d28c0b0` 合入。第一轮四类负载、映射同步与清理的实
 
 | 场景 | 判定依据 |
 | --- | --- |
-| 无映射与配置语义 | 旧负载无映射或首次部署前提交 `{}` 清空映射时，按原流程部署，不创建映射目录、不增加环境变量或远端工具依赖。`PATCH` 省略保留原值、整体替换与 `{}` 递增 `config_revision` 且不触发远端操作；`"data_mappings": null` 返回 `400 VALIDATION_ERROR`。 |
+| 无映射与配置语义 | 旧负载无映射或首次部署前提交 `{}` 清空映射时，按原流程部署，不创建映射目录、不增加环境变量或远端工具依赖。`PATCH` 省略保留原值、整体替换与 `{}` 递增 `config_revision` 且不写远端；`"data_mappings": null` 返回 `400 VALIDATION_ERROR`。 |
 | 触发范围与重读源 | 修改本地文件并保持 `config_revision` 不变：先 `restart` 不传文件；再 `deploy` 重读最新内容并仅覆盖目标文件，保留同级其他内容。 |
 | 两阶段准备与空源镜像 | 批量两项中第二项源目录扫描失败（或遇断链/循环软链）：第一次两项正式目标均不变，首次草稿 `remote_touched` 仍为 `0`；改用完整扫描成功的空源目录重试，清空该目标子树并保留目标目录本身及兄弟目录。 |
 | 中断、重启与失败阶段 | 第一项已写入、第二项回执前断连：任务失败，可查第一项 `confirmed`、第二项 `unknown`、剩余 `not_started`，`deployed_revision` 不推进，`remote_touched == 1`。写入途中重启服务端：任务置 `TASK_INTERRUPTED`，进行中目标保守标 `unknown`。 |
 | 保目标差集卸载与覆盖 | 先移除 `a:config/app.yaml` 再 `remove`：保留原文件与必要父目录，差集清理 `<workload_dir>` 内其余受管产物与服务运行期非映射文件；保留目标内有挂载点/外部占用时不阻断卸载，待删区域有挂载点/占用时阻断卸载。改为部署 `templates:config` 时，新目录镜像可删除本地不存在的 `app.yaml`。 |
-| 同 `slug` 残留禁用 | 创建时命中同服务器、同 `slug` 的未清理映射历史，HTTP 返回 `409 CONFLICT`，`details.reason` 为 `namespace_residuals_exist`，`details.paths` 列出路径。创建成功后若仅在首次部署的远端检查发现目录非空，动作接口已返回 `202`，轮询得到 `failed / CONFLICT`，任务诊断中可查残留路径。带映射的任务记录失败阶段 `prepare`，正式目标保持原状。 |
+| 同 `slug` 残留禁用 | 创建时命中同服务器、同 `slug` 的未清理映射历史，HTTP 返回 `409 CONFLICT`，`details.reason` 为 `namespace_residuals_exist`，`details.paths` 列出路径。 |
+| 草稿保存 | 对新草稿和未部署且 `remote_touched = 0` 的旧草稿，分别在同服务器、同 `slug` 的工作目录路径预置空目录、非空目录、文件、符号链接或断链，另模拟无法核验。保存均失败。新草稿查不到记录，旧草稿的配置、修订号及映射引用保持原值。路径不存在且无历史冲突时可保存，同服务器仅显示名称重复也可保存。已部署或 `remote_touched = 1` 的半成品可编辑自身配置。 |
+| 保存后首次部署 | 保存成功后再占用工作目录路径（含新建空目录），首次部署接口返回 `202`，任务为 `failed / CONFLICT`，诊断中可查占用路径。另模拟复查失败，任务也须在写入前失败。带映射的任务记录失败阶段 `prepare`，正式目标保持原状。 |
+| systemd 草稿卸载 | 对三种 systemd 类型分别保存草稿，在目标路径放入既有数据。确认 `deployed_revision = 0` 且 `remote_touched = 0` 后发起 `remove`，待任务结束，核对原目录仍在且文件内容完整。 |
 | Compose 同步与外部自管 bind | Compose 声明映射但 YAML 未引用仍按 `data_mappings` 同步；YAML 可额外引用外部自管 bind 路径，该路径不增加上传项，卸载后保留。路径检查仍拒绝工作目录的祖先，以及实际指向工作目录、其祖先或受管控制文件的别名。上传失败时不应用新版配置；上传成功后 Compose 报挂载错时，记录上传成功与 `deploy_workload` 失败、报告 Compose 错误且不推进 `deployed_revision`。 |
 | 远端删除、历史删除与服务器寿命 | 缺少或错填 `confirm_target_path` 返回 `400`；对 `configured_only` / `unknown`、有效引用、有效映射的父子路径冲突、同服务器在途 `deploy` / `remove` 或离线服务器发起远端删除一律返回 `409` 并保留远端目标。`DELETE .../record` 仅删库不动远端并返回 `deleted: true`；`DELETE .../{target_id}` 保留历史并区分 `deleted` / `absent` / `unknown`。无负载仅剩映射历史的服务器允许改 `managed_root` 或删服务器（仅清本地历史）。`014` 升级后旧版写连接被触发器拦截。 |
 
