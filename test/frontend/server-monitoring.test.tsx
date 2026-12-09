@@ -1,0 +1,133 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import { ServersPage } from "../../src/servers";
+import type { Metric, Server } from "../../src/types";
+import { deferred, mockApi } from "./component-api";
+
+const now = Date.parse("2026-01-12T12:00:00Z");
+const server: Server = {
+  id: "edge", name: "边缘节点", host: "edge.test", port: 22, username: "ops", auth_type: "private_key",
+  use_sudo: false, managed_root: "/srv/stackpier", monitor_enabled: true, monitor_interval_sec: 30,
+  status: "online", last_error: "", last_seen_at: null, host_key_fingerprint: "", os_info: "Linux",
+  arch: "x86_64", cpu_cores: 4, memory_total_bytes: 4096,
+  capabilities: { sudo: false, systemd: true, docker_compose: false },
+  created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-12T10:00:00Z",
+};
+const sample: Metric = {
+  id: 1, server_id: server.id, collected_at: new Date(now - 120_000).toISOString(), cpu_percent: 32.5,
+  mem_used_bytes: 1024, mem_total_bytes: 4096, disk_used_bytes: 0, disk_total_bytes: 0,
+  load_1: 1, load_5: 1, load_15: 1, disks: null, net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0,
+  uptime_sec: 3600,
+};
+
+async function renderMonitoring(latest: () => Promise<Metric | null>, history: (url: URL, options: RequestInit) => Promise<Metric[]>) {
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const api = mockApi((path, options) => {
+    const url = new URL(path, "http://stackpier.test");
+    switch (url.pathname) {
+      case "/servers/edge": return server;
+      case "/servers/edge/metrics/latest": return latest();
+      case "/servers/edge/metrics": return history(url, options);
+      case "/servers/edge/docker-volumes":
+      case "/servers/edge/mapping-targets": return [];
+      default: throw new Error(`Unexpected request ${path}`);
+    }
+  });
+  render(<ServersPage selectedId={server.id} api={api} refresh={0} readOnly />);
+  return within(await screen.findByRole("region", { name: "主机监控" }));
+}
+
+it("shows independent loading and empty states, then refreshes both monitoring queries", async () => {
+  const firstLatest = deferred<Metric | null>();
+  const firstHistory = deferred<Metric[]>();
+  const latest = vi.fn().mockReturnValueOnce(firstLatest.promise).mockResolvedValue(sample);
+  const history = vi.fn().mockReturnValueOnce(firstHistory.promise).mockResolvedValue([]);
+  const panel = await renderMonitoring(latest, history);
+  const refresh = panel.getByRole<HTMLButtonElement>("button", { name: "刷新监控" });
+  expect(refresh.disabled).toBe(true);
+  expect(panel.getByText("正在读取最近采样…")).toBeTruthy();
+  expect(panel.getByText("正在读取监控历史…")).toBeTruthy();
+
+  await act(async () => firstLatest.resolve(null));
+  expect(panel.getByText("暂无监控样本")).toBeTruthy();
+  expect(panel.getByText("正在读取监控历史…")).toBeTruthy();
+  await act(async () => firstHistory.resolve([]));
+  expect(panel.getByText("此时间范围内暂无样本")).toBeTruthy();
+  expect(refresh.disabled).toBe(false);
+
+  fireEvent.click(refresh);
+  expect(await panel.findByText(/样本已过期/)).toBeTruthy();
+  expect(panel.getByText("32.5%")).toBeTruthy();
+  expect(panel.getByText("25%")).toBeTruthy();
+  expect(panel.getByText("1 KiB / 4 KiB")).toBeTruthy();
+  expect(panel.getByText("暂无容量数据")).toBeTruthy();
+  expect(latest).toHaveBeenCalledTimes(2);
+  expect(history).toHaveBeenCalledTimes(2);
+});
+
+it("preserves the last sample when refreshing it fails and clears the error on recovery", async () => {
+  const latest = vi.fn().mockResolvedValueOnce(sample).mockRejectedValueOnce(new Error("最近采样读取失败"))
+    .mockResolvedValue({ ...sample, collected_at: new Date(now).toISOString(), cpu_percent: 48 });
+  const panel = await renderMonitoring(latest, async () => []);
+  expect(await panel.findByText("32.5%")).toBeTruthy();
+  const refresh = panel.getByRole("button", { name: "刷新监控" });
+  fireEvent.click(refresh);
+  expect((await panel.findByRole("alert")).textContent).toContain("最近采样读取失败");
+  expect(panel.getByText("32.5%")).toBeTruthy();
+  expect(panel.getByText("此时间范围内暂无样本")).toBeTruthy();
+  fireEvent.click(refresh);
+  expect(await panel.findByText("48%")).toBeTruthy();
+  expect(panel.queryByText("32.5%")).toBeNull();
+  expect(panel.queryByRole("alert")).toBeNull();
+  expect(panel.queryByText(/样本已过期/)).toBeNull();
+});
+
+it("keeps the latest sample visible when history fails and retries only the history query", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const latest = vi.fn().mockResolvedValue({ ...sample, collected_at: new Date(now).toISOString() });
+  const history = vi.fn().mockRejectedValueOnce(new Error("历史查询暂不可用")).mockResolvedValue([
+    { ...sample, collected_at: new Date(now).toISOString(), cpu_percent: 61 },
+    sample,
+    { ...sample, collected_at: "invalid", cpu_percent: 100 },
+  ]);
+  const panel = await renderMonitoring(latest, history);
+  expect((await panel.findByRole("alert")).textContent).toContain("历史查询暂不可用");
+  expect(panel.getByText("32.5%")).toBeTruthy();
+  expect(panel.queryByText(/样本已过期/)).toBeNull();
+
+  fireEvent.click(panel.getByRole("button", { name: "重试历史查询" }));
+  expect(await panel.findByRole("img", { name: "CPU使用率趋势，最低 32.5%，最高 61%" })).toBeTruthy();
+  expect(panel.getByText("暂无有效数据")).toBeTruthy();
+  expect(panel.queryByRole("alert")).toBeNull();
+  expect(latest).toHaveBeenCalledTimes(1);
+  expect(history).toHaveBeenCalledTimes(2);
+});
+
+it("switches history duration and aggregation step and ignores the late response for the old range", async () => {
+  const previous = deferred<Metric[]>();
+  const history = vi.fn<(url: URL, options: RequestInit) => Promise<Metric[]>>()
+    .mockReturnValueOnce(previous.promise).mockResolvedValue([]);
+  const panel = await renderMonitoring(async () => null, history);
+  const range = panel.getByRole<HTMLSelectElement>("combobox", { name: "时间范围" });
+  const originalSignal = history.mock.calls[0][1].signal;
+
+  fireEvent.change(range, { target: { value: "1" } });
+  expect(await panel.findByText("此时间范围内暂无样本")).toBeTruthy();
+  expect(originalSignal?.aborted).toBe(true);
+  await act(async () => previous.resolve([sample]));
+  expect(panel.getByText("此时间范围内暂无样本")).toBeTruthy();
+  expect(panel.queryByRole("img", { name: /使用率趋势/ })).toBeNull();
+
+  fireEvent.change(range, { target: { value: "2" } });
+  expect(await panel.findByText("此时间范围内暂无样本")).toBeTruthy();
+  const ranges = history.mock.calls.map(([url]) => {
+    const from = Date.parse(url.searchParams.get("from") ?? "");
+    const to = Date.parse(url.searchParams.get("to") ?? "");
+    return { to, hours: (to - from) / 3_600_000, step: url.searchParams.get("step") };
+  });
+  expect(ranges).toEqual([
+    { to: now, hours: 1, step: "60s" },
+    { to: now, hours: 24, step: "600s" },
+    { to: now, hours: 168, step: "3600s" },
+  ]);
+});

@@ -1,0 +1,160 @@
+"""WF-01/02 专属夹具：带当前 Web 的临时后端，以及可换密钥或下线的回环 SSH。"""
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+
+import asyncssh
+
+
+WEB = Path(__file__).resolve().parents[1]
+BACKEND = WEB.parent / 'stackpier'
+LOOPBACK = '127.0.0.1'
+
+
+def build(root):
+    vite = WEB / 'node_modules/vite/bin/vite.js'
+    if not vite.is_file() or not (BACKEND / 'go.mod').is_file():
+        raise RuntimeError('需要前端 npm ci 安装的依赖与同级 stackpier 后端源码。')
+    source = root / 'source'
+    source.mkdir()
+    for file in ('go.mod', 'go.sum'):
+        shutil.copy2(BACKEND / file, source / file)
+    for directory in ('cmd', 'internal'):
+        shutil.copytree(BACKEND / directory, source / directory,
+                        ignore=shutil.ignore_patterns('dist', '*_test.go'))
+    assets = source / 'internal/webui/dist'
+    subprocess.run(['node', '--experimental-strip-types', vite, 'build', '--configLoader', 'native',
+                    '--outDir', assets, '--emptyOutDir'],
+                   cwd=WEB, check=True, stdout=subprocess.DEVNULL, timeout=180)
+    binary = root / ('stackpier.exe' if os.name == 'nt' else 'stackpier')
+    subprocess.run(['go', 'build', '-mod=readonly', '-tags', 'webui', '-o', binary, './cmd/stackpier'],
+                   cwd=source, env={**os.environ, 'GOWORK': 'off'}, check=True, timeout=600)
+    return binary
+
+
+@asynccontextmanager
+async def backend(root, key):
+    binary = build(root)
+    # The executable resolves both config.json and its relative storage paths here.
+    config = {'listen_addr': LOOPBACK + ':0', 'data_dir': './data',
+              'db_path': './data/trust.db', 'master_key': key}
+    (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+    # Use the address reported by this child after bind(0). Never probe a candidate port.
+    with (root / 'backend.log').open('wb') as log:
+        process = subprocess.Popen([binary], cwd=root, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=log)
+        try:
+            print(f'本轮后端 PID {process.pid}，可执行文件 {binary}', flush=True)
+            for _ in range(200):
+                if process.poll() is not None:
+                    raise RuntimeError(f'本轮后端启动失败，退出码 {process.returncode}')
+                match = re.search(rb'msg="http server listening" addr=127\.0\.0\.1:(\d+)\b',
+                                  (root / 'backend.log').read_bytes())
+                if match:
+                    yield f'http://{LOOPBACK}:{int(match[1])}'
+                    return
+                await asyncio.sleep(0.05)
+            raise RuntimeError('本轮后端未报告回环监听地址。')
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+class ProbeSSH(asyncssh.SSHServer):
+    def __init__(self, fixture):
+        self.fixture = fixture
+
+    def connection_made(self, conn):
+        self.conn = conn
+        self.fixture.connections.add(conn)
+
+    def connection_lost(self, exc):
+        self.fixture.connections.discard(self.conn)
+
+    def password_auth_supported(self):
+        return True
+
+    def validate_password(self, username, password):
+        return username == 'wf01' and password == self.fixture.password
+
+
+class Host:
+    def __init__(self):
+        self.password = secrets.token_hex(24)
+        self.connections = set()
+        self.listener = None
+        self.reserved = None
+        self.probes = 0
+
+    async def present_key(self, version):
+        key = asyncssh.generate_private_key('ssh-ed25519')
+
+        def respond(process):
+            # Return deterministic probe facts over a real authenticated SSH session.
+            # The SSH command is never passed to a local shell.
+            if not process.command or 'OS_PRETTY_NAME=' not in process.command:
+                process.exit(1)
+                return
+            self.probes += 1
+            process.stdout.write(f'OS_PRETTY_NAME=WF01 {version}\nARCH=x86_64\nCPU_CORES=2\n'
+                                 'MEM_TOTAL_BYTES=1073741824\nCAP_SUDO=false\n'
+                                 'CAP_SYSTEMD=false\nCAP_DOCKER_COMPOSE=false\n')
+            process.exit(0)
+
+        if self.listener is None:
+            self.listener = await asyncssh.listen(LOOPBACK, 0, server_factory=lambda: ProbeSSH(self),
+                                                  server_host_keys=[key], process_factory=respond,
+                                                  public_key_auth=False, kbdint_auth=False, config=None)
+            self.port = self.listener.get_port()
+        else:
+            self.listener.update(server_host_keys=[key], process_factory=respond)
+            await self.disconnect()
+        return key.get_fingerprint('sha256')
+
+    async def stop_listening(self):
+        if self.listener is not None:
+            self.listener.close()
+            await self.disconnect()
+            await asyncio.wait_for(self.listener.wait_closed(), timeout=5)
+            self.listener = None
+
+    async def take_offline(self):
+        await self.stop_listening()
+        # Bind without listen(): real connection refusal; the port cannot be
+        # handed to another ephemeral listener while the monitor retries.
+        self.reserved = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if os.name == 'nt':
+            self.reserved.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            self.reserved.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.reserved.bind((LOOPBACK, self.port))
+
+    async def disconnect(self):
+        active = list(self.connections)
+        for conn in active:
+            conn.abort()
+        await asyncio.wait_for(asyncio.gather(*(conn.wait_closed() for conn in active)), timeout=5)
+
+
+@asynccontextmanager
+async def ssh_host():
+    host = Host()
+    try:
+        yield host
+    finally:
+        await host.stop_listening()
+        if host.reserved is not None:
+            host.reserved.close()

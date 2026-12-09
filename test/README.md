@@ -1,4 +1,6 @@
-# 用 Web 验证四类工作负载的部署与文件同步
+# 前端测试与浏览器验收
+
+在仓库根目录运行 `npm ci --include=dev`、`npm test` 和 `npm run test:coverage`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
 
 ## 两台测试机的分工
 
@@ -15,14 +17,41 @@
 每轮选一个新的短标识，例如 `qa1209a`，并在本轮所有命令中使用同一个值。先确认 `.211:8080/api/v1/health` 正常，再核对 `.213` 的 `docker compose version`、`docker image inspect busybox:1.37.0`、`docker ps -a`、`docker network ls`、`docker volume ls` 和 `systemctl list-unit-files 'stackpier-*'`。记录基线，按本轮标识判断新增资源。
 
 ```bash
-uv run --no-project --with paramiko python test/browser-env.py prepare qa1209a
-uv run --no-project --with paramiko python test/browser-env.py status qa1209a
-uv run --no-project --with playwright --with paramiko python test/browser-smoke.py --run qa1209a
-uv run --no-project --with paramiko python test/browser-env.py clean qa1209a
-uv run --no-project --with paramiko python test/browser-env.py status qa1209a
+RUN="qa$(python -c 'import secrets; print(secrets.token_hex(5))')"
+echo "$RUN"
+uv run --no-project --with paramiko python test/browser-env.py prepare "$RUN" &&
+uv run --no-project --with paramiko python test/browser-env.py status "$RUN" &&
+uv run --script test/browser-smoke.py --run "$RUN" &&
+uv run --no-project --with paramiko python test/browser-env.py clean "$RUN" &&
+uv run --no-project --with paramiko python test/browser-env.py status "$RUN"
 ```
 
 手工执行时，从准备完成的实例打开 `http://192.168.5.211:18082/`。使用新的浏览器上下文，确认弹出「输入访问密钥」且没有演示入口。输入本轮实例的密钥，验证通过后刷新页面，应继续显示总览。通过「服务器」添加 `.213:22`、填写本轮 `managed_root`，连接探测成功后再上传成品并执行下表。结束时退出会话，重新打开应再次要求密钥。
+
+### WF-04 控制端停机期间的自主调度
+
+在 `18082` 空闲时单独开一轮，沿用上面的双机基线和凭据。下列命令在仓库根目录的 Bash 执行。记下打印的 `RUN` 供中断恢复使用。目标机 systemd 需要向计时器启动的服务提供 `TRIGGER_UNIT` 和 `TRIGGER_TIMER_MONOTONIC_USEC`。
+
+```bash
+RUN="wf04-$(python -c 'import secrets; print(secrets.token_hex(5))')"
+echo "$RUN"
+uv run --no-project --with paramiko python test/browser-env.py prepare "$RUN" &&
+uv run --script test/browser-smoke.py --run "$RUN" --offline-timer &&
+uv run --no-project --with paramiko python test/browser-env.py clean "$RUN" &&
+uv run --no-project --with paramiko python test/browser-env.py status "$RUN"
+```
+
+1. 浏览器登记并探测 `.213`。脚本取得两机轮次锁、核对所有权后，通过页面部署本轮每分钟计时器。部署任务成功且页面显示「已启用」后，脚本停止 `.211` 上对应的临时单元，保留原配置和 SQLite，并在等待期间绑定 `18082` 的地址，不监听连接。
+2. 临时单元被 systemd 回收且 `18082` 拒绝连接后，在 `.213` 读取 boot ID 和单调时钟下界。等待 135 秒后在 `.213` 读取上界，再确认控制端仍离线。这个窗口覆盖每分钟计划及 systemd 默认的 60 秒精度余量。
+3. 脚本核对原可执行文件、配置和数据库的设备号与 inode，按准备时的参数启动同一轮实例。浏览器重新加载原工作负载 ID 并点击「读取日志」。通过需要页面显示同一条 journal 消息，含本轮 timer 名、相同 boot ID、systemd invocation ID 和映射值 `smoke-v1`，且满足 `下界 < timer 触发时刻 ≤ 脚本执行时刻 < 上界`。两个时刻均为 `.213` 的单调微秒值。验收输出记录窗口和匹配的完整消息，可随执行记录保存。
+4. 浏览器随后卸载计时器、清除映射和服务器登记并退出。`clean` 回收计时戳和两机目录。最后一次 `status` 应显示两机均为 `phase=absent`，按上面的基线复查宿主。
+
+中断后先用原 `RUN` 查询 `status`。若显示 `phase=offline`（退出码 3），执行下面第一条恢复原实例。实例 `ready` 且已有本轮服务器登记时，等待在途任务结束，执行第二条回收业务数据，然后执行上面的 `clean` 和 `status`。若尚未登记服务器，可直接走 `clean`。重新验收时另选新轮次。
+
+```bash
+uv run --no-project --with paramiko python test/browser-env.py resume "$RUN"
+uv run --script test/browser-smoke.py --run "$RUN" --cleanup-only
+```
 
 ### 安装器验收
 
@@ -54,9 +83,11 @@ bash test-install.sh --disposable-vm ./stackpier-linux-amd64 ./install.sh
 
 ## 核对部署与重部署
 
+完整浏览器脚本会在本轮服务器探测成功后临时启用监控，最多等 90 秒取得首个样本，再核对三个时间范围并停采。在 service 草稿上，它先将 `stackpier-smoke-input` 目录作为文件源，核对部署失败的任务详情，然后改回 `stackpier-smoke-input/message.txt`。三个常驻负载会各停止、启动一次，定时计划会停用、启用一次，每一步都检查本次任务和页面观测状态。
+
 1. 保存后点击「部署」，等任务成功。打开任务详情，在「映射执行结果」核对目标和「已确认」。前三类工作负载预期为 `running`，定时任务预期为 `enabled`。定时任务可点「立即触发」，等任务成功后点「读取日志」，按上表核对输出。其余三类直接读取日志。
 2. 打开该服务器的「服务器存储」，在映射目标中核对绝对路径和「已同步」。文件映射的目标以 `/smoke-data/message.txt` 结尾，Compose 目录映射以 `/smoke-data` 结尾。Compose YAML 将该目录只读挂载到容器内的 `/smoke-data`。
-3. 在开发机运行 `uv run --no-project --with paramiko python test/browser-env.py update-source qa1209a`，将 `.211` 本轮的源文件更新为 `smoke-v2`。对一个已部署的工作负载先重启（定时任务用「立即触发」），读取最新日志，仍应看到 `smoke-v1`。再点「重新部署」，等任务成功并产生下一条日志（定时任务可再次触发），同一标记后的值应变为 `smoke-v2`。逐个重新部署其他用例时，各自在部署后读到新值。
+3. 在开发机运行 `uv run --no-project --with paramiko python test/browser-env.py update-source "$RUN"`，将 `.211` 本轮的源文件更新为 `smoke-v2`。对一个已部署的工作负载先重启（定时任务用「立即触发」），读取最新日志，仍应看到 `smoke-v1`。再点「重新部署」，等任务成功并产生下一条日志（定时任务可再次触发），同一标记后的值应变为 `smoke-v2`。逐个重新部署其他用例时，各自在部署后读到新值。
 
 目录映射会镜像整个源目录，重新部署时会删除远端 `smoke-data` 中源端没有的内容。复测时始终使用这份专用测试目录。
 
@@ -65,7 +96,7 @@ bash test-install.sh --disposable-vm ./stackpier-linux-amd64 ./install.sh
 1. 在工作负载详情执行「卸载」，等任务成功。工作负载记录随之移除。若同机同时部署了本轮的 service 和 binary，先卸载其中一个，再读取另一个的最新心跳，可核对 systemd 卸载的作用范围。
 2. 回到「服务器存储」查看已解除关联的目标。卸载会保留已同步的文件或目录。测试数据可以丢弃时，核对服务器、slug 和完整目标路径，选择「删除远端内容」并输入清单显示的绝对路径。确认删除回执后，再按需「删除历史记录」。只删历史记录会保留远端数据，并失去通过该记录清理数据的入口。
 3. 删除本轮成品和服务器登记，退出浏览器会话。运行 `clean` 回收两台机器上的临时目录和服务，隔离数据库中的任务历史也随之清除。
-4. 若部署超时、断线或测试中止，先用同一轮标识运行 `status`，打开 `18082` 的「任务记录」检查已有任务。等任务进入终态后，运行 `uv run --no-project --with playwright --with paramiko python test/browser-smoke.py --run qa1209a --cleanup-only` 回收已创建的业务数据，再运行 `clean`。若中止在登记服务器之前，可直接运行 `clean`。遇到挂载或资源占用，按任务和完整路径核对后处理并重试。最后确认两台 `status` 均显示 `phase=absent` 并复核基线。
+4. 若部署超时、断线或测试中止，先用同一轮标识运行 `status`，打开 `18082` 的「任务记录」检查已有任务。等任务进入终态后，运行 `uv run --no-project --with playwright --with paramiko python test/browser-smoke.py --run "$RUN" --cleanup-only` 回收已创建的业务数据，再运行 `clean`。若中止在登记服务器之前，可直接运行 `clean`。遇到挂载或资源占用，按任务和完整路径核对后处理并重试。最后确认两台 `status` 均显示 `phase=absent` 并复核基线。
 
 ## 双机实测记录（2026-12-09）
 

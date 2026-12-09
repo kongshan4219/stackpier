@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """一次性 StackPier 浏览器测试环境。两台 Linux 主机需要 python3，开发机需要 paramiko。
 
-从仓库根运行 python test/browser-env.py {prepare,status,update-source,clean} RUN。
+从仓库根运行 python test/browser-env.py {prepare,status,update-source,resume,clean} RUN。
 SSH 使用本机 known_hosts 和 .agents/test-backend.local.md 的 root 密码。
-prepare 只接受全新环境。中断后先 status，再用同一 RUN clean，完成后再 prepare。
+prepare 只接受全新环境。中断后先 status；offline 用同一 RUN resume，回收业务数据后 clean。
 清理前关闭测试客户端，在本轮 Web 中卸载负载、删除草稿并等待任务结束。
 挂载冲突时请先查清使用者，正常释放对应挂载。所有权冲突需人工核对，勿递归强删。
 退出码 0 成功（含 status 两机均 absent），1 运行或安全检查失败，2 参数错误，3 环境不完整，130 手动中断。
@@ -33,6 +33,7 @@ class Refused(Exception):
 def remote_worker():
     """Sent over SSH stdin. One worker per host holds its lock until stdin closes."""
     import base64
+    import errno
     import hashlib
     import http.client
     import json
@@ -116,7 +117,7 @@ def remote_worker():
             raise Unsafe('missing or unreadable ownership marker; inspect manually')
         require(isinstance(record, dict) and record.get('id') == [host, run, info.st_dev, info.st_ino]
                 and re.fullmatch(r'[a-f0-9]{32}', str(record.get('token', '')))
-                and record.get('phase') in ('reserved', 'starting', 'ready', 'retiring'),
+                and record.get('phase') in ('reserved', 'starting', 'ready', 'offline', 'retiring'),
                 'wrong ownership marker; inspect manually')
         return record
 
@@ -235,9 +236,15 @@ def remote_worker():
         os.chown(root, 0, account.pw_gid)
         root.chmod(0o750)
         mark(record, 'starting', os.XATTR_REPLACE)
+        launch(record)
+        await_ready(record)
+
+    def launch(record):
         cmd('systemd-run', '--collect', '--unit=' + unit, '--description=' + description(record),
             '--property=User=stackpier', '--property=WorkingDirectory=' + str(root),
             '--property=Type=exec', '--property=UMask=0077', '--', str(root / 'stackpier'))
+
+    def await_ready(record):
         for _ in range(40):
             state = unit_state(record)
             require(state in ('active', 'activating'), 'test unit exited during startup')
@@ -294,8 +301,7 @@ def remote_worker():
             target_dirs()
             check_stamp(record)
 
-    def quiesce(record):
-        removable(record)
+    def stop_unit(record):
         if unit_state(record) != 'absent':
             cmd('systemctl', 'stop', '--', unit)
             for _ in range(20):
@@ -303,7 +309,60 @@ def remote_worker():
                     break
                 time.sleep(0.1)
         require(unit_state(record) == 'absent', 'unit has not been collected; retry status/clean')
+
+    def quiesce(record):
+        removable(record)
+        stop_unit(record)
         check_db(record)  # Catch a deployment racing the pre-stop check. Keep DB for recovery.
+
+    def instance_files():
+        files = []
+        for path in (root / 'stackpier', root / 'config.json', db):
+            require(path.resolve(strict=True) == path and path.is_file(), 'instance file missing or replaced')
+            info = path.stat()
+            files.append([info.st_dev, info.st_ino])
+        config = json.loads((root / 'config.json').read_text())
+        require((config.get('listen_addr'), config.get('data_dir'), config.get('db_path')) ==
+                (host + ':18082', str(data), str(db)), 'instance configuration no longer points to this run')
+        return files
+
+    def pause(record):
+        require(record['phase'] == 'ready' and unit_state(record) == 'active' and health(),
+                'pause requires the healthy owned instance')
+        record['instance_files'] = instance_files()
+        mark(record, 'offline', os.XATTR_REPLACE)  # Persist recovery information before stopping.
+        stop_unit(record)
+        return reserve_port()
+
+    def reserve_port():
+        # Permit existing TIME_WAIT connections, then hold the address without listening.
+        guard = socket.socket()
+        guard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            guard.bind((host, 18082))
+        except OSError:
+            guard.close()
+            raise Unsafe('test port occupied; inspect the current listener before resume')
+        guard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+        return guard
+
+    def offline_check(record):
+        require(record['phase'] == 'offline' and unit_state(record) == 'absent' and port_guard is not None,
+                'offline window lost the owned outage')
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            require(probe.connect_ex((host, 18082)) == errno.ECONNREFUSED, 'test port still accepts connections')
+
+    def resume(record):
+        nonlocal port_guard
+        require(record['phase'] == 'offline' and instance_files() == record.get('instance_files'),
+                'resume requires the original executable, config and database')
+        if unit_state(record) == 'absent':
+            guard = port_guard or reserve_port()
+            guard.close()
+            port_guard = None
+            launch(record)
+        await_ready(record)  # Also handles interruption after launch and before marking ready.
 
     def remove(record):
         removable(record)
@@ -361,6 +420,7 @@ def remote_worker():
         unit = root.name + '.service'
         data = root / 'data'
         db = data / 'stackpier.db'
+        port_guard = None
         reply(ok=True)
         for line in sys.stdin:
             req = json.loads(line)
@@ -379,6 +439,15 @@ def remote_worker():
                 require(record and record['token'] == req['token'], 'run marker changed')
                 if op == 'start':
                     start(record, req)
+                elif op == 'pause' and api:
+                    port_guard = pause(record)
+                elif op == 'offline-check' and api:
+                    offline_check(record)
+                elif op == 'resume' and api:
+                    resume(record)
+                elif op == 'target-clock' and not api:
+                    require(record['phase'] == 'reserved', 'target reservation changed')
+                    result = [Path('/proc/sys/kernel/random/boot_id').read_text().strip(), time.monotonic_ns() // 1000]
                 elif op == 'update-source' and api:
                     require(record['phase'] == 'ready' and unit_state(record) == 'active', 'test service must be ready')
                     source = root / 'stackpier-smoke-input' / 'message.txt'
@@ -479,6 +548,15 @@ def operate(action, run):
             return 0
         if b['token'] and a['token'] != b['token']:
             raise Refused('two-host ownership mismatch; inspect both markers manually')
+        if a['phase'] == 'offline':
+            if b['phase'] != 'reserved':
+                raise Refused('offline recovery requires the original target reservation')
+            if action == 'resume':
+                api.call('resume', token=a['token'])
+                print(f'http://{API}:18082/')
+                return 0
+            print(f'Interrupted offline timer run. Recover with: python test/browser-env.py resume {run}')
+            return 3
         if action == 'clean':
             if a['token']:
                 for peer, state in ((api, a), (target, b)):
@@ -506,7 +584,7 @@ def operate(action, run):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=('prepare', 'status', 'update-source', 'clean'))
+    parser.add_argument('action', choices=('prepare', 'status', 'update-source', 'resume', 'clean'))
     parser.add_argument('run', help='1–64 ASCII letters, digits, _ or -; start with a letter/digit')
     args = parser.parse_args()
     if not re.fullmatch(RUN, args.run):
