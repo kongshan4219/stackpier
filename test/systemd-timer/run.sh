@@ -1,3 +1,4 @@
 #!/bin/sh
+set -eu
 
-echo stackpier-smoke-timer
+sed 's/^/stackpier-smoke-timer /' smoke-data/message.txt

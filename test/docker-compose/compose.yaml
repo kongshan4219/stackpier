@@ -1,12 +1,14 @@
 services:
   heartbeat:
     image: busybox:1.37.0
+    volumes:
+      - ./smoke-data:/smoke-data:ro
     command:
       - /bin/sh
-      - -c
+      - -ec
       - |
         trap 'exit 0' TERM INT
         while true; do
-          echo stackpier-smoke-compose
+          sed 's/^/stackpier-smoke-compose /' /smoke-data/message.txt
           sleep 5
         done
