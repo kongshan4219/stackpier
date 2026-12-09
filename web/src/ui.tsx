@@ -1,0 +1,155 @@
+import {
+  Activity, ArrowDown, ArrowDownLeft, ArrowDownToLine, ArrowLeft, ArrowRight,
+  ArrowUp, ArrowUpRight, Box, ChartNoAxesCombined, Check, ChevronsUpDown, ChevronDown,
+  ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Clock3,
+  Cloud, CodeXml, Copy, Cpu, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff,
+  FileArchive, FileText, HardDrive, KeyRound, Layers3, LayoutDashboard, Link2, ListTodo,
+  LoaderCircle, LockKeyhole, LogIn, LogOut, MemoryStick, Menu, Monitor, Moon, Network, Package,
+  Pause, Pencil, Play, PlugZap, Plus, Radio, RefreshCw, Search, Server, ShieldCheck,
+  SquareTerminal, Sun, Terminal, Trash2, Upload, UploadCloud, Wifi, WifiOff, X, Zap,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
+import { ApiError } from "./api";
+
+const icons: Record<string, LucideIcon> = {
+  activity: Activity, "arrow-down": ArrowDown, "arrow-left": ArrowLeft,
+  "arrow-right": ArrowRight, "arrow-up": ArrowUp, "arrow-up-right": ArrowUpRight,
+  "arrow-down-left": ArrowDownLeft, "arrow-down-to-line": ArrowDownToLine,
+  box: Box, chart: ChartNoAxesCombined, check: Check, "chevron-down": ChevronDown,
+  "chevron-left": ChevronLeft, "chevron-right": ChevronRight, "chevrons-up-down": ChevronsUpDown,
+  circle: Circle, "circle-alert": CircleAlert, "circle-check": CircleCheck, clock: Clock3,
+  "clipboard-list": ClipboardList, cloud: Cloud, code: CodeXml, copy: Copy, cpu: Cpu,
+  dashboard: LayoutDashboard, database: Database, download: Download, ellipsis: Ellipsis,
+  "external-link": ExternalLink, eye: Eye, "eye-off": EyeOff, "file-archive": FileArchive,
+  "file-text": FileText, "hard-drive": HardDrive, key: KeyRound, layers: Layers3, link: Link2,
+  loader: LoaderCircle, lock: LockKeyhole, "log-in": LogIn, "log-out": LogOut, memory: MemoryStick,
+  menu: Menu, monitor: Monitor, moon: Moon, network: Network, package: Package, pause: Pause, pencil: Pencil,
+  play: Play, plug: PlugZap, plus: Plus, radio: Radio, refresh: RefreshCw, search: Search,
+  server: Server, shield: ShieldCheck, sun: Sun, terminal: Terminal, "square-terminal": SquareTerminal,
+  tasks: ListTodo, trash: Trash2, upload: Upload, "upload-cloud": UploadCloud,
+  wifi: Wifi, "wifi-off": WifiOff, x: X, zap: Zap,
+};
+
+export function Icon({ name, size = 18 }: { name: string; size?: number }) {
+  const Glyph = icons[name] ?? Circle;
+  return <Glyph size={size} strokeWidth={1.8} aria-hidden="true" />;
+}
+
+const states: Record<string, [label: string, tone: string]> = {
+  online: ["在线", "green"], offline: ["离线", "red"], unknown: ["待探测", "neutral"],
+  running: ["运行中", "green"], stopped: ["已停止", "neutral"], failed: ["失败", "red"],
+  enabled: ["已启用", "green"], disabled: ["已停用", "neutral"],
+  deploying: ["部署中", "blue"], removing: ["卸载中", "blue"],
+  server_offline: ["服务器离线", "red"], pending: ["排队中", "amber"],
+  succeeded: ["成功", "green"], in_use: ["使用中", "blue"], unused: ["未使用", "neutral"],
+  absent: ["已不存在", "neutral"], connected: ["已连接", "green"],
+  referenced: ["已引用", "blue"], unreferenced: ["未引用", "neutral"], detached: ["已脱离", "amber"],
+  configured_only: ["仅配置", "neutral"], synced: ["已同步", "green"],
+  confirmed: ["已确认", "green"], not_started: ["未开始", "neutral"],
+  deleted: ["已删除", "neutral"], conflict: ["冲突拒绝", "amber"],
+};
+
+export function Badge({ value, label }: { value: string; label?: string }) {
+  const [text, tone] = states[value] ?? [value || "—", "neutral"];
+  return <span className="badge" data-tone={tone}><span aria-hidden="true" />{label ?? text}</span>;
+}
+
+export function Empty({ title, description, children }: {
+  title: string;
+  description?: string;
+  children?: ReactNode;
+}) {
+  return <div className="empty-state">
+    <span className="empty-icon"><Icon name="layers" size={21} /></span>
+    <strong>{title}</strong>
+    {description && <p>{description}</p>}
+    {children}
+  </div>;
+}
+
+const errorLabels: Record<string, string> = {
+  UNAUTHORIZED: "访问密钥无效或已失效，请重新输入。",
+  NOT_FOUND: "未找到这项资源，它可能已被移除。",
+  SSH_AUTH_FAILED: "SSH 认证失败，请核对目标服务器的账号和凭据。",
+  SSH_HOSTKEY_MISMATCH: "SSH 主机指纹与已信任的指纹不符，请先核实目标服务器身份。",
+  REMOTE_PERMISSION_DENIED: "远端权限不足，请核对 SSH 账号的路径访问权限及 sudo 配置。",
+  SSH_CONNECT_FAILED: "无法连接目标服务器。",
+  SSH_TIMEOUT: "SSH 请求超时。",
+  ARTIFACT_IN_USE: "该成品仍被工作负载或任务引用。",
+  SERVER_HAS_WORKLOADS: "该服务器仍关联工作负载。",
+  PAYLOAD_TOO_LARGE: "文件或请求超出后端大小限制。",
+};
+
+const mappingErrors: Record<string, string> = {
+  namespace_residuals_exist: "此服务器上的工作负载标识已有路径占用或历史映射残留。请核对下列路径和服务器存储中的映射目标。确认数据归属后，由管理员处理残留，使工作目录路径不存在。空目录和符号链接（含断链）也算占用。",
+  mapping_target_occupied: "目标路径仍被容器或卷使用。",
+  mapping_target_in_use: "当前工作负载配置仍引用此路径。",
+  mapping_target_not_deletable: "该目标当前不具备远端删除条件，请核对同步状态和最近删除回执。",
+  mapping_target_path_conflict: "目标路径与有效映射或部署文件重叠。",
+  mapping_target_check_unconfirmed: "无法确认目标路径的占用情况。",
+};
+
+export function ErrorNotice({ error }: { error: unknown }) {
+  if (!error) return null;
+  const message = error instanceof Error ? error.message : "请求失败，请重试。";
+  const reason = error instanceof ApiError ? error.details?.reason : undefined;
+  const detail = error instanceof ApiError ? (typeof reason === "string" ? mappingErrors[reason] : undefined) ?? errorLabels[error.code] : undefined;
+  const paths = error instanceof ApiError && Array.isArray(error.details?.paths)
+    ? error.details.paths.filter((path): path is string => typeof path === "string") : [];
+  return <div className="error-notice" role="alert">
+    <Icon name="circle-alert" size={17} />
+    <div>{detail ?? message}
+      {detail && error instanceof ApiError && error.code !== "UNAUTHORIZED" && message !== detail && <small>{message}</small>}
+      {paths.length > 0 && <ul aria-label="相关路径">{paths.map((path, index) => <li key={index}><code>{path}</code></li>)}</ul>}
+    </div>
+  </div>;
+}
+
+const dateFormat = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+});
+
+export function formatDate(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : dateFormat.format(date);
+}
+
+export function formatSize(bytes?: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return value.toLocaleString("zh-CN", { maximumFractionDigits: unit ? 1 : 0 }) + " " + units[unit];
+}
+
+export const actionLabels: Record<string, string> = {
+  deploy: "部署", start: "启动", stop: "停止", restart: "重启", remove: "卸载", trigger: "立即触发",
+};
+
+export const workloadLabels: Record<string, string> = {
+  binary: "二进制程序", systemd_service: "systemd 服务", docker_compose: "Docker Compose", systemd_timer: "定时任务",
+};
+
+export const mappingKindLabels: Record<string, string> = {
+  file: "文件", directory: "目录",
+};
+
+export const mappingDeleteResultLabels: Record<string, string> = {
+  deleted: "已删除", absent: "现场确认已不存在", conflict: "冲突拒绝", unknown: "回执不明", failed: "删除失败",
+};
+
+export const mappingResultLabels: Record<string, string> = {
+  confirmed: "已确认", unknown: "结果不明", not_started: "未开始",
+};
+
+export const syncFailureStageLabels: Record<string, string> = {
+  prepare: "准备与校验（prepare）",
+  sync: "同步文件/目录（sync）",
+  deploy_workload: "部署工作负载（deploy_workload）",
+};
