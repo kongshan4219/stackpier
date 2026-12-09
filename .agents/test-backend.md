@@ -1,4 +1,4 @@
-# StackPier 后端测试实例
+# StackPier 后端空库测试实例
 
 | 项目 | 值 |
 | --- | --- |
@@ -8,7 +8,8 @@
 | 部署目录 | `192.168.5.211:/opt/stackpier-test` |
 | 服务 | systemd 系统服务 `stackpier-test.service`，以 `stackpier-test` 账号运行，已配置开机启动 |
 | 数据 | 独立 SQLite 数据库及其 WAL 位于部署目录内，成品目录为 `/opt/stackpier-test/data/artifacts/` |
-| 联调凭据 | `master_key` 位于服务器的 `/opt/stackpier-test/config.json`，文件权限为 `0600` |
+| 测试目标机 | `192.168.5.213:22`，SSH 用户 `root`，使用密码认证 |
+| 联调凭据 | 开发机使用 `.agents/test-backend.local.md` 中的主密钥和 SSH 密码。服务端 `master_key` 位于 `/opt/stackpier-test/config.json`，文件权限为 `0600` |
 
 ## 前端联调
 
@@ -20,6 +21,6 @@
 STACKPIER_API_TARGET=http://192.168.5.211:18081
 ```
 
-鉴权接口通过 `Authorization: Bearer <master_key>` 接收主密钥。需要鉴权时，通过当前联调会话取得测试凭据并仅用于请求。接口契约见 [前端 Agent 对接文档](frontend-integration.md)。
+在前端点击「连接后端」，输入本地联调记录中的 `master_key`。直接调用鉴权接口时，通过 `Authorization: Bearer <master_key>` 发送主密钥。添加测试目标机时，在服务器表单中填写上表的 SSH 地址和用户，并使用本地联调记录中的密码。接口契约见 [前端 Agent 对接文档](frontend-integration.md)。
 
 后端应用数据使用独立测试目录。服务日志可在服务器上用 `journalctl -u stackpier-test.service` 查看。工作负载部署产生的文件和运行时资源位于目标服务器，按该服务器的 `managed_root` 和运行时配置管理。
