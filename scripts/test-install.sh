@@ -88,7 +88,7 @@ prefix=https://github.com/kongshan4219/stackpier/releases/download/
 for arg in "$@"; do
     [[ $arg == "$prefix"* ]] || continue
     release_path=${arg#"$prefix"}
-    [[ $release_path =~ ^v[0-9]+\.[0-9]+\.[0-9]+/(stackpier-linux-amd64|SHA256SUMS)$ ]] || exit 22
+    [[ $release_path =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre)?/(stackpier-linux-amd64|SHA256SUMS)$ ]] || exit 22
     # The installer may also pass transport and retry options to curl.
     while [[ $# -gt 0 && $1 != -o ]]; do shift; done
     [[ $# -ge 2 ]] || { echo 'missing curl output path' >&2; exit 2; }
@@ -96,20 +96,22 @@ for arg in "$@"; do
     printf '%s\n' "$release_path" >> "$RELEASES/downloads"
     exit 0
 done
-exec "$REAL_CURL" "$@"
+echo 'unexpected Release download URL' >&2
+exit 22
 SH
 chmod +x "$scratch/bin/curl"
-real_curl=$(type -P curl)
 install_version() {
-    sudo env PATH="$scratch/bin:$PATH" RELEASES="$scratch/releases" REAL_CURL="$real_curl" \
+    sudo env PATH="$scratch/bin:$PATH" RELEASES="$scratch/releases" \
         bash "$installer" "$@"
 }
 
-v1=$(sed -n "s/^release_version='\(v[0-9.]*\)'$/\1/p" "$installer")
-[[ $v1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'release installer has no embedded tag'
-v2=${v1}1
-bad_sum=${v1}2
-bad_start=${v1}3
+v1=$(sed -n "s/^release_version='\([^']*\)'$/\1/p" "$installer")
+[[ $v1 =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)(-pre)?$ ]] || die 'release installer has no valid embedded tag'
+base=${BASH_REMATCH[1]}
+suffix=${BASH_REMATCH[2]}
+v2=${base}1${suffix}
+bad_sum=${base}2${suffix}
+bad_start=${base}3${suffix}
 for version in "$v1" "$v2" "$bad_sum" "$bad_start"; do
     dir=$scratch/releases/$version
     mkdir "$dir"

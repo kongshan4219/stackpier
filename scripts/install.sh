@@ -35,7 +35,7 @@ VERSION = ROOT / 'VERSION'
 PENDING = ROOT / '.pending-upgrade'
 INITIAL = ROOT / '.installing'
 ASSET = 'stackpier-linux-amd64'
-TAG = r'v[0-9]+\.[0-9]+\.[0-9]+'
+TAG = r'v[0-9]+\.[0-9]+\.[0-9]+(?:-pre)?'
 FILES = ('stackpier', 'stackpier.service', 'config.json', 'VERSION', 'data')
 UNIT_TEXT = '''[Unit]
 Description=StackPier backend
@@ -358,7 +358,7 @@ parser = argparse.ArgumentParser(description='安装或升级 StackPier Linux am
 parser.add_argument('--version', required=True)
 version = parser.parse_args().version
 if not re.fullmatch(TAG, version):
-    parser.error('版本格式应为 vX.Y.Z')
+    parser.error('版本格式应为 vX.Y.Z 或 vX.Y.Z-pre')
 try:
     install(version)
     host, port = probe_endpoint(config())

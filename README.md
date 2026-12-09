@@ -29,7 +29,13 @@
 (set -o pipefail; curl -fsSL https://github.com/kongshan4219/stackpier/releases/latest/download/install.sh | sudo bash)
 ```
 
-Release 中的脚本已绑定该版本。固定版本安装时，把 URL 中的 `latest/download` 改成 `download/vX.Y.Z`，其中 `vX.Y.Z` 取实际 Release 标签。首次启动从 `127.0.0.1:8080` 起按端口号递增选择可用端口。安装成功后，脚本打印实际 nginx 上游地址，例如 `http://127.0.0.1:8081`。nginx 与后端部署在同一台主机时，将对应 `location` 的 `proxy_pass` 设为这个地址。
+默认入口安装标记为 Latest 的正式版。固定安装正式版时，将 URL 中的 `latest/download` 换成 `download/v0.0.4`。以 `v0.0.4-pre` 为例，测试版的安装命令为
+
+```bash
+(set -o pipefail; curl -fsSL https://github.com/kongshan4219/stackpier/releases/download/v0.0.4-pre/install.sh | sudo bash)
+```
+
+每份 Release 安装脚本都已写入实际标签，执行时从该标签下载 `stackpier-linux-amd64` 和 `SHA256SUMS`。首次启动从 `127.0.0.1:8080` 起按端口号递增选择可用端口。安装成功后，脚本打印实际 nginx 上游地址，例如 `http://127.0.0.1:8081`。nginx 与后端部署在同一台主机时，将对应 `location` 的 `proxy_pass` 设为这个地址。
 
 - `/opt/stackpier-server/config.json` 保存监听地址和管理 API 的 `master_key`，由 root 和专用服务账号读取。修改其中的 `listen_addr` 后执行 `sudo systemctl restart stackpier` 生效。例如，`"listen_addr": "0.0.0.0:8080"` 监听全部 IPv4 接口，也可指定本机网卡地址或使用 `[::]:8080` 监听 IPv6。安装器使用配置的固定端口检查服务，重复安装和升级会沿用该地址。
 - `/opt/stackpier-server/data/` 保存 SQLite、成品和环境历史密钥。程序、版本记录、systemd 单元文件及备份也位于 `/opt/stackpier-server` 下。systemd 在系统目录登记服务链接，运行日志由 journal 管理。
@@ -40,15 +46,28 @@ Release 中的脚本已绑定该版本。固定版本安装时，把 URL 中的 
 
 ### 维护者本地发布
 
-维护机使用本机专用的 `Makefile`，在后端仓库根目录执行。默认前端目录为 `../stackpier-web`，可通过 `WEB_DIR` 指定其他检出路径。首次使用或前端锁文件变更后，在前端仓库运行 `npm ci --include=dev`。下面以 `v0.0.4` 为例。
+在维护机的后端仓库根目录运行下列发布命令。默认前端目录为 `../stackpier-web`，可通过 `WEB_DIR` 指定其他检出路径。首次使用或前端锁文件变更后，在前端仓库运行 `npm ci --include=dev`。下面以 `v0.0.4` 为例。
 
 ```bash
+# 正式版：标签 v0.0.4，公开时设为 Latest
 make publish v0.0.4
+
+# 测试版：标签 v0.0.4-pre，公开为 pre-release，默认安装入口继续指向正式版
+make publish v0.0.4 test
 ```
 
-命令以执行时后端仓库的 `HEAD` 为发布提交，从该提交取出后端源码和安装脚本，嵌入前端工作区的最新构建产物。测试和 Linux amd64 构建通过后，命令自动为该提交创建并推送版本标签。仅更新前端时也使用新版本号，多个版本标签可以指向同一后端提交。
+两个命令都填写基础版本 `vX.Y.Z`。仅末尾的 `test` 会追加 `-pre`。同一基础版本的正式版与测试版可按任意顺序发布，也可指向同一后端提交。
 
-命令会复用指向同一提交的标签。如果已有标签指向其他提交，或版本已经公开，发布会停止。产物保存在 `bin/releases/v0.0.4/`。随后使用本机已登录的 `gh` 上传到草稿 Release，下载附件核对 SHA-256，通过后自动公开。若上次中断时留下同版本草稿，再次执行即可继续发布。
+命令按实际标签全名查重。本地或远端已存在该标签时，即使指向当前 `HEAD`，也会在构建前退出。远端查询失败或已有同名 Release（含草稿）也会停止。若发布中断后已留下标签或草稿，再次发布需选用新的实际标签。
+
+预检通过后，命令从当前 `HEAD` 取出后端源码和安装脚本，嵌入前端工作区的最新构建产物。测试和 Linux amd64 构建通过后，为该提交创建并推送实际标签。产物保存在 `bin/releases/<实际标签>/`。命令使用本机已登录的 `gh` 创建草稿并上传附件，重新下载并核对 SHA-256，校验通过后按发布类型公开。
+
+在维护机上可用 Git Bash 或 Linux Bash 离线复验发布规则与安装器的附件选择。测试使用临时 Git 仓库、本地裸远端、模拟的 `gh` 和附件，需 GNU Make、Git、Python 3.8+ 以及打包所用的命令行工具。
+
+```bash
+bash scripts/test-publish.sh
+bash scripts/test-install-offline.sh
+```
 
 在一次性 Linux amd64/systemd 测试虚拟机中，可运行 `bash scripts/test-install.sh --disposable-vm <二进制路径> <版本化安装脚本路径>` 验证安装、端口顺延、升级与回滚。验收后该虚拟机上会保留测试服务。
 
