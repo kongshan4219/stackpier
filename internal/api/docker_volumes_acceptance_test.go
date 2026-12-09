@@ -105,6 +105,51 @@ func TestAT11_DockerVolumeRequestScope(t *testing.T) {
 	}
 }
 
+// Distinguish a server already marked offline from one whose SSH probe fails:
+// a stale but otherwise eligible idle volume must not even reach the Engine.
+func TestAT11_OfflineServerRetainsIdleVolume(t *testing.T) {
+	e, engine := newVolumeAPI(t)
+	s := e.createServer(t, "offline", "offline.invalid", "root", false)
+	e.probeServerOK(t, s.ID)
+	w := deployVolumeWorkload(t, e, s.ID, "writer", volumeCompose("stackpier-writer"))
+	e.waitTask(t, e.enqueueAction(t, w, task.ActionRemove, "").ID, task.StatusSucceeded)
+	base := "/api/v1/servers/" + s.ID + "/docker-volumes"
+	idle := readVolumeInventory(t, e, engine, base, true)[sharedVolume]
+	if !idle.Managed || idle.State != "unused" || idle.LastCheckedState != "unused" || idle.LastCheckedAt == "" {
+		t.Fatalf("expected an eligible idle volume before disconnection: %+v", idle)
+	}
+	if _, err := e.db.Exec(`UPDATE servers SET status='offline' WHERE id=?`, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := engine.remoteCalls()
+	checkUnknown := func(wantDeleteResult string) {
+		t.Helper()
+		v := readVolumeInventory(t, e, engine, base, false)[sharedVolume]
+		if v.State != "unknown" || v.LastCheckedAt != idle.LastCheckedAt || v.LastCheckedState != idle.LastCheckedState || !reflect.DeepEqual(v.Mounts, idle.Mounts) || v.LastDeleteResult != wantDeleteResult {
+			t.Fatalf("invalid offline inventory: before=%+v after=%+v", idle, v)
+		}
+	}
+	checkUnknown("")
+	for _, op := range []struct{ method, path, receipt string }{
+		{http.MethodPost, base + "/refresh", ""},
+		{http.MethodDelete, base + "/" + idle.ID, "unknown"},
+	} {
+		rec := doJSONRequest(t, e.handler, op.method, op.path, m4TestMasterKey, "")
+		if details := decodeAPIError(t, rec, http.StatusConflict, apperr.CodeConflict); details["reason"] != "server_offline" {
+			t.Fatalf("%s: wrong conflict details: %v", op.method, details)
+		}
+		checkUnknown(op.receipt)
+	}
+	if engine.remoteCalls() != before {
+		t.Fatal("offline inventory operation contacted the Engine")
+	}
+	e.probeServerOK(t, s.ID)
+	got := readVolumeInventory(t, e, engine, base, true)[sharedVolume]
+	if got.ID != idle.ID || got.State != "unused" || got.LastDeleteResult != "unknown" {
+		t.Fatalf("reconnection did not recover the retained volume: %+v", got)
+	}
+}
+
 func TestAT11_DockerVolumeAlreadyAbsentReceipt(t *testing.T) {
 	e, engine := newVolumeAPI(t)
 	s := e.createServer(t, "disappearance", "disappearance.invalid", "root", false)
@@ -136,6 +181,49 @@ func TestAT11_DockerVolumeAlreadyAbsentReceipt(t *testing.T) {
 	defer engine.engineMu.Unlock()
 	if len(engine.deletes) != 0 || engine.volumes[sharedVolume] || !engine.volumes[externalVolume] || !engine.volumes[outsideVolume] {
 		t.Fatalf("external absence: deletes=%v remaining=%v", engine.deletes, engine.volumes)
+	}
+}
+
+// A real task must use the last successful SQLite bindings (not just a driver's
+// in-memory model) to distinguish a retired mount from an unexpected one.
+func TestAT11_RedeployRetiresContainerOnlyAfterMountDriftIsResolved(t *testing.T) {
+	e, engine := newVolumeAPI(t)
+	s := e.createServer(t, "retire", "retire.invalid", "root", false)
+	e.probeServerOK(t, s.ID)
+	const project = "stackpier-writer"
+	// v1 owns a read-write data mount; v2 also keeps the external backup,
+	// but retires a third volume. The Engine separately models actual mounts.
+	v1 := `{"services":{"app":{"image":"example","volumes":[{"type":"volume","source":"shared","target":"/data"},{"type":"volume","source":"backup","target":"/backup"},{"type":"volume","source":"cache","target":"/cache"}]}},"volumes":{"shared":{"name":"weekly-archive"},"backup":{"name":"existing-archive","external":true},"cache":{"name":"old-cache"}}}`
+	w := deployVolumeWorkload(t, e, s.ID, "writer", v1)
+	engine.engineMu.Lock()
+	old := engine.containers[project]
+	old.Mounts = append(old.Mounts, volumeMount{"volume", "old-cache", "/cache", false}) // drift: read-only
+	engine.volumes["old-cache"] = true
+	engine.engineMu.Unlock()
+	v2 := volumeCompose(project)
+	rec := doJSONRequest(t, e.handler, http.MethodPatch, workloadsURL+"/"+w, m4TestMasterKey, fmt.Sprintf(`{"spec_json":{"compose_yaml":%q}}`, v2))
+	decodeWorkloadData(t, rec, http.StatusOK)
+	failed, _ := e.waitTask(t, e.enqueueAction(t, w, task.ActionDeploy, "").ID, task.StatusFailed)
+	current := e.getWorkload(t, w)
+	if failed.ErrorCode != apperr.CodeValidationError || !strings.Contains(failed.ErrorMessage, "mounts") || current.DeployedRevision != 1 || !current.HasPendingChanges {
+		t.Fatalf("unexpected deploy with mount drift: %s/%s, deployed=%d", failed.ErrorCode, failed.ErrorMessage, current.DeployedRevision)
+	}
+	engine.engineMu.Lock()
+	kept := engine.containers[project] == old && old.State.Status == "running" && len(engine.retired) == 0
+	old.Mounts[len(old.Mounts)-1].RW = true // actual v1 mounts now match the receipt
+	engine.engineMu.Unlock()
+	if !kept {
+		t.Fatal("drifted container was stopped or retired")
+	}
+	e.waitTask(t, e.enqueueAction(t, w, task.ActionDeploy, "").ID, task.StatusSucceeded)
+	if current := e.getWorkload(t, w); current.DeployedRevision != 2 || current.HasPendingChanges {
+		t.Fatalf("retry did not publish v2: revision=%d pending=%t", current.DeployedRevision, current.HasPendingChanges)
+	}
+	engine.engineMu.Lock()
+	defer engine.engineMu.Unlock()
+	replacement := engine.containers[project]
+	if !slices.Equal(engine.retired, []string{old.ID}) || replacement == nil || replacement.ID == old.ID || replacement.State.Status != "running" || !engine.volumes["old-cache"] || slices.ContainsFunc(replacement.Mounts, func(m volumeMount) bool { return m.Name == "old-cache" }) {
+		t.Fatalf("retry must retire only the old ID, detach but preserve its cache: retired=%v replacement=%+v", engine.retired, replacement)
 	}
 }
 

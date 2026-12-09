@@ -767,7 +767,20 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/trust-host-key", masterKey, `{"confirm_change":false}`)
 	decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
 
-	// 6. trust-host-key with confirm_change: true -> 200 and updates fingerprint to secondFP.
+	// Declining the change must leave firstFP pinned on the next handshake.
+	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", masterKey, "")
+	details = decodeAPIError(t, rec, http.StatusConflict, apperr.CodeSSHHostKeyMismatch)
+	if details["expected_fingerprint"] != firstFP || details["observed_fingerprint"] != secondFP {
+		t.Fatalf("probe after declined trust: details = %#v", details)
+	}
+
+	// 6. Change the key again before confirmation. Trust must fetch the current key,
+	// not save the fingerprint previously reported by the mismatch response.
+	currentSigner := genSigner()
+	currentFP := gossh.FingerprintSHA256(currentSigner.PublicKey())
+	mu.Lock()
+	hostSigner = currentSigner
+	mu.Unlock()
 	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/trust-host-key", masterKey, `{"confirm_change":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("trust-host-key(true) status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
@@ -775,11 +788,19 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal trust-host-key: %v", err)
 	}
-	if resp.Data.HostKeyFingerprint != secondFP {
-		t.Fatalf("trusted fingerprint = %q, want %q", resp.Data.HostKeyFingerprint, secondFP)
+	if resp.Data.HostKeyFingerprint != currentFP {
+		t.Fatalf("trusted fingerprint = %q, want current key %q", resp.Data.HostKeyFingerprint, currentFP)
+	}
+
+	// Read independently before probing: a missing pin could otherwise be silently
+	// relearned on the recovery probe, making that probe a false positive.
+	stored, err := svc.Get(t.Context(), srvID)
+	if err != nil || stored.HostKeyFingerprint != currentFP {
+		t.Fatalf("persisted fingerprint before recovery = %q, err=%v; want %q", stored.HostKeyFingerprint, err, currentFP)
 	}
 
 	// 7. Subsequent probe succeeds and restores online status.
+	resp.Data = server.Server{}
 	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers/"+srvID+"/probe", masterKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("probe after trust-host-key status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
@@ -787,8 +808,8 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal recovered probe: %v", err)
 	}
-	if resp.Data.Status != server.StatusOnline || resp.Data.HostKeyFingerprint != secondFP {
-		t.Fatalf("recovered probe = {status:%q fp:%q}, want online & %q", resp.Data.Status, resp.Data.HostKeyFingerprint, secondFP)
+	if resp.Data.Status != server.StatusOnline || resp.Data.HostKeyFingerprint != currentFP {
+		t.Fatalf("recovered probe = {status:%q fp:%q}, want online & %q", resp.Data.Status, resp.Data.HostKeyFingerprint, currentFP)
 	}
 
 	// SEC-01 check on logs.

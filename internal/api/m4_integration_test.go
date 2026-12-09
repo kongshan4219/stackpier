@@ -80,6 +80,7 @@ type m4DualDriverHost struct {
 	servers map[string]*m4ServerConfig
 
 	commands       []m4RecordedCommand
+	unitActions    []string // successful actions: verb + serverID/unit
 	uploadCalls    map[string]int
 	uploads        map[string]map[string]string          // serverID -> stagePath -> content
 	installedFiles map[string]map[string]m4InstalledFile // serverID -> destPath -> file
@@ -196,6 +197,7 @@ func (h *m4DualDriverHost) clearCommands() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.commands = nil
+	h.unitActions = nil
 }
 
 func (h *m4DualDriverHost) commandsFor(serverID string) []string {
@@ -677,6 +679,7 @@ func (h *m4DualDriverHost) Exec(ctx context.Context, target remote.Target, cmd s
 				}
 				return remote.CommandResult{ExitCode: 4, Stderr: "Unit " + m[2] + " could not be found."}, nil
 			}
+			h.unitActions = append(h.unitActions, m[1]+" "+key)
 			states := h.serviceState
 			if strings.HasSuffix(m[2], ".timer") {
 				states = h.timerState

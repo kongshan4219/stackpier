@@ -40,6 +40,7 @@ type volumeEngine struct {
 	containers        map[string]*volumeContainer
 	volumes           map[string]bool
 	deletes           []string
+	retired           []string // full container IDs removed, separate from volume deletion
 	calls             int
 	offline           bool
 	swapAfterDown     bool   // new socket connections after down reach a different daemon
@@ -184,6 +185,19 @@ func (h *volumeEngine) Exec(ctx context.Context, target remote.Target, cmd strin
 			}
 		}
 		return remote.CommandResult{ExitCode: 1, Stderr: "unknown inspect target"}, nil
+	case strings.Contains(cmd, "docker container stop"), strings.Contains(cmd, "docker container rm"):
+		for key, c := range h.containers {
+			switch {
+			case strings.HasSuffix(cmd, "docker container stop -- '"+c.ID+"'"):
+				c.State.Status = "exited"
+				return remote.CommandResult{}, nil
+			case strings.HasSuffix(cmd, "docker container rm -- '"+c.ID+"'") && c.State.Status == "exited":
+				delete(h.containers, key)
+				h.retired = append(h.retired, c.ID)
+				return remote.CommandResult{}, nil
+			}
+		}
+		return remote.CommandResult{ExitCode: 1, Stderr: "expected scoped container action"}, nil
 	case strings.Contains(cmd, "docker volume ls -q --filter 'label="):
 		return remote.CommandResult{}, nil // no project-labelled volumes on an unbound draft
 	case strings.HasSuffix(cmd, "docker volume ls -q --filter driver=local"):
@@ -231,6 +245,12 @@ func (h *volumeEngine) Exec(ctx context.Context, target remote.Target, cmd strin
 		args := volumeConfigFile.FindStringSubmatch(cmd)
 		if args == nil {
 			return remote.CommandResult{ExitCode: 1, Stderr: "fixture requires an explicit Compose action model"}, nil
+		}
+		// A container that was removed by ID can't reappear under that same ID.
+		if previous := h.containers[project]; previous != nil {
+			c.ID = previous.ID
+		} else {
+			c.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(project+args[1])))
 		}
 		c.Config.Labels["com.docker.compose.project.config_files"] = args[1]
 		c.Config.Labels["com.docker.compose.project.working_dir"] = "/opt/stackpier/workloads/" + extractSlugFromPath(cmd)

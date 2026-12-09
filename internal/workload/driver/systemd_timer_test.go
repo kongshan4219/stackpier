@@ -1159,6 +1159,60 @@ func TestDeploySystemdTimer_ScriptContentHandling(t *testing.T) {
 		}
 	})
 
+	// The old script can still be needed if the installed replacement cannot
+	// be activated and verified. A cleanup error after activation is different:
+	// the timer is live, but the deploy must not report complete success.
+	for _, tc := range []struct{ fault, wantSteps, detailKey, detailValue string }{
+		{"foreign timer after reload", "reload,identity,stage cleanup", "reason", "unmanaged_unit"},
+		{"state query fails", "reload,identity,enable,observe,stage cleanup", "step", "systemctl show"},
+		{"stale script removal fails", "reload,identity,enable,observe,remove script,stage cleanup", "step", "remove stale run.sh"},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			rm := newOKMock("job")
+			base := rm.execFn
+			var steps []string
+			rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+				switch {
+				case strings.HasSuffix(cmd, "systemctl daemon-reload"):
+					steps = append(steps, "reload")
+				case isTimerPreflightCheckCmd(cmd) && len(steps) > 0:
+					steps = append(steps, "identity")
+					if tc.fault == "foreign timer after reload" {
+						r := managedTimerIdentity(cmd)
+						r.Stdout = strings.Replace(r.Stdout, "/etc/systemd/system/stackpier-job.timer", "/usr/lib/systemd/system/stackpier-job.timer", 1)
+						return r, nil
+					}
+				case strings.Contains(cmd, "systemctl enable --now -- 'stackpier-job.timer'"):
+					steps = append(steps, "enable")
+				case strings.Contains(cmd, "systemctl show -p LoadState -p ActiveState -p SubState -- 'stackpier-job.timer'"):
+					steps = append(steps, "observe")
+					if tc.fault == "state query fails" {
+						return remote.CommandResult{ExitCode: 1, Stderr: "Failed to connect to bus"}, nil
+					}
+				case strings.Contains(cmd, "rm -f -- '/opt/stackpier/workloads/job/run.sh'"):
+					steps = append(steps, "remove script")
+					return remote.CommandResult{ExitCode: 1, Stderr: "read-only filesystem"}, nil
+				case strings.Contains(cmd, "rm -rf -- '/tmp/stackpier-stage-job-update-"):
+					steps = append(steps, "stage cleanup")
+				}
+				return base(ctx, target, cmd)
+			}
+			res, err := driver.NewSystemdDriver(rm, nil).DeploySystemdTimer(ctx, driver.DeploySystemdTimerRequest{
+				WorkloadRef: driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "job"},
+				TaskID:      "job-update", ExecStart: "/usr/bin/true", OnCalendars: []string{"hourly"},
+			})
+			status, code := http.StatusInternalServerError, apperr.CodeInternalError
+			if tc.fault == "foreign timer after reload" {
+				status, code = http.StatusBadRequest, apperr.CodeValidationError
+			}
+			app := assertAppErr(t, err, status, code)
+			details, _ := app.Details.(map[string]any)
+			if details[tc.detailKey] != tc.detailValue || res.ObservedState != "" || strings.Join(steps, ",") != tc.wantSteps {
+				t.Fatalf("details=%v state=%q steps=%v, want %s", details, res.ObservedState, steps, tc.wantSteps)
+			}
+		})
+	}
+
 	t.Run("both exec_start and script_content writes run.sh and honors explicit exec_start", func(t *testing.T) {
 		rm := newOKMock("job4")
 		drv := driver.NewSystemdDriver(rm, nil)

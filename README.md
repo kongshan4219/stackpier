@@ -71,3 +71,13 @@ go build ./cmd/stackpier
 # 零 CGO 交叉编译 Linux amd64 二进制
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/stackpier
 ```
+
+**默认构建的全项目 Go 语句覆盖率**（Python 3.8+，仅使用标准库）：
+
+```bash
+# 可选：已有独立 Docker Compose v2 解析器时启用离线 config 回放，无需 Docker daemon。
+# export STACKPIER_TEST_COMPOSE='C:/absolute/path/docker-compose.exe'
+python scripts/coverage.py bin/coverage
+```
+
+入口要求 `GOFLAGS` 为空，避免测试筛选或构建标签悄悄改变口径。按当前平台默认构建的 `go list ./...` 核对包清单；不包含 `-tags webui` 的嵌入式发布构建。为避免部分 Windows 工具链在无测试包上报 `go: no such tool "covdata"`，仅运行含测试的包，但用 `-coverpkg=./...` 对全项目插桩。同一语句块被多个测试二进制执行只计一次。终端列出环境、跳过项、各包和全局的已覆盖/总计/未覆盖语句；输出目录包含 `coverage.out`、可按文件切换的 `coverage.html` 和保留跳过原因及失败输出的 `events.jsonl`。覆盖率测量与 WF-01 至 WF-04 的证据边界见[后端覆盖率核对](docs/acceptance/backend-coverage.md)。
