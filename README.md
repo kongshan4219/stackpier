@@ -43,12 +43,10 @@ Release 中的脚本已绑定该版本。固定版本安装时，把 URL 中的 
 维护机使用本机专用的 `Makefile`，在后端仓库根目录执行。默认前端目录为 `../stackpier-web`，可通过 `WEB_DIR` 指定其他检出路径。首次使用或前端锁文件变更后，在前端仓库运行 `npm ci --include=dev`。下面以 `v0.1.0` 为例。
 
 ```bash
-make package VERSION=v0.1.0
-make upload VERSION=v0.1.0
-make publish VERSION=v0.1.0
+make publish v0.1.0
 ```
 
-`package` 从当前前后端工作区构建，在临时源码目录嵌入 Vite 产物并运行 Go 测试，然后把 `stackpier-linux-amd64`、绑定版本的 `install.sh` 和 `SHA256SUMS` 写入 `bin/releases/v0.1.0/`。`upload` 使用本机已登录的 `gh` 将已打好的文件传到 GitHub 草稿 Release，`publish` 将该草稿公开。上传和公开均需显式执行。
+这条命令从当前工作区构建前端，将 Vite 产物嵌入后端，运行 Go 测试并生成 Linux amd64 二进制、版本化 `install.sh` 和 `SHA256SUMS`。产物保存在 `bin/releases/v0.1.0/`。随后使用本机已登录的 `gh` 上传到对应版本的草稿 Release，下载附件核对 SHA-256，通过后自动公开。若上次中断时留下同版本草稿，再次执行即可更新草稿并继续发布。
 
 在一次性 Linux amd64/systemd 测试虚拟机中，可运行 `bash scripts/test-install.sh --disposable-vm <二进制路径> <版本化安装脚本路径>` 验证安装、端口顺延、升级与回滚。验收后该虚拟机上会保留测试服务。
 
