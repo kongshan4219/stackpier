@@ -48,11 +48,11 @@ export function makeApi(token?: string, onUnauthorized?: () => void, sessionSign
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new ApiError(0, "NETWORK_ERROR", "无法连接 StackPier 后端，请检查网络与代理配置。");
+      throw new ApiError(0, "NETWORK_ERROR", "无法访问 StackPier 服务，请检查网络或稍后重试。");
     }
 
     if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-      throw new ApiError(response.status, "UNEXPECTED_REDIRECT", "API 请求被重定向，请检查代理地址并核对操作结果。");
+      throw new ApiError(response.status, "UNEXPECTED_REDIRECT", "API 请求被重定向，请检查站点配置并核对操作结果。");
     }
     if (response.status === 401) onUnauthorized?.();
     const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
@@ -68,7 +68,7 @@ export function makeApi(token?: string, onUnauthorized?: () => void, sessionSign
       throw new ApiError(response.status, code, message, isRecord(error?.details) ? error.details : undefined);
     }
     if (!isRecord(payload) || !("data" in payload)) {
-      throw new ApiError(response.status, "INVALID_RESPONSE", "接口响应格式异常，请检查 API 代理。");
+      throw new ApiError(response.status, "INVALID_RESPONSE", "接口响应格式异常，请检查 StackPier 服务状态。");
     }
     return payload as unknown as Envelope<T>;
   };

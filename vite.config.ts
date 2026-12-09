@@ -2,11 +2,13 @@ import { cwd } from "node:process";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode, isPreview }) => {
   const env = loadEnv(mode, cwd(), "STACKPIER_");
 
   return {
     plugins: [react()],
+    // Use the Vite command, not NODE_ENV: no build should embed the demo dataset.
+    define: { "import.meta.env.STACKPIER_DEV_DEMO": command === "serve" && !isPreview },
     server: {
       host: "127.0.0.1",
       proxy: {

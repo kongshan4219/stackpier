@@ -69,7 +69,7 @@ export function Empty({ title, description, children }: {
 }
 
 const errorLabels: Record<string, string> = {
-  UNAUTHORIZED: "主密钥无效或会话失效，请重新连接。",
+  UNAUTHORIZED: "访问密钥无效或已失效，请重新输入。",
   NOT_FOUND: "未找到这项资源，它可能已被移除。",
   SSH_AUTH_FAILED: "SSH 认证失败，请核对目标服务器的账号和凭据。",
   SSH_HOSTKEY_MISMATCH: "SSH 主机指纹与已信任的指纹不符，请先核实目标服务器身份。",

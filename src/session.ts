@@ -24,7 +24,7 @@ export async function verifyKey(key: string, signal: AbortSignal) {
     const { data } = await makeApi(key)<{ valid: boolean }>("/auth/verify", { signal: AbortSignal.any([signal, timeout]) });
     if (data?.valid !== true) throw new Error("后端未返回有效的鉴权结果。");
   } catch (error) {
-    if (timeout.aborted && !signal.aborted) throw new Error("连接超时，请检查后端与代理配置。");
+    if (timeout.aborted && !signal.aborted) throw new Error("密钥验证超时，请检查网络或稍后重试。");
     throw error;
   }
 }
