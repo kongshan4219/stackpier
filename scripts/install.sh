@@ -107,7 +107,9 @@ def download(version, work):
     with (work / ASSET).open('rb') as binary:
         for block in iter(lambda: binary.read(1024 * 1024), b''):
             digest.update(block)
-    if sums.count(digest.hexdigest() + '  ' + ASSET) != 1:
+    # GNU sha256sum puts a space (text) or an asterisk (binary) before the filename.
+    expected = [line[:64] for line in sums if line[64:] in ('  ' + ASSET, ' *' + ASSET)]
+    if expected != [digest.hexdigest()]:
         raise ValueError('Release 二进制 SHA-256 校验失败')
     (work / ASSET).chmod(0o755)
 

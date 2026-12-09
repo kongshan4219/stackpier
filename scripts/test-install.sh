@@ -127,8 +127,12 @@ mv -f '$root/data/$marker.new' '$root/data/$marker'
 systemd-cat -t '$journal_tag' echo 'damaged fixture'
 exit 1
 SH
-for version in "$v1" "$v2" "$bad_sum" "$bad_start"; do
-    (cd "$scratch/releases/$version" && sha256sum "$asset" install.sh > SHA256SUMS)
+# Exercise both GNU checksum formats used by Linux and Windows publishers.
+for version in "$v1" "$bad_sum"; do
+    (cd "$scratch/releases/$version" && sha256sum --binary "$asset" install.sh > SHA256SUMS)
+done
+for version in "$v2" "$bad_start"; do
+    (cd "$scratch/releases/$version" && sha256sum --text "$asset" install.sh > SHA256SUMS)
 done
 printf '\ncorrupt download\n' >> "$scratch/releases/$bad_sum/$asset"
 
