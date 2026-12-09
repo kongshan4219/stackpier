@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+# Standalone Release asset. Python's standard library handles JSON, sockets and recovery.
+set -eu
+install_stackpier() {
+# The release workflow stamps the tag so latest/download/install.sh pins its own binary.
+release_version=''
+if [[ $# == 0 && -n $release_version ]]; then set -- --version "$release_version"; fi
+if [[ $(uname -sm) != 'Linux x86_64' ]]; then echo '需要 Linux amd64' >&2; return 1; fi
+exec python3 - "$@" <<'PYTHON'
+import argparse
+import errno
+import fcntl
+import hashlib
+import grp
+import http.client
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path('/opt/stackpier-server')
+UNIT = ROOT / 'stackpier.service'
+CONFIG = ROOT / 'config.json'
+DATA = ROOT / 'data'
+VERSION = ROOT / 'VERSION'
+PENDING = ROOT / '.pending-upgrade'
+INITIAL = ROOT / '.installing'
+ASSET = 'stackpier-linux-amd64'
+TAG = r'v[0-9]+\.[0-9]+\.[0-9]+'
+FILES = ('stackpier', 'stackpier.service', 'config.json', 'VERSION', 'data')
+UNIT_TEXT = '''[Unit]
+Description=StackPier backend
+After=network.target
+
+[Service]
+User=stackpier
+Group=stackpier
+WorkingDirectory=/opt/stackpier-server
+ExecCondition=/bin/sh -c 'test ! -e .pending-upgrade || grep -Fqx -f /proc/sys/kernel/random/boot_id .pending-upgrade'
+ExecStart=/opt/stackpier-server/stackpier
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+'''
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+def systemctl(*args):
+    run('systemctl', *args)
+
+
+def write(path, content, mode=0o600, gid=0):
+    with tempfile.NamedTemporaryFile(dir=ROOT, delete=False) as tmp:
+        tmp.write(content.encode())
+        os.fchown(tmp.fileno(), 0, gid)
+        os.fchmod(tmp.fileno(), mode)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+
+
+def unit_state():
+    info = subprocess.run(['systemctl', 'show', '-p', 'LoadState', '-p', 'FragmentPath', UNIT.name],
+                          stdout=subprocess.PIPE, text=True)
+    fields = dict(line.split('=', 1) for line in info.stdout.splitlines() if '=' in line)
+    if fields.get('LoadState') == 'not-found':
+        return 'not-found'
+    info.check_returncode()
+    if Path(fields.get('FragmentPath', '')).resolve() != UNIT:
+        raise ValueError('已有其他 stackpier.service，请先核对')
+    return fields['LoadState']
+
+
+def mark_pending(backup):
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    write(PENDING, backup.name + '\n' + boot_id + '\n', 0o644)
+    run('sync', '-f', ROOT)
+
+
+def finish_upgrade():
+    run('sync', '-f', ROOT)
+    PENDING.unlink()
+    run('sync', '-f', ROOT)
+
+
+def download(version, work):
+    base = 'https://github.com/kongshan4219/stackpier/releases/download/' + version
+    for name in (ASSET, 'SHA256SUMS'):
+        run('curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+            '--retry', '3', base + '/' + name, '-o', work / name)
+    sums = (work / 'SHA256SUMS').read_text().splitlines()
+    digest = hashlib.sha256()
+    with (work / ASSET).open('rb') as binary:
+        for block in iter(lambda: binary.read(1024 * 1024), b''):
+            digest.update(block)
+    if sums.count(digest.hexdigest() + '  ' + ASSET) != 1:
+        raise ValueError('Release 二进制 SHA-256 校验失败')
+    (work / ASSET).chmod(0o755)
+
+
+def next_port(start=8080):
+    for port in range(start, 65536):
+        with socket.socket() as probe:
+            try:
+                probe.bind(('127.0.0.1', port))
+            except OSError as err:
+                if err.errno == errno.EADDRINUSE:
+                    continue
+                raise
+            return port
+    raise RuntimeError('没有可用的回环端口')
+
+
+def config():
+    cfg = json.loads(CONFIG.read_text())
+    if not re.fullmatch(r'127\.0\.0\.1:[0-9]+', cfg['listen_addr']):
+        raise ValueError('config.json 需要 IPv4 回环监听地址')
+    data = (ROOT / cfg.get('data_dir', './data')).resolve()
+    db = (ROOT / cfg.get('db_path', data / 'stackpier.db')).resolve()
+    if data != DATA or DATA not in db.parents:
+        raise ValueError('安装器仅管理 data/ 内的数据和 SQLite 数据库')
+    return cfg
+
+
+def owns_listener(port):
+    # Verify the service owns the listener before presenting its Bearer key.
+    pid = subprocess.check_output(['systemctl', 'show', '-p', 'MainPID', '--value', UNIT.name], text=True).strip()
+    if not pid.isdecimal() or pid == '0':
+        return False
+    address = '0100007F:%04X' % port
+    sockets = {'socket:[' + cols[9] + ']' for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
+               if (cols := line.split())[1] == address and cols[3] == '0A'}
+    try:
+        proc = Path('/proc', pid)
+        return (os.path.samefile(proc / 'exe', ROOT / 'stackpier') and
+                any(os.readlink(fd) in sockets for fd in (proc / 'fd').iterdir()))
+    except FileNotFoundError:
+        return False
+
+
+def wait_ready():
+    cfg = config()
+    port = int(cfg['listen_addr'].split(':')[1])
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        try:
+            conn.connect()
+            if owns_listener(port):
+                for endpoint, headers, expect in (
+                    ('health', {}, {'status': 'ok'}),
+                    ('auth/verify', {'Authorization': 'Bearer ' + cfg['master_key']}, {'valid': True}),
+                ):
+                    conn.request('GET', '/api/v1/' + endpoint, headers=headers)
+                    response = conn.getresponse()
+                    body = response.read()
+                    if response.status != 200 or json.loads(body).get('data') != expect:
+                        break
+                else:
+                    return
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        finally:
+            conn.close()
+        time.sleep(0.5)
+    raise RuntimeError('30 秒内未通过健康与鉴权检查，请查看 journalctl -u stackpier')
+
+
+def start():
+    systemctl('enable', str(UNIT))
+    systemctl('daemon-reload')
+    if subprocess.run(['systemctl', 'is-failed', '--quiet', UNIT.name]).returncode == 0:
+        systemctl('reset-failed', UNIT.name)
+    systemctl('start', UNIT.name)
+    wait_ready()
+
+
+def restore():
+    name = PENDING.read_text().splitlines()[0]
+    if not re.fullmatch(r'backup-[\w.-]+', name):
+        raise ValueError('升级恢复记录无效')
+    backup = ROOT / 'backups' / name
+    print('恢复升级前备份', backup, file=sys.stderr, flush=True)
+    if not all((backup / filename).exists() for filename in FILES):
+        raise ValueError('升级备份缺少文件，请核对 ' + str(backup))
+    if unit_state() != 'not-found':
+        systemctl('stop', UNIT.name)
+    with tempfile.TemporaryDirectory(prefix='.restore-', dir=ROOT) as tmp:
+        for filename in FILES:
+            target = ROOT / filename
+            if filename == 'data':
+                if target.exists():
+                    shutil.rmtree(target)
+                run('cp', '-a', '--reflink=auto', backup / filename, target)
+            else:
+                staged = Path(tmp) / filename
+                run('cp', '-a', '--reflink=auto', backup / filename, staged)
+                os.replace(staged, target)
+    mark_pending(backup)
+    start()
+    finish_upgrade()
+
+
+def upgrade(version, binary):
+    backups = ROOT / 'backups'
+    backups.mkdir(mode=0o700, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(dir=backups, prefix='backup-' + VERSION.read_text().strip() + '-'))
+    print('升级前备份', backup, flush=True)
+    systemctl('stop', UNIT.name)
+    try:
+        run('cp', '-a', '--reflink=auto', *(ROOT / n for n in FILES), backup)
+        run('sync', '-f', backup)
+        mark_pending(backup)
+    except BaseException:
+        systemctl('start', UNIT.name)
+        raise
+    try:
+        os.replace(binary, ROOT / 'stackpier')
+        write(UNIT, UNIT_TEXT, 0o644)
+        start()
+        write(VERSION, version + '\n')
+        finish_upgrade()
+    except BaseException:
+        if PENDING.exists():
+            restore()
+        raise
+
+
+def first_install(version, binary):
+    try:
+        account = pwd.getpwnam('stackpier')
+    except KeyError:
+        run('useradd', '--system', '--user-group', '--no-create-home', '--home-dir', str(ROOT),
+            '--shell', '/usr/sbin/nologin', 'stackpier')
+        account = pwd.getpwnam('stackpier')
+    if (account.pw_uid == 0 or grp.getgrgid(account.pw_gid).gr_name != 'stackpier'
+            or Path(account.pw_shell).name not in ('nologin', 'false') or account.pw_dir != str(ROOT)):
+        raise ValueError('已有 stackpier 账号与安装器需要的专用服务账号不匹配')
+    DATA.mkdir(mode=0o700, exist_ok=True)
+    os.chown(DATA, account.pw_uid, account.pw_gid)
+    if not CONFIG.exists():
+        cfg = dict(listen_addr='127.0.0.1:' + str(next_port()), master_key=secrets.token_hex(32),
+                   data_dir='./data', db_path='./data/stackpier.db')
+        write(CONFIG, json.dumps(cfg, indent=2) + '\n', 0o640, account.pw_gid)
+    os.replace(binary, ROOT / 'stackpier')
+    write(UNIT, UNIT_TEXT, 0o644)
+    # A competing process can claim the port after the bind probe. Only initial setup can move it.
+    while True:
+        try:
+            start()
+            break
+        except (RuntimeError, subprocess.CalledProcessError):
+            systemctl('stop', UNIT.name)
+            cfg = config()
+            current = int(cfg['listen_addr'].split(':')[1])
+            port = next_port(current)
+            if port == current:
+                raise
+            cfg['listen_addr'] = '127.0.0.1:' + str(port)
+            write(CONFIG, json.dumps(cfg, indent=2) + '\n', 0o640, account.pw_gid)
+    write(VERSION, version + '\n')
+    INITIAL.unlink()
+
+
+def install(version):
+    if os.geteuid():
+        raise ValueError('请使用 sudo 安装')
+    systemd_version = subprocess.check_output(['systemctl', '--version'], text=True).splitlines()[0].split()
+    if int(systemd_version[1]) < 243:
+        raise ValueError('安装器需要 systemd 243 或更高版本')
+    os.umask(0o077)
+    ROOT.mkdir(exist_ok=True)
+    st = ROOT.lstat()
+    if ROOT.is_symlink() or st.st_uid or st.st_mode & 0o022:
+        raise ValueError('安装目录须由 root 独占写入')
+    lock = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    existing_unit = unit_state()
+    if PENDING.exists():
+        restore()
+    if not VERSION.exists() and not INITIAL.exists():
+        if any(ROOT.iterdir()):
+            raise ValueError('安装目录已有未登记文件，请先核对')
+        write(INITIAL, version)
+    ROOT.chmod(0o755)
+    if INITIAL.exists() and not VERSION.exists() and existing_unit != 'not-found':
+        systemctl('stop', UNIT.name)
+    if VERSION.exists():
+        config()
+        if VERSION.read_text().strip() == version:
+            start()
+            return
+    with tempfile.TemporaryDirectory(prefix='.download-', dir=ROOT) as tmp:
+        work = Path(tmp)
+        download(version, work)
+        if VERSION.exists():
+            upgrade(version, work / ASSET)
+        else:
+            first_install(version, work / ASSET)
+
+
+parser = argparse.ArgumentParser(description='安装或升级 StackPier Linux amd64 服务')
+parser.add_argument('--version', required=True)
+version = parser.parse_args().version
+if not re.fullmatch(TAG, version):
+    parser.error('版本格式应为 vX.Y.Z')
+try:
+    install(version)
+    print(f'StackPier {version} 已就绪，nginx 上游 http://{config()["listen_addr"]}，配置 {CONFIG}')
+except (ValueError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as err:
+    sys.exit(f'安装失败：{err}')
+PYTHON
+}
+install_stackpier "$@"

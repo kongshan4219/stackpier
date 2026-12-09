@@ -21,6 +21,23 @@
 
 首次阅读顺序：`AGENTS.md` → `docs/README.md` → 当前任务对应的主题文档、目标目录的 `README.md` / `AGENTS.md` 与相邻测试。
 
+## 在 Linux amd64 上安装
+
+正式版本通过 [GitHub Releases](https://github.com/kongshan4219/stackpier/releases) 分发。在使用 systemd 243 或更高版本的 Linux x86_64 服务器上，以有 sudo 权限的账号在 Bash 中执行下列命令。目标机需要能访问 GitHub Release 资产，并提供 Bash、Python 3.8+、curl、GNU coreutils 和 useradd。
+
+```bash
+(set -o pipefail; curl -fsSL https://github.com/kongshan4219/stackpier/releases/latest/download/install.sh | sudo bash)
+```
+
+Release 中的脚本已绑定该版本。固定版本安装时，把 URL 中的 `latest/download` 改成 `download/vX.Y.Z`，其中 `vX.Y.Z` 取实际 Release 标签。首次启动从 `127.0.0.1:8080` 起按端口号递增选择可用端口。安装成功后，脚本打印实际 nginx 上游地址，例如 `http://127.0.0.1:8081`。nginx 与后端部署在同一台主机时，将对应 `location` 的 `proxy_pass` 设为这个地址。
+
+- `/opt/stackpier-server/config.json` 保存监听地址和管理 API 的 `master_key`，由 root 和专用服务账号读取。
+- `/opt/stackpier-server/data/` 保存 SQLite、成品和环境历史密钥。程序、版本记录、systemd 单元文件及备份也位于 `/opt/stackpier-server` 下。systemd 在系统目录登记服务链接，运行日志由 journal 管理。
+- 同版本重复执行会检查服务、健康接口和鉴权接口。升级时先下载并核对 SHA-256，再停服，将原程序、配置、单元文件、版本和完整 `data/` 备份到 `backups/`。请预留完整备份所需空间。新版本验证失败会恢复该快照并启动旧服务。若升级进程意外中断，重新执行安装命令会先处理已登记的待恢复快照。备份包含凭据，由 root 保管。
+- 可用 `systemctl status stackpier` 查看服务状态，用 `sudo journalctl -u stackpier -n 50` 查看近期日志。将输出的上游地址加上 `/api/v1/health` 即可检查健康状态。
+
+维护者推送指向发布提交的 `vX.Y.Z` 标签后，GitHub Actions 在 Ubuntu 上运行 Go 测试、构建 `linux-amd64` 并验证 systemd 安装与回滚，通过后发布 `stackpier-linux-amd64`、`install.sh` 和 `SHA256SUMS`。
+
 ## 本地开发与验收命令
 
 本地开发使用 Go 1.26.0 或更高版本，命令在仓库根目录执行。
