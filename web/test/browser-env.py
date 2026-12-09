@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """一次性 StackPier 浏览器测试环境。两台 Linux 主机需要 python3，开发机需要 paramiko。
 
-从仓库根运行 python test/browser-env.py {prepare,status,update-source,resume,clean} RUN。
+从 web/ 目录运行 python test/browser-env.py {prepare,status,update-source,resume,clean} RUN。
 SSH 使用本机 known_hosts 和 .agents/test-backend.local.md 的 root 密码。
 prepare 只接受全新环境。中断后先 status；offline 用同一 RUN resume，回收业务数据后 clean。
 清理前关闭测试客户端，在本轮 Web 中卸载负载、删除草稿并等待任务结束。

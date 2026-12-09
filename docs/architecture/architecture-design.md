@@ -24,7 +24,7 @@
 技术栈：Go（模块要求 1.26.0）、标准库 `net/http` / `database/sql` / `log/slog` / `crypto/subtle` / `embed`、`modernc.org/sqlite`、`golang.org/x/crypto/ssh`。
 
 ```text
-HTTP 客户端（包括独立项目的 Web 前端）
+HTTP 客户端（包括仓库 web/ 下的 Web 控制台）
              |
        HTTP JSON API (/api/v1)
              |
@@ -188,6 +188,7 @@ StackPier 后端以**单个常驻进程**部署在 7×24 Linux 服务器上（�
 
 ```text
 stackpier/
+├── web/                        # React + TypeScript 控制台、npm 锁文件和浏览器验收脚本
 ├── cmd/
 │   └── stackpier/              # 程序入口、配置加载、依赖装配、优雅退出
 └── internal/
@@ -206,6 +207,7 @@ stackpier/
     ├── workload/               # 工作负载模型、状态同步与变更编排
     │   └── driver/             # systemd 与 docker_compose 驱动及命名空间辅助
     ├── systemd/                # 装配成品、工作负载、任务和 systemd / Docker Compose 双驱动，运行状态刷新循环
+    ├── webui/                  # 带 webui 标签的发布构建嵌入控制台静态资源
     └── api/                    # HTTP 路由注册、JSON 编解码与错误响应映射
 ```
 

@@ -4,7 +4,7 @@
 
 ## 源码覆盖率
 
-在仓库根目录执行。实测工具为 Node 26.13.0、npm 11.20.0 和锁文件中的 Vitest / `@vitest/coverage-v8` 5.1.2。已在空目录重新安装锁定依赖并跑过测试和构建。
+本页命令都在仓库的 `web/` 目录执行。实测工具为 Node 26.13.0、npm 11.20.0 和锁文件中的 Vitest / `@vitest/coverage-v8` 5.1.2。已在空目录重新安装锁定依赖并跑过测试和构建。
 
 ```bash
 npm ci --include=dev
@@ -60,7 +60,7 @@ npm run test:coverage -- --passWithNoTests --exclude="test/frontend/**" --covera
 
 ## 真实前后端浏览器验收
 
-回环场景用当前前端生产构建和同级 `stackpier` 的 Go 源码构建专用实例。首次 WF-01 验收使用 `e32e5f2ef876`，最终回归及 WF-02 离线验收使用 `6e2d74126af3`。这两个版本之间后端生产代码相同。每次使用临时 SQLite、浏览器配置、主密钥和 SSH 端点，依赖同级后端源码、Go 工具链、已安装的前端依赖、uv 和 Chrome。仅 SSH 探测的系统信息由夹具提供，SSH 握手、HostKey 校验、HTTP 及持久化均经过真实后端。
+回环脚本用 `web/` 的前端源码构建生产静态资源，再用仓库根目录的 Go 源码构建专用实例。复跑需要 Go 工具链、已安装的前端依赖、uv 和 Chrome。每次使用临时 SQLite、浏览器配置、主密钥和 SSH 端点。下表首次 WF-01 验收使用后端 `e32e5f2ef876`，最终回归及 WF-02 离线验收使用 `6e2d74126af3`。这两个版本之间后端生产代码相同。仅 SSH 探测的系统信息由夹具提供，SSH 握手、HostKey 校验、HTTP 及持久化均经过真实后端。
 
 ```bash
 uv run --script test/browser-trust.py

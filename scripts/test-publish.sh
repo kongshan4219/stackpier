@@ -26,8 +26,12 @@ fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
     git init -q --template=
     git config user.name 'Publish Test'
     git config user.email 'publish@example.invalid'
-    mkdir -p cmd/stackpier internal/webui scripts
-    touch cmd/stackpier/main.go internal/webui/embed.go go.mod go.sum
+    mkdir -p cmd/stackpier internal/webui scripts web
+    echo 'package main' > cmd/stackpier/main.go
+    touch internal/webui/embed.go go.mod go.sum
+    echo 'committed UI' > web/index.html
+    echo '{"name":"fixture","version":"1.0.0"}' > web/package.json
+    echo '{"name":"fixture","lockfileVersion":3}' > web/package-lock.json
     cp "$source_root/Makefile" .
     cp "$source_root/scripts/install.sh" scripts/
     git add .
@@ -38,7 +42,15 @@ cat > "$scratch/tools/npm" <<'SH'
 #!/usr/bin/env bash
 set -eu
 printf 'npm %s\n' "$*" >> "$PUBLISH_STATE/events"
-[[ $1 == run && $2 == build ]]
+if [[ $1 == ci ]]; then
+    [[ $# == 2 && $2 == --include=dev && ! -e node_modules ]]
+    grep -Fxq '{"name":"fixture","version":"1.0.0"}' package.json
+    grep -Fxq '{"name":"fixture","lockfileVersion":3}' package-lock.json
+    mkdir node_modules
+    touch node_modules/dev-tool
+    exit 0
+fi
+[[ $1 == run && $2 == build && -f node_modules/dev-tool ]]
 while (($#)) && [[ $1 != --outDir ]]; do shift; done
 mkdir -p "${2:?missing npm --outDir}"
 cp index.html "$2/index.html"
@@ -48,7 +60,10 @@ cat > "$scratch/tools/go" <<'SH'
 set -eu
 printf 'go %s\n' "$*" >> "$PUBLISH_STATE/events"
 case $1 in
-    test) test -s internal/webui/dist/index.html ;;
+    test)
+        grep -Fxq 'package main' cmd/stackpier/main.go
+        test -s internal/webui/dist/index.html
+        ;;
     build)
         while (($#)) && [[ $1 != -o ]]; do shift; done
         cp internal/webui/dist/index.html "${2:?missing go build -o}"
@@ -59,7 +74,7 @@ SH
 chmod +x "$scratch/tools/"*
 
 fixture() {
-    mkdir -p "$case_dir/web" "$PUBLISH_STATE/releases"
+    mkdir -p "$PUBLISH_STATE/releases"
     touch "$PUBLISH_STATE/events"
     cp -R "$scratch/seed" "$case_dir/repo"
     cd "$case_dir/repo"
@@ -67,10 +82,15 @@ fixture() {
     local remote_path
     remote_path=$(git -C "$PUBLISH_REMOTE" rev-parse --absolute-git-dir)
     git config --local "url.$remote_path.insteadOf" "$production"
-    echo 'fixture UI' > "$case_dir/web/index.html"
+    echo 'dirty backend' > cmd/stackpier/main.go
+    echo 'dirty package' > web/package.json
+    echo 'dirty lockfile' > web/package-lock.json
+    mkdir web/node_modules
+    touch web/node_modules/dev-tool
 }
 
-invoke() { make "$@" "WEB_DIR=$case_dir/web" > "$case_dir/make.log" 2>&1; }
+# The old Makefile would use this live checkout when WEB_DIR was inherited.
+invoke() { WEB_DIR=web make "$@" > "$case_dir/make.log" 2>&1; }
 publish() {
     local tag=$1 args=(publish "$version")
     if [[ $tag == "$version-pre" ]]; then args+=(test); fi
@@ -95,7 +115,9 @@ assert_package() {
     head=$(git rev-parse HEAD)
     [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$head" ]] || fail "wrong local commit for $tag"
     [[ $(git --git-dir="$PUBLISH_REMOTE" rev-parse "refs/tags/$tag^{commit}") == "$head" ]] || fail "wrong remote commit for $tag"
-    [[ -f $pkg/$asset && $(< "$pkg/$asset") == "UI for $tag" ]] || fail "wrong binary in $pkg"
+    local embedded
+    embedded=$(< "$pkg/$asset")
+    [[ $embedded == "$(git show "$head:web/index.html")" ]] || fail "$tag embedded '$embedded', expected UI from $head"
     grep -Fxq "release_version='$tag'" "$pkg/install.sh" || fail "installer in $pkg does not bind $tag"
     (cd "$pkg" && sha256sum -c SHA256SUMS) > "$case_dir/sums" || fail "invalid SHA256SUMS in $pkg"
     for file in "$asset" install.sh; do grep -Fxq "$file: OK" "$case_dir/sums" || fail "missing checksum for $file"; done
@@ -111,7 +133,7 @@ assert_package() {
 publish_pair() {
     local tag
     for tag in "$@"; do
-        printf 'UI for %s\n' "$tag" > "$case_dir/web/index.html"
+        printf 'dirty UI for %s\n' "$tag" > web/index.html
         publish "$tag" || fail "could not publish $tag"
         event api "$tag"
         if [[ $tag == "$version" || -e $PUBLISH_STATE/latest ]]; then
@@ -120,6 +142,18 @@ publish_pair() {
     done
     # Inspect both versions after the second publish to catch clobbered packages/assets.
     for tag in "$@"; do assert_package "$tag"; done
+    [[ $(grep -Fxc 'npm ci --include=dev' "$PUBLISH_STATE/events") == 2 ]] || fail 'missing clean dependency install for each release'
+    grep -Fxq 'dirty lockfile' web/package-lock.json || fail 'changed working lockfile'
+    [[ -f web/node_modules/dev-tool ]] || fail 'changed working dependencies'
+}
+
+missing_lockfile() {
+    # A lockfile in the working tree cannot repair an incomplete commit.
+    git rm -q --cached -f web/package-lock.json
+    git commit -qm 'omit lockfile'
+    reject "$version"
+    no_release_writes
+    [[ -z $(refs) && -z $(refs --git-dir="$PUBLISH_REMOTE") ]] || fail 'tagged a release without its lockfile'
 }
 
 corrupt_download() {
@@ -217,7 +251,7 @@ invalid_arguments() {
     local args
     for args in '' 'publish' "publish $version-pre" 'publish v1.2' "publish $version beta" \
         "publish test $version" "publish $version test extra" "publish $version test test" \
-        "publish $version MODE=test" "$version publish"; do
+        "publish $version MODE=test" "publish $version WEB_DIR=web" "$version publish"; do
         local -a goals=()
         read -ra goals <<< "$args"
         if invoke "${goals[@]}"; then fail "accepted make $args"; fi
@@ -251,6 +285,7 @@ run_case() {
 
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
+run_case missing-committed-lockfile missing_lockfile
 run_case damaged-binary corrupt_download "$version" binary
 run_case replaced-manifest corrupt_download "$version-pre" manifest
 for tag in "$version" "$version-pre"; do

@@ -1,14 +1,14 @@
-# Local release commands. Run from the backend repository with GNU Make and Bash.
+# Local release commands. Run from the repository root with GNU Make and Bash.
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .ONESHELL:
 
 # GNU Make treats the base version and optional mode as goals.
 usage := Usage: make publish vX.Y.Z [test]
-# Make removes assignments (e.g. MODE=test) from MAKECMDGOALS. Only WEB_DIR is configurable.
-override cli_vars := $(foreach v,$(.VARIABLES),$(if $(findstring command line,$(origin $(v))),$(v)))
-ifneq ($(filter-out WEB_DIR,$(cli_vars)),)
-$(error $(usage) (unknown argument: $(filter-out WEB_DIR,$(cli_vars))))
+# Make removes assignments (e.g. MODE=test) from MAKECMDGOALS.
+override cli_vars := $(strip $(foreach v,$(.VARIABLES),$(if $(findstring command line,$(origin $(v))),$(v))))
+ifneq ($(cli_vars),)
+$(error $(usage) (unknown argument: $(cli_vars)))
 endif
 override BASE_VERSION := $(word 2,$(MAKECMDGOALS))
 ifeq ($(filter v%,$(BASE_VERSION)),)
@@ -25,8 +25,7 @@ v%: ; @:
 .PHONY: test
 test: ; @:
 
-WEB_DIR ?= ../stackpier-web
-export BASE_VERSION PRERELEASE WEB_DIR
+export BASE_VERSION PRERELEASE
 GITHUB_HOST := github.com
 REPO := kongshan4219/stackpier
 RELEASE_REPO := $(GITHUB_HOST)/$(REPO)
@@ -53,16 +52,16 @@ publish:
 	release_id=$$(gh api --hostname $(GITHUB_HOST) --paginate 'repos/$(REPO)/releases?per_page=100' \
 	  --jq ".[] | select(.tag_name == \"$$tag\") | .id")
 	[[ -z $$release_id ]] || { echo "Release $$tag already exists" >&2; exit 1; }
-	web=$$(cd "$$WEB_DIR" && pwd -P)
 	mkdir -p bin/releases
 	work=$$(mktemp -d "$$root/bin/releases/.build-XXXXXXXX")
 	trap 'cd "$$root" && rm -rf -- "$$work"' EXIT
 	mkdir -p "$$work/src" "$$work/assets"
-	git archive "$$commit" cmd internal go.mod go.sum scripts/install.sh | tar -xf - -C "$$work/src"
-	ui="$$work/src/internal/webui/dist"
-	mkdir -p "$$ui"
-	(cd "$$web" && npm run build -- --outDir "$$ui" --emptyOutDir)
-	test -s "$$ui/index.html"
+	git archive "$$commit" web cmd internal go.mod go.sum scripts/install.sh | tar -xf - -C "$$work/src"
+	(cd "$$work/src/web"
+	  [[ -s package-lock.json ]] || { echo "Missing web/package-lock.json in $$commit" >&2; exit 1; }
+	  npm ci --include=dev
+	  npm run build -- --outDir ../internal/webui/dist --emptyOutDir)
+	test -s "$$work/src/internal/webui/dist/index.html"
 	(cd "$$work/src" && go test -tags webui ./... -count=1 && \
 	  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -tags webui -o "$$work/assets/$(ASSET)" ./cmd/stackpier)
 	sed "s/^release_version=''$$/release_version='$$tag'/" "$$work/src/scripts/install.sh" > "$$work/assets/install.sh"

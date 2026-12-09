@@ -24,7 +24,7 @@ StackPier 旨在成为个人长期运行在一台 **7×24 在线 Linux 服务器
 
 以下硬约束不可退回：
 
-- **后端独立交付与验收**。本仓库交付 Go + SQLite 后端，通过 HTTP API、任务入口与自动化测试独立验收。独立前端项目依据 [HTTP API 协议规范](../spec/api-protocol-spec.md)自行安排交互原型、Web 前端开发与联调。
+- **后端独立交付与验收**。Go + SQLite 后端通过 HTTP API、任务入口与自动化测试独立验收。仓库内的 [Web 控制台](../../web/README.md)按 [HTTP API 协议规范](../spec/api-protocol-spec.md)开发和联调，随 Linux amd64 发布版嵌入同一可执行文件。
 - **纯 SSH 无代理**：目标服务器不得要求安装常驻 Agent 或第三方监控组件，仅经由 SSH/SFTP 完成监控、部署与控制。
 - **不做存量扫描与自动纳管**：不自动扫描目标机既有服务、容器或 crontab；存量旧服务由用户手动停止后，通过 StackPier 重新部署接管。
 - **只部署成品，不做构建**：不拉取 Git 源码，不承担编译打包或镜像构建（CI）职责。

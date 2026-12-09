@@ -15,14 +15,14 @@ import asyncssh
 
 
 WEB = Path(__file__).resolve().parents[1]
-BACKEND = WEB.parent / 'stackpier'
+BACKEND = WEB.parent
 LOOPBACK = '127.0.0.1'
 
 
 def build(root):
     vite = WEB / 'node_modules/vite/bin/vite.js'
     if not vite.is_file() or not (BACKEND / 'go.mod').is_file():
-        raise RuntimeError('需要前端 npm ci 安装的依赖与同级 stackpier 后端源码。')
+        raise RuntimeError('需要仓库根目录的 go.mod，并在 web/ 执行 npm ci 安装前端依赖。')
     source = root / 'source'
     source.mkdir()
     for file in ('go.mod', 'go.sum'):

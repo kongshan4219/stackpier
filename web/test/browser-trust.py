@@ -3,9 +3,9 @@
 # requires-python = ">=3.10"
 # dependencies = ["playwright>=1.49,<2", "asyncssh>=2.20,<3"]
 # ///
-"""WF-01 / WF-02 · 从仓库根运行 uv run --script test/browser-trust.py
+"""WF-01 / WF-02 · 从 web/ 目录运行 uv run --script test/browser-trust.py
 
-准备：同级 stackpier 源码及其 go.mod 所需的 Go、Node >=22.12、本仓库 npm ci 依赖、
+准备：仓库根目录 go.mod 所需的 Go、Node >=22.12、在 web/ 运行 npm ci 安装的依赖、
 Chrome（或 --chromium PATH）。uv 按脚本声明安装 Python 依赖。构建显式启用 Node 的
 --experimental-strip-types，使 22.12 也能加载 vite.config.ts。
 默认用例要求页面显式重信。当前服务器详情仅显示指纹差异，缺少重信入口时退出 1。

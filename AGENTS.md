@@ -15,6 +15,7 @@ StackPier 的项目级开发规范入口。按任务查阅以下文档，子目�
 | --- | --- |
 | 了解项目定位、当前范围、技术栈或文档索引 | [根 README](README.md)、[文档目录](docs/README.md) |
 | 确定功能范围、架构或技术栈 | [需求与决策](docs/development-workflow.md#需求与决策) |
+| 修改 `web/` 控制台或联调 HTTP API | [Web 开发规范](web/AGENTS.md)、[前端对接说明](.agents/frontend-integration.md) |
 | 修改接口、协议、持久化格式或依赖 | [实现变更](docs/development-workflow.md#实现变更) |
 | 新增或调整开发规范、子目录 `README.md` / `AGENTS.md` 或过程稿边界 | [规范维护](docs/documentation.md) |
 | 修复缺陷或设计后端验收用例 | [验证与交付](docs/development-workflow.md#验证与交付) |

@@ -1,6 +1,6 @@
 # 前端测试与浏览器验收
 
-在仓库根目录运行 `npm ci --include=dev`、`npm test` 和 `npm run test:coverage`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
+从仓库根目录执行 `cd web`，再运行 `npm ci --include=dev`、`npm test` 和 `npm run test:coverage`。本页开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
 
 ## 两台测试机的分工
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 服务机 `192.168.5.211` | `stackpier.service` 在 `8080` 提供已安装版本。浏览器验收从该版本复制可执行文件，在 `18082` 启动独立实例，使用本轮自己的配置、SQLite、成品和映射源。 | 临时服务退出、`18082` 释放、本轮目录消失，`8080` 健康检查仍返回 `ok`。 |
 | 目标机 `192.168.5.213` | 通过 SSH 登记为本轮唯一目标。systemd 和 Docker Compose 承载工作负载，`managed_root` 使用 `/opt/sp-web-<run>`。 | 本轮单元、计时器、容器、Compose 网络及工作目录已清理，原有镜像、容器和卷与准备前一致。 |
-| 开发机 | 在本仓库根目录执行下列命令。准备好 Python、`uv`、Chrome、两台机器的可信 SSH 主机密钥，以及 Git 忽略的 `.agents/test-backend.local.md`。 | 浏览器退出测试会话，保留本轮结果。 |
+| 开发机 | 在 `web/` 执行下列命令。准备好 Python、`uv`、Chrome 和两台机器的可信 SSH 主机密钥。双机脚本在运行时读取用户在开发机上提供的 `web/.agents/test-backend.local.md`（相对于仓库根，已由 Git 忽略）。 | 浏览器退出测试会话，保留本轮结果。 |
 
 ## 准备、执行和回收
 
@@ -30,7 +30,7 @@ uv run --no-project --with paramiko python test/browser-env.py status "$RUN"
 
 ### WF-04 控制端停机期间的自主调度
 
-在 `18082` 空闲时单独开一轮，沿用上面的双机基线和凭据。下列命令在仓库根目录的 Bash 执行。记下打印的 `RUN` 供中断恢复使用。目标机 systemd 需要向计时器启动的服务提供 `TRIGGER_UNIT` 和 `TRIGGER_TIMER_MONOTONIC_USEC`。
+在 `18082` 空闲时单独开一轮，沿用上面的双机基线和凭据。在 `web/` 的 Bash 中执行下列命令。记下打印的 `RUN` 供中断恢复使用。目标机 systemd 需要向计时器启动的服务提供 `TRIGGER_UNIT` 和 `TRIGGER_TIMER_MONOTONIC_USEC`。
 
 ```bash
 RUN="wf04-$(python -c 'import secrets; print(secrets.token_hex(5))')"
@@ -57,7 +57,7 @@ uv run --script test/browser-smoke.py --run "$RUN" --cleanup-only
 
 在 `.211` 记录 `VERSION`、`systemctl show stackpier.service -p InvocationID -p MainPID` 和 `8080` 健康状态。安装测试在同机独立的 systemd 客体内运行；搭建、运行、异常回收和宿主复验的完整命令见[安装器实机测试流程](install-check.md)。
 
-首次安装、升级和回滚用一次性 Linux amd64 客体执行。客体需要 systemd 作为 PID 1、独立的 `/opt`、账号库和网络。将同一 Release 的 `stackpier-linux-amd64`、版本化 `install.sh`、`SHA256SUMS` 以及后端 `scripts/test-install.sh` 放入客体测试目录，执行以下命令。
+首次安装、升级和回滚用一次性 Linux amd64 客体执行。客体需要 systemd 作为 PID 1、独立的 `/opt`、账号库和网络。将同一 Release 的 `stackpier-linux-amd64`、版本化 `install.sh`、`SHA256SUMS` 以及同版本的[安装器测试脚本](../../scripts/test-install.sh) 放入客体测试目录，执行以下命令。
 
 ```bash
 sha256sum -c SHA256SUMS

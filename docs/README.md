@@ -7,6 +7,7 @@
 | 本次任务 | 先读什么 |
 | --- | --- |
 | 了解项目定位、当前范围与技术栈 | [根 README](../README.md) |
+| 开发 Web 控制台、联调 HTTP API 或复跑浏览器工作流 | [Web README](../web/README.md)、[前端对接说明](../.agents/frontend-integration.md)、[前端测试说明](../web/test/README.md) |
 | 浏览已实现功能、按方法或路径筛选 HTTP 接口 | [已实现功能清单（HTML，可在浏览器中打开）](implemented-features.html) |
 | 明确阶段门、需求变更、接口调整或验收方式 | [开发流程](development-workflow.md) |
 | 处理分支、提交类型、首次提交、worktree 与收尾 | [工作区与版本管理](workspace.md) |

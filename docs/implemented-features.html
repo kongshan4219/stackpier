@@ -142,7 +142,7 @@
         <div><dt>后端里程碑</dt><dd>M0–M5</dd></div>
         <div><dt>工作负载类型</dt><dd>4</dd></div>
         <div><dt>HTTP 操作</dt><dd>31</dd></div>
-        <div><dt>源码基准</dt><dd><code>d28c0b0</code></dd></div>
+        <div><dt>后端功能基准</dt><dd><code>d28c0b0</code></dd></div>
       </dl>
     </div>
   </header>
@@ -167,7 +167,7 @@
           <header class="section-head">
             <h2 id="system-title">服务与鉴权</h2><span class="milestone">M0</span>
           </header>
-          <p class="intro">单个 Go 二进制运行后端，业务数据由本地 SQLite 持久化。</p>
+          <p class="intro">Linux amd64 发布版在一个可执行文件中提供 Web 控制台与同源 API，业务数据由本地 SQLite 持久化。</p>
           <dl class="fact-grid">
             <div class="fact"><dt>配置初始化</dt><dd>从二进制同目录的 <code>config.json</code> 加载配置。文件缺失时创建默认配置并生成 32 字节随机主密钥。启动时校验配置，并以文件中的主密钥同步 SQLite。</dd></div>
             <div class="fact"><dt>健康检查与 Token</dt><dd>健康检查公开访问。其他 API 均要求有效的主密钥 Bearer Token，客户端可调用专门的核验接口。</dd></div>
@@ -341,9 +341,11 @@
 
         <section class="feature-section" id="sources" aria-labelledby="sources-title">
           <h2 id="sources-title">资料依据</h2>
-          <p class="intro">能力以实际后端实现为准，详细协议与验收见项目文档。交互原型、Web 前端开发与 API 联调由独立前端项目负责。</p>
+          <p class="intro">后端与 <code>web/</code> 下的控制台在同一仓库维护。后端功能可按 HTTP 协议独立验收，浏览器工作流的实测结果见前端验收记录。</p>
           <ul class="source-list">
             <li><a href="product/product-design.md">产品设计与里程碑</a></li>
+            <li><a href="../web/README.md">Web 控制台开发与构建</a></li>
+            <li><a href="../web/test/frontend-coverage.md">前端覆盖率与工作流验收记录</a></li>
             <li><a href="spec/api-protocol-spec.md">API 协议与错误码</a></li>
             <li><a href="spec/data-model-spec.md">配置与数据模型</a></li>
             <li><a href="spec/remote-runtime-spec.md">目标机运行规则</a></li>

@@ -1,6 +1,6 @@
 # StackPier Web
 
-StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联调。控制台包含运行总览、服务器与监控、工作负载、成品库、服务器存储和任务记录。四类工作负载都支持在部署时从后端同步文件或目录。可在任务详情查看逐目标结果，在「服务器存储」查看映射目标和 Docker 卷。
+`web/` 是 StackPier 的 React + TypeScript 控制台，与 Go 后端在同一仓库维护。控制台包含运行总览、服务器与监控、工作负载、成品库、服务器存储和任务记录。四类工作负载都支持在部署时从后端同步文件或目录。可在任务详情查看逐目标结果，在「服务器存储」查看映射目标和 Docker 卷。
 
 ## 访问控制台
 
@@ -10,9 +10,10 @@ StackPier 的独立 Web 前端，负责 M5 交互原型、Web 应用和 API 联�
 
 ## 本地开发
 
-使用 Node.js 22.12 或更新版本。
+使用 Node.js 22.12 或更新版本。从仓库根目录进入 `web/` 后执行本页的 npm 命令。
 
 ```bash
+cd web
 npm ci --include=dev
 npm run dev
 ```
@@ -29,4 +30,4 @@ npm run build
 npm run preview
 ```
 
-`npm run build` 包含类型检查，构建产物位于 `dist/`。验收内嵌控制台时，由用户提前手动发布标题为 `test` 的版本，并在测试机安装该版本，再按[测试说明](test/README.md)验证。
+`npm run build` 包含类型检查，本地构建产物位于 `web/dist/`。发布内嵌控制台的流程见[维护者本地发布](../README.md#维护者本地发布)。验收测试版时，由用户先发布并在测试机安装对应的 `vX.Y.Z-pre`，再按[测试说明](test/README.md)验证。

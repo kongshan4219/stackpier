@@ -4,16 +4,18 @@
 
 ## 1. 从开发机传入固定版本
 
-在 `stackpier-web` 根目录用 Bash 执行。SSH 使用已信任的主机密钥和交互式认证。保留打印出的本轮目录，断线后凭它清理。下面用 SSH/SCP 代替实测时的 Paramiko SSH/SFTP，传入同一组文件。
+在 StackPier 仓库根目录用 Bash 执行。将实测版本 `v0.0.6` 的三个 Release 附件放在 `bin/releases/v0.0.6/`。测试脚本取自实测提交 `e32e5f2`。SSH 使用已信任的主机密钥和交互式认证。保留打印出的本轮目录，断线后凭它清理。下面用 SSH/SCP 代替实测时的 Paramiko SSH/SFTP，传入同一组文件。
 
 ```bash
 set -euo pipefail
 host=root@192.168.5.211
 sshopt=(-o StrictHostKeyChecking=yes)
-repo=../stackpier
-release=$repo/bin/releases/v0.0.6
-test "$(git -C "$repo" rev-parse e32e5f2^{commit})" = e32e5f2ef876c6f55e4cb9f0a60d70e00a6b9339
-echo "16744ba00a36f9b711a450939cb634d43d201a2f7b372e83347ca25baf8d531c  $repo/scripts/test-install.sh" | sha256sum -c -
+release=bin/releases/v0.0.6
+commit=e32e5f2ef876c6f55e4cb9f0a60d70e00a6b9339
+helper_dir=$(mktemp -d)
+trap 'rm -f -- "$helper_dir/test-install.sh"; rmdir -- "$helper_dir"' EXIT
+git show "$commit:scripts/test-install.sh" > "$helper_dir/test-install.sh"
+echo "16744ba00a36f9b711a450939cb634d43d201a2f7b372e83347ca25baf8d531c  $helper_dir/test-install.sh" | sha256sum -c -
 (
   cd "$release"
   sha256sum -c SHA256SUMS
@@ -25,7 +27,7 @@ EOF
 d=$(ssh "${sshopt[@]}" "$host" 'umask 077; mktemp -d /var/tmp/sp-install-bb.XXXXXXXX')
 [[ $d =~ ^/var/tmp/sp-install-bb\.[[:alnum:]]{8}$ ]]
 printf '本轮目录 %s\n' "$d"
-scp "${sshopt[@]}" "$repo/scripts/test-install.sh" "$release"/{SHA256SUMS,install.sh,stackpier-linux-amd64} "$host:$d/"
+scp "${sshopt[@]}" "$helper_dir/test-install.sh" "$release"/{SHA256SUMS,install.sh,stackpier-linux-amd64} "$host:$d/"
 ssh "${sshopt[@]}" -t "$host" "cd '$d' && exec bash --noprofile --norc"
 ```
 
