@@ -31,7 +31,7 @@
 
 Release 中的脚本已绑定该版本。固定版本安装时，把 URL 中的 `latest/download` 改成 `download/vX.Y.Z`，其中 `vX.Y.Z` 取实际 Release 标签。首次启动从 `127.0.0.1:8080` 起按端口号递增选择可用端口。安装成功后，脚本打印实际 nginx 上游地址，例如 `http://127.0.0.1:8081`。nginx 与后端部署在同一台主机时，将对应 `location` 的 `proxy_pass` 设为这个地址。
 
-- `/opt/stackpier-server/config.json` 保存监听地址和管理 API 的 `master_key`，由 root 和专用服务账号读取。
+- `/opt/stackpier-server/config.json` 保存监听地址和管理 API 的 `master_key`，由 root 和专用服务账号读取。修改其中的 `listen_addr` 后执行 `sudo systemctl restart stackpier` 生效。例如，`"listen_addr": "0.0.0.0:8080"` 监听全部 IPv4 接口，也可指定本机网卡地址或使用 `[::]:8080` 监听 IPv6。安装器使用配置的固定端口检查服务，重复安装和升级会沿用该地址。
 - `/opt/stackpier-server/data/` 保存 SQLite、成品和环境历史密钥。程序、版本记录、systemd 单元文件及备份也位于 `/opt/stackpier-server` 下。systemd 在系统目录登记服务链接，运行日志由 journal 管理。
 - 同版本重复执行会检查服务、健康接口和鉴权接口。升级时先下载并核对 SHA-256，再停服，将原程序、配置、单元文件、版本和完整 `data/` 备份到 `backups/`。请预留完整备份所需空间。新版本验证失败会恢复该快照并启动旧服务。若升级进程意外中断，重新执行安装命令会先处理已登记的待恢复快照。备份包含凭据，由 root 保管。
 - 可用 `systemctl status stackpier` 查看服务状态，用 `sudo journalctl -u stackpier -n 50` 查看近期日志。将输出的上游地址加上 `/api/v1/health` 即可检查健康状态。

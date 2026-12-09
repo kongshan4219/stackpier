@@ -79,6 +79,7 @@ for ((i=0; i<100; i++)); do
 done
 [[ -s $scratch/port-ready ]] || die 'port fixture did not become ready'
 expected_port=$(< "$scratch/port-ready")
+expected_host=127.0.0.1
 
 cat > "$scratch/bin/curl" <<'SH'
 #!/usr/bin/env bash
@@ -145,7 +146,7 @@ assert_running() {
     [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'missing systemd MainPID'
     sudo cmp "$scratch/releases/$version/$asset" "$root/stackpier"
     sudo cmp "$root/stackpier" "/proc/$pid/exe"
-    sudo python3 - "$root/config.json" "$scratch/original-key" "$expected_port" <<'PY'
+    sudo python3 - "$root/config.json" "$scratch/original-key" "$expected_host:$expected_port" "$expected_port" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -154,7 +155,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 config = json.loads(Path(sys.argv[1]).read_text())
-if config['listen_addr'] != '127.0.0.1:' + sys.argv[3]:
+if config['listen_addr'] != sys.argv[3]:
     sys.exit('unexpected listen address')
 key_file = Path(sys.argv[2])
 key = config['master_key']
@@ -163,7 +164,7 @@ if not key or (key_file.exists() and key_file.read_text() != key):
 if not key_file.exists():
     key_file.write_text(key)
 
-base = 'http://' + config['listen_addr'] + '/api/v1/'
+base = 'http://127.0.0.1:' + sys.argv[4] + '/api/v1/'
 deadline = time.monotonic() + 15
 while True:
     try:
@@ -191,7 +192,19 @@ sudo test -s "$root/data/stackpier.db"
 printf 'original data %s\n' "$scratch" > "$scratch/original-data"
 sudo cp "$scratch/original-data" "$root/data/$marker"
 
-echo 'Same-version installation'
+echo 'Same-version installation after changing the listen address'
+expected_host=0.0.0.0
+sudo python3 - "$root/config.json" "$expected_host:$expected_port" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+config = json.loads(path.read_text())
+config['listen_addr'] = sys.argv[2]
+path.write_text(json.dumps(config))
+PY
+sudo systemctl restart "$unit"
 before=$(invocation)
 [[ -n $before ]] || die 'systemd did not report an invocation ID'
 install_version --version "$v1"

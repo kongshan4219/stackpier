@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import grp
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -127,10 +128,24 @@ def next_port(start=8080):
     raise RuntimeError('没有可用的回环端口')
 
 
+def probe_endpoint(cfg):
+    addr = cfg.get('listen_addr', ':8080')
+    if not isinstance(addr, str):
+        raise ValueError('config.json 的 listen_addr 应为字符串')
+    match = re.fullmatch(r'(?:\[([^\[\]\s]+)\]|([^:\[\]\s]*)):([0-9]+)', addr.strip())
+    if not match or not 1 <= int(match[3]) <= 65535:
+        raise ValueError('config.json 的 listen_addr 需要主机地址和 1 至 65535 的固定端口')
+    host = match[1] or match[2]
+    if host in ('', '0.0.0.0'):
+        host = '127.0.0.1'
+    elif match[1] and ipaddress.IPv6Address(host.split('%')[0]).is_unspecified:
+        host = '::1'
+    return host, int(match[3])
+
+
 def config():
     cfg = json.loads(CONFIG.read_text())
-    if not re.fullmatch(r'127\.0\.0\.1:[0-9]+', cfg['listen_addr']):
-        raise ValueError('config.json 需要 IPv4 回环监听地址')
+    probe_endpoint(cfg)
     data = (ROOT / cfg.get('data_dir', './data')).resolve()
     db = (ROOT / cfg.get('db_path', data / 'stackpier.db')).resolve()
     if data != DATA or DATA not in db.parents:
@@ -138,42 +153,63 @@ def config():
     return cfg
 
 
-def owns_listener(port):
-    # Verify the service owns the listener before presenting its Bearer key.
+def proc_endpoint(endpoint, ipv6):
+    # Linux /proc/net/tcp{,6} prints addresses in native-endian 32-bit words.
+    ip = ipaddress.ip_address(endpoint[0].split('%')[0])
+    if ipv6 and ip.version == 4:
+        ip = ipaddress.IPv6Address('::ffff:' + str(ip))
+    raw = ip.packed
+    addr = ''.join('%08X' % int.from_bytes(raw[i:i+4], sys.byteorder) for i in range(0, len(raw), 4))
+    return '%s:%04X' % (addr, endpoint[1])
+
+
+def owns_connection(sock):
+    # Match the accepted connection before presenting the Bearer key on that socket.
     pid = subprocess.check_output(['systemctl', 'show', '-p', 'MainPID', '--value', UNIT.name], text=True).strip()
     if not pid.isdecimal() or pid == '0':
         return False
-    address = '0100007F:%04X' % port
-    sockets = {'socket:[' + cols[9] + ']' for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
-               if (cols := line.split())[1] == address and cols[3] == '0A'}
+    proc = Path('/proc', pid)
     try:
-        proc = Path('/proc', pid)
-        return (os.path.samefile(proc / 'exe', ROOT / 'stackpier') and
-                any(os.readlink(fd) in sockets for fd in (proc / 'fd').iterdir()))
+        if not os.path.samefile(proc / 'exe', ROOT / 'stackpier'):
+            return False
+        sockets = set()
+        for table in ('tcp', 'tcp6'):
+            path = proc / 'net' / table
+            if not path.exists():
+                continue
+            server = proc_endpoint(sock.getpeername(), table == 'tcp6')
+            client = proc_endpoint(sock.getsockname(), table == 'tcp6')
+            for line in path.read_text().splitlines()[1:]:
+                cols = line.split()
+                if cols[1:4] == [server, client, '01']:
+                    sockets.add('socket:[' + cols[9] + ']')
+        return any(os.readlink(fd) in sockets for fd in (proc / 'fd').iterdir())
     except FileNotFoundError:
         return False
 
 
 def wait_ready():
     cfg = config()
-    port = int(cfg['listen_addr'].split(':')[1])
+    host, port = probe_endpoint(cfg)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        conn = http.client.HTTPConnection(host, port, timeout=2)
+        conn.auto_open = False
         try:
             conn.connect()
-            if owns_listener(port):
-                for endpoint, headers, expect in (
-                    ('health', {}, {'status': 'ok'}),
-                    ('auth/verify', {'Authorization': 'Bearer ' + cfg['master_key']}, {'valid': True}),
-                ):
-                    conn.request('GET', '/api/v1/' + endpoint, headers=headers)
-                    response = conn.getresponse()
-                    body = response.read()
-                    if response.status != 200 or json.loads(body).get('data') != expect:
-                        break
-                else:
-                    return
+            for endpoint, headers, expect in (
+                ('health', {}, {'status': 'ok'}),
+                ('auth/verify', {'Authorization': 'Bearer ' + cfg['master_key']}, {'valid': True}),
+            ):
+                if headers and (conn.sock is None or not owns_connection(conn.sock)):
+                    break
+                conn.request('GET', '/api/v1/' + endpoint, headers=headers)
+                response = conn.getresponse()
+                body = response.read(4096)
+                if response.status != 200 or json.loads(body).get('data') != expect:
+                    break
+            else:
+                return
         except (OSError, http.client.HTTPException, ValueError):
             pass
         finally:
@@ -254,7 +290,8 @@ def first_install(version, binary):
         raise ValueError('已有 stackpier 账号与安装器需要的专用服务账号不匹配')
     DATA.mkdir(mode=0o700, exist_ok=True)
     os.chown(DATA, account.pw_uid, account.pw_gid)
-    if not CONFIG.exists():
+    generated_config = not CONFIG.exists()
+    if generated_config:
         cfg = dict(listen_addr='127.0.0.1:' + str(next_port()), master_key=secrets.token_hex(32),
                    data_dir='./data', db_path='./data/stackpier.db')
         write(CONFIG, json.dumps(cfg, indent=2) + '\n', 0o640, account.pw_gid)
@@ -268,7 +305,9 @@ def first_install(version, binary):
         except (RuntimeError, subprocess.CalledProcessError):
             systemctl('stop', UNIT.name)
             cfg = config()
-            current = int(cfg['listen_addr'].split(':')[1])
+            if not generated_config:
+                raise
+            _, current = probe_endpoint(cfg)
             port = next_port(current)
             if port == current:
                 raise
@@ -322,7 +361,9 @@ if not re.fullmatch(TAG, version):
     parser.error('版本格式应为 vX.Y.Z')
 try:
     install(version)
-    print(f'StackPier {version} 已就绪，nginx 上游 http://{config()["listen_addr"]}，配置 {CONFIG}')
+    host, port = probe_endpoint(config())
+    authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+    print(f'StackPier {version} 已就绪，nginx 上游 http://{authority}，配置 {CONFIG}')
 except (ValueError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as err:
     sys.exit(f'安装失败：{err}')
 PYTHON

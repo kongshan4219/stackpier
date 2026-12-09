@@ -26,7 +26,7 @@
 
 | 字段 | 类型 | 必填 | 默认值 | 校验规则 |
 | --- | --- | --- | --- | --- |
-| `listen_addr` | `string` | 否 | `":8080"` | 非空有效监听地址 |
+| `listen_addr` | `string` | 否 | `":8080"` | TCP 监听地址，支持 `host:port`、`:port` 和 `[IPv6]:port`。修改后重启生效。Linux 安装器首次配置从 `127.0.0.1:8080` 起选择可用端口，安装器健康检查使用固定端口（1–65535） |
 | `data_dir` | `string` | 否 | `"./data"` | 非空目录路径，启动按需创建 |
 | `db_path` | `string` | 否 | `<data_dir>/stackpier.db` | 非空 SQLite 文件路径 |
 | `master_key` | `string` | **是** | 首次自动生成 32 字节随机 hex | 去首尾空白后必须非空（人工清空或置为空白时拒绝启动；启动时单向同步到 SQLite） |
