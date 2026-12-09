@@ -21,6 +21,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/systemd"
+	"github.com/kongshan4219/stackpier/internal/webui"
 )
 
 const (
@@ -219,7 +220,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	defer stopMonitor()
 
 	srv := &http.Server{
-		Handler:           handler,
+		Handler:           webui.Handler(handler),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 

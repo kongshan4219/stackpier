@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Usage on a disposable GitHub-hosted Ubuntu VM: bash scripts/test-install.sh <binary> <release-installer>
+# Run on a disposable local Linux VM. The installation remains available for inspection.
 set -euo pipefail
 
 die() { echo "FAIL: $*" >&2; exit 1; }
 
-[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
-    die 'requires GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted'
-[[ $# == 2 && -f $1 && -f $2 ]] || die 'expected a compiled binary and a release installer'
+[[ $# == 3 && $1 == --disposable-vm ]] ||
+    die 'usage on an empty test VM: test-install.sh --disposable-vm <binary> <release-installer>'
+shift
+[[ -f $1 && -f $2 ]] || die 'expected a compiled binary and a release installer'
 [[ $(uname -sm) == 'Linux x86_64' && $(< /proc/1/comm) == systemd ]] || die 'requires Linux amd64 with systemd as PID 1'
 binary=$(realpath "$1")
 installer=$(realpath "$2")
@@ -39,7 +40,7 @@ cleanup() {
     fi
     rm -rf -- "$scratch"
 }
-# The hosted VM owns the installation lifecycle. Only remove our temporary fixtures.
+# Leave the test service on the disposable VM and clean up the temporary fixtures.
 trap cleanup EXIT
 mkdir "$scratch/bin" "$scratch/releases"
 

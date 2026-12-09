@@ -4,9 +4,9 @@
 
 ## 当前范围与边界
 
-- 本仓库交付 **Go + SQLite 后端**，通过 HTTP API、任务入口和自动化测试独立验收。
+- 本仓库开发 **Go + SQLite 后端**，可通过 HTTP API、任务入口和自动化测试独立验收。Linux amd64 发布版将 StackPier Web 的静态文件嵌入同一个可执行文件。
 - 已实现服务器监控、四类工作负载管理、Docker 卷管理，以及 M5 的部署文件同步与映射目标管理。浏览器中可按方法或路径筛选接口，见[已实现功能清单](docs/implemented-features.html)。
-- 独立前端项目依据[HTTP API 协议规范](docs/spec/api-protocol-spec.md)自行安排开发与联调，可参考[前端对接说明](.agents/frontend-integration.md)。
+- 前端源码在同级 `../stackpier-web`，按 HTTP API 协议独立开发和联调。见[前端对接说明](.agents/frontend-integration.md)。
 - **权威合同**：产品需求、系统架构、技术规范与验收标准以本仓库 `docs/` 正式主题文档为唯一权威来源。
 
 ## 文档入口
@@ -36,7 +36,21 @@ Release 中的脚本已绑定该版本。固定版本安装时，把 URL 中的 
 - 同版本重复执行会检查服务、健康接口和鉴权接口。升级时先下载并核对 SHA-256，再停服，将原程序、配置、单元文件、版本和完整 `data/` 备份到 `backups/`。请预留完整备份所需空间。新版本验证失败会恢复该快照并启动旧服务。若升级进程意外中断，重新执行安装命令会先处理已登记的待恢复快照。备份包含凭据，由 root 保管。
 - 可用 `systemctl status stackpier` 查看服务状态，用 `sudo journalctl -u stackpier -n 50` 查看近期日志。将输出的上游地址加上 `/api/v1/health` 即可检查健康状态。
 
-维护者推送指向发布提交的 `vX.Y.Z` 标签后，GitHub Actions 在 Ubuntu 上运行 Go 测试、构建 `linux-amd64` 并验证 systemd 安装与回滚，通过后发布 `stackpier-linux-amd64`、`install.sh` 和 `SHA256SUMS`。
+发布版在 `/` 提供 Web 控制台，在 `/api/v1/` 提供 API。nginx 将整个站点转发到安装器输出的上游地址即可。浏览器从同一站点加载页面、资源并访问 API。
+
+### 维护者本地发布
+
+维护机使用本机专用的 `Makefile`，在后端仓库根目录执行。默认前端目录为 `../stackpier-web`，可通过 `WEB_DIR` 指定其他检出路径。首次使用或前端锁文件变更后，在前端仓库运行 `npm ci --include=dev`。下面以 `v0.1.0` 为例。
+
+```bash
+make package VERSION=v0.1.0
+make upload VERSION=v0.1.0
+make publish VERSION=v0.1.0
+```
+
+`package` 从当前前后端工作区构建，在临时源码目录嵌入 Vite 产物并运行 Go 测试，然后把 `stackpier-linux-amd64`、绑定版本的 `install.sh` 和 `SHA256SUMS` 写入 `bin/releases/v0.1.0/`。`upload` 使用本机已登录的 `gh` 将已打好的文件传到 GitHub 草稿 Release，`publish` 将该草稿公开。上传和公开均需显式执行。
+
+在一次性 Linux amd64/systemd 测试虚拟机中，可运行 `bash scripts/test-install.sh --disposable-vm <二进制路径> <版本化安装脚本路径>` 验证安装、端口顺延、升级与回滚。验收后该虚拟机上会保留测试服务。
 
 ## 本地开发与验收命令
 

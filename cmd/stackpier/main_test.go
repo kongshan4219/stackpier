@@ -252,6 +252,30 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	client := &http.Client{Timeout: 5 * time.Second}
 	defer client.CloseIdleConnections()
 	baseURL1 := "http://" + addr1
+	t.Run("frontend", func(t *testing.T) { testFrontend(t, client, baseURL1) })
+
+	for _, path := range []string{"/api", "/api/", "/api/unknown"} {
+		status, ct, body := doHTTPRequest(t, client, http.MethodGet, baseURL1+path, "")
+		assertUnauthorizedResponse(t, status, ct, body)
+		status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+path, firstMasterKey)
+		if status != http.StatusNotFound || ct != wantContentTypeJSON || !bytes.Contains(body, []byte(`"code":"NOT_FOUND"`)) {
+			t.Fatalf("authenticated GET %s = %d %s %s, want API 404", path, status, ct, body)
+		}
+	}
+
+	req, err := http.NewRequest(http.MethodPost, baseURL1+"/api/v1/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+firstMasterKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(resp.Header.Get("Allow"), http.MethodGet) {
+		t.Fatalf("POST /api/v1/health = %d, Allow = %q", resp.StatusCode, resp.Header.Get("Allow"))
+	}
 
 	// GET /api/v1/health -> 200 without token
 	status, ct, body := doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/health", "")

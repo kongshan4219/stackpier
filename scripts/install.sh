@@ -2,7 +2,7 @@
 # Standalone Release asset. Python's standard library handles JSON, sockets and recovery.
 set -eu
 install_stackpier() {
-# The release workflow stamps the tag so latest/download/install.sh pins its own binary.
+# The local package build stamps the tag so the installer downloads its matching binary.
 release_version=''
 if [[ $# == 0 && -n $release_version ]]; then set -- --version "$release_version"; fi
 if [[ $(uname -sm) != 'Linux x86_64' ]]; then echo '需要 Linux amd64' >&2; return 1; fi
