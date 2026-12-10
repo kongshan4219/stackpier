@@ -16,6 +16,7 @@
 | [开发规范](AGENTS.md) | 全局约束、强制完成门与按任务阅读入口。 |
 | [文档目录](docs/README.md) | 按任务阅读路线、工程规范、业务主题索引与过程稿说明。 |
 | [开发流程](docs/development-workflow.md) | 需求与决策、开工阅读、实现变更与验收交付。 |
+| [测试指南](docs/testing.md) | 前端、后端、跨端与打包测试的命令、环境和通过标准。 |
 | [工作区与版本管理](docs/workspace.md) | 隔离资源、分支与提交类型、首次提交与收尾核验。 |
 | [规范维护](docs/documentation.md) | 文档分层、子目录 `README.md` / `AGENTS.md` 与过程稿同步规则。 |
 
@@ -62,41 +63,12 @@ make publish v0.0.4 test
 
 发布命令在启动时固定 `HEAD` 的提交。预检通过后，从该提交取出 Go 源码、安装脚本和 `web/` 到临时目录，在快照的 `web/` 内按 `web/package-lock.json` 执行 `npm ci --include=dev`，再构建控制台到快照的 `internal/webui/dist/`。启用 `webui` 的 Go 测试和 Linux amd64 嵌入式构建通过后，为同一提交创建并推送实际标签。产物保存在 `bin/releases/<实际标签>/`。命令使用本机已登录的 `gh` 创建草稿并上传附件，重新下载并核对 SHA-256，校验通过后按发布类型公开。
 
-在维护机上可用 Git Bash 或 Linux Bash 离线复验发布规则与安装器的附件选择。测试使用临时 Git 仓库、本地裸远端、模拟的 `gh` 和附件，需 GNU Make、Git、Python 3.8+ 以及打包所用的命令行工具。
-
-```bash
-bash scripts/test-publish.sh
-bash scripts/test-install-offline.sh
-```
+离线验证发布规则与安装器附件选择的命令见[测试指南 · 打包与安装验证](docs/testing.md#打包与安装验证)。
 
 在一次性 Linux amd64/systemd 测试虚拟机中，可运行 `bash scripts/test-install.sh --disposable-vm <二进制路径> <版本化安装脚本路径>` 验证安装、端口顺延、升级与回滚。验收后该虚拟机上会保留测试服务。
 
 ## 本地开发与验收命令
 
-后端开发使用 Go 1.26.0 或更高版本，本节命令在仓库根目录执行。前端命令在 `web/` 中执行，见 [Web 本地开发](web/README.md#本地开发)。
+前端、后端和跨端测试统一从[测试指南](docs/testing.md)进入，可按改动查找命令、运行目录与通过标准。启动本地 Web 开发服务器见 [Web 本地开发](web/README.md#本地开发)。
 
 - **默认配置文件位置**：程序固定使用二进制可执行文件同目录下的 `config.json`（不提供 CLI 参数或环境变量覆盖路径）；首次启动且文件缺失时会自动创建默认配置并生成 32 字节随机十六进制 `master_key`，日志仅输出配置文件路径与脱敏摘要。
-
-```bash
-# 运行全量自动化测试（禁用测试缓存）
-go test ./... -count=1
-
-# 静态检查
-go vet ./...
-
-# 本地构建后端二进制
-go build ./cmd/stackpier
-
-# 零 CGO 交叉编译 Linux amd64 二进制
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/stackpier
-```
-
-**默认构建的全项目 Go 语句覆盖率**（Python 3.8+，仅使用标准库）：
-
-```bash
-# 可选：已有独立 Docker Compose v2 解析器时启用离线 config 回放，无需 Docker daemon。
-# export STACKPIER_TEST_COMPOSE='C:/absolute/path/docker-compose.exe'
-python scripts/coverage.py bin/coverage
-```
-
-入口要求 `GOFLAGS` 为空，避免测试筛选或构建标签悄悄改变口径。按当前平台默认构建的 `go list ./...` 核对包清单；不包含 `-tags webui` 的嵌入式发布构建。为避免部分 Windows 工具链在无测试包上报 `go: no such tool "covdata"`，仅运行含测试的包，但用 `-coverpkg=./...` 对全项目插桩。同一语句块被多个测试二进制执行只计一次。终端列出环境、跳过项、各包和全局的已覆盖/总计/未覆盖语句；输出目录包含 `coverage.out`、可按文件切换的 `coverage.html` 和保留跳过原因及失败输出的 `events.jsonl`。覆盖率测量与 WF-01 至 WF-04 的证据边界见[后端覆盖率核对](docs/acceptance/backend-coverage.md)。

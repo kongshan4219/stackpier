@@ -9,7 +9,8 @@
 | 了解项目定位、当前范围与技术栈 | [根 README](../README.md) |
 | 开发 Web 控制台、联调 HTTP API 或复跑浏览器工作流 | [Web README](../web/README.md)、[前端对接说明](../.agents/frontend-integration.md)、[前端测试说明](../web/test/README.md) |
 | 浏览已实现功能、按方法或路径筛选 HTTP 接口 | [已实现功能清单（HTML，可在浏览器中打开）](implemented-features.html) |
-| 明确阶段门、需求变更、接口调整或验收方式 | [开发流程](development-workflow.md) |
+| 按改动选择前端、后端、跨端或发布测试，查找命令和通过标准 | [StackPier 测试指南](testing.md) |
+| 明确阶段门、需求变更或接口调整 | [开发流程](development-workflow.md) |
 | 处理分支、提交类型、首次提交、worktree 与收尾 | [工作区与版本管理](workspace.md) |
 | 维护规范、放置规则、ID 规则、子目录文档或过程稿边界 | [规范维护](documentation.md) |
 | 查阅统一领域词汇与中英文命名 | [术语表](glossary.md) |

@@ -1,6 +1,6 @@
 # 默认 Go 构建：覆盖率与工作流证据
 
-本记录比较 `e32e5f2` 和本轮补测，不是新的发布门槛。复跑入口见[根 README](../../README.md#本地开发与验收命令)。依赖已缓存时可设置 `GOPROXY=off` 离线运行；`STACKPIER_TEST_COMPOSE` 指向本地独立 Compose v2 可执行文件的绝对路径，不需要 Docker daemon。
+本记录比较 `e32e5f2` 和本轮补测，不是新的发布门槛。复跑入口见[测试指南 · 后端测试](../testing.md#后端测试)。依赖已缓存时可设置 `GOPROXY=off` 离线运行；`STACKPIER_TEST_COMPOSE` 指向本地独立 Compose v2 可执行文件的绝对路径，不需要 Docker daemon。
 
 ## 测量口径
 
@@ -14,6 +14,8 @@ go test -json -count=1 -coverpkg=./... -coverprofile="$out/coverage.out" $tested
 go tool cover -func="$out/coverage.out"
 go tool cover -html="$out/coverage.out" -o "$out/coverage.html"
 ```
+
+覆盖率脚本用 `go list ./...` 核对包清单。为兼容部分 Windows 工具链对无测试包报告 `go: no such tool "covdata"` 的情况，仅运行有测试的包，通过 `-coverpkg=./...` 对全项目插桩。`coverage.out` 保存语句块，`coverage.html` 可逐文件查看，`events.jsonl` 保存跳过原因与失败输出。
 
 按源码块取各测试二进制命中的并集，以块内语句数加权，不平均各包或各测试二进制的百分比。`go list` 和 profile 均有 **17 包**：`cmd/stackpier` 及 `internal/` 下的 `api`、`apperr`、`artifact`、`auth`、`clock`、`config`、`monitor`、`remote`、`remote/ssh`、`server`、`store`、`systemd`、`task`、`webui`、`workload`、`workload/driver`。其中 `internal/apperr`、`internal/remote` 和 `internal/webui` 没有独立测试，仍分别计入 8、26 和 1 条语句。`webui` 此处为默认 API-only 分支，不是嵌入前端的发布构建。
 

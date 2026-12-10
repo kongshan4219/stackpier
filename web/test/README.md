@@ -1,6 +1,6 @@
 # 前端测试与浏览器验收
 
-从仓库根目录执行 `cd web`，再运行 `npm ci --include=dev`、`npm test` 和 `npm run test:coverage`。本页开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
+前端、后端和跨端测试的命令与适用范围见[统一测试指南](../../docs/testing.md)。本页是双机浏览器验收手册，开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
 
 ## 两台测试机的分工
 

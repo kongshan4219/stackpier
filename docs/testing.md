@@ -1,0 +1,71 @@
+# StackPier 测试指南
+
+从本次改动影响的行为选择测试。在下表找到对应入口，再按该节的命令和预期结果验收。命令使用 Bash 或 Git Bash，每个代码块都从仓库根目录开始。
+
+| 本次改动 | 跑什么 | 观察什么 |
+| --- | --- | --- |
+| 页面、表单或客户端状态，现有 API 已提供所需数据 | [前端测试](#前端测试) | 组件对成功和失败响应的处理，以及浏览器里用户看到的状态 |
+| Go 服务、SQLite、任务调度或 SSH，接口行为保持一致 | [后端测试](#后端测试) | API 回执、持久化状态或远端操作符合预期，覆盖受影响的失败路径 |
+| 接口字段、错误语义或页面依赖的后端状态变化 | 两端各跑相应用例，再做[跨端验收](#跨端验收) | 从同一站点完成一次用户操作，核对页面、API 和任务终态 |
+| 控制台嵌入、打包或安装 | [打包与安装验证](#打包与安装验证) | 同一提交的页面和 API 一起交付，安装或回滚后服务可用 |
+
+## 前端测试
+
+使用 Node.js 22.12 或更高版本。首次检出或 `web/package-lock.json` 变化后，在 `web/` 运行 `npm ci --include=dev` 安装锁定依赖。用下面两条 npm 命令完成日常回归。
+
+```bash
+cd web
+npm test
+npm run build
+```
+
+`npm test` 运行 Vitest。修改某个表单或页面时，可先定向运行，例如在 `web/` 执行 `npm test -- test/frontend/task-detail.test.tsx`。`npm run build` 执行 TypeScript 检查并生成 `web/dist/`。界面改动还要在浏览器操作受影响的入口，例如打开失败任务，核对失败原因是否显示、轮询是否停止。[Web 本地开发](../web/README.md#本地开发)
+
+需要测量前端源码覆盖率时，在 `web/` 运行 `npm run test:coverage`，打开 `web/coverage/frontend/index.html`。该报告统计 Vitest 执行的 TS/TSX，浏览器实测结果单独记录。[前端覆盖率与工作流验收](../web/test/frontend-coverage.md)
+
+## 后端测试
+
+使用 Go 1.26.0 或更高版本。可先针对受影响的包复现问题，例如 `go test ./internal/api -count=1`。以下三条命令验证常规后端基线。
+
+```bash
+go test ./... -count=1
+go vet ./...
+go build ./cmd/stackpier
+```
+
+本地测试使用临时 SQLite、模拟远端或进程内 SSH 服务。按改动核对返回值和操作结果，例如重试部署后检查任务终态与已部署修订。涉及真实 `systemd` 或 Docker 行为时，在已授权的隔离 Linux 环境验证相应场景。各里程碑的必过条目和隔离要求见[后端验收与测试规范](acceptance/acceptance-spec.md#3-里程碑发布门槛)。
+
+需要检查 Linux amd64 目标能否编译时，运行 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/stackpier-linux-amd64 ./cmd/stackpier`。这是默认 Go 构建，内嵌控制台的验证见[打包与安装验证](#打包与安装验证)。
+
+测量 Go 语句覆盖率时，使用 Python 3.8+ 并保持 `GOFLAGS` 为空。从仓库根运行 `python scripts/coverage.py bin/coverage`。如已安装独立 Docker Compose v2 解析器，可设置 `STACKPIER_TEST_COMPOSE` 为其绝对路径，启用离线 `config` 回放。打开 `bin/coverage/coverage.html` 查看逐文件结果，在 `events.jsonl` 核对跳过项和失败输出。报告按默认构建统计全项目，含 `webui` 构建标签的测试另行运行。[后端覆盖率口径与工作流证据](acceptance/backend-coverage.md#测量口径)
+
+## 跨端验收
+
+用同一份源码构建 Go 和控制台，从实例的 `/` 打开页面，浏览器使用同一站点的 `/api/v1/`。沿改动涉及的用户操作核对结果。例如，部署返回任务 ID 后，等任务进入终态，再核对页面显示的状态与失败原因。两端各自的单测用于定位问题，打包版上的操作结果用于判定这条流程是否通过。
+
+**本机回环验收。** 服务器接入与监控场景可用仓库自带的浏览器脚本。准备好 Go、前端依赖、Python 3.10+、`uv` 和 Chrome 后，按场景选择命令。脚本从当前源码构建内嵌控制台，启动临时实例和回环 SSH 服务。
+
+```bash
+cd web
+# WF-01：通过 API 确认变更的 SSH 指纹，再从页面探测并刷新
+uv run --script test/browser-trust.py --api-confirm
+# WF-02：后台采集失败后，核对页面的离线状态与最近错误
+uv run --script test/browser-trust.py --monitor-offline
+```
+
+要验收用户在页面上确认新指纹，运行默认的 `uv run --script test/browser-trust.py`（在 `web/`）。页面缺少确认入口时，该用例会失败。`--api-confirm` 的通过范围是重信接口与后续页面恢复。[各场景的断言与已知缺口](../web/test/frontend-coverage.md#真实前后端浏览器验收)
+
+**双 Linux 主机验收。** 验证真实部署、重部署、卸载或定时任务时，先核对服务机 `8080` 常驻实例运行的是本次待测版本。`prepare` 从正在运行的服务复制二进制，在 `18082` 启动本轮隔离实例。每个实例都有自己的同源页面和 API。准备本机凭据文件 `web/.agents/test-backend.local.md`，按同一轮标识完成准备、操作和回收。验收时核对页面、任务与目标机日志，收尾确认两台机器的 `status` 均为 `absent` 且常驻实例仍健康。[当前测试实例](../web/.agents/test-backend.md#当前验收入口) · [双机命令、预期日志与中断恢复](../web/test/README.md#准备执行和回收)
+
+## 打包与安装验证
+
+在仓库根目录按改动选择离线回归。在 Git Bash 或 Linux Bash 中准备 GNU Make、Git 和 Python 3.8+。发布回归脚本用临时 Git 仓库和模拟的 `gh` 校验版本与附件，安装器测试在本地校验版本参数和下载选择。
+
+```bash
+bash scripts/test-publish.sh
+bash scripts/test-install-offline.sh
+```
+
+验证控制台嵌入时，再用实际构建的产物检查同一地址的首页、静态资源、健康检查及鉴权接口。`make publish vX.Y.Z test` 会推送标签并发布测试版。它从固定的 `HEAD` 构建 Web、运行带 `webui` 标签的 Go 测试并生成 Linux amd64 二进制。待发布版本含前端改动时，单独运行该提交的 `npm test`。安装、升级和回滚的实机验收使用一次性 Linux/systemd 客体。[维护者本地发布](../README.md#维护者本地发布) · [安装器实机复跑步骤](../web/test/install-check.md)
+
+交付时记录被测提交或已安装版本、运行的命令、环境、实际观察结果及跳过项。源码覆盖率、本机回环浏览器、双机实测和交叉编译各自注明，里程碑放行按[验收条目矩阵](acceptance/acceptance-spec.md#4-验收条目矩阵)核对。
