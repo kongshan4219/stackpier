@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { jsonBody } from "./api";
 import type { Api } from "./api";
 import { useQuery } from "./query";
-import { useStorageOperation } from "./storage-operation";
+import { useResourceOperation } from "./resource-operation";
 import type { MappingTarget, Server } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, Icon, mappingDeleteResultLabels, mappingKindLabels } from "./ui";
 import "./mapping-targets.css";
@@ -21,7 +21,7 @@ export function MappingTargetInventory({ api, server, refresh, readOnly }: {
   api: Api; server: TargetServer; refresh: number | string; readOnly: boolean;
 }) {
   const path = `/servers/${encodeURIComponent(server.id)}/mapping-targets`;
-  const operations = useStorageOperation(api, path);
+  const operations = useResourceOperation(api, path);
   const { revision, pending, message, error } = operations.operation;
   const [candidate, setCandidate] = useState<Candidate>();
   const read = useCallback(async (signal: AbortSignal) => {

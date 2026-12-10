@@ -53,7 +53,7 @@ uv run --script test/browser-trust.py --api-confirm
 uv run --script test/browser-trust.py --monitor-offline
 ```
 
-要验收用户在页面上确认新指纹，运行默认的 `uv run --script test/browser-trust.py`（在 `web/`）。页面缺少确认入口时，该用例会失败。`--api-confirm` 的通过范围是重信接口与后续页面恢复。[各场景的断言与已知缺口](../web/test/frontend-coverage.md#真实前后端浏览器验收)
+在 `web/` 运行 `uv run --script test/browser-trust.py` 验收完整的 WF-01。脚本在同一 SSH 端口轮换主机密钥，在服务器详情核对新旧指纹，点击「确认新指纹」，再同步探测并刷新页面，确认已保存的新指纹和在线状态。`--api-confirm` 单独验证重信接口与后续页面恢复。[各场景的断言与实测记录](../web/test/frontend-coverage.md#真实前后端浏览器验收)
 
 **双 Linux 主机验收。** 验证真实部署、重部署、卸载或定时任务时，先核对服务机 `8080` 常驻实例运行的是本次待测版本。`prepare` 从正在运行的服务复制二进制，在 `18082` 启动本轮隔离实例。每个实例都有自己的同源页面和 API。准备本机凭据文件 `web/.agents/test-backend.local.md`，按同一轮标识完成准备、操作和回收。验收时核对页面、任务与目标机日志，收尾确认两台机器的 `status` 均为 `absent` 且常驻实例仍健康。[当前测试实例](../web/.agents/test-backend.md#当前验收入口) · [双机命令、预期日志与中断恢复](../web/test/README.md#准备执行和回收)
 

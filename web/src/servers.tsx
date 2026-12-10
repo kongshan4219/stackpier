@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ApiError } from "./api";
+import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
 import { useQuery } from "./query";
+import { useResourceOperation } from "./resource-operation";
 import type { Metric, Server } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 import { StorageInventories } from "./volumes";
@@ -151,26 +152,53 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
     const { data } = await api<Server>(path, { signal });
     return withoutCredentials(data);
   }, [api, path]);
-  const detail = useQuery(read, refresh);
+  const trust = useResourceOperation(api, path);
+  const { revision, pending, message, error: trustError } = trust.operation;
+  const detail = useQuery(read, `${refresh}:${revision}`);
   const server = detail.data;
   const [editing, setEditing] = useState<Server | null>(null);
   const [probing, setProbing] = useState(false);
-  const [probeError, setProbeError] = useState<unknown>();
+  const [failure, setFailure] = useState<{ error: unknown; address: string }>();
   const [feedback, setFeedback] = useState("");
+  const busy = probing || !!pending;
 
   async function probe() {
+    if (!server || trust.get().pending) return;
+    trust.set({ revision });
     setProbing(true);
-    setProbeError(undefined);
+    setFailure(undefined);
     setFeedback("");
     try {
       const { data } = await api<Server>(`${path}/probe`, { method: "POST" });
       detail.replace(withoutCredentials(data));
       setFeedback("探测完成，主机信息已更新。");
     } catch (error) {
-      setProbeError(error);
+      setFailure({ error, address: hostAddress(server) });
       detail.reload();
     } finally {
       setProbing(false);
+    }
+  }
+
+  async function confirmHostKey(observed: string) {
+    if (!server || busy || readOnly || trust.get() !== trust.operation) return;
+    trust.set({ revision, pending: "trust-host-key" });
+    setFailure(undefined);
+    setFeedback("");
+    try {
+      const { data } = await api<Server>(`${path}/trust-host-key`, { method: "POST", ...jsonBody({ confirm_change: true }) });
+      if (data?.id !== server.id || typeof data.host !== "string" || !Number.isInteger(data.port) || !data.host_key_fingerprint) {
+        throw new Error("确认指纹的回执不完整。");
+      }
+      if (data.host !== server.host || data.port !== server.port) {
+        throw new Error(`回执中的 SSH 端点已变为 ${hostAddress(data)}。`);
+      }
+      if (data.host_key_fingerprint !== observed) {
+        throw new Error(`回执中保存的指纹 ${data.host_key_fingerprint} 与本次检测的指纹不同。`);
+      }
+      trust.set({ revision: revision + 1, message: "新指纹已保存。请点击「同步探测」验证连接。" });
+    } catch (error) {
+      trust.set({ revision: revision + 1, error, message: `本次核对的是 ${hostAddress(server)} 的 ${observed}。请核对服务器详情中最新保存的指纹。` });
     }
   }
 
@@ -188,8 +216,8 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
           </div>
           {server && !readOnly && (
             <div className="servers-actions">
-              <button type="button" className="button ghost" disabled={probing} onClick={() => setEditing(server)}><Icon name="pencil" size={15} />编辑服务器</button>
-              <button type="button" className="button primary" disabled={probing} onClick={probe}>
+              <button type="button" className="button ghost" disabled={busy} onClick={() => setEditing(server)}><Icon name="pencil" size={15} />编辑服务器</button>
+              <button type="button" className="button primary" disabled={busy} onClick={probe}>
                 <Icon name="activity" size={16} />{probing ? "正在探测…" : "同步探测"}
               </button>
             </div>
@@ -202,10 +230,14 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
           </div>
         )}
         {detail.loading && !server && <p className="muted" role="status">正在读取服务器详情…</p>}
-        {probeError != null && <ProbeError error={probeError} />}
-        {(probing || feedback) && (
-          <p className="servers-feedback muted" role="status">{probing ? "正在连接主机并读取系统信息…" : feedback}</p>
-        )}
+        {failure && <ProbeError error={failure.error} server={server} onTrust={
+          server && hostAddress(server) === failure.address && !readOnly && !detail.loading && !detail.error ? confirmHostKey : undefined
+        } />}
+        <ErrorNotice error={trustError} />
+        {message && <p className="servers-feedback muted" role="status">{message}</p>}
+        {probing && <p className="servers-feedback muted" role="status">正在连接主机并读取系统信息…</p>}
+        {pending === "trust-host-key" && <p className="servers-feedback muted" role="status">正在重新读取 SSH 主机指纹…</p>}
+        {feedback && <p className="servers-feedback muted" role="status">{feedback}</p>}
         {server && <ServerFacts server={server} />}
       </section>
       {server && (
@@ -217,8 +249,9 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
       {editing && !readOnly && (
         <ServerForm api={api} server={editing} onClose={() => setEditing(null)} onSaved={(saved) => {
           detail.replace(saved);
+          trust.set({ revision });
           setEditing(null);
-          setProbeError(undefined);
+          setFailure(undefined);
           setFeedback("服务器配置已保存。");
         }} />
       )}
@@ -251,10 +284,12 @@ function ServerFacts({ server }: { server: Server }) {
   );
 }
 
-function ProbeError({ error }: { error: unknown }) {
+function ProbeError({ error, server, onTrust }: { error: unknown; server?: Server; onTrust?: (observed: string) => void }) {
   if (!(error instanceof ApiError)) return <ErrorNotice error={error} />;
   if (error.code === "SSH_HOSTKEY_MISMATCH") {
     const { expected_fingerprint: expected, observed_fingerprint: observed } = error.details ?? {};
+    const canConfirm = error.status === 409 && server && expected === server.host_key_fingerprint && !!expected &&
+      typeof observed === "string" && observed.length > 0 && observed.trim() === observed && observed !== expected;
     return (
       <div className="servers-last-error" role="alert">
         <strong>SSH 主机指纹不一致，请核对主机身份。</strong>
@@ -262,6 +297,10 @@ function ProbeError({ error }: { error: unknown }) {
           <div><dt>已保存指纹</dt><dd className="mono">{typeof expected === "string" ? expected : "—"}</dd></div>
           <div><dt>本次检测指纹</dt><dd className="mono">{typeof observed === "string" ? observed : "—"}</dd></div>
         </dl>
+        {canConfirm && onTrust && <>
+          <p>请通过可信渠道核对 {hostAddress(server)} 的新指纹。确认后，后端会重新连接并保存当时读取的指纹。</p>
+          <button type="button" className="button ghost" onClick={() => onTrust(observed)}>确认新指纹</button>
+        </>}
       </div>
     );
   }

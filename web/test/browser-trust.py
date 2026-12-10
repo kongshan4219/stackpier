@@ -8,7 +8,7 @@
 准备：仓库根目录 go.mod 所需的 Go、Node >=22.12、在 web/ 运行 npm ci 安装的依赖、
 Chrome（或 --chromium PATH）。uv 按脚本声明安装 Python 依赖。构建显式启用 Node 的
 --experimental-strip-types，使 22.12 也能加载 vite.config.ts。
-默认用例要求页面显式重信。当前服务器详情仅显示指纹差异，缺少重信入口时退出 1。
+默认用例从服务器详情核对新旧指纹，点击「确认新指纹」，再探测并刷新核对已保存的指纹。
 uv run --script test/browser-trust.py --api-confirm 可单独验证重信合同及后续页面探测。
 uv run --script test/browser-trust.py --monitor-offline 验证在线探测 → 后台采集失败 → 页面离线及最近错误。
 
@@ -23,7 +23,6 @@ import asyncio
 from contextlib import AsyncExitStack
 import os
 from pathlib import Path
-import re
 import secrets
 import sys
 import tempfile
@@ -35,7 +34,7 @@ sys.dont_write_bytecode = True
 for env_name in ('DEBUG', 'DEBUG_FILE', 'PWDEBUG'):
     os.environ.pop(env_name, None)
 
-from playwright.async_api import TimeoutError as BrowserTimeout, async_playwright, expect
+from playwright.async_api import async_playwright, expect
 
 from browser_trust_fixture import LOOPBACK, backend, ssh_host
 
@@ -115,17 +114,11 @@ async def probe_ok(page, detail, url, fp, version):
 
 
 async def ui_confirm(page, detail, trust_url):
-    action = button(detail, re.compile('信任|重信'))
-    try:
-        await action.wait_for(timeout=4000)
-    except BrowserTimeout:
-        raise RuntimeError('页面已显示指纹冲突，服务器详情缺少显式重新信任入口。') from None
-    try:
-        async with page.expect_response(lambda r: r.url == trust_url and r.request.method == 'POST') as result:
-            await action.click()
-        response = await result.value
-    except BrowserTimeout:
-        raise RuntimeError('发现重信入口，尚未观察到确认请求。请按该版本实际的确认交互核对用例。') from None
+    action = button(detail.get_by_role('alert'), '确认新指纹')
+    await expect(action).to_be_visible()
+    async with page.expect_response(lambda r: r.url == trust_url and r.request.method == 'POST') as result:
+        await action.click()
+    response = await result.value
     payload = response.request.post_data_json
     check(isinstance(payload, dict) and payload.keys() == {'confirm_change'} and payload['confirm_change'] is True,
           '页面重信请求未按合同仅提交布尔 confirm_change=true。')

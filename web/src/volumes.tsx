@@ -3,7 +3,7 @@ import { ApiError } from "./api";
 import type { Api } from "./api";
 import { useQuery } from "./query";
 import { MappingTargetInventory } from "./mapping-targets";
-import { useStorageOperation } from "./storage-operation";
+import { useResourceOperation } from "./resource-operation";
 import type { Server, Volume } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, Icon } from "./ui";
 import "./volumes.css";
@@ -75,7 +75,7 @@ export function StorageInventories(props: InventoryProps) {
 
 function VolumeInventory({ api, server, refresh, readOnly, linked }: InventoryProps) {
   const path = "/servers/" + encodeURIComponent(server.id) + "/docker-volumes";
-  const operations = useStorageOperation(api, path);
+  const operations = useResourceOperation(api, path);
   const { operation } = operations;
   const { revision, pending } = operation;
   const [candidate, setCandidate] = useState<Volume>();
