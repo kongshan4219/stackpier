@@ -1,76 +1,48 @@
 #!/usr/bin/env bash
-# Exercise the release installer's CLI and downloads with Git Bash and standard-library Python.
+# Git Bash or Linux, no network or real system files.
 set -euo pipefail
 installer=$(dirname "$0")/install.sh
+if grep -Eiq 'python|update[.]py' "$installer"; then
+    echo 'Installer and systemd worker must run without Python' >&2
+    exit 1
+fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-TEST_PYTHON=$(type -P python3 || type -P python)
-export TEST_PYTHON PYTHONIOENCODING=utf-8
+# Redirect the privileged bootstrap to an empty private directory.
+sed 's/$EUID != 0/0 != 0/;s|/opt/.stackpier-install-|"$FIXTURE"/.stackpier-install-|;s|root=/opt/stackpier-server|root="$FIXTURE"/root|' "$installer" >"$scratch/bootstrap"
+export FIXTURE=$scratch
+installer=$scratch/bootstrap
 mkdir "$scratch/bin"
 export PATH="$scratch/bin:$PATH"
 printf '#!/bin/sh\necho "Linux x86_64"\n' > "$scratch/bin/uname"
-cat > "$scratch/bin/python3" <<'SH'
+cat >"$scratch/asset" <<'SH'
 #!/usr/bin/env bash
-exec "$TEST_PYTHON" "$TEST_RUNNER" "$@"
+set -eu
+[[ $1 == --stackpier-install-v1 ]]
+grep -Fxq 'ExecStart=/opt/stackpier-server/stackpier-update --serve-update' stackpier-update@.service
+grep -Fxq 'User=stackpier' stackpier.service
+grep -Fxq 'SocketMode=0660' stackpier-update.socket
+echo "verified $2"
+SH
+cat >"$scratch/bin/curl" <<'SH'
+#!/usr/bin/env bash
+set -eu
+while [[ $1 != https://* ]]; do shift; done
+echo "$1"
+[[ $2 == -o && $1 == */"$3" ]]
+if [[ $3 == SHA256SUMS ]]; then
+    sha256sum --binary stackpier-linux-amd64 > "$3"
+    case ${FAULT:-} in
+        corrupt) echo bad >> stackpier-linux-amd64 ;;
+        duplicate) sha256sum stackpier-linux-amd64 >> "$3" ;;
+        missing) echo missing > "$3" ;;
+        legacy) echo 'exit 0' > stackpier-linux-amd64; sha256sum stackpier-linux-amd64 > "$3" ;;
+    esac
+else
+    cp "$FIXTURE/asset" "$3"
+fi
 SH
 chmod +x "$scratch/bin/"*
-export TEST_RUNNER="$scratch/runner.py"
-cat > "$TEST_RUNNER" <<'PY'
-import hashlib
-import os
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
-from unittest.mock import MagicMock, Mock, patch
-
-# Bash supplies the actual installer program on stdin and its chosen --version in argv.
-assert sys.argv[1:3] == ['-I', '-c']
-del sys.argv[1:4]
-sys.stdout.reconfigure(newline='\n')
-source = sys.stdin.read()
-definitions, entry = source.split('\nparser = ', 1)
-installer = {}
-with patch.dict(sys.modules, fcntl=Mock(LOCK_EX=2, LOCK_NB=4), pwd=Mock(), grp=Mock()):
-    exec(definitions, installer)
-
-asset = 'stackpier-linux-amd64'
-binary = b'offline release fixture\n'
-checksum = hashlib.sha256(binary).hexdigest() + '  ' + asset + '\n'
-
-
-def command(args, **kwargs):
-    if list(args) == ['systemctl', '--version']:
-        return subprocess.CompletedProcess(args, 0, stdout='systemd 243\n')
-    if args[0] != 'curl':
-        raise AssertionError(f'unexpected command {args}')
-    url, = (arg for arg in args if str(arg).startswith('https://'))
-    print(url, flush=True)
-    output = Path(args[args.index('-o') + 1])
-    assert output.parent.parent == work
-    output.write_bytes({asset: binary, 'SHA256SUMS': checksum.encode()}[url.rsplit('/', 1)[1]])
-
-
-def first_install(version, path):
-    assert path.read_bytes() == binary
-    print('verified', version)
-
-
-with tempfile.TemporaryDirectory() as tmp:
-    work = Path(tmp)
-    root = MagicMock(spec=Path)
-    root.__fspath__.return_value = tmp
-    root.is_symlink.return_value = False
-    root.lstat.return_value = Mock(st_uid=0, st_mode=0o755)
-    # Resume a fresh installation at its marker. All files live under the temporary root.
-    initial = work / '.installing'
-    initial.touch()
-    host_os = Mock(O_RDONLY=os.O_RDONLY, O_DIRECTORY=0, geteuid=lambda: 0)
-    installer.update(ROOT=root, INITIAL=initial, VERSION=work / 'VERSION', PENDING=work / '.pending-upgrade',
-                     os=host_os, install_updater=Mock(), unit_state=lambda: 'not-found', first_install=first_install, config=dict)
-    with patch.object(subprocess, 'run', side_effect=command):
-        exec('parser = ' + entry, installer)
-PY
 
 assert_downloads() {
     local version=$1 base=https://github.com/kongshan4219/stackpier/releases/download
@@ -97,4 +69,11 @@ for version in v1.2.30 v1.2.30-pre; do
     assert_downloads "$version" "$scratch/install.sh"
 done
 assert_downloads v2.0.0 "$scratch/install.sh" --version v2.0.0
+for fault in corrupt duplicate missing legacy; do
+    if FAULT=$fault bash "$scratch/install.sh" >"$scratch/output" 2>"$scratch/error"; then
+        echo "Installer accepted $fault release" >&2
+        exit 1
+    fi
+    ! grep -q verified "$scratch/output" || exit 1
+done
 echo 'Offline installer tests passed'

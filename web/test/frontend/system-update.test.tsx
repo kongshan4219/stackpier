@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { SystemUpdatePage } from "../../src/system-update";
 import { mockApi } from "./component-api";
 
-const status = { current_version: "v0.3.0", enabled: true, operation: null };
+const status = { current_version: "v0.3.0", enabled: true, self_update: true, operation: null };
 const release = { version: "v0.4.0", newer: true, installable: true, notes: "<img src=x onerror=alert(1)>", published_at: "2026-12-01T12:00:00Z" };
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 
@@ -22,12 +22,24 @@ it("检查后原样展示 HTML 文本，取消不会升级，确认只提交目�
   await click("检查更新");
   expect(await screen.findByText(release.notes)).toBeTruthy();
   await click("立即升级");
+  expect(screen.getByRole("dialog").textContent).toMatch(/更新服务.*systemd/);
   await click("取消");
   expect(bodies).toHaveLength(0);
   await click("立即升级");
   await click("确认升级");
   await screen.findByText("正在下载更新");
   expect(bodies).toEqual([{ version: "v0.4.0" }]);
+});
+
+it("旧更新服务可查看备份和日志，但不能仅升级主程序", async () => {
+  const api = mockApi(path => path.endsWith("/latest") ? release :
+    { ...status, self_update: false, reason: "请管理员运行新版安装脚本" });
+  render(<SystemUpdatePage api={api} refresh={0} />);
+  await screen.findByText(/请管理员运行新版安装脚本/);
+  await click("检查更新");
+  await screen.findByText(release.notes);
+  expect(screen.queryByRole("button", { name: "立即升级" })).toBeNull();
+  expect(screen.getByRole("button", { name: "查看备份" })).toBeTruthy();
 });
 
 it("断网后可重试，未安装更新服务时仍可查看日志", async () => {

@@ -21,6 +21,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/systemd"
+	"github.com/kongshan4219/stackpier/internal/updater"
 	"github.com/kongshan4219/stackpier/internal/webui"
 )
 
@@ -39,7 +40,13 @@ type runOptions struct {
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-
+	if handled, err := updater.Dispatch(os.Args); handled {
+		if err != nil {
+			logger.Error("StackPier 安装或更新失败", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfgPath, err := config.DefaultPath()
 	if err != nil {
 		logger.Error("failed to resolve default config path", slog.Any("error", err))

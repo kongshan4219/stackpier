@@ -33,7 +33,7 @@ func TestSystemUpdate(t *testing.T) {
 	}
 	write("VERSION", "v0.9.1\n")
 	u := NewSystemUpdates(db, root)
-	release := `{"tag_name":"v0.10.0","published_at":"2026-12-01T00:00:00Z","body":"<script>alert(1)</script>","assets":[{"name":"stackpier-linux-amd64"},{"name":"SHA256SUMS"}]}`
+	release := `{"tag_name":"v0.10.0","published_at":"2026-12-01T00:00:00Z","body":"<script>alert(1)</script>","assets":[{"name":"stackpier-linux-amd64"},{"name":"SHA256SUMS"},{"name":"install.sh"}]}`
 	upstream := release
 	queries, submissions := 0, 0
 	u.client.Transport = releaseTransport(func(r *http.Request) (*http.Response, error) {
@@ -44,6 +44,7 @@ func TestSystemUpdate(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(upstream))}, nil
 	})
 	u.ready = func() bool { return true }
+	u.selfUpdate = func(context.Context) bool { return true }
 	u.send = func(ctx context.Context, version string) (*updateOperation, error) {
 		submissions++
 		if version != "v0.10.0" {
@@ -91,6 +92,13 @@ func TestSystemUpdate(t *testing.T) {
 	for _, bad := range []string{`{"version":"v0.9.1"}`, `{"version":"v0.8.0"}`, `{"version":"v9.0.0"}`} {
 		request("POST", path, bad, true, 409)
 	}
+	for _, replacement := range []string{"", `{"name":"install.sh"},{"name":"install.sh"},`} {
+		upstream = strings.Replace(release, `{"name":"SHA256SUMS"},{"name":"install.sh"}`, replacement+`{"name":"SHA256SUMS"}`, 1)
+		if !strings.Contains(request("GET", path+"/latest", "", true, 200), `"installable":false`) {
+			t.Fatal("missing or ambiguous installer accepted")
+		}
+		request("POST", path, post, true, 409)
+	}
 	upstream = strings.Replace(release, "SHA256SUMS", "something", 1)
 	request("POST", path, post, true, 409)
 	upstream = strings.Replace(release, "{", `{"prerelease":true,`, 1)
@@ -106,6 +114,16 @@ func TestSystemUpdate(t *testing.T) {
 	u.ready = func() bool { return false }
 	request("POST", path, post, true, 503)
 	u.ready = func() bool { return true }
+	u.selfUpdate = func(context.Context) bool { return false }
+	if body := request("GET", path, "", true, 200); !strings.Contains(body, `"enabled":true`) ||
+		!strings.Contains(body, `"self_update":false`) || !strings.Contains(body, "安装脚本") {
+		t.Fatal("legacy worker must retain backup access and show bootstrap instructions", body)
+	}
+	request("POST", path, post, true, 503)
+	u.selfUpdate = func(context.Context) bool { return true }
+	if !strings.Contains(request("GET", path, "", true, 200), `"self_update":true`) {
+		t.Fatal("missing self-update capability")
+	}
 	// Admission must refuse an in-flight write even before its task is persisted.
 	u.gate.RLock()
 	request("POST", path, post, true, 409)

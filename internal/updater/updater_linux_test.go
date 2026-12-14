@@ -1,0 +1,205 @@
+package updater
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func put(t *testing.T, p, s string) {
+	t.Helper()
+	must(t, os.MkdirAll(filepath.Dir(p), 0700))
+	must(t, os.WriteFile(p, []byte(s), 0600))
+}
+
+func TestEndpoints(t *testing.T) {
+	for input, want := range map[string]string{":8080": "127.0.0.1:8080", "0.0.0.0:81": "127.0.0.1:81", "[::]:81": "[::1]:81", "[::1]:80": "[::1]:80", "bad": "", ":0": "", ":65536": ""} {
+		got, err := endpoint(input)
+		if got != want || (err == nil) != (want != "") {
+			t.Fatal(input, got, err)
+		}
+	}
+	a := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}
+	if procAddr(a, false) != "0100007F:1F90" || procAddr(a, true) != "0000000000000000FFFF00000100007F:1F90" {
+		t.Fatal(a)
+	}
+}
+
+func TestCopyPreservesProjectStorage(t *testing.T) {
+	for _, art := range []string{"data/artifacts", "data/nested/projects", "separate"} {
+		t.Run(art, func(t *testing.T) {
+			i := installation(t.TempDir())
+			put(t, i.path("config.json"), `{"artifact_dir":"`+art+`"}`)
+			put(t, i.path("data", "db"), "old")
+			cfg, err := i.config(i.path("config.json"))
+			must(t, err)
+			for _, p := range cfg.protected {
+				put(t, p+"/entry", "old")
+			}
+			dst := i.path("backup", "data")
+			must(t, os.Mkdir(i.path("backup"), 0700))
+			must(t, copyData(i.path("data"), dst, cfg.protected, false))
+			for _, p := range cfg.protected {
+				if exists(i.path("backup", strings.TrimPrefix(p, string(i)+"/"))) {
+					t.Fatal("copied live template store")
+				}
+				put(t, p+"/entry", "live")
+			}
+			put(t, i.path("data", "db"), "new")
+			put(t, i.path("data", "extra"), "new")
+			must(t, copyData(dst, i.path("data"), cfg.protected, true))
+			for _, p := range cfg.protected {
+				if textFile(p+"/entry") != "live" {
+					t.Fatal("template overwritten")
+				}
+			}
+			if textFile(i.path("data", "db")) != "old" || exists(i.path("data", "extra")) {
+				t.Fatal("platform not restored")
+			}
+		})
+	}
+}
+
+func TestUntrustedPathsAndCorruption(t *testing.T) {
+	i := installation(t.TempDir())
+	for _, n := range platform {
+		put(t, i.path(n), "old")
+	}
+	must(t, os.Remove(i.path("data")))
+	put(t, i.path("data", "db"), "db")
+	sum, err := snapshotDigest(string(i))
+	must(t, err)
+	if err = verifyDigest(string(i), true); err == nil {
+		t.Fatal("missing manifest")
+	}
+	if err = verifyDigest(string(i), false); err != nil {
+		t.Fatal("legacy snapshots", err)
+	}
+	put(t, i.path("platform.sha256"), sum)
+	put(t, i.path("data", "db"), "damaged")
+	if verifyDigest(string(i), true) == nil {
+		t.Fatal("corrupt")
+	}
+	must(t, os.Symlink(i.path("stackpier"), i.path("data", "link")))
+	if _, err = snapshotDigest(string(i)); err == nil {
+		t.Fatal("symlink in snapshot")
+	}
+	if _, err = resolve(string(i), "data/link"); err == nil {
+		t.Fatal("symlink followed")
+	}
+	for _, cfg := range []string{`{"data_dir":"other"}`, `{"db_path":"outside"}`, `{"artifact_dir":"data"}`} {
+		put(t, i.path("config.json"), cfg)
+		if _, err = i.config(i.path("config.json")); err == nil {
+			t.Fatal(cfg)
+		}
+	}
+	if i.apply(string(i), "v0.3.4") == nil {
+		t.Fatal("accepted arbitrary staging directory")
+	}
+}
+
+func TestInstallerTimeout(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/bash", "-c", "(sleep .4; touch late) & wait")
+	cmd.Dir = dir
+	if runInstaller(cmd) == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("installer not stopped")
+	}
+	time.Sleep(450 * time.Millisecond)
+	if exists(dir + "/late") {
+		t.Fatal("descendant survived rollback")
+	}
+}
+
+func TestLockAndRecoveryProtection(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs private root-owned fixture")
+	}
+	i := installation(t.TempDir())
+	must(t, os.Chmod(string(i), 0700))
+	lock, err := i.lock()
+	must(t, err)
+	defer lock.Close()
+	if second, err := i.lock(); err == nil {
+		second.Close()
+		t.Fatal("parallel lock")
+	}
+	put(t, i.path("VERSION"), "v0.3.0")
+	ack := func(any) { t.Fatal("unexpected acknowledgement") }
+	for _, v := range []string{"v0.3.0", "v0.2.0", "v1.0.0-pre", "../v1.0.0"} {
+		if i.perform(v, "", ack) == nil {
+			t.Fatal("accepted", v)
+		}
+	}
+	put(t, i.path(statusFile), `{"status":"recovery_required"}`)
+	if i.perform("v0.3.1", "", ack) == nil {
+		t.Fatal("accepted while blocked")
+	}
+	put(t, i.path(pending), "../outside\n")
+	if i.recover() == nil || !exists(i.path(pending)) {
+		t.Fatal("recovery marker cleared")
+	}
+	if i.request(`{"action":"list"}`, ack) == nil {
+		t.Fatal("lock bypassed")
+	}
+}
+
+func TestSnapshotScope(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs private root-owned fixture")
+	}
+	i := installation(t.TempDir())
+	for _, n := range append(append([]string{}, platform...), workers...) {
+		if n != "data" {
+			put(t, i.path(n), "old")
+		}
+	}
+	put(t, i.path("config.json"), "{}")
+	put(t, i.path("VERSION"), "v0.3.3")
+	put(t, i.path("data", "marker"), "old")
+	put(t, i.path("data", "artifacts", "file"), "template")
+	dir := i.path("backups", "backup-v0.3.3-abcdef12")
+	put(t, dir+"/incomplete", "")
+	must(t, i.snapshot(dir, "updater", true))
+	must(t, verifyDigest(dir, true))
+	list, err := i.backups(true, "")
+	must(t, err)
+	if len(list) != 1 || list[0].Delete || list[0].Restore || !list[0].Templates {
+		t.Fatal(list)
+	}
+	put(t, i.path("data", "marker"), "new")
+	put(t, i.path("data", "artifacts", "file"), "new template")
+	put(t, i.path("config.json"), `{"master_key":"current"}`)
+	put(t, i.path(runner), "current")
+	must(t, i.manual(dir))
+	if textFile(i.path("data", "marker")) != "old" || textFile(i.path("data", "artifacts", "file")) != "new template" ||
+		textFile(i.path(runner)) != "current" || !strings.Contains(textFile(i.path("config.json")), "current") ||
+		!exists(i.path("data", ".stackpier-restored")) {
+		t.Fatal("manual restore scope")
+	}
+	put(t, dir+"/updater/"+runner, "tampered")
+	if i.recover() == nil || !i.blocked() {
+		t.Fatal("unsafe recovery")
+	}
+	if err := os.RemoveAll(dir + "/updater"); err != nil {
+		t.Fatal(err)
+	}
+	if i.recover() == nil || !i.blocked() {
+		t.Fatal("ignored missing updater")
+	}
+}

@@ -125,6 +125,10 @@ journal_tag=stackpier-test-${scratch##*.}
 cat > "$scratch/releases/$bad_start/$asset" <<SH
 #!/bin/sh
 set -e
+if [ "\$1" = --probe-updater ] && [ "\$(id -u)" != 0 ]; then
+    echo stackpier-update/1
+    exit 0
+fi
 printf 'damaged\\n' > '$root/data/$marker.new'
 mv -f '$root/data/$marker.new' '$root/data/$marker'
 systemd-cat -t '$journal_tag' echo 'damaged fixture'
@@ -209,7 +213,9 @@ PY
 sudo systemctl restart "$unit"
 before=$(invocation)
 [[ -n $before ]] || die 'systemd did not report an invocation ID'
+downloads=$(sudo stat -c %s "$scratch/releases/downloads")
 install_version --version "$v1"
+[[ $(sudo stat -c %s "$scratch/releases/downloads") == "$downloads" ]] || die 'same-version check downloaded a new binary'
 [[ $(invocation) == "$before" ]] || die 'same-version installation restarted the service'
 assert_running "$v1"
 assert_data
@@ -256,7 +262,9 @@ sudo chmod 644 "$root/.pending-upgrade"
 sudo rm "$root/VERSION"
 sudo systemctl start "$unit"
 if systemctl is-active --quiet "$unit"; then die 'pending candidate started after simulated reboot'; fi
+downloads=$(sudo stat -c %s "$scratch/releases/downloads")
 install_version --version "$v2"
+[[ $(sudo stat -c %s "$scratch/releases/downloads") == "$downloads" ]] || die 'recovery required a download'
 assert_running "$v2"
 sudo test ! -e "$root/.pending-upgrade"
 sudo cmp "$root/backups/$snapshot/data/$marker" "$root/data/$marker"

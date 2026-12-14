@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import stat
@@ -19,6 +20,7 @@ root = Path('/opt/stackpier-server')
 asset = 'stackpier-linux-amd64'
 url = '/api/v1/system/update'
 work = Path('/root/bb')
+units = ('stackpier.service', 'stackpier-update.socket', 'stackpier-update@.service')
 
 
 def check_guest():
@@ -33,24 +35,50 @@ def check_guest():
 class GitHub(http.server.BaseHTTPRequestHandler):
     tag = 'v0.3.1'
     bad_checksum = False
+    fault = None
 
     def do_GET(self):
         assert 'Authorization' not in self.headers
         if self.path == '/repos/kongshan4219/stackpier/releases/latest':
             body = json.dumps(dict(tag_name=self.tag, draft=False, prerelease=False,
                                    published_at='2026-12-01T00:00:00Z', body='Release notes',
-                                   assets=[dict(name=asset), dict(name='SHA256SUMS')])).encode()
+                                   assets=[dict(name=n) for n in (asset, 'SHA256SUMS', 'install.sh')])).encode()
         else:
             prefix = '/kongshan4219/stackpier/releases/download/' + self.tag + '/'
-            assert self.path in (prefix + asset, prefix + 'SHA256SUMS')
+            assert self.path in (prefix + asset, prefix + 'SHA256SUMS', prefix + 'install.sh')
             body = (work / asset).read_bytes()
+            script = re.sub(r"^release_version='[^']*'$", "release_version='" + self.tag + "'",
+                            (work / 'install.sh').read_text(), flags=re.M)
+            script = script.replace('Description=StackPier', 'Description=' + self.tag + ' StackPier')
+            # Only a newly launched copy of the target script can write this receipt.
+            script = script.replace('install_stackpier() {', '''install_stackpier() {
+if [[ $1 == --apply-update ]]; then
+    test "$EUID" = 0
+    test -f /opt/stackpier-server/.pending-upgrade
+    test "$(readlink /proc/$PPID/exe)" = /opt/stackpier-server/stackpier-update
+    echo "''' + self.tag + '''" >> /root/bb/script-runs
+fi''')
+            if self.fault == 'script':
+                script = script.replace('        return\n', '        exit 17\n', 1)
+            if self.fault == 'partial':
+                script = script.replace('        write_units\n', '        write_units\n        rm stackpier-update.socket\n')
+            if self.fault == 'worker':
+                script = script.replace(' --serve-update\n', ' --unknown-action\n')
+            if self.fault == 'service':
+                script = script.replace('ExecStart=/opt/stackpier-server/stackpier\n', '')
+            if self.fault == 'socket':
+                script = script.replace('ListenStream=/opt/stackpier-server/update.sock\n', '')
+            script = script.encode()
             if self.tag == 'v0.3.2':
                 body += b'\nupdate fixture\n'
             if self.tag == 'v0.3.3':
-                body = b'#!/bin/sh\necho changed > data/marker\nexit 1\n'
+                body = (b'#!/bin/sh\nif [ "$1" = "--probe-updater" ] && [ "$(id -u)" != 0 ]; then\n'
+                        b'  echo stackpier-update/1; exit 0\nfi\necho changed > data/marker\nexit 1\n')
             if self.path.endswith('SHA256SUMS'):
-                digest = '0' * 64 if self.bad_checksum else hashlib.sha256(body).hexdigest()
-                body = (digest + '  ' + asset + '\n').encode()
+                digest = '0' * 64 if self.bad_checksum else hashlib.sha256(script).hexdigest()
+                body = (hashlib.sha256(body).hexdigest() + '  ' + asset + '\n' + digest + ' *install.sh\n').encode()
+            elif self.path.endswith('install.sh'):
+                body = script
             else:
                 time.sleep(1)  # Keep the service available for a concurrent POST.
         self.send_response(200)
@@ -103,8 +131,10 @@ def request(path=url, status=200, post=False, auth=True, method="GET", version=N
         client.close()
 
 
-def exercise(target, expected, version):
+def exercise(target, expected, version, template='template'):
     GitHub.tag = target
+    receipt = work / 'script-runs'
+    initial = receipt.read_text() if receipt.exists() else ''
     release = request(url + '/latest')
     assert release['version'] == target and release['newer'] and release['installable']
     assert release['notes'] == 'Release notes'
@@ -120,19 +150,24 @@ def exercise(target, expected, version):
             break
         time.sleep(.5)
     assert previous == expected, op
+    if expected == 'failed':
+        assert not receipt.exists() or receipt.read_text() == initial
+    else:
+        assert receipt.read_text() == initial + target + '\n'
     if expected != 'failed':
         backup = Path(op['backup'])
-        assert (backup / 'templates/artifacts/.fixture').read_text() == 'template'
+        assert (backup / 'templates/artifacts/.fixture').read_text() == template
         assert not (backup / 'data/artifacts').exists()
         assert (backup / 'data/marker').read_text() == 'old'
         assert (backup / 'VERSION').read_text().strip() == op['previous_version']
         assert (backup / 'config.json').read_bytes() == config
     assert (root / 'data/marker').read_text() == 'old'
-    assert (root / 'data/artifacts/.fixture').read_text() == 'template'
+    assert (root / 'data/artifacts/.fixture').read_text() == template
     assert (root / 'config.json').read_bytes() == config
     assert not (root / '.pending-upgrade').exists()
     local = request()
     assert local['current_version'] == version and local['operation']['status'] == expected, local
+    assert local['self_update'] and local['enabled']
     assert b'StackPier' in request('/')
     assert request('/api/v1/workloads') == workloads
 
@@ -195,17 +230,38 @@ def exercise_backups():
     print('Backup list, protection, restore and deletion passed')
 
 
+def installed_files():
+    return {name: (root / name).read_bytes() for name in ('stackpier', 'VERSION', 'stackpier-update', *units)}
+
+
+def check_units(version):
+    pid = subprocess.check_output(['systemctl', 'show', 'stackpier.service', '-p', 'MainPID', '--value'], text=True).strip()
+    assert Path('/proc', pid).owner() == 'stackpier'
+    assert (root / 'stackpier-update').owner() == 'root'
+    assert not list(root.glob('.download-*'))
+    for name in units:
+        assert 'Description=' + version + ' StackPier' in (root / name).read_text()
+    assert not (root / 'update.py').exists()
+    assert 'ExecStart=/opt/stackpier-server/stackpier-update --serve-update' in (root / units[2]).read_text()
+    for name in units[:2]:
+        desc = subprocess.check_output(['systemctl', 'show', name, '-p', 'Description', '--value'], text=True)
+        assert desc.startswith(version + ' StackPier'), desc
+    assert request()['self_update']
+
+
 if __name__ == '__main__':
     check_guest()
     start_fixture()
+    assert 'python' not in (work / 'install.sh').read_text().lower()
     for _ in range(2):
         subprocess.run(['bash', 'install.sh', '--version', GitHub.tag], check=True)
+        assert not (root / 'update.py').exists()
     config = (root / 'config.json').read_bytes()
     sock = (root / 'update.sock').stat()
     assert stat.S_ISSOCK(sock.st_mode) and stat.S_IMODE(sock.st_mode) == 0o660
     assert sock.st_uid == 0 and grp.getgrgid(sock.st_gid).gr_name == 'stackpier'
     request(auth=False, status=401)
-    assert request()['enabled']
+    assert request()['enabled'] and request()['self_update']
     workloads = request('/api/v1/workloads')
     (root / 'data/artifacts/.fixture').write_text('template')
     (root / 'data/marker').write_text('old')
@@ -215,9 +271,39 @@ if __name__ == '__main__':
     exercise('v0.3.2', 'failed', 'v0.3.1')
     GitHub.bad_checksum = False
     exercise('v0.3.2', 'succeeded', 'v0.3.2')
+    check_units('v0.3.2')
+    previous = installed_files()
     saved = (root / 'stackpier').read_bytes()
     assert saved.endswith(b'update fixture\n')
     exercise('v0.3.3', 'rolled_back', 'v0.3.2')
     assert (root / 'stackpier').read_bytes() == saved
+    assert installed_files() == previous
+    check_units('v0.3.2')
     exercise_backups()
+    check_units('v0.3.2')  # Manual restore preserves the current updater and units.
+    assert (root / 'stackpier-update').read_bytes() == previous['stackpier-update']
+    assert not (root / 'stackpier-update').samefile(root / 'stackpier')
+    for version in ('v0.3.4', 'v0.3.5'):
+        exercise(version, 'succeeded', version, 'keep this template')
+        check_units(version)
+    previous = installed_files()
+    for fault in ('partial', 'script', 'worker', 'socket', 'service'):
+        GitHub.fault = fault
+        print('Injecting fault:', fault)
+        exercise('v0.3.6', 'rolled_back', 'v0.3.5', 'keep this template')
+        assert installed_files() == previous
+        check_units('v0.3.5')
+        assert request(url + '/backups')[0]['can_restore']
+    # A rejected platform snapshot must restart the old service without
+    # executing the installer or claiming an incomplete backup is usable.
+    GitHub.fault = None
+    invalid = root / 'data/bad-snapshot-link'
+    invalid.symlink_to('marker')
+    try:
+        exercise('v0.3.6', 'failed', 'v0.3.5', 'keep this template')
+        assert installed_files() == previous
+        assert not request(url + '/backups')[0]['can_restore']
+    finally:
+        invalid.unlink()
+    print('Consecutive updater upgrades and failed activation rollback passed')
     print('System update guest tests passed')

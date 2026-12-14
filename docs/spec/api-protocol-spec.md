@@ -689,6 +689,8 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | GET `/system/update/latest` | 200，`version`、`published_at`、`notes`（发行说明原文字符串，可含 Markdown）、`url`、`newer`、`installable`（发行资产齐全）。 |
 | POST `/system/update` | 仅接收 JSON `{"version":"vX.Y.Z"}`。202 返回已受理操作，随后轮询本机状态。 |
 
+自 `v0.3.4` 起，`GET /system/update` 增加 `self_update` 布尔值表示本机更新服务支持同步升级。旧服务不可执行同步升级时返回原因，原有 `enabled` 继续表示更新服务已安装。`installable` 要求 `stackpier-linux-amd64`、`install.sh`、`SHA256SUMS` 各一份。升级请求只接收版本号，不接受脚本、命令、路径或下载地址，未启用自更新返回 503。升级成功要求目标脚本执行成功且程序、更新服务及 systemd 配置均通过验证，沿用原有操作状态。
+
 操作包含 `version`、`previous_version`、`status`、`updated_at`、`backup`、`message`。进度为 `downloading`、`backing_up`、`installing`、`verifying`、`rolling_back`，终态为 `succeeded`、`failed`、`rolled_back` 或 `recovery_required`。记录和错误不含令牌、上游原文或命令输出。
 
 非法输入返回 400 VALIDATION_ERROR，忙碌、重复提交或不满足升级条件返回 409 CONFLICT，发行信息不可用返回 502 UPDATE_CHECK_FAILED，本机更新服务不可用返回 503 UPDATE_UNAVAILABLE。
@@ -705,7 +707,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 ## 5. 待评审事项
 
-系统更新与本机备份管理已确认，见 §4.8。
+系统更新、更新服务自更新与本机备份管理已确认，见 §4.8。
 
 当前一期（`P0`）HTTP API 协议与错误码规范待评审事项已全部确认并整合至上述对应章节。
 

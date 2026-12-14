@@ -9,7 +9,7 @@
 
 - `#/system-update` 使用[HTTP API §4.8](../docs/spec/api-protocol-spec.md#48-系统更新)。主密钥只发送给本站 API。进入页面和刷新读取 `GET /system/update`，用户主动检查时才请求 `GET /system/update/latest`。
 - `notes` 是不可信的 Markdown 原文。仅渲染允许的元素，保留 HTML 字面文本，禁止加载图片。只允许无凭据的绝对 HTTPS 链接，以 `noopener noreferrer` 在新标签页打开。空日志保留提示。
-- 仅当本机启用、版本更高、资产齐全且当前无更新或恢复阻塞时，确认后向 `POST /system/update` 提交目标 `version`。202 表示已受理。轮询本机状态，重启断线期间保留进度并重连，不自动重发写请求。区分升级成功、未切换失败、已回滚和需要人工恢复。
+- `enabled` 表示已安装更新服务。仅在 `self_update=true`、目标版本更高、程序与安装脚本及校验清单齐全、当前无更新或恢复阻塞时允许升级。旧服务仍可检查更新和管理已有备份，按 `reason` 提示管理员首次运行新版安装脚本。确认时说明管理端、更新服务和 systemd 配置会一同切换或恢复。确认后向 `POST /system/update` 提交目标 `version`。202 表示已受理。轮询本机状态，重启断线期间保留进度并重连，不自动重发写请求。区分升级成功、未切换失败、已回滚和需要人工恢复。
 
 - 点击「查看备份」时读取 `GET /system/update/backups`。仅用返回的 `id`，按 `can_delete`、`can_restore` 和 `reason` 展示限制。旧更新器返回 503 时提示管理员更新安装脚本，保留检查正式版入口。
 - 单份删除需确认，`DELETE /system/update/backups/{id}` 不带正文。回滚需明确提示平台数据的覆盖范围，以 `POST /system/update/backups/{id}/restore` 确认目标 `version`。操作 `kind=restore` 时，`succeeded` 表示手动回滚成功，`rolled_back` 表示手动回滚失败且已恢复操作前状态。断线后只查询进度，禁止自动重发写请求。

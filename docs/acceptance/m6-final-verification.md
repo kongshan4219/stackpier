@@ -40,7 +40,7 @@
 | Linux 补测 | Windows 跳过两个顶层用例和一个子用例。分别将 artifact、config、store 的测试程序交叉编译后在 A 以 `nobody` 运行。含子用例分别通过 65、2、1 项，零跳过，临时目录已清除。覆盖 `TestTemplatePOSIXScan`、`TestOpen_TightensDirectoryAndFilePermissions` 及 `TestLoadOrCreate_RejectsPathAndDirectoryErrors/unreadable_config_file_permission_error`。 |
 | [模板故障注入](../../scripts/test-project-boundaries.py) | 从仓库根运行 `python scripts/test-project-boundaries.py`。Go 临时 overlay 在获取互斥权后、正式发布前插入检查点，带竞态检测运行。覆盖 16 种资源冲突、8 次快照变动及 5 次预览失效，生产程序无注入代码。 |
 | 在 `web/` 执行 `npm test` 和 `npm run build` | 13 个文件的 75 个测试通过，TypeScript 检查和 Vite 生产构建成功。 |
-| [备份与回滚](../../scripts/test-project-backup.py)、[离线安装](../../scripts/test-install-offline.sh)、[模拟发布](../../scripts/test-publish.sh) | 分别执行 Python 备份脚本、两个 Bash 离线脚本。默认及独立模板目录均未被备份恢复覆盖。安装检查通过，模拟发布 16/16。双机夹具的 [4 项离线自测](../../web/test/test_live_lifecycle.py) 通过。 |
+| [备份与回滚](https://github.com/kongshan4219/stackpier/blob/v0.3.3/scripts/test-project-backup.py)、[离线安装](../../scripts/test-install-offline.sh)、[模拟发布](../../scripts/test-publish.sh) | 分别执行 Python 备份脚本、两个 Bash 离线脚本。默认及独立模板目录均未被备份恢复覆盖。安装检查通过，模拟发布 16/16。双机夹具的 [4 项离线自测](../../web/test/test_live_lifecycle.py) 通过。 |
 
 默认 `go build ./cmd/stackpier` 在 Windows 与 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64` 两种环境均成功，输出指定到临时目录。交付程序另在导出源码中放入 `web/dist`，使用 `CGO_ENABLED=0`、`-tags webui -trimpath -ldflags="-s -w"` 构建。以下文件保存在本机 `bin/m6-930e5e1/`，不随 Git 提交。
 

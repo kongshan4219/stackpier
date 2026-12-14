@@ -28,7 +28,7 @@ type Operation = {
   status: keyof typeof phases; previous_version: string; version: string;
   updated_at: string; message: string; backup: string;
 };
-type LocalStatus = { current_version: string; enabled: boolean; reason: string; operation: Operation | null };
+type LocalStatus = { current_version: string; enabled: boolean; self_update: boolean; reason: string; operation: Operation | null };
 type Release = { version: string; published_at: string; notes: string; url: string; newer: boolean; installable: boolean };
 type Props = { api: Api; refresh: number; readOnly?: boolean };
 
@@ -87,7 +87,7 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
   const blocked = running || op?.status === "recovery_required";
   const busy = checking || submitting || running || reconciling;
   const newer = release?.newer && release.version !== local?.current_version;
-  const canInstall = local?.enabled && !readOnly && !blocked && newer && release?.installable;
+  const canInstall = local?.enabled && local.self_update && !readOnly && !blocked && newer && release?.installable;
 
   // Poll only local state. A network error during restart must never resubmit the POST.
   useEffect(() => {
@@ -174,7 +174,7 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
           {canInstall && <button className="button primary" disabled={busy || !!query.error || query.loading}
             onClick={() => setConfirm(true)}><Icon name="download" size={15} />立即升级</button>}
         </div>
-        {newer && !release.installable && <p className="update-warning">此版本缺少安装包或校验文件，暂时无法升级。</p>}
+        {newer && !release.installable && <p className="update-warning">请核对发行版的程序、安装脚本和校验文件，暂时无法升级。</p>}
         <div className="update-notes"><UpdateNotes notes={release.notes} /></div>
       </div> : <div role="status" className="update-empty">
         <Icon name="file-text" size={26} />
@@ -185,7 +185,8 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
       <div className="dialog-body">
         <strong className="update-version">{local.current_version} <Icon name="arrow-right" size={16} /> {release.version}</strong>
         <p>升级会短暂中断控制台，已部署的工作负载继续运行。请等待当前任务完成。</p>
-        <p className="muted">校验安装包后，系统将备份程序、配置和平台数据，并单独备份项目模板。新版未通过健康或鉴权检查时会自动回滚，保留现有模板。</p>
+        <p>这次会同步升级管理端程序、更新服务和 systemd 配置。</p>
+        <p className="muted">系统会先校验发行文件，备份程序、服务配置和平台数据，并单独备份项目模板。切换或验证失败时，系统会恢复升级前的版本、服务和数据，保留现有模板。</p>
       </div>
       <footer className="dialog-actions">
         <button className="button" disabled={submitting} onClick={() => setConfirm(false)}>取消</button>

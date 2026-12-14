@@ -61,16 +61,21 @@ uv run --script test/browser-trust.py --monitor-offline
 
 ## 打包与安装验证
 
-在仓库根目录按改动选择离线回归。在 Git Bash 或 Linux Bash 中准备 GNU Make、Git 和 Python 3.8+。发布回归脚本用临时 Git 仓库和模拟的 `gh` 校验版本与附件，安装器测试在本地校验版本参数和下载选择。
+在仓库根目录按改动选择离线回归。在 Git Bash 或 Linux Bash 中准备 GNU Make、Git 和 Go。发布回归脚本用临时 Git 仓库和模拟的 `gh` 校验版本与附件，安装器测试在本地校验版本参数和下载选择。
 
 ```bash
 bash scripts/test-publish.sh
 bash scripts/test-install-offline.sh
-python scripts/test-project-backup.py
-python scripts/test-system-update.py
+# 在 Linux 运行下列测试，或交叉编译后放入一次性客体
+# CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o bin/updater.test ./internal/updater
+go test ./internal/updater -count=1
 ```
 
-系统更新实测沿用[一次性客体步骤](../web/test/install-check.md)的宿主基线、命名空间检查及清理。使用全新的 `spbb-*` 客体，仅允许回环网络。把带 Web 的 Linux amd64 二进制 `stackpier-linux-amd64`、`scripts/install.sh`、`scripts/test-update-guest.py` 放在客体 `/root/bb`。把客体运行脚本中从 `cd v0.0.6` 开始的安装测试替换为 `python3 -I -u test-update-guest.py --disposable-guest`，通过标志为 `System update guest tests passed`。测试在客体内配置临时 TLS 证书和 hosts 模拟 GitHub，分别检查拒绝错误校验和、正常切换、启动失败恢复及同站点访问。备份管理验收还应看到 `Backup list, protection, restore and deletion passed`。用客体生成的临时备份验证旧格式兼容、校验失败拦截、保护中的快照不可删除、回滚前备份、模板保留及单份删除。不可在宿主运行。结束后销毁整个客体并比对宿主基线。
+Linux 下的 Go 测试覆盖模板隔离、摘要、恢复保护和进程超时。需要 root 的用例只在一次性客体中用 `./updater.test -test.v` 运行。下述 Python 脚本仅提供测试用的 HTTPS 发行源和断言，不随产品发布。
+
+系统更新实测沿用[一次性客体步骤](../web/test/install-check.md)的宿主基线、命名空间检查及清理。使用全新的 `spbb-*` 客体，仅允许回环网络。把带 Web 的 Linux amd64 二进制 `stackpier-linux-amd64`、`scripts/install.sh`、`scripts/test-update-guest.py` 放在客体 `/root/bb`。把客体运行脚本中从 `cd v0.0.6` 开始的安装测试替换为 `python3 -I -u test-update-guest.py --disposable-guest`，通过标志为 `System update guest tests passed`。不可在宿主运行。结束后销毁整个客体并比对宿主基线。
+
+测试在客体内用临时 TLS 证书和 hosts 模拟 GitHub，版本标签仅为夹具。核实管理端的普通用户身份、脚本进程的父进程和权限、执行时的恢复标记、每次升级的脚本执行次数，以及错误校验和拒绝执行。备份管理验收应看到 `Backup list, protection, restore and deletion passed`，覆盖旧快照、删除保护、手动回滚和模板保留。自更新验收应看到 `Consecutive updater upgrades and failed activation rollback passed`，覆盖连续切换、目标脚本异常退出、启动失败、更新服务及单元故障，核对恢复后的文件、systemd 加载结果和套接字请求。
 
 验证控制台嵌入时，再用实际构建的产物检查同一地址的首页、静态资源、健康检查及鉴权接口。`make publish vX.Y.Z test` 会推送标签并发布测试版。它从固定的 `HEAD` 构建 Web、运行带 `webui` 标签的 Go 测试并生成 Linux amd64 二进制。待发布版本含前端改动时，单独运行该提交的 `npm test`。安装、升级和回滚的实机验收使用一次性 Linux/systemd 客体。[维护者本地发布](../README.md#维护者本地发布) · [安装器实机复跑步骤](../web/test/install-check.md)
 

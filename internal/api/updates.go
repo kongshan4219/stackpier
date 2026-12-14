@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/updater"
 )
 
 const (
@@ -26,20 +27,7 @@ const (
 
 var versionPattern = regexp.MustCompile(`^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-pre)?$`)
 
-func newerRelease(current, target string) bool {
-	a, b := versionPattern.FindStringSubmatch(current), versionPattern.FindStringSubmatch(target)
-	if a == nil || b == nil || b[4] != "" {
-		return false
-	}
-	for i := 1; i <= 3; i++ {
-		left, _ := strconv.Atoi(a[i])
-		right, _ := strconv.Atoi(b[i])
-		if left != right {
-			return left < right
-		}
-	}
-	return a[4] == "-pre"
-}
+func newerRelease(current, target string) bool { return updater.Newer(current, target) }
 
 type releaseInfo struct {
 	Version     string    `json:"version"`
@@ -73,13 +61,14 @@ func (op *updateOperation) active() bool {
 }
 
 type SystemUpdates struct {
-	db      *sql.DB
-	root    string
-	client  *http.Client
-	ready   func() bool
-	send    func(context.Context, string) (*updateOperation, error)
-	backups func(context.Context, backupRequest) (backupReply, error)
-	gate    sync.RWMutex
+	db         *sql.DB
+	root       string
+	client     *http.Client
+	ready      func() bool
+	selfUpdate func(context.Context) bool
+	send       func(context.Context, string) (*updateOperation, error)
+	backups    func(context.Context, backupRequest) (backupReply, error)
+	gate       sync.RWMutex
 }
 
 func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
@@ -93,6 +82,14 @@ func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
 			st, err := os.Lstat(socket)
 			return err == nil && st.Mode()&os.ModeSocket != 0
 		},
+		selfUpdate: func(ctx context.Context) bool {
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			var reply struct {
+				SelfUpdate bool `json:"self_update"`
+			}
+			return exchangeUpdate(ctx, socket, `{"action":"probe"}`, &reply) == nil && reply.SelfUpdate
+		},
 		backups: func(ctx context.Context, req backupRequest) (backupReply, error) {
 			return requestBackup(ctx, socket, req)
 		},
@@ -105,7 +102,13 @@ func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
 // It continues independently after the socket closes, including during restart.
 func requestUpdate(ctx context.Context, socket, version string) (*updateOperation, error) {
 	var op updateOperation
-	if err := exchangeUpdate(ctx, socket, version, &op); err != nil {
+	// Older workers must never interpret this as a binary-only upgrade, even
+	// if the socket was replaced between capability detection and submission.
+	raw, err := json.Marshal(map[string]string{"action": "upgrade", "version": version})
+	if err != nil {
+		return nil, err
+	}
+	if err := exchangeUpdate(ctx, socket, string(raw), &op); err != nil {
 		return nil, err
 	}
 	if op.Version != version || op.Status != "downloading" {
@@ -176,7 +179,7 @@ func (u *SystemUpdates) latest(ctx context.Context) (*releaseInfo, error) {
 	return &releaseInfo{Version: upstream.Tag, Published: upstream.Published, Notes: upstream.Body,
 		URL:         "https://github.com/kongshan4219/stackpier/releases/tag/" + upstream.Tag,
 		Newer:       newerRelease(u.version(), upstream.Tag),
-		Installable: assets["SHA256SUMS"] == 1 && assets["stackpier-linux-amd64"] == 1}, nil
+		Installable: assets["SHA256SUMS"] == 1 && assets["stackpier-linux-amd64"] == 1 && assets["install.sh"] == 1}, nil
 }
 
 var updateBusy = apperr.New(409, apperr.CodeConflict, "有更新或写操作正在执行，请稍后再试。", nil)
@@ -187,10 +190,14 @@ func (u *SystemUpdates) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+updatePath, func(w http.ResponseWriter, r *http.Request) {
 		current := u.version()
 		reason := ""
-		if current == "" || !u.ready() {
+		enabled := current != "" && u.ready()
+		selfUpdate := enabled && u.selfUpdate(r.Context())
+		if !enabled {
 			reason = "本机未启用系统更新，请管理员使用新版安装脚本启用。"
+		} else if !selfUpdate {
+			reason = "更新服务未通过自更新检查，请管理员检查服务或运行当前版本的安装脚本。"
 		}
-		WriteData(w, 200, map[string]any{"current_version": current, "enabled": reason == "", "reason": reason, "operation": u.operation()})
+		WriteData(w, 200, map[string]any{"current_version": current, "enabled": enabled, "self_update": selfUpdate, "reason": reason, "operation": u.operation()})
 	})
 	mux.HandleFunc("GET "+updatePath+"/latest", func(w http.ResponseWriter, r *http.Request) {
 		release, err := u.latest(r.Context())
@@ -246,7 +253,7 @@ func (u *SystemUpdates) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := u.version()
-	if !u.ready() || current == "" {
+	if !u.ready() || current == "" || !u.selfUpdate(r.Context()) {
 		WriteError(w, updateUnavailable)
 		return
 	}
@@ -296,7 +303,11 @@ func exchangeUpdate(ctx context.Context, socket, request string, reply any) erro
 		return err
 	}
 	defer conn.Close()
-	if err = conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	deadline := time.Now().Add(30 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err = conn.SetDeadline(deadline); err != nil {
 		return err
 	}
 	if _, err = io.WriteString(conn, request+"\n"); err != nil {
