@@ -81,7 +81,7 @@ func TestServerDeletionIsolatesCredentialsHistoryAndVolumeOwnership(t *testing.T
 			s, m := deletionFixture(t)
 			db := s.repo.db
 			_, err := db.Exec(`UPDATE servers SET ssh_secret='credential-'||id,ssh_passphrase='pass-'||id,host_key_fingerprint='host-'||id;
- INSERT INTO project_templates(template_name) VALUES('only-a');
+ INSERT INTO project_templates(template_name,template_id) VALUES('only-a','9f13ef79-e235-4d2f-9137-3eb9bb1a0e76');
  INSERT INTO template_versions(template_name,version,manifest_sha256,state)
  SELECT template_name,1,'digest-'||template_name,'complete' FROM project_templates;
  UPDATE workloads SET template_name='only-a' WHERE id='2';

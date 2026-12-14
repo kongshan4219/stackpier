@@ -73,6 +73,27 @@ async def exercise(page, url, key, root):
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     await button("立即扫描").click()
     await expect(page.get_by_text("最新登记版 ", exact=False)).to_be_visible()
+    rename = button("重命名模板 example")
+    await rename.click()
+    await page.keyboard.press("Escape")
+    await expect(rename).to_be_focused()
+    await rename.click()
+    name = page.get_by_label("新模板名称")
+    await name.fill("../无效目录")
+    await name.press("Enter")
+    await expect(page.get_by_role("alert")).to_contain_text("有效的目录名")
+    await page.emulate_media(color_scheme="dark")
+    await name.fill("长名称" * 28)
+    assert await page.get_by_role("dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
+    await name.fill("订单服务")
+    assert await page.get_by_role("dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
+    await name.press("Enter")
+    await expect(page.get_by_role("link", name="订单服务", exact=True)).to_be_visible()
+    await page.reload()
+    await page.emulate_media(color_scheme="light")
+    await expect(page.get_by_role("link", name="订单服务", exact=True)).to_be_visible()
+    assert (root / "data/artifacts/订单服务/.env").read_text() == "fixture"
+    assert not (root / "data/artifacts/example").exists()
     await page.get_by_role("link", name="版本历史").click()
     for entry in (".env", "nested/empty/"):
         await expect(page.get_by_text(entry, exact=True)).to_be_visible()
@@ -80,11 +101,11 @@ async def exercise(page, url, key, root):
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     await page.set_viewport_size({"width": 1280, "height": 800})
     await page.get_by_role("link", name="返回列表").click()
-    await button("删除模板 example").click()
+    await button("删除模板 订单服务").click()
     await expect(button("确认删除")).to_be_disabled()
-    await page.get_by_label("输入完整模板名称以确认").fill("example")
+    await page.get_by_label("输入完整模板名称以确认").fill("订单服务")
     async with page.expect_response(
-        lambda reply: reply.request.method == "DELETE" and reply.url.endswith("/project-templates/example"),
+        lambda reply: reply.request.method == "DELETE" and "/project-templates/" in reply.url,
         timeout=15000,
     ) as receipt:
         await button("确认删除").click()

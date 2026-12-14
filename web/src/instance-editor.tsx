@@ -17,6 +17,7 @@ type Program = {
   schedule_type?: "cron" | "on_calendar"; schedule?: string; persistent?: boolean;
 };
 export type ProjectWorkload = {
+  template_id?: string;
   server_deleting?: boolean;
   id: string; type: Kind; name: string; server_id: string; slug: string; description: string; desired_state: string;
   template_name: string; spec_json: Program; env_json: Record<string, string>;
@@ -119,6 +120,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
       }
       if (!Object.keys(changes).length) return close();
     } else changes.type = kind;
+    if (changes.template_name && selected?.template_id) changes.template_id = selected.template_id;
     setBusy(true); setError(undefined);
     try {
       const { data } = await api<ProjectWorkload>(item ? "/workloads/" + encodeURIComponent(item.id) : "/workloads", {

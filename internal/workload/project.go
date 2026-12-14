@@ -17,15 +17,17 @@ import (
 )
 
 type ProjectStatus struct {
-	ServerDeleting bool `json:"server_deleting"`
-	detail         bool
-	TemplateName   string       `json:"template_name"`
-	Latest         *int64       `json:"latest_version"`
-	Deployed       *int64       `json:"deployed_version"`
-	Synced         *int64       `json:"synced_version"`
-	Touched        int          `json:"touched"`
-	Runtime        runtimeState `json:"runtime"`
-	Validated      *int64       `json:"validated_version,omitempty"`
+	ServerDeleting   bool `json:"server_deleting"`
+	detail           bool
+	TemplateName     string       `json:"template_name"`
+	TemplateID       string       `json:"template_id"`
+	TemplateIdentity string       `json:"template_identity"`
+	Latest           *int64       `json:"latest_version"`
+	Deployed         *int64       `json:"deployed_version"`
+	Synced           *int64       `json:"synced_version"`
+	Touched          int          `json:"touched"`
+	Runtime          runtimeState `json:"runtime"`
+	Validated        *int64       `json:"validated_version,omitempty"`
 }
 
 // Task identities are separate: a step, the latest sync and the last
@@ -117,7 +119,7 @@ func (w Workload) marshalProject() ([]byte, error) {
 	}
 	result := map[string]any{"id": w.ID, "server_id": w.ServerID, "slug": w.Slug, "type": w.Type,
 		"name": w.Name, "description": w.Description, "spec_json": w.Spec, "env_json": w.Env, "desired_state": w.DesiredState,
-		"template_name": w.TemplateName, "latest_version": w.Latest, "synced_version": w.Synced, "deployed_version": w.Deployed,
+		"template_name": w.TemplateName, "template_id": w.TemplateID, "latest_version": w.Latest, "synced_version": w.Synced, "deployed_version": w.Deployed,
 		"config_revision": w.ConfigRevision, "deployed_revision": w.DeployedRevision, "has_pending_changes": w.HasPendingChanges,
 		"observed_state": w.ObservedState, "last_synced_at": w.LastSyncedAt, "created_at": w.CreatedAt, "updated_at": w.UpdatedAt,
 		"sync_incomplete": w.Runtime.Incomplete, "sync_target_version": w.Runtime.StepTarget, "start_block_reason": reason,
@@ -175,6 +177,9 @@ func decodeProject(w *Workload, fields map[string]json.RawMessage, create bool) 
 	}
 	old := w.TemplateName
 	allowed := map[string]any{"template_name": &w.TemplateName, "name": &w.Name, "description": &w.Description, "desired_state": &w.DesiredState, "spec_json": &w.Spec, "env_json": &w.Env}
+	if fields["template_name"] != nil {
+		allowed["template_id"] = &w.TemplateID
+	}
 	if create {
 		allowed["server_id"] = &w.ServerID
 		allowed["type"] = &w.Type
@@ -299,6 +304,9 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 	if err = decodeProject(&w, fields, create); err != nil {
 		return Workload{}, err
 	}
+	if fields["template_id"] != nil && w.TemplateID == "" {
+		return Workload{}, validationError("template_id", "invalid_value", "模板 ID 不能为空")
+	}
 	unlock, err := s.acquireServerOperation(ctx, w.ServerID)
 	if err != nil {
 		return Workload{}, err
@@ -322,6 +330,15 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 		return Workload{}, err
 	}
 	defer release()
+	if fields["template_id"] != nil || !create && oldName == w.TemplateName {
+		var match bool
+		if err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM project_templates WHERE template_name=? AND template_id=?)", w.TemplateName, w.TemplateID).Scan(&match); err != nil {
+			return Workload{}, err
+		}
+		if !match {
+			return Workload{}, projectConflict("template_changed")
+		}
+	}
 	versions, err := s.templates.Chain(ctx, w.TemplateName, 0, 0)
 	if err != nil {
 		return Workload{}, err
@@ -355,8 +372,8 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 		}
 		var res sql.Result
 		res, err = tx.ExecContext(ctx, `UPDATE workloads SET name=?,description=?,template_name=?,desired_state=?,env_json=?,spec_json=?,config_revision=config_revision+1,updated_at=?
- WHERE id=? AND config_revision=? AND (template_name=? OR (remote_touched=0 AND coalesce(json_extract(runtime_json,'$.Intent'),'')=''))`,
-			w.Name, w.Description, w.TemplateName, w.DesiredState, string(env), string(w.Spec), now, w.ID, w.ConfigRevision, w.TemplateName)
+ WHERE id=? AND config_revision=? AND template_name=? AND (template_name=? OR (remote_touched=0 AND coalesce(json_extract(runtime_json,'$.Intent'),'')=''))`,
+			w.Name, w.Description, w.TemplateName, w.DesiredState, string(env), string(w.Spec), now, w.ID, w.ConfigRevision, oldName, w.TemplateName)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n != 1 {
 				return Workload{}, projectConflict("configuration_changed")

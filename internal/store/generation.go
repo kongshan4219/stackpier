@@ -34,6 +34,22 @@ CREATE UNIQUE INDEX server_deletion_active ON server_deletions(server_id) WHERE 
 UPDATE stackpier_metadata SET schema_version=3 WHERE id=1;
 `
 
+const templateIdentitySchema = `
+ALTER TABLE project_templates ADD COLUMN template_id TEXT NOT NULL DEFAULT '';
+UPDATE project_templates SET template_id=lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) ||
+ '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',1+(random() & 3),1) ||
+ substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)));
+CREATE UNIQUE INDEX project_template_identity ON project_templates(template_id);
+ALTER TABLE workloads ADD COLUMN template_identity TEXT NOT NULL DEFAULT 'uuid'
+ CHECK(template_identity IN ('legacy','migrating','uuid'));
+UPDATE workloads SET template_identity='legacy' WHERE remote_touched<>0 OR deployed_version IS NOT NULL
+ OR synced_version IS NOT NULL OR coalesce(json_extract(runtime_json,'$.Intent'),'')<>''
+ OR json_extract(runtime_json,'$.Stage') IS NOT NULL;
+UPDATE stackpier_metadata SET schema_version=4 WHERE id=1;
+`
+
+var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema}
+
 // Open is called under the process's storage locks. Inspect a disposable
 // copy so SQLite can recover committed WAL frames without modifying the source.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -117,7 +133,7 @@ func inspectDatabase(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return false, errors.New("无法识别数据库，旧版或损坏的文件不能用于 M6")
 	}
-	if gen != "M6" || (version < 1 || version > 3) {
+	if gen != "M6" || (version < 1 || version > len(m6Schemas)) {
 		return false, errors.New("数据库格式代际或结构版本不受支持")
 	}
 	var result string
@@ -129,13 +145,7 @@ func inspectDatabase(ctx context.Context, path string) (bool, error) {
 		return false, err
 	}
 	defer reference.Close()
-	schema := baseline
-	if version >= 2 {
-		schema += projectRuntimeSchema
-	}
-	if version >= 3 {
-		schema += lifecycleSchema
-	}
+	schema := strings.Join(m6Schemas[:version], "")
 	if _, err = reference.ExecContext(ctx, schema); err != nil {
 		return false, err
 	}

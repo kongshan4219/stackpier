@@ -46,6 +46,9 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 	if err != nil {
 		return none, err
 	}
+	if w.TemplateIdentity == "migrating" || o.workloads.templates.Renaming(w.TemplateName) {
+		return none, projectConflict("template_busy")
+	}
 	release, err := o.servers.Observe(ctx, w.ServerID)
 	if err != nil {
 		return none, err
@@ -125,7 +128,10 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 			if err != nil {
 				return err
 			}
-			if live.ConfigRevision != w.ConfigRevision || live.TemplateName != w.TemplateName || live.Touched != w.Touched || live.Runtime.blockReason() != w.Runtime.blockReason() || objectHash(live.Runtime) != objectHash(w.Runtime) {
+			if live.TemplateIdentity == "migrating" || o.workloads.templates.Renaming(live.TemplateName) {
+				return projectConflict("template_busy")
+			}
+			if live.ConfigRevision != w.ConfigRevision || live.TemplateName != w.TemplateName || live.TemplateID != w.TemplateID || live.TemplateIdentity != w.TemplateIdentity || live.Touched != w.Touched || live.Runtime.blockReason() != w.Runtime.blockReason() || objectHash(live.Runtime) != objectHash(w.Runtime) {
 				return stalePreview()
 			}
 			var host, root string

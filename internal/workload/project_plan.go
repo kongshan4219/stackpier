@@ -66,7 +66,26 @@ func version(v *int64) int64 {
 	return *v
 }
 func identity(w Workload) driver.ProjectIdentity {
-	return driver.ProjectIdentity{Server: w.ServerID, ID: w.ID, Slug: w.Slug, Type: w.Type, Template: w.TemplateName}
+	id := driver.ProjectIdentity{Server: w.ServerID, ID: w.ID, Slug: w.Slug, Type: w.Type}
+	if w.TemplateIdentity == "legacy" || w.TemplateIdentity == "migrating" {
+		id.Template = w.TemplateName
+	} else {
+		id.TemplateID = w.TemplateID
+	}
+	return id
+}
+
+func (w Workload) ownsManifest(site driver.Site) bool {
+	m := site.Manifest
+	if m == nil || m.ID != w.ID {
+		return false
+	}
+	if m.TemplateID != "" {
+		return m.Template == "" && m.TemplateID == identity(w).TemplateID
+	}
+	// The last sync receipt predates the identity migration. Its exact
+	// task and digest remain pinned until the next successful sync.
+	return m.Template != "" && (m.Template == identity(w).Template || w.TemplateIdentity == "uuid" && w.Runtime.knownManifest(site))
 }
 func digest(s string) string  { v := sha256.Sum256([]byte(s)); return hex.EncodeToString(v[:]) }
 func objectHash(v any) string { b, _ := json.Marshal(v); return digest(string(b)) }
@@ -239,7 +258,7 @@ func (p *syncPlan) simulate(w Workload, site driver.Site, chain []artifact.Versi
 		return
 	}
 	if m := site.Manifest; m != nil {
-		if m.ID != w.ID || m.Template != w.TemplateName {
+		if !w.ownsManifest(site) {
 			p.issue(0, "state/version.json", "identity_mismatch", "文件清单归属不符")
 			return
 		}
@@ -309,6 +328,9 @@ func (o *Operations) plan(ctx context.Context, w Workload, ref driver.WorkloadRe
 		return p, driver.Site{}, err
 	}
 	final := chain[len(chain)-1]
+	if final.TemplateID != "" && final.TemplateID != w.TemplateID {
+		return p, driver.Site{}, projectConflict("template_changed")
+	}
 	p.Preview.Target = final.Number
 	if err = validateProgram(w, final); err != nil {
 		return p, driver.Site{}, err

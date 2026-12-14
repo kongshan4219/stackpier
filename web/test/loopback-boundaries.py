@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import closing
 import json
+import os
 import secrets
 import shutil
 import sqlite3
@@ -481,5 +482,99 @@ async def namespace(lab):
 
 
 
+async def rename(lab):
+    # Optionally create the installation with a pre-UUID M6 executable.
+    current = lab.manager
+    old = os.getenv("STACKPIER_LEGACY_BINARY")
+    if old:
+        await lab.session.aclose()
+        lab.db.parent.rename(lab.root / "unused-empty-db")
+        lab.manager = lab.root / ("legacy.exe" if os.name == "nt" else "legacy")
+        shutil.copy2(old, lab.manager)
+        await lab.start()
+    v1 = await lab.scan("1")
+    host = await lab.host("alpha", 2)
+    app = await lab.draft(host)
+    kept = await lab.draft(host, 2)
+    prior = await lab.action(app)
+    await lab.action(kept)
+    await lab.action(kept, "remove", dict(remove_mode="keep_data"))
+    identity = app.dir / "state/identity.json"
+    if old:
+        assert json.loads(identity.read_bytes())["template_name"] == "demo"
+        await lab.session.aclose()
+        lab.manager = current
+        await lab.start()
+    template, = await lab.get("project-templates")
+    change = dict(template_id=template["template_id"], template_name="orders")
+    path = "project-templates/demo"
+    original = identity.read_bytes()
+    identity.write_text(json.dumps({**json.loads(original), "workload_id": "foreign"}))
+    await lab.call(path, change, "PATCH", 409)
+    assert lab.folder.is_dir() and json.loads(identity.read_bytes())["workload_id"] == "foreign"
+    identity.write_bytes(original)
+    with closing(sqlite3.connect(lab.db)) as db, db:
+        db.execute("UPDATE servers SET status='offline'")
+    await lab.call(path, change, "PATCH", 409)
+    assert identity.read_bytes() == original
+    with closing(sqlite3.connect(lab.db)) as db, db:
+        db.execute("UPDATE servers SET status='online'")
+    # Exercise recovery without a previous executable too. A retained
+    # instance has only its identity file, no publication to reconstruct.
+    retained = kept.dir / "state/identity.json"
+    if not old:
+        owner = json.loads(retained.read_bytes())
+        assert owner.pop("template_id") == template["template_id"]
+        retained.write_text(json.dumps(dict(owner, template_name="demo")))
+        with closing(sqlite3.connect(lab.db)) as db, db:
+            db.execute("UPDATE workloads SET template_identity='legacy' WHERE id=?", (kept.path.split("/")[1],))
+    write = kept.runtime.atomic
+
+    def lost_reply(file, *args, **kwargs):
+        write(file, *args, **kwargs)
+        if file == retained:
+            raise OSError("lost migration receipt")
+
+    kept.runtime.atomic = lost_reply
+    host.hold_check = True
+    pending = asyncio.create_task(lab.call(path, change, "PATCH", 409))
+    try:
+        await asyncio.wait_for(host.checking.wait(), timeout=5)
+        await lab.call(path + "/scan", want=409)
+        await lab.call(app.path + "/actions/restart", want=409)
+    finally:
+        host.resume.set()
+    failure = await pending
+    assert failure["details"]["reason"] == "migration_incomplete"
+    assert lab.folder.is_dir() and json.loads(retained.read_bytes())["template_id"] == template["template_id"]
+    kept.runtime.atomic = write
+    await lab.session.aclose()
+    await lab.start()
+    token = (await lab.preview(app))["deploy_token"]
+    changed = await lab.call(path, change, "PATCH")
+    assert changed["template_id"] == template["template_id"] and changed["latest_version"] == v1
+    assert not lab.folder.exists() and app.running
+    for instance in (app, kept):
+        owner = json.loads((instance.dir / "state/identity.json").read_bytes())
+        assert owner["template_id"] == changed["template_id"] and "template_name" not in owner
+        assert (await lab.get(instance.path))["template_name"] == "orders"
+    assert (await lab.get("tasks/" + prior["id"]))["template_name"] == "demo"
+    await lab.call(app.path + "/actions/deploy", dict(deploy_token=token), want=409)
+    changed = await lab.call("project-templates/orders", dict(change, template_name="renamed"), "PATCH")
+    assert changed["template_id"] == template["template_id"]
+    await lab.session.aclose()
+    await lab.start()
+    await lab.scan("foreign")
+    assert (await lab.get(app.path))["template_id"] == changed["template_id"]
+    await lab.action(app, "restart")
+    await lab.scan("2", "renamed")
+    await lab.action(app)
+    await lab.action(kept)
+    for instance in (app, kept):
+        assert (instance.dir / "project/app").read_text() == "2"
+        await lab.action(instance, "remove", dict(remove_mode="full"))
+    print("UUID rename, online ownership checks, name reuse, deployment and removal passed")
+
+
 if __name__ == "__main__":
-    asyncio.run(run_cases(relations, lifecycle, permissions, deletion, namespace))
+    asyncio.run(run_cases(relations, lifecycle, permissions, deletion, namespace, rename))

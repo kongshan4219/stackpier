@@ -17,11 +17,12 @@ import (
 var projectScript string
 
 type ProjectIdentity struct {
-	Server   string `json:"server_id"`
-	ID       string `json:"workload_id"`
-	Slug     string `json:"slug"`
-	Type     string `json:"type"`
-	Template string `json:"template_name"`
+	Server     string `json:"server_id"`
+	ID         string `json:"workload_id"`
+	Slug       string `json:"slug"`
+	Type       string `json:"type"`
+	Template   string `json:"template_name,omitempty"`
+	TemplateID string `json:"template_id,omitempty"`
 }
 type StepOperation struct {
 	Action string `json:"action"`
@@ -37,11 +38,12 @@ type SyncPlan struct {
 	Ops  []StepOperation `json:"operations"`
 }
 type RemoteVersion struct {
-	ID       string           `json:"workload_id"`
-	Task     string           `json:"task_id"`
-	Template string           `json:"template_name"`
-	Version  int64            `json:"version"`
-	Entries  []artifact.Entry `json:"entries"`
+	ID         string           `json:"workload_id"`
+	Task       string           `json:"task_id"`
+	Template   string           `json:"template_name,omitempty"`
+	TemplateID string           `json:"template_id,omitempty"`
+	Version    int64            `json:"version"`
+	Entries    []artifact.Entry `json:"entries"`
 }
 type Release struct {
 	ID       string            `json:"workload_id"`
@@ -76,6 +78,7 @@ type ProjectCommand struct {
 	Op            string
 	Dir           string
 	Identity      ProjectIdentity
+	NewTemplateID string `json:",omitempty"`
 	Stage         string
 	StageOwner    string
 	ExtraDeletes  []string

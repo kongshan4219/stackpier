@@ -524,6 +524,15 @@ def perform(q, root, unit):
     if not expected or any(expected.get(k) != site[k] for k in
                            ('exists', 'manifest', 'plan', 'release', 'unit_sha', 'timer_sha', 'env_sha')):
         raise Refused('preview_stale')
+    if action == 'migrate_identity':
+        if (not site['exists'] or 'template_name' not in ident or 'template_id' in ident
+                or not q.get('NewTemplateID') or record(state, 'identity.json') != ident):
+            raise Refused('identity_mismatch', 'state/identity.json')
+        new = dict(ident, template_id=q['NewTemplateID'])
+        del new['template_name']
+        atomic(state / 'identity.json', new)
+        result = inspect(root, unit, new)
+        return compose_view(q, root, result) if compose else result
     if action == 'precheck':
         if timer and job_busy(site):
             raise Refused('timer_running')

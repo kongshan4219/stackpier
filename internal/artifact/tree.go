@@ -35,10 +35,11 @@ type Entry struct {
 	SHA  string `json:"sha256,omitempty"`
 }
 type Version struct {
-	Name     string  `json:"template_name"`
-	Number   int64   `json:"version"`
-	Previous *int64  `json:"previous_version"`
-	Entries  []Entry `json:"entries"`
+	TemplateID string  `json:"template_id,omitempty"`
+	Name       string  `json:"template_name"`
+	Number     int64   `json:"version"`
+	Previous   *int64  `json:"previous_version"`
+	Entries    []Entry `json:"entries"`
 }
 type tree struct {
 	ID                   string

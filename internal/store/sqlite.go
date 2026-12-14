@@ -102,19 +102,13 @@ func openSQLite(ctx context.Context, dbPath string, historical, fresh bool) (*sq
 				return nil, err
 			}
 		}
-		if version < 3 {
+		if version < len(m6Schemas) {
 			tx, err := db.BeginTx(ctx, nil)
 			if err != nil {
 				return nil, err
 			}
 			defer tx.Rollback()
-			schema := lifecycleSchema
-			if version < 2 {
-				schema = projectRuntimeSchema + schema
-			}
-			if fresh {
-				schema = baseline + schema
-			}
+			schema := strings.Join(m6Schemas[version:], "")
 			if _, err = tx.ExecContext(ctx, schema); err != nil {
 				return nil, fmt.Errorf("initialize M6: %w", err)
 			}

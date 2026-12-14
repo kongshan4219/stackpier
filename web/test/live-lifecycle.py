@@ -683,7 +683,7 @@ docker exec {container} sh -ec 'test "$PWD" = /work && grep -qx source proof && 
         assert (await call(path + "/deploy-preview"))["deploy_token"]
         await c.run(f"test ! -e {instance} && test ! -L {instance}", check=True)
         identity = dict(server_id=servers["B"]["id"], workload_id=path.split("/")[1], slug=run+"sudo",
-                        type="binary", template_name="binary")
+                        type="binary", template_id=(await call(path, method="GET"))["template_id"])
         identical = f"mkdir -p {instance}/state {instance}/project && echo '{json.dumps(identity)}' > {instance}/state/identity.json"
         undo_identical = f"unlink {instance}/state/identity.json && rmdir {instance}/state {instance}/project {instance}"
         for setup, undo in ((f"mkdir {instance}", f"rmdir {instance}"), (f"touch {instance}", f"unlink {instance}"),

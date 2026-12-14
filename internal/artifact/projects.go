@@ -15,12 +15,15 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/google/uuid"
 	"github.com/kongshan4219/stackpier/internal/clock"
 )
 
 // Projects owns the manager's editable templates, immutable snapshots and
 // operation records. The storage lock also covers a separately mounted root.
 type Projects struct {
+	prepareRename func(context.Context, string, string) (func(), error)
+	renaming      map[string]bool
 	boundary      func(context.Context, string) (int64, string)
 	restoreCheck  func(context.Context, string, string) bool
 	relations     *relationBook
@@ -32,6 +35,7 @@ type Projects struct {
 	mount         uint64
 	key           [32]byte
 	lock          *flock.Flock
+	directoryMu   sync.RWMutex
 	mu            sync.Mutex
 	busy          map[string]bool
 	blocked       map[string]string
@@ -42,6 +46,7 @@ type Projects struct {
 
 type Project struct {
 	indexed  bool
+	ID       string `json:"template_id,omitempty"`
 	Name     string `json:"template_name"`
 	Latest   *int64 `json:"latest_version"`
 	Auto     bool   `json:"auto_scan"`
@@ -53,7 +58,7 @@ type Project struct {
 }
 
 func NewProjects(db *sql.DB, root string, max int64) *Projects {
-	p := &Projects{db: db, root: root, max: max, busy: map[string]bool{}, blocked: map[string]string{}}
+	p := &Projects{db: db, root: root, max: max, busy: map[string]bool{}, blocked: map[string]string{}, renaming: map[string]bool{}}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	rand.Read(p.key[:])
 	return p
@@ -94,6 +99,9 @@ func (p *Projects) Start(ctx context.Context) error {
 	if !ok {
 		return errors.New("template storage in use")
 	}
+	if err = p.restoreRenames(); err != nil {
+		return err
+	}
 	if err = p.restoreDeletes(); err != nil {
 		return err
 	}
@@ -115,8 +123,8 @@ func (p *Projects) Start(ctx context.Context) error {
 			continue
 		}
 		if err := p.recoverIndex(ctx, name); err != nil {
-			if _, e := p.db.ExecContext(ctx, `INSERT INTO project_templates(template_name,problem,deployment_relations_verified)
- VALUES(?,'history_conflict',0) ON CONFLICT(template_name) DO UPDATE SET problem=excluded.problem`, name); e != nil {
+			if _, e := p.db.ExecContext(ctx, `INSERT INTO project_templates(template_name,template_id,problem,deployment_relations_verified)
+ VALUES(?,?,'history_conflict',0) ON CONFLICT(template_name) DO UPDATE SET problem=excluded.problem`, name, uuid.NewString()); e != nil {
 				return e
 			}
 		}
@@ -215,7 +223,7 @@ func (p *Projects) project(ctx context.Context, name string) (Project, bool, err
 	if err := validateName(name); err != nil {
 		return item, false, err
 	}
-	err := p.db.QueryRowContext(ctx, "SELECT latest_version,has_updates,deployment_relations_verified,problem FROM project_templates WHERE template_name=?", name).Scan(&item.Latest, &item.Updates, &item.Verified, &item.Problem)
+	err := p.db.QueryRowContext(ctx, "SELECT template_id,latest_version,has_updates,deployment_relations_verified,problem FROM project_templates WHERE template_name=?", name).Scan(&item.ID, &item.Latest, &item.Updates, &item.Verified, &item.Problem)
 	known := err == nil
 	item.indexed = known
 	if !known && !errors.Is(err, sql.ErrNoRows) {
@@ -249,6 +257,9 @@ func (p *Projects) project(ctx context.Context, name string) (Project, bool, err
 	return item, known, nil
 }
 func (p *Projects) List(ctx context.Context) ([]Project, error) {
+	// A directory and its index must appear under the same name in a list.
+	p.directoryMu.RLock()
+	defer p.directoryMu.RUnlock()
 	names, err := p.names(ctx)
 	if err != nil {
 		return nil, err

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kongshan4219/stackpier/internal/apperr"
 )
 
@@ -20,10 +21,12 @@ type VersionInfo struct {
 	manifest Version
 }
 type history struct {
-	Versions []VersionInfo
-	Digests  []string
-	ID       string
-	Bytes    int64
+	templateID string
+	Binding    *templateBinding `json:",omitempty"`
+	Versions   []VersionInfo
+	Digests    []string
+	ID         string
+	Bytes      int64
 }
 
 func (h history) latest() *VersionInfo {
@@ -79,6 +82,14 @@ func (p *Projects) historyFrom(ctx context.Context, name, dir string, from int64
 			return h, e
 		}
 		for _, d := range dirs {
+			if d.Name() == bindingFile {
+				h.Binding, err = p.readBinding(base)
+				if err != nil || h.Binding == nil || h.Binding.Name != name {
+					return h, conflict("history_conflict")
+				}
+				h.templateID = h.Binding.ID
+				continue
+			}
 			n, e := strconv.ParseInt(d.Name(), 10, 64)
 			if e != nil || n <= 0 || n > 253402300799999 || strconv.FormatInt(n, 10) != d.Name() || !d.IsDir() {
 				return h, conflict("invalid_version")
@@ -122,8 +133,15 @@ func (p *Projects) historyFrom(ctx context.Context, name, dir string, from int64
 		return h, apperr.New(409, apperr.CodeConflict, "历史版本无法核验，请检查对应的版本目录", map[string]string{"reason": reason, "path": path})
 	}
 	var latest sql.NullInt64
-	if err = p.db.QueryRowContext(ctx, "SELECT max(latest_version) FROM project_templates WHERE template_name=?", name).Scan(&latest); err != nil {
+	var indexedID string
+	if err = p.db.QueryRowContext(ctx, "SELECT max(latest_version),coalesce(max(template_id),'') FROM project_templates WHERE template_name=?", name).Scan(&latest, &indexedID); err != nil {
 		return h, err
+	}
+	if indexedID != "" {
+		if h.templateID != "" && indexedID != h.templateID {
+			return h, conflict("history_conflict")
+		}
+		h.templateID = indexedID
 	}
 	if latest.Valid && missing == 0 && !slices.Contains(numbers, latest.Int64) {
 		return damaged(latest.Int64, "history_missing")
@@ -160,7 +178,7 @@ func (p *Projects) historyFrom(ctx context.Context, name, dir string, from int64
 		info := VersionInfo{Number: n, Digest: checksum(raw), State: "complete"}
 		h.Digests = append(h.Digests, info.Digest)
 		v := &info.manifest
-		if json.Unmarshal(raw, v) != nil || v.Name != name || v.Number != n || !hasFiles(v.Entries) ||
+		if json.Unmarshal(raw, v) != nil || !h.owns(name, *v) || v.Number != n || !hasFiles(v.Entries) ||
 			(prev == 0 && v.Previous != nil) || (prev != 0 && (v.Previous == nil || *v.Previous != prev)) {
 			return damaged(n, "history_conflict")
 		}
@@ -182,7 +200,36 @@ func (p *Projects) historyFrom(ctx context.Context, name, dir string, from int64
 	if missing != 0 {
 		return damaged(missing, "history_missing")
 	}
+	if h.Binding != nil && h.Binding.Through > 0 && !slices.Contains(numbers, h.Binding.Through) {
+		return damaged(h.Binding.Through, "history_missing")
+	}
+	if indexedID == "" && h.templateID != "" {
+		var taken bool
+		if err = p.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM project_templates WHERE template_id=?)", h.templateID).Scan(&taken); err != nil {
+			return h, err
+		}
+		if taken {
+			return h, conflict("history_conflict")
+		}
+	}
 	return h, nil
+}
+
+func (h *history) owns(name string, v Version) bool {
+	if v.TemplateID == "" {
+		if last := h.latest(); last != nil && last.manifest.TemplateID != "" {
+			return false
+		}
+		if h.Binding != nil {
+			return v.Name == h.Binding.LegacyName && v.Number <= h.Binding.Through
+		}
+		return v.Name == name
+	}
+	if uuid.Validate(v.TemplateID) != nil || h.templateID != "" && h.templateID != v.TemplateID {
+		return false
+	}
+	h.templateID = v.TemplateID
+	return v.Name == name || h.Binding != nil && v.Number <= h.Binding.Through && validateName(v.Name) == nil
 }
 
 func (p *Projects) recoverIndex(ctx context.Context, name string) error {
@@ -213,8 +260,12 @@ func (p *Projects) index(ctx context.Context, name string, h history, finish fun
 	if v := h.latest(); v != nil {
 		latest = &v.Number
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO project_templates(template_name,latest_version,deployment_relations_verified)
- VALUES(?,?,?) ON CONFLICT(template_name) DO UPDATE SET latest_version=excluded.latest_version,directory_missing=0,problem=''`, name, latest, latest == nil); err != nil {
+	id := h.templateID
+	if id == "" {
+		id = uuid.NewString()
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO project_templates(template_name,template_id,latest_version,deployment_relations_verified)
+ VALUES(?,?,?,?) ON CONFLICT(template_name) DO UPDATE SET latest_version=excluded.latest_version,directory_missing=0,problem=''`, name, id, latest, latest == nil); err != nil {
 		return err
 	}
 	for _, v := range h.Versions {
@@ -304,7 +355,10 @@ func (p *Projects) register(ctx context.Context, name, operation string, finish 
 	if fingerprint(copied) != fingerprint(before.Work) {
 		return conflict("content_changed")
 	}
-	version := Version{Name: name, Number: time.Now().UnixMilli(), Entries: copied.Entries}
+	if err = p.db.QueryRowContext(ctx, "SELECT template_id FROM project_templates WHERE template_name=?", name).Scan(&item.ID); err != nil {
+		return err
+	}
+	version := Version{TemplateID: item.ID, Name: name, Number: time.Now().UnixMilli(), Entries: copied.Entries}
 	if last := h.latest(); last != nil {
 		version.Previous = &last.Number
 		version.Number = max(version.Number, last.Number+1)

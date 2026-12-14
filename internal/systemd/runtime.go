@@ -71,6 +71,7 @@ func newRuntime(db *sql.DB, cfg config.Config, servers *server.Repository, exec 
 	var deletions *server.Deletions
 	if projects != nil {
 		projects.SetHistoryCheck(o.HistoryBoundary)
+		projects.SetRenameCheck(o.PrepareTemplateRename)
 		deletions = servers.EnableDeletions(o)
 	}
 	t.SetRunner(o)

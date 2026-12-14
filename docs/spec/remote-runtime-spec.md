@@ -220,11 +220,13 @@
   "workload_id": "ae643e5d-48f7-4f8a-8051-b56c86a51ec0",
   "slug": "orders-api",
   "type": "docker_compose",
-  "template_name": "orders"
+  "template_id": "7db37475-207c-463e-bd6b-fd80b005cf67"
 }
 ```
 
-`server_id` 和 `workload_id` 复用管理机为服务器和工作负载分配的 UUID，分别对应 `servers.id` 和 `workloads.id`。其余三项取自[工作负载配置](data-model-spec.md#工作负载配置)。文件仅含上述五个字段，建立后固定。不得写入凭据、环境变量、任务 ID、部署版本、配置修订或其他可变配置。
+`server_id`、`workload_id` 和 `template_id` 分别对应服务器、工作负载和模板的固定 UUID。身份文件仅含上述五项。旧格式用原 `template_name` 替代 `template_id`。身份文件不得写入凭据、环境变量、任务 ID、部署版本、配置修订或其他可变配置。
+
+**改名前核验。** 无远端写入的草稿无需连接。对所有其他实例（含保留数据卸载）先在线逐项核实身份及发布状态，再逐个复核旧身份并原子替换 `identity.json`，回读新身份。除模板字段外四项须完全一致。仅在迁移结果未确认时允许重试核对原身份或同一 UUID，其他情况严格按记录格式核对。旧 `version.json` 保留为同步回执，仅接受与管理机原摘要相符的旧清单，后续同步写入新身份格式。任一步失败保留已完成的迁移，模板仍用原名。
 
 **首次建立。** 以下步骤适用于尚未建立过身份的新实例。创建回执丢失时按下文的恢复规则核对。
 
@@ -260,7 +262,7 @@
 | 文件 | 其余字段 | 约束 |
 | --- | --- | --- |
 | `sync-plan.json` | `from_version`、`to_version`、`operations[]` | 每次仅记录当前一步。首次部署及卸载后重新部署的起点为 `null`。同版修复起止版本相同。升级时目标为本步相邻版。 |
-| `version.json` | `template_name`、`version`、`entries[]` | 最后核验完整的版本及项目文件清单。条目沿用[版本清单格式](data-model-spec.md#版本清单与版本链)，包括空目录。排除平台文件和独立运行数据。 |
+| `version.json` | 同步时的 `template_id` 或旧 `template_name`、`version`、`entries[]` | 最后核验完整的版本及项目文件清单。条目沿用[版本清单格式](data-model-spec.md#版本清单与版本链)，包括空目录。排除平台文件和独立运行数据。 |
 | `release.json` | `version`、`config_revision`、`released_at`，Compose 另存 `service_image_ids` | 最近一次成功发布的最终版、受理时配置修订和发布时间。时间沿用上海时区 RFC 3339 格式。`service_image_ids` 按服务名映射到核实的实际镜像 ID，不能用镜像标签代替。 |
 
 版本号均沿用模板登记时的毫秒时间戳。`operations[]` 按执行顺序列出 `action`、相对 `project/` 的 `path` 和条目 `type`。`action` 取 `create`、`update`、`delete` 或 `repair`。写入普通文件时另记目标内容的 `sha256`。目录按路径和类型核验，删除按预期条目是否已移除核验。结合版本清单、现场归属和本次已确认范围复核路径和动作，不得直接照旧计划删除或覆盖。

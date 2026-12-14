@@ -7,6 +7,7 @@
 .project-row .resources-actions { gap: 7px; }
 .project-row .button { font-size: 12px; min-height: 30px; padding-inline: 10px; }
 .project-list { overflow: hidden; }
+#rename-template, .projects .resources-feedback { overflow-wrap: anywhere; }
 .project-name { min-width: 0; flex: 1 1 155px; overflow-wrap: anywhere; display: grid; gap: 2px; }
 .project-name > .resources-link { color: var(--ink); font-size: 14px; justify-self: start; }
 .projects .resources-actions label { font-size: 13px; cursor: pointer; }

@@ -67,20 +67,25 @@ func relationMembers(ctx context.Context, q scopeReader, name string) (map[strin
 	return members, ids, nil
 }
 
-func (p *Projects) relationTemplates(ctx context.Context) (map[string]bool, error) {
-	rows, err := p.db.QueryContext(ctx, "SELECT template_name,deployment_relations_verified FROM project_templates")
+type relationTemplate struct {
+	key      string
+	verified bool
+}
+
+func (p *Projects) relationTemplates(ctx context.Context) (map[string]relationTemplate, error) {
+	rows, err := p.db.QueryContext(ctx, "SELECT template_name,template_id,deployment_relations_verified FROM project_templates")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	templates := map[string]bool{}
+	templates := map[string]relationTemplate{}
 	for rows.Next() {
-		var name string
+		var name, id string
 		var verified bool
-		if err = rows.Scan(&name, &verified); err != nil {
+		if err = rows.Scan(&name, &id, &verified); err != nil {
 			return nil, err
 		}
-		templates[name] = verified
+		templates[name] = relationTemplate{key: checksum([]byte("template_id\x00" + id)), verified: verified}
 	}
 	return templates, rows.Err()
 }
@@ -136,9 +141,15 @@ func (p *Projects) openRelations(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for name, verified := range templates {
-		key := checksum([]byte(name))
+	for name, template := range templates {
+		key, verified := template.key, template.verified
 		proof, known := book.Templates[key]
+		// Import the name-keyed proof from a pre-UUID checkpoint once.
+		if !known {
+			legacy := checksum([]byte(name))
+			proof, known = book.Templates[legacy]
+			delete(book.Templates, legacy)
+		}
 		current, ids, err := relationMembers(ctx, p.db, name)
 		if err != nil {
 			return err
@@ -233,8 +244,8 @@ func (p *Projects) checkpointRelations() error {
 		return err
 	}
 	book := p.relations
-	for name, verified := range templates {
-		key := checksum([]byte(name))
+	for name, template := range templates {
+		key, verified := template.key, template.verified
 		current, _, err := relationMembers(ctx, p.db, name)
 		if err != nil {
 			return err

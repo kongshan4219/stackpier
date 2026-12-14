@@ -246,7 +246,7 @@
 
 本节用于 M6 全新安装，Web 与后端同步切换。§4.1–4.6 记录前序里程碑接口。M6 退出 §4.4 的单文件接口和 §4.2.2 的映射目标接口，不提供模板目录或历史快照下载，保留 §4.2.1 的独立卷管理。
 
-**资源路径与名称（已确认）。** 以下路径统一以 `/api/v1` 为前缀，沿用鉴权、响应封包和错误详情。项目模板按名称标识，路径中的 `{name}` 对应 `template_name`。模板列表、目录上传、工作负载的模板引用和[版本清单](data-model-spec.md#版本清单与版本链)均使用 `template_name`。`project_name` 只表示 Docker Compose 项目名，例如卷挂载记录中的 `mounts[].project_name`，不能作为模板引用。
+**资源路径与名称（已确认）。** 以下路径统一以 `/api/v1` 为前缀，沿用鉴权、响应封包和错误详情。项目模板以 `template_id`（UUID）标识，路径中的 `{name}` 对应当前 `template_name`。模板列表、目录上传、工作负载的模板引用和[版本清单](data-model-spec.md#版本清单与版本链)均使用 `template_name`。`project_name` 只表示 Docker Compose 项目名，例如卷挂载记录中的 `mounts[].project_name`，不能作为模板引用。
 
 工作负载详情沿用 `GET /workloads/{id}`。部署等工作负载动作按任务 ID 查询 `GET /tasks/{id}`。模板扫描和历史清理按操作 ID 查询 `GET /template-operations/{id}`。彻底删除服务器按操作 ID 查询 `GET /server-deletions/{operation_id}`，服务器记录清除后仍可在有效期内取得回执。
 
@@ -257,11 +257,11 @@
 | `POST /servers/{id}/delete-preview` | 从管理机记录生成[整机删除预览](#彻底删除服务器)，离线时仍可查看。 |
 | `DELETE /servers/{id}` | 核对整机范围、完整服务器名称、删除凭据和原机销毁声明。受理后返回 `202` 和 `data.operation_id`。 |
 | `GET /server-deletions/{operation_id}` | 查询[服务器删除进度与成功回执](#服务器删除进度与成功回执)。返回 `200` 和当前进度或成功回执，操作不存在或回执失效时返回 `404`。 |
-| `GET /project-templates` | 列出 `template_name`、`latest_version`（未登记时为 `null`）、`has_updates`、`auto_scan`、`locked`、`directory_missing`、`deployment_relations_verified` 及适用的 `problem`。列表的 `meta.max_artifact_size_bytes` 给出上传内容上限。 |
+| `GET /project-templates` | 列出 `template_id`、`template_name`、`latest_version`（未登记时为 `null`）、`has_updates`、`auto_scan`、`locked`、`directory_missing`、`deployment_relations_verified` 及适用的 `problem`。列表的 `meta.max_artifact_size_bytes` 给出上传内容上限。 |
 | `POST /project-templates/upload-preview` | 只提交 `template_name`，返回上传阻止项。允许上传时提供上传凭据和覆盖确认要求。检查不登记版本，不替换目录。 |
 | `POST /project-templates/upload` | 按下方[目录上传协议](#目录上传协议)接收工作目录。成功只更新待登记内容，不登记版本、不自动部署。 |
 | `POST /project-templates/scan`、`POST /project-templates/{name}/scan` | 分别受理「扫描全部」和单个模板的「立即扫描」，返回 `202` 和 `data.operation_id`，逐项报告登记、未变化、跳过或失败原因。 |
-| `PATCH /project-templates/{name}` | 仅设置自动扫描开关，直接增删扫描标记并回读结果。不提供改名或解除模板锁的操作。 |
+| `PATCH /project-templates/{name}` | 设置自动扫描开关，直接增删扫描标记并回读结果。也可单独提交模板改名，见下文。不能解除模板锁。 |
 | `POST /project-templates/{name}/delete-preview` | 只读核对删除范围，返回模板信息、关联工作负载和阻止删除的原因。允许删除时才返回 `delete_token`。 |
 | `DELETE /project-templates/{name}` | 按下方[删除项目模板](#删除项目模板)核验完整名称及凭据，重新检查删除条件。只操作管理机，不触发远端卸载。 |
 | `GET /project-templates/{name}/versions`、`GET /project-templates/{name}/versions/{version}` | 分别返回各版状态（完整、已清理、清理未完成、已损坏）和指定版本的清单。文件选择器读取只读路径和类型。 |
@@ -277,6 +277,8 @@
 **并发冲突。** 同一工作负载已有排队或执行中的变更任务时，重复或冲突动作立即返回 `409 WORKLOAD_BUSY`。同一模板的互斥操作、整机删除与其他变更冲突时返回 `409`，指出资源和占用原因，不再创建任务或操作。扫描全部时将冲突记为该模板的跳过原因，继续其他模板。仅因全局执行名额已满而等待的无冲突任务仍返回 `202`。
 
 **卸载结果。** 客户端按任务 ID 查询终态。`keep_data` 成功后，工作负载列表和详情仍返回原 ID、配置、标识与模板引用，显示「已卸载」。允许对原 ID 执行 `deploy` 或 `remove`（`full`）。`full` 成功后原详情返回 `404`。彻底删除服务器前仍可查任务历史。任务受理、失败或结果不明时不得移除记录或释放标识。
+
+**模板改名。** 模板对象和工作负载返回固定 `template_id`，直接放入存储根目录尚未建立索引的模板可暂缺 ID。向原名称对应的路径提交 `{"template_name":"订单服务","template_id":"7db37475-207c-463e-bd6b-fd80b005cf67"}`，与 `auto_scan` 二选一。已建索引时须携带原 ID，未索引时省略，成功返回 `200` 和新名称对应的模板。名称沿用上传校验。非法字段或名称返回 `400`，源目录缺失返回 `404`，名称冲突、ID 变化、锁定、占用或实例状态无法核实时返回 `409`。先核验所有受影响实例在线，完成[旧身份迁移](remote-runtime-spec.md#实例身份的建立与核验)后再改名。迁移中断需核对并重试。改名后用新名称访问，已签发的旧名部署预览需刷新。创建工作负载或草稿换模板时可随名称提交 `template_id` 核对选择，二者不符时拒绝保存。
 
 #### 结构化错误与预览阻止项
 
@@ -441,7 +443,7 @@
 | `template_name`、`storage_path`、`directory_missing` | 完整模板名称、管理机上的存储路径及目录是否缺失。路径仅用于展示，服务端自行确定删除目标。 |
 | `version_count`、`size_bytes`、`has_unregistered_changes` | 历史版本数、模板工作目录及历史所占的总字节数、是否有未登记修改。目录缺失时无法核实的值返回 `null`。 |
 | `workloads`、`blockers` | 关联工作负载及删除的[阻止项](#结构化错误与预览阻止项)。包含草稿、已停止和保留运行数据卸载的实例。无关联或无阻塞项时对应数组为空。 |
-| `delete_token` | 仅检查通过时发放。绑定模板名称、目录身份及存在状态、工作内容和版本历史。不能用 `upload_token` 代替。 |
+| `delete_token` | 仅检查通过时发放。绑定模板名称、已有模板 ID、目录身份及存在状态、工作内容和版本历史。不能用 `upload_token` 代替。 |
 
 **提交删除。** 用户手动输入完整模板名称后，向 `DELETE /api/v1/project-templates/{name}` 提交 JSON。以下示例对应 `my-app`。
 
@@ -473,7 +475,7 @@
 {"data":{"blockers":[],"upload_token":"example-token","requires_overwrite_confirmation":true}}
 ```
 
-`upload_token` 是服务端签发的不透明凭据，绑定模板名称、目录是否存在、检查时的工作内容、登记版本及确认要求。等待用户确认期间不锁定模板。正式上传仍须鉴权，所有上传均须在 `manifest` 中携带对应凭据。需要确认时，只有用户明确同意后才附加 `confirm_overwrite: true`。取消则结束本次操作。无需确认时省略该字段。
+`upload_token` 是服务端签发的不透明凭据，绑定模板名称、已有模板 ID、目录是否存在、检查时的工作内容、登记版本及确认要求。等待用户确认期间不锁定模板。正式上传仍须鉴权，所有上传均须在 `manifest` 中携带对应凭据。需要确认时，只有用户明确同意后才附加 `confirm_overwrite: true`。取消则结束本次操作。无需确认时省略该字段。
 
 **编码（已确认）。** `POST /api/v1/project-templates/upload` 使用一次 `multipart/form-data` 请求。第一部分为唯一的 `manifest` 文本字段，内容为 UTF-8 JSON。后续每个普通文件各占一个二进制字段。管理机在手动扫描登记版本时计算内容摘要并生成 `version.json`。下例为确认覆盖后的上传清单。
 
@@ -515,6 +517,7 @@
 | --- | --- | --- |
 | `server_id`、`slug`、`type` | 必填。指定服务器、该服务器内唯一标识和工作负载类型。 | 创建后固定，不能提交。 |
 | `template_name` | 必填。引用项目模板。 | 仅首次写入目标机前可改选。 |
+| `template_id` | 可选，与 `template_name` 一起校验模板身份。 | 改选模板时可随新名称提交。 |
 | `name`、`description` | 显示名称必填，备注可选。 | 可分别修改。 |
 | `desired_state` | 必填。常驻类选 `running` 或 `stopped`，定时任务选 `enabled` 或 `disabled`。表单分别预选 `running`、`enabled`。 | 可修改，按原类型校验。 |
 | `env_json` | 可选。环境变量名到字符串值的映射，默认 `{}`。 | 提交时整体替换，`{}` 清空全部变量。 |

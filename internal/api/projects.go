@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -45,18 +46,34 @@ func RegisterProjectRoutes(mux *http.ServeMux, p *artifact.Projects) {
 		respond(w, data, err)
 	})
 	mux.HandleFunc("PATCH "+base+"/{name}", func(w http.ResponseWriter, r *http.Request) {
-		var input struct {
-			Auto *bool `json:"auto_scan"`
-		}
+		var input map[string]json.RawMessage
 		if err := DecodeJSON(w, r, &input); err != nil {
 			WriteError(w, err)
 			return
 		}
-		if input.Auto == nil {
-			WriteError(w, invalidParameter("auto_scan"))
+		if auto, ok := input["auto_scan"]; ok {
+			var enabled *bool
+			if len(input) != 1 || json.Unmarshal(auto, &enabled) != nil || enabled == nil {
+				WriteError(w, invalidParameter("auto_scan"))
+				return
+			}
+			data, err := p.SetAuto(r.Context(), r.PathValue("name"), *enabled)
+			respond(w, data, err)
 			return
 		}
-		data, err := p.SetAuto(r.Context(), r.PathValue("name"), *input.Auto)
+		var name, id string
+		if raw, ok := input["template_id"]; ok {
+			if json.Unmarshal(raw, &id) != nil || id == "" {
+				WriteError(w, invalidParameter("template_id"))
+				return
+			}
+			delete(input, "template_id")
+		}
+		if len(input) != 1 || json.Unmarshal(input["template_name"], &name) != nil || name == "" {
+			WriteError(w, invalidParameter("template_name"))
+			return
+		}
+		data, err := p.Rename(r.Context(), r.PathValue("name"), name, id)
 		respond(w, data, err)
 	})
 	scan := func(w http.ResponseWriter, r *http.Request) {

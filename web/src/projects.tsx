@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
-import { jsonBody } from "./api";
+import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
 import { collectDirectory, droppedFolder } from "./project-directory";
 import type { Directory } from "./project-directory";
@@ -11,6 +11,7 @@ import "./projects.css";
 
 type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
 export type Project = {
+  template_id?: string;
   template_name: string; latest_version: number | null; locked: boolean; auto_scan: boolean;
   directory_missing: boolean; has_updates: boolean; problem?: string; deployment_relations_verified: boolean;
 };
@@ -38,6 +39,10 @@ const messages: Record<string, string> = {
   relations_unverified: "部署关系待核实", version_unverified: "无法核实所有目标机的在用版本，请检查连接和部署记录",
   scope_changed: "保护范围已变化，请重新清理", directory_unavailable: "模板目录不可用",
   storage_error: "无法保存操作进度", name_mismatch: "模板名称与目录名称不一致",
+  invalid_name: "请输入有效的目录名，避免保留名称、路径分隔符和冒号。",
+  name_taken: "该名称已被其他模板或目录占用，请换一个名称。",
+  template_changed: "模板已变更，请关闭弹窗并刷新列表。",
+  migration_incomplete: "实例身份迁移尚未确认，请检查目标机连接后重试改名。",
   complete: "完整", pruned: "已清理", damaged: "已损坏", incomplete: "清理未完成",
 };
 const label = (value: string) => messages[value] ?? value;
@@ -127,6 +132,43 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
       <button className="button primary" disabled={busy || !selection || !name.trim()} onClick={() => void submit()}>
         {busy ? "处理中…" : check ? "确认覆盖" : "检查并上传"}
       </button>
+    </footer>
+  </Dialog>;
+}
+
+function RenameDialog({ api, item, close, saved }: {
+  api: Api; item: Project; close: () => void; saved: (name: string) => void;
+}) {
+  const [name, setName] = useState(item.template_name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const next = name.trim();
+  const disabled = busy || !next || next === item.template_name;
+  async function submit() {
+    if (disabled) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { data } = await api<Project>(project(item.template_name), {
+        method: "PATCH", ...jsonBody({ template_id: item.template_id, template_name: next }),
+      });
+      saved(data.template_name);
+    } catch (cause) {
+      const reason = cause instanceof ApiError && cause.details?.reason;
+      setError(typeof reason === "string" && messages[reason] ? new Error(label(reason)) : cause);
+    } finally { setBusy(false); }
+  }
+  return <Dialog title="重命名项目模板" busy={busy} close={close}>
+    <form className="dialog-body" id="rename-template" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <p>管理机上的目录「{item.template_name}」将同步改名。版本历史和工作负载绑定会保留。</p>
+      <label className="field">新模板名称<input autoFocus required value={name} disabled={busy}
+        onFocus={event => event.target.select()} onChange={event => { setName(event.target.value); setError(undefined); }} /></label>
+      <p className="muted">已部署或保留数据的实例须在线。系统会核验实例，并将旧身份文件迁移到模板 ID。中断后可重试，已迁移的身份会保留。</p>
+      <ErrorNotice error={error} />
+    </form>
+    <footer className="dialog-actions">
+      <button type="button" className="button" disabled={busy} onClick={close}>取消</button>
+      <button type="submit" form="rename-template" className="button primary" disabled={disabled}>{busy ? "正在核验并改名…" : "确认改名"}</button>
     </footer>
   </Dialog>;
 }
@@ -229,6 +271,7 @@ function ProjectList({ api, refresh, readOnly }: Props) {
   const [search, setSearch] = useState("");
   const [updatesOnly, setUpdatesOnly] = useState(false);
   const [upload, setUpload] = useState(false);
+  const [renaming, setRenaming] = useState<Project>();
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [prompt, setPrompt] = useState<DeleteCheck>();
   const [busy, setBusy] = useState(false);
@@ -280,7 +323,7 @@ function ProjectList({ api, refresh, readOnly }: Props) {
       {!!visible?.length && <div className="panel project-list">{visible.map(item => {
         const name = item.template_name;
         const url = project(name);
-        return <article className="project-row" key={name}>
+        return <article className="project-row" key={item.template_id ?? name}>
           <span className="resource-icon"><Icon name="package" size={17} /></span>
           <div className="project-name"><a className="resources-link" href={"#" + url}>{name}</a>
             <small>{item.directory_missing ? "目录缺失" : item.latest_version ? "最新登记版 " + item.latest_version : "尚未登记"}</small>
@@ -296,6 +339,11 @@ function ProjectList({ api, refresh, readOnly }: Props) {
               })} /> 每日检查</label>
             <a className="button ghost" href={"#" + url}><Icon name="clock" size={16} />版本历史</a>
             {!readOnly && <>
+              <button className="button ghost" aria-label={"重命名模板 " + name}
+                disabled={disabled || item.locked || item.directory_missing || item.deployment_relations_verified === false || !!item.problem}
+                onClick={() => { setRenaming(item); setMessage(""); setError(undefined); }}>
+                <Icon name="pencil" size={15} />重命名
+              </button>
               <button className="button" disabled={disabled || item.locked || item.directory_missing ||
                 editorScan.items.some(scan => scan.active && scan.progress?.items.some(i => i.template_name === name))}
                 onClick={() => scan(name)}>立即扫描</button>
@@ -317,6 +365,13 @@ function ProjectList({ api, refresh, readOnly }: Props) {
     </section>
     {upload && <UploadDialog api={api} limit={query.data?.meta?.max_artifact_size_bytes ?? 1073741824}
       close={() => setUpload(false)} uploaded={() => { setUpload(false); setMessage("上传完成，请点击「立即扫描」登记版本。"); reload(); }} />}
+    {renaming && <RenameDialog api={api} item={renaming} close={() => { setRenaming(undefined); reload(); }}
+      saved={name => {
+        setRenaming(undefined);
+        if (!name.toLowerCase().includes(term)) setSearch("");
+        setMessage("项目模板已重命名为「" + name + "」。");
+        reload();
+      }} />}
     {prompt && <DeleteDialog trigger={deleteTrigger} api={api} check={prompt} close={() => { setPrompt(undefined); reload(); }}
       removed={() => { setPrompt(undefined); setMessage("项目模板已删除。"); reload(); }} />}
   </div>;

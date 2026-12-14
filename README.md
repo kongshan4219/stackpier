@@ -7,7 +7,8 @@
 - 本仓库同时维护 **Go + SQLite 后端**和 **Web 控制台**。后端可通过 HTTP API、任务入口和自动化测试独立验收。Linux amd64 发布版将控制台静态文件嵌入同一个可执行文件。
 - 当前开发分支为 M6 第五阶段。已接入服务器监控、项目模板、二进制服务、systemd 常驻服务、定时任务、Docker Compose、任务查询和独立 Docker 卷管理。四类工作负载共用草稿、部署预览、逐版同步、日志、两种卸载和原地重部署。常驻服务可启停与重启。定时计划支持五段 Cron 和 OnCalendar，可单独启停或立即执行一次。Compose 在目标机准备镜像、按项目发布与启停，支持按服务查看各副本和日志。[M5 功能清单](docs/implemented-features.html)仅供查阅上一版。
 - 「清理历史版本」核对全部相关目标机，保留最早在用版及以后的正文、任务和恢复所需快照、全部版本清单。无法核实时暂缓。服务器详情中的「彻底删除」先统一检查，再逐项完全卸载，最后清除该服务器记录。保留项目模板、Docker 卷和外部挂载。仅在原机已销毁时额外确认只清记录。
-- **首次运行 M6 请使用全新的数据库路径**。结构版本 1、2 的 M6 库核验通过后自动升级到结构版本 3。程序拒绝旧库、空文件和无法核实的库，不自动迁移。请保留旧数据，另设新的 `db_path`。项目模板默认存放在 `<data_dir>/artifacts/`，可通过 `artifact_dir` 独立设置。Web 单次上传文件内容默认上限为 1 GiB，可配置 `max_artifact_size_bytes`。
+- **首次运行 M6 请使用全新的数据库路径**。结构版本 1 至 3 的 M6 库核验通过后自动升级到结构版本 4。程序拒绝 M5 及更早的库、空文件和无法核实的库。请保留旧数据，另设新的 `db_path`。项目模板默认存放在 `<data_dir>/artifacts/`，可通过 `artifact_dir` 独立设置。Web 单次上传文件内容默认上限为 1 GiB，可配置 `max_artifact_size_bytes`。
+- 「项目模板」中的「重命名」会同步更改管理机目录和工作负载引用，保留模板 UUID 及版本历史。已部署或保留数据的实例须全部在线并通过核验。旧实例的身份文件会在改名前迁移，操作中断后可重试。
 - 部署目标机需支持 SSH、SFTP、systemd、Python 3.8+ 与 Linux `renameat2`，使用 root 或可免密 sudo 的账号。定时任务还需要 `systemd-analyze calendar` 校验日历规则。Compose 使用本机 Docker Engine、Compose v2 插件与 `/var/run/docker.sock`。含 `build` 的服务还需要目标机具备构建能力。目标机不安装常驻代理。`deploy_timeout_sec` 默认 1800 秒，包含传输、拉取和构建。仅运行模式的 Compose 发布额外预留 `compose_wait_timeout_sec`，默认 120 秒。首次部署前可先查看[运行时约束](docs/spec/remote-runtime-spec.md#36-m6-目录成品运行时)。
 - Compose 模板选择项目内的一个普通文件作为入口。当前预览对 `include`、`extends` 和 `build.additional_contexts` 采取保守处理，无法核实快照边界时会阻止部署。`volumes_from` 暂不支持。两种卸载均保留 Docker 卷、镜像及外部挂载来源。
 - 前端源码、依赖锁文件和浏览器验收脚本位于 `web/`。开发与构建见 [Web 控制台](web/README.md)，API 联调见[前端对接说明](.agents/frontend-integration.md)。

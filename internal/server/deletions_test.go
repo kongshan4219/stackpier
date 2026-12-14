@@ -56,7 +56,7 @@ func deletionFixture(t *testing.T) (*Service, *testRemover) {
 	}
 	t.Cleanup(func() { db.Close() })
 	_, err = db.Exec(`INSERT INTO servers(id,name,host,username,auth_type,ssh_secret,created_at,updated_at) VALUES('a','Alpha','a','root','password','secret','',''),('b','Beta','b','root','password','secret','','');
- INSERT INTO project_templates(template_name) VALUES('demo');
+ INSERT INTO project_templates(template_name,template_id) VALUES('demo','c6572176-649e-498a-887f-59eaaef6ef5d');
  INSERT INTO tasks(id,server_id,action,status,created_at) VALUES('task','a','stop','succeeded','');
  INSERT INTO docker_volumes(id,server_id,endpoint,engine_id,name,first_seen_at,last_seen_at,state,state_at) VALUES('v','a','e','engine','volume','','','unknown','');`)
 	if err != nil {

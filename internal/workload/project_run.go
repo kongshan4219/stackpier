@@ -526,7 +526,8 @@ func (r *projectRun) syncStep(ctx context.Context, before driver.Site, s syncSte
 	w := &r.w
 	n := s.version.Number
 	plan := &driver.SyncPlan{ID: w.ID, Task: r.job.Task.ID, From: w.Synced, To: n, Ops: s.ops}
-	manifest := &driver.RemoteVersion{ID: w.ID, Task: r.job.Task.ID, Template: w.TemplateName, Version: n, Entries: s.version.Entries}
+	owner := identity(*w)
+	manifest := &driver.RemoteVersion{ID: w.ID, Task: r.job.Task.ID, Template: owner.Template, TemplateID: owner.TemplateID, Version: n, Entries: s.version.Entries}
 	previous := w.Runtime
 	w.Runtime.PriorPlanHash = ""
 	if before.Plan != nil {
@@ -744,7 +745,7 @@ func (o *Operations) acceptReceipt(ctx context.Context, w Workload, ref driver.W
 func publishedIntact(w Workload, s driver.Site) bool {
 	return s.Plan == nil && s.Manifest != nil && w.Runtime.knownManifest(s) && w.Runtime.knownRelease(s) && s.Release != nil && s.Release.Task == w.Runtime.ReleaseTask && s.Release.ID == w.ID &&
 		s.Release.Version == version(w.Deployed) && s.Release.Revision == w.DeployedRevision && s.Manifest.Task == w.Runtime.SyncTask &&
-		s.Manifest.Version == s.Release.Version && s.Manifest.Template == w.TemplateName && s.EnvSHA == w.Runtime.EnvSHA && s.UnitSHA == w.Runtime.UnitSHA &&
+		s.Manifest.Version == s.Release.Version && w.ownsManifest(s) && s.EnvSHA == w.Runtime.EnvSHA && s.UnitSHA == w.Runtime.UnitSHA &&
 		s.TimerSHA == w.Runtime.TimerSHA && (w.Type != TypeSystemdTimer || s.TimerSHA != "") &&
 		(s.UnitSHA != "" || w.Type == TypeDockerCompose && composeIntact(w, s)) && s.EnvSHA != "" && matchesFiles(s.Manifest.Entries, entriesByPath(s.Entries))
 }

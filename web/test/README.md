@@ -23,6 +23,8 @@ uv run --offline --with playwright --with asyncssh python -B test/loopback-publi
 
 第一组覆盖数据库回滚、丢失实例关系、身份文件、整机删除及回执失效。第二组覆盖表单、版本顺序、运行限制、Compose 与发布事务。两组各自使用临时 SQLite、回环 SSH 与模拟运行时。可将 `M6_CASE` 设为相应脚本末尾 `run_cases` 列出的单个用例名。完整复跑前取消该变量。
 
+从 `web/` 运行 `M6_CASE=rename uv run --offline --with playwright --with asyncssh python -B test/loopback-boundaries.py` 验证模板改名。用运行中和保留数据的实例核对离线保护、身份不符、并发操作、迁移回执丢失、重启重试、旧名复用及后续部署和卸载。可将 `STACKPIER_LEGACY_BINARY` 指向受信任的本机 M6 结构版本 3 可执行文件绝对路径，先用其副本部署，再切换到当前源码的打包版验证升级。
+
 ## M6 并发与整机删除
 
 从 `web/` 运行 `uv run --offline --with playwright --with asyncssh python -B test/loopback-concurrency.py`。使用本机 Chrome 时设置 `STACKPIER_BROWSER=chrome`。脚本只在临时目录运行打包版与两台回环 SSH/SFTP 目标，模拟 systemd，分别使用默认并发数和上限 2。它会强制结束自己启动的管理端，在同一数据目录重新启动，复核部署引用、清理和整机删除进度。

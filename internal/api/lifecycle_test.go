@@ -3,6 +3,8 @@ package api_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,6 +26,42 @@ func (b *binaryAPI) waitOperation(path string) map[string]any {
 	b.t.Fatal("operation timed out")
 	return nil
 }
+
+func TestRenameProjectWithDraft(t *testing.T) {
+	b := binaryFixture(t)
+	const path = "project-templates/one"
+	w := b.call("POST", "workloads", binaryDraft, 201)
+	id, ok := w["template_id"].(string)
+	if !ok || id == "" {
+		t.Fatalf("missing template id: %v", w["template_id"])
+	}
+	for _, body := range []string{
+		`{"template_name":"../bad"}`, `{"template_name":""}`, `{"template_name":"one"}`,
+		`{"template_name":null}`, `{"template_name":"other","auto_scan":true}`,
+		`{"template_name":"other","auto_scan":null}`, `{"template_name":null,"auto_scan":true}`,
+	} {
+		b.call("PATCH", path, body, 400)
+	}
+	b.call("PATCH", path, `{"template_name":"new","template_id":"another"}`, 409)
+	b.call("PATCH", path, `{"template_name":"new"}`, 409)
+	body := `{"template_name":"订单 服务","template_id":"` + id + `"}`
+	got := b.call("PATCH", path, body, 200)
+	if got["template_id"] != id || got["template_name"] != "订单 服务" || got["latest_version"] != w["latest_version"] {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(b.root, "one")); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	w2 := b.call("GET", "workloads/"+w["id"].(string), "", 200)
+	if w2["template_name"] != "订单 服务" || w2["template_id"] != id || w2["config_revision"] != w["config_revision"] {
+		t.Fatal(w2)
+	}
+	b.call("PATCH", path, body, 404)
+	b.add("one", "unrelated")
+	b.call("PATCH", path, `{"template_name":"new","template_id":"`+id+`"}`, 409)
+	b.call("POST", "workloads", strings.Replace(binaryDraft, `"slug":"test"`, `"slug":"second","template_id":"`+id+`"`, 1), 409)
+}
+
 func TestM6CleanupNoDeployment(t *testing.T) {
 	b := binaryFixture(t)
 	b.add("one", "v2")

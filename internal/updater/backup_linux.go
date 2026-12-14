@@ -255,7 +255,7 @@ func (i installation) compatible(dir, version string, verify bool) bool {
 	defer db.Close()
 	var gen string
 	var schema int
-	if db.QueryRow("SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &schema) != nil || gen != "M6" || schema < 1 || schema > 3 {
+	if db.QueryRow("SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &schema) != nil || gen != "M6" || schema < 1 || schema > 4 {
 		return false
 	}
 	if !verify {

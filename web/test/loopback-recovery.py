@@ -162,7 +162,7 @@ async def exercise(root, pw, targets, initial):
                 await call(path, method="DELETE", want=409)
             await run(path)
             assert target.record("identity") == dict(server_id=server["id"], workload_id=w["id"],
-                                                    slug="demo", type="binary", template_name="demo")
+                                                    slug="demo", type="binary", template_id=w["template_id"])
             target.verify_files(versions[0])
         identity = a.record("identity")
         for i in (2, 3, 4):

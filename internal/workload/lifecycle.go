@@ -59,7 +59,7 @@ func (o *Operations) HistoryBoundary(ctx context.Context, name string) (int64, s
 		}
 		site, err := o.inspectHistory(ctx, w, false)
 		if err != nil || !site.Exists || site.Manifest == nil || site.Release == nil || !w.Runtime.knownManifest(site) || !w.Runtime.knownRelease(site) || !w.Runtime.knownUnit(site) ||
-			site.Manifest.Template != name || site.Release.ID != w.ID || site.Manifest.Version < *w.Deployed || site.Release.Version < *w.Deployed ||
+			!w.ownsManifest(site) || site.Release.ID != w.ID || site.Manifest.Version < *w.Deployed || site.Release.Version < *w.Deployed ||
 			!w.Runtime.knownPlan(site) || site.Unit == "" || site.Unit == "unknown" || site.Unit == "absent" ||
 			w.Type == TypeDockerCompose && (site.Compose == nil || len(site.Compose.Proof.IDs) == 0) ||
 			w.Type != TypeDockerCompose && (site.UnitSHA == "" || w.Type == TypeSystemdTimer && site.TimerSHA == "") {
@@ -152,6 +152,9 @@ func (o *Operations) RemoveForServer(ctx context.Context, id string, precheck bo
 	w, err := o.workloads.Get(ctx, id)
 	if err != nil {
 		return err
+	}
+	if w.TemplateIdentity == "migrating" || o.workloads.templates.Renaming(w.TemplateName) {
+		return projectConflict("template_busy")
 	}
 	ref, _, _, err := o.reference(ctx, w)
 	if err != nil {

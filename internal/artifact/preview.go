@@ -89,10 +89,10 @@ func (p *Projects) preview(ctx context.Context, name string, deleting bool) (pro
 	return state, item, blocks, nil
 }
 func (p *Projects) uploadPreview(ctx context.Context, name string) (UploadPreview, projectState, error) {
-	state, _, blocks, err := p.preview(ctx, name, false)
+	state, item, blocks, err := p.preview(ctx, name, false)
 	result := UploadPreview{Blockers: blocks, Confirm: state.changed()}
 	if err == nil && len(blocks) == 0 {
-		result.Token = p.sign("upload", name, fingerprint(state))
+		result.Token = p.sign("upload", name, fingerprint([]any{item.ID, state}))
 	}
 	return result, state, err
 }
@@ -147,7 +147,7 @@ func (p *Projects) previewDelete(ctx context.Context, name string) (DeletePrevie
 		result.Blockers = append(result.Blockers, Blocker{"task_active", "存在在途任务或未完成的恢复。"})
 	}
 	if len(result.Blockers) == 0 {
-		result.Token = p.sign("delete", name, fingerprint([]any{result, state, item.Latest}))
+		result.Token = p.sign("delete", name, fingerprint([]any{result, state, item.ID, item.Latest}))
 	}
 	return result, nil
 }

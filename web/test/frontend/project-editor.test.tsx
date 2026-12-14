@@ -193,7 +193,7 @@ it.each(["binary", "systemd_service", "systemd_timer", "docker_compose"] as cons
     const writes: unknown[] = [];
     const api = mockApi((path, options) => {
       if (path === "/servers") return [{ id: "s", name: "server" }];
-      if (path === "/project-templates") return ["one", "two"].map(template_name => ({ template_name, latest_version: 1 }));
+      if (path === "/project-templates") return ["one", "two"].map(template_name => ({ template_name, template_id: "id-" + template_name, latest_version: 1 }));
       if (path.endsWith("/versions/1")) return { entries };
       if (path === "/workloads/w" && options.method === "PATCH") {
         writes.push(JSON.parse(String(options.body)));
@@ -226,7 +226,7 @@ it.each(["binary", "systemd_service", "systemd_timer", "docker_compose"] as cons
     change("变量名", "MODE");
     change("变量值", "local");
     click("保存配置");
-    expect(writes).toEqual([{ template_name: "two", description: "edited", env_json: { MODE: "local" },
+    expect(writes).toEqual([{ template_name: "two", template_id: "id-two", description: "edited", env_json: { MODE: "local" },
       spec_json: expect.any(Object) }]);
   });
 

@@ -19,6 +19,7 @@
 [M6 HTTP API §4.7](../docs/spec/api-protocol-spec.md#47-m6-接口协议) 已接入项目模板、历史清理、彻底删除服务器、二进制服务、systemd 常驻服务、定时任务、Docker Compose 与共用部署流程。下文「HTTP 客户端」及后续章节仍按 M0–M5 编写。
 
 - 使用 `/api/v1/project-templates` 管理项目模板。列表、目录上传、版本清单和工作负载表单统一使用 `template_name`，路径中的 `{name}` 取模板名称。`project_name` 仅表示 Docker Compose 项目名，不能从卷挂载记录反推模板名称。
+- 在「项目模板」中使用 `PATCH /api/v1/project-templates/{name}` 改名，路径取当前名称，正文提交新 `template_name` 和列表返回的 `template_id`。直接放入的未索引目录没有 ID 时省略。改名与 `auto_scan` 分开提交。提示用户所有已写入目标机的实例都须在线，旧身份会迁移到 UUID。成功后按新名称刷新，失败时保留输入并展示原因，不自动重试。创建工作负载或草稿改选模板时随名称提交选中的 ID，避免误用现在占用旧名的其他模板。
 - 扫描和清理历史按操作 ID 查询 `/api/v1/template-operations/{id}`。工作负载按实例 ID 访问 `/api/v1/workloads/{id}`，部署等动作按任务 ID 查询 `/api/v1/tasks/{id}`。
 - 手动扫描和历史清理受理后，按站点保留尚需查询的 `data.operation_id`，重新打开页面时用原 ID 恢复查询。按[HTTP 协议 §4.7](../docs/spec/api-protocol-spec.md#模板操作进度)展示逐项结果。扫描 `completed` 时仍须区分新登记、未变化、跳过和失败。清理展示逐版进度及暂缓或停止原因。管理机重启导致的 `interrupted` 显示为中断，不自动再次提交。
 - 同一站点多个标签页发起的操作按 ID 分别保存。重开页面时逐项查询，完成、关闭结果或重试读取只影响对应操作。恢复其他表单的进度时不得自动替当前表单选择模板。

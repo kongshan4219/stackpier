@@ -6,6 +6,8 @@
 
 在「项目模板」中选择或拖入一个目录，确认上传后点击「立即扫描」登记版本。选择目录需要浏览器支持完整枚举，浏览器的目录选择器通常需要 HTTPS 或本机地址。模板的任何一层包含 `.history`、`.pruned`、`.stackpier-scan`、`.stackpier-lock` 或 `version.json` 都会导致整次上传被拒绝。版本页仅展示清单，不提供下载。
 
+在模板列表点击「重命名」可同步修改管理机目录名。模板 ID、版本和工作负载绑定保持不变。所有已部署或保留数据的实例须在线，旧实例会先迁移身份文件。中断后检查连接并重试改名。请勿手动移动模板目录。
+
 在 `web/` 下可用 `uv run --with playwright --with asyncssh python -B test/browser-projects.py` 验证打包版目录流程。默认使用 Playwright Chromium，可将环境变量 `STACKPIER_BROWSER` 设为 `chrome` 使用已安装的 Chrome。测试在临时目录构建后端并绑定回环地址，用浏览器私有目录替代系统文件对话框。
 
 在同一目录执行 `uv run --with playwright --with asyncssh python -B test/browser-binary.py`，验证三类 systemd 负载的草稿、预览、部署、控制、中断恢复和卸载。定时任务覆盖日历规则、手动触发、执行中拒绝部署、暂停竞争和发布失败后的停用结果。使用打包版、临时回环 SSH/SFTP 和隔离目录。测试替代目标机的 systemd、日历解析、日志、宿主路径检查及 Linux 原子移动和目录刷盘操作。仍需在独立 Linux 目标机验收系统级行为。
