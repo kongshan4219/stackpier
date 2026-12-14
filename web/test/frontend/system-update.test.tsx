@@ -7,7 +7,7 @@ const status = { current_version: "v0.3.0", enabled: true, operation: null };
 const release = { version: "v0.4.0", newer: true, installable: true, notes: "<img src=x onerror=alert(1)>", published_at: "2026-12-01T12:00:00Z" };
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 
-it("检查后展示纯文本，取消不会升级，确认只提交目标版本", async () => {
+it("检查后原样展示 HTML 文本，取消不会升级，确认只提交目标版本", async () => {
   const bodies: unknown[] = [];
   const api = mockApi((path, options) => {
     if (path.endsWith("/latest")) return release;
@@ -103,4 +103,71 @@ it("提交回执丢失时自动核实结果，不重复提交", async () => {
   await screen.findByText("升级成功", {}, { timeout: 3000 });
   expect(screen.queryByText("回执丢失")).toBeNull();
   expect(writes).toEqual(1);
+});
+
+async function renderNotes(notes: string) {
+  const api = mockApi(path => path.endsWith("/latest") ? { ...release, notes } : status);
+  const { container } = render(<SystemUpdatePage api={api} refresh={0} />);
+  await screen.findByText(status.current_version);
+  await click("检查更新");
+  await screen.findByRole("heading", { name: "发行说明" });
+  return container.querySelector(".update-notes")!;
+}
+
+it("将发行说明中的标题、列表、强调、代码、表格和链接排版", async () => {
+  const notes = await renderNotes([
+    "### 发行说明", "", "**从旧版升级前请先备份。**", "",
+    "- [x] 检查 `db_path`", "- [ ] *升级*后验证服务", "",
+    "> 保留项目模板", "", "```sh", "echo '<input>'", "```", "",
+    "| 模块 | 版本 |", "| --- | --- |", "| 控制台 | v0.3.1 |", "",
+    "[安装与升级说明](https://github.com/kongshan4219/stackpier/blob/v0.3.1/README.md#安装)",
+  ].join("\n"));
+  expect(notes.querySelector("strong")?.textContent).toBe("从旧版升级前请先备份。");
+  expect(notes.querySelectorAll("li")).toHaveLength(2);
+  expect(notes.querySelector("li code")?.textContent).toBe("db_path");
+  expect(notes.querySelector("li")?.textContent).toContain("☑");
+  expect(notes.querySelector("em")?.textContent).toBe("升级");
+  expect(notes.querySelector("blockquote")?.textContent).toContain("保留项目模板");
+  expect(notes.querySelector("pre code")?.textContent).toContain("echo '<input>'");
+  expect(notes.querySelector("input")).toBeNull();
+  expect(screen.getByRole("cell", { name: "控制台" })).toBeTruthy();
+  const link = screen.getByRole("link", { name: "安装与升级说明" });
+  expect(link.getAttribute("href")).toContain("https://github.com/kongshan4219/stackpier/blob/v0.3.1/README.md#");
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(link.getAttribute("rel")).toContain("noopener");
+  expect(link.getAttribute("rel")).toContain("noreferrer");
+});
+
+it("不执行 HTML、不加载图片，非 HTTPS 或含凭据的链接仅显示文字", async () => {
+  const unsafe = [
+    "javascript:alert(1)", "JaVaScRiPt&#58;alert(1)", "data:text/html,attack", "//example.com",
+    "http://example.com", "/api/v1/health", "#/servers", "https://user:pass@example.com", "file:///test",
+    "https://[invalid", "https://user@example.com", "mailto:test@example.com",
+  ];
+  const notes = await renderNotes([
+    "### 发行说明", "<script>alert(1)</script>", "",
+    "<img src=x onerror=alert(1)>", "", '<a href="https://example.com">伪装</a>', "",
+    "![图片说明](https://example.com/tracker.png)", "",
+    ...unsafe.map((url, i) => " [不安全链接" + i + "](" + url + ") "),
+    "", "https://github.com/kongshan4219/stackpier/releases",
+  ].join("\n"));
+  expect(notes.querySelector("script, img, iframe, svg, object, embed, [onerror]")).toBeNull();
+  expect(notes.textContent).toContain("<script>alert(1)</script>");
+  expect(notes.textContent).toContain("图片说明");
+  unsafe.forEach((_, i) => expect(notes.textContent).toContain("不安全链接" + i));
+  expect(notes.querySelectorAll("a")).toHaveLength(1);
+  expect(notes.querySelector("a")?.href).toBe("https://github.com/kongshan4219/stackpier/releases");
+});
+
+it("普通文本保留原有换行", async () => {
+  const notes = await renderNotes("### 发行说明\n\n第一行\n第二行");
+  expect(notes.querySelector("p")?.textContent).toBe("第一行\n第二行");
+});
+
+it("空白日志保留占位提示", async () => {
+  const api = mockApi(path => path.endsWith("/latest") ? { ...release, notes: "  \n " } : status);
+  render(<SystemUpdatePage api={api} refresh={0} />);
+  await screen.findByText(status.current_version);
+  await click("检查更新");
+  await screen.findByText("此版本未提供更新日志。");
 });

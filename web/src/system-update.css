@@ -26,7 +26,22 @@
 .update-link { gap: 6px; }
 .update-release { justify-content: space-between; }
 .update-release strong { font-size: 17px; }
-.update-notes { margin-top: 18px; white-space: pre-wrap; line-height: 1.85; }
+.update-notes { margin-top: 18px; line-height: 1.75; }
+.update-notes :is(h3, h4, h5, h6) { margin: 20px 0 8px; font-size: 15px; line-height: 1.5; }
+.update-notes :is(p, ul, ol, pre, blockquote, .table-scroll) { margin: 10px 0; }
+.update-notes p { white-space: pre-line; }
+.update-notes :is(ul, ol) { padding-inline-start: 1.5em; }
+.update-notes li + li { margin-top: 5px; }
+.update-notes li::marker { color: var(--muted); }
+.update-notes a { text-decoration: underline; }
+.update-notes blockquote { padding-inline-start: 14px; border-left: 3px solid var(--control); color: var(--muted); }
+.update-notes hr { margin: 18px 0; border: 0; border-top: 1px solid var(--border); }
+.update-notes code { font-size: 13px; }
+.update-notes :not(pre) > code { padding: 2px 5px; border-radius: 4px; background: var(--soft); }
+.update-notes pre { padding: 12px 14px; overflow-x: auto; background: var(--soft); border-radius: var(--control-radius); }
+.update-notes .table-scroll { border: 1px solid var(--border); border-radius: var(--control-radius); }
+.update-notes > :first-child { margin-top: 0; }
+.update-notes > :last-child { margin-bottom: 0; }
 .update-empty {
   display: grid; justify-items: center; gap: 12px; text-align: center; padding: 52px 20px;
   font-size: 13px; color: var(--muted);

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { Dialog } from "./projects";
 import { useQuery } from "./query";
 import { Badge, ErrorNotice, formatDate, Icon } from "./ui";
 import "./system-update.css";
 
+const ReleaseNotes = lazy(() => import("./release-notes"));
 const path = "/system/update";
 const phases = {
   downloading: ["正在下载更新", "deploying"],
@@ -24,6 +25,24 @@ type Operation = {
 type LocalStatus = { current_version: string; enabled: boolean; reason: string; operation: Operation | null };
 type Release = { version: string; published_at: string; notes: string; url: string; newer: boolean; installable: boolean };
 type Props = { api: Api; refresh: number; readOnly?: boolean };
+
+// A missing JS chunk or malformed release must not take down the update controls.
+class UpdateNotes extends Component<{ notes: string }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    const { notes } = this.props;
+    if (!notes.trim()) return "此版本未提供更新日志。";
+    if (this.state.failed) return <div style={{ whiteSpace: "pre-wrap" }}>{notes}</div>;
+    return <Suspense fallback={<span role="status">正在加载更新日志…</span>}>
+      <ReleaseNotes notes={notes} />
+    </Suspense>;
+  }
+}
 
 function UpdateRecord({ operation, offline }: { operation: Operation; offline: boolean }) {
   const { status, previous_version, version, updated_at, backup, message } = operation;
@@ -143,7 +162,7 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
             onClick={() => setConfirm(true)}><Icon name="download" size={15} />立即升级</button>}
         </div>
         {newer && !release.installable && <p className="update-warning">此版本缺少安装包或校验文件，暂时无法升级。</p>}
-        <div className="update-notes">{release.notes.trim() || "此版本未提供更新日志。"}</div>
+        <div className="update-notes"><UpdateNotes notes={release.notes} /></div>
       </div> : <div role="status" className="update-empty">
         <Icon name="file-text" size={26} />
         <p>{checking ? "正在获取最新正式版…" : "检查更新后，可在这里查看最新正式版的发布说明。"}</p>

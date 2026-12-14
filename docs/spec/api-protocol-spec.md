@@ -686,7 +686,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | 方法与路径 | 成功响应 data |
 | --- | --- |
 | GET `/system/update` | 200，`current_version`、`enabled`、`reason`、`operation`。版本未知用空字符串，无记录用 null。 |
-| GET `/system/update/latest` | 200，`version`、`published_at`、`notes`（纯文本）、`url`、`newer`、`installable`（发行资产齐全）。 |
+| GET `/system/update/latest` | 200，`version`、`published_at`、`notes`（发行说明原文字符串，可含 Markdown）、`url`、`newer`、`installable`（发行资产齐全）。 |
 | POST `/system/update` | 仅接收 JSON `{"version":"vX.Y.Z"}`。202 返回已受理操作，随后轮询本机状态。 |
 
 操作包含 `version`、`previous_version`、`status`、`updated_at`、`backup`、`message`。进度为 `downloading`、`backing_up`、`installing`、`verifying`、`rolling_back`，终态为 `succeeded`、`failed`、`rolled_back` 或 `recovery_required`。记录和错误不含令牌、上游原文或命令输出。
