@@ -72,8 +72,6 @@ function UpdateRecord({ operation, offline }: { operation: Operation; offline: b
 export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
   const query = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<LocalStatus>(path, { signal })).data, [api]), refresh);
-  const [release, setRelease] = useState<Release>();
-  const [checking, setChecking] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -85,7 +83,13 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
     (!lostReceipt.before.operation || op.updated_at !== lostReceipt.before.operation.updated_at);
   const running = !!op && !["succeeded", "rolled_back", "failed", "recovery_required"].includes(op.status);
   const blocked = running || op?.status === "recovery_required";
-  const busy = checking || submitting || running || reconciling;
+  const busy = submitting || running || reconciling;
+  const canCheck = !!local && !running && !reconciling;
+  const latest = useQuery(useCallback(async (signal: AbortSignal) => {
+    if (canCheck) return (await api<Release>(path + "/latest", { signal })).data;
+  }, [api, canCheck]), refresh);
+  const checking = canCheck && latest.loading;
+  const release = canCheck && !checking && !latest.error ? latest.data : undefined;
   const newer = release?.newer && release.version !== local?.current_version;
   const canInstall = local?.enabled && local.self_update && !readOnly && !blocked && newer && release?.installable;
 
@@ -96,34 +100,24 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
     return () => window.clearTimeout(timer);
   }, [query.loading, query.reload, running, reconciling]);
 
-  async function check() {
-    setChecking(true);
+  function check() {
     setLostReceipt(undefined);
     setError(undefined);
-    setRelease(undefined);
-    try {
-      const latest = await api<Release>(path + "/latest");
-      setRelease(latest.data);
-      query.reload();
-    } catch (e) {
-      setError(e);
-    } finally {
-      setChecking(false);
-    }
+    query.reload();
+    latest.reload();
   }
 
   async function submit(endpoint: string, version: string) {
     const restoring = endpoint !== path;
     if (!local?.enabled || busy || blocked || readOnly || (!restoring && !canInstall)) return;
     setLostReceipt(undefined);
-    if (restoring) setRelease(undefined);
     setSubmitting(true);
     setError(undefined);
     try {
       const { data } = await api<Operation>(endpoint, { method: "POST", ...jsonBody({ version }) });
       query.replace({ ...local, operation: data });
     } catch (e) {
-      setRelease(undefined);
+      latest.replace(undefined);
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) setError(e);
       else setLostReceipt({ before: local, version, restoring, error: e });
       query.reload();
@@ -141,7 +135,7 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
           <div><p>StackPier 管理端 · 当前版本</p>
             <h2>{local ? local.current_version || "版本未知" : query.error ? "读取失败" : "正在读取…"}</h2></div>
         </div>
-        <button className={canInstall ? "button" : "button primary"} disabled={busy || !local} onClick={check}>
+        <button className={canInstall ? "button" : "button primary"} disabled={busy || checking || !local} onClick={check}>
           <Icon name={checking ? "loader" : "refresh"} size={15} />{checking ? "正在检查…" : "检查更新"}
         </button>
       </div>
@@ -178,7 +172,10 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
         <div className="update-notes"><UpdateNotes notes={release.notes} /></div>
       </div> : <div role="status" className="update-empty">
         <Icon name="file-text" size={26} />
-        <p>{checking ? "正在获取最新正式版…" : "检查更新后，可在这里查看最新正式版的发布说明。"}</p>
+        {canCheck && !!latest.error && <ErrorNotice error={latest.error} />}
+        <p>{running || reconciling ? "操作完成后将自动获取更新日志。" :
+          !local ? "等待读取本机状态。" :
+          latest.error || error ? "点击「检查更新」重试。" : "正在获取最新正式版…"}</p>
       </div>}
     </section>
     {confirm && release && local && <Dialog title="升级 StackPier 管理端" close={() => setConfirm(false)} busy={submitting}>

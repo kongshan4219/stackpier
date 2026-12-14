@@ -7,7 +7,7 @@
 
 ## 系统更新
 
-- `#/system-update` 使用[HTTP API §4.8](../docs/spec/api-protocol-spec.md#48-系统更新)。主密钥只发送给本站 API。进入页面和刷新读取 `GET /system/update`，用户主动检查时才请求 `GET /system/update/latest`。
+- `#/system-update` 使用[HTTP API §4.8](../docs/spec/api-protocol-spec.md#48-系统更新)。主密钥只发送给本站 API。进入或刷新页面时读取 `GET /system/update`，自动请求一次 `GET /system/update/latest` 显示最新正式版说明。「检查更新」可手动刷新或重试。升级、回滚和核实提交回执期间只轮询本机状态。
 - `notes` 是不可信的 Markdown 原文。仅渲染允许的元素，保留 HTML 字面文本，禁止加载图片。只允许无凭据的绝对 HTTPS 链接，以 `noopener noreferrer` 在新标签页打开。空日志保留提示。
 - `enabled` 表示已安装更新服务。仅在 `self_update=true`、目标版本更高、程序与安装脚本及校验清单齐全、当前无更新或恢复阻塞时允许升级。旧服务仍可检查更新和管理已有备份，按 `reason` 提示管理员首次运行新版安装脚本。确认时说明管理端、更新服务和 systemd 配置会一同切换或恢复。确认后向 `POST /system/update` 提交目标 `version`。202 表示已受理。轮询本机状态，重启断线期间保留进度并重连，不自动重发写请求。区分升级成功、未切换失败、已回滚和需要人工恢复。
 

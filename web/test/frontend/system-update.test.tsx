@@ -1,13 +1,37 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { SystemUpdatePage } from "../../src/system-update";
-import { mockApi } from "./component-api";
+import { deferred, mockApi } from "./component-api";
 
 const status = { current_version: "v0.3.0", enabled: true, self_update: true, operation: null };
 const release = { version: "v0.4.0", newer: true, installable: true, notes: "<img src=x onerror=alert(1)>", published_at: "2026-12-01T12:00:00Z" };
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 
-it("检查后原样展示 HTML 文本，取消不会升级，确认只提交目标版本", async () => {
+it("进入、刷新页面和手动检查各读取一次正式版，离开页面取消未完成的请求", async () => {
+  const pending = deferred<typeof release>();
+  const signals: AbortSignal[] = [];
+  const api = mockApi((path, options) => {
+    expect(options.method ?? "GET").toBe("GET");
+    if (path === "/system/update") return status;
+    expect(path).toBe("/system/update/latest");
+    signals.push(options.signal!);
+    return signals.length === 3 ? pending.promise : { ...release, notes: `说明 ${signals.length}` };
+  });
+  const view = render(<SystemUpdatePage api={api} refresh={0} />);
+  await screen.findByText("说明 1");
+  view.rerender(<SystemUpdatePage api={api} refresh={1} />);
+  await screen.findByText("说明 2");
+  await click("检查更新");
+  await screen.findByText("正在获取最新正式版…");
+  expect(screen.getByRole("button", { name: "正在检查…" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "查看备份" }).hasAttribute("disabled")).toBe(false);
+  expect(signals).toHaveLength(3);
+  view.unmount();
+  expect(signals[2].aborted).toBe(true);
+  pending.resolve(release);
+});
+
+it("自动展示 HTML 原文，取消不会升级，确认只提交目标版本", async () => {
   const bodies: unknown[] = [];
   const api = mockApi((path, options) => {
     if (path.endsWith("/latest")) return release;
@@ -19,7 +43,6 @@ it("检查后原样展示 HTML 文本，取消不会升级，确认只提交目�
   });
   render(<SystemUpdatePage api={api} refresh={0} />);
   await screen.findByText("v0.3.0");
-  await click("检查更新");
   expect(await screen.findByText(release.notes)).toBeTruthy();
   await click("立即升级");
   expect(screen.getByRole("dialog").textContent).toMatch(/更新服务.*systemd/);
@@ -36,7 +59,6 @@ it("旧更新服务可查看备份和日志，但不能仅升级主程序", asyn
     { ...status, self_update: false, reason: "请管理员运行新版安装脚本" });
   render(<SystemUpdatePage api={api} refresh={0} />);
   await screen.findByText(/请管理员运行新版安装脚本/);
-  await click("检查更新");
   await screen.findByText(release.notes);
   expect(screen.queryByRole("button", { name: "立即升级" })).toBeNull();
   expect(screen.getByRole("button", { name: "查看备份" })).toBeTruthy();
@@ -51,7 +73,6 @@ it("断网后可重试，未安装更新服务时仍可查看日志", async () =
   });
   render(<SystemUpdatePage api={api} refresh={0} />);
   await screen.findByText("需要安装更新服务");
-  await click("检查更新");
   await screen.findByText(/网络不可用/);
   fail = false;
   await click("检查更新");
@@ -61,7 +82,12 @@ it("断网后可重试，未安装更新服务时仍可查看日志", async () =
 
 it("返回页面后重连，恢复时展示旧版本和备份，不重发升级", async () => {
   let reads = 0, writes = 0;
-  const api = mockApi((_, options) => {
+  let checks = 0;
+  const api = mockApi((path, options) => {
+    if (path.endsWith("/latest")) {
+      checks++;
+      return release;
+    }
     if (options.method === "POST") writes++;
     if (++reads === 2) throw new Error("服务重启");
     return { ...status, operation: {
@@ -72,7 +98,10 @@ it("返回页面后重连，恢复时展示旧版本和备份，不重发升级"
   render(<SystemUpdatePage api={api} refresh={0} />);
   await screen.findByText("正在验证服务");
   await screen.findByText(/正在自动重连/, {}, { timeout: 3000 });
+  expect(checks).toBe(0);
   await screen.findByText("已回滚", {}, { timeout: 3000 });
+  await screen.findByText(release.notes);
+  expect(checks).toBe(1);
   expect(screen.getByText("/backups/test")).toBeTruthy();
   expect(writes).toEqual(0);
 });
@@ -86,7 +115,6 @@ it("同一版本、缺失资产和手工恢复状态均不允许安装", async (
     const api = mockApi(path => path.endsWith("/latest") ? latest : { ...status, operation });
     const view = render(<SystemUpdatePage api={api} refresh={0} />);
     await screen.findByText(status.current_version);
-    await click("检查更新");
     await screen.findByText(release.notes);
     expect(screen.queryByRole("button", { name: "立即升级" })).toBeNull();
     view.unmount();
@@ -109,7 +137,6 @@ it("提交回执丢失时自动核实结果，不重复提交", async () => {
   });
   render(<SystemUpdatePage api={api} refresh={0} />);
   await screen.findByText(status.current_version);
-  await click("检查更新");
   await click("立即升级");
   await click("确认升级");
   await screen.findByText("升级成功", {}, { timeout: 3000 });
@@ -121,7 +148,6 @@ async function renderNotes(notes: string) {
   const api = mockApi(path => path.endsWith("/latest") ? { ...release, notes } : status);
   const { container } = render(<SystemUpdatePage api={api} refresh={0} />);
   await screen.findByText(status.current_version);
-  await click("检查更新");
   await screen.findByRole("heading", { name: "发行说明" });
   return container.querySelector(".update-notes")!;
 }
@@ -180,7 +206,6 @@ it("空白日志保留占位提示", async () => {
   const api = mockApi(path => path.endsWith("/latest") ? { ...release, notes: "  \n " } : status);
   render(<SystemUpdatePage api={api} refresh={0} />);
   await screen.findByText(status.current_version);
-  await click("检查更新");
   await screen.findByText("此版本未提供更新日志。");
 });
 
@@ -192,6 +217,7 @@ const snapshot = {
 it("备份管理显示保护原因，仅在确认后删除指定快照并刷新", async () => {
   const deleted: string[] = [];
   const api = mockApi((path, options) => {
+    if (path.endsWith("/latest")) throw new Error("正式版查询失败");
     if (options.method === "DELETE") {
       deleted.push(path);
       return { id: snapshot.id };
@@ -201,6 +227,7 @@ it("备份管理显示保护原因，仅在确认后删除指定快照并刷新"
     return status;
   });
   render(<SystemUpdatePage api={api} refresh={0} />);
+  await screen.findByText(/正式版查询失败/);
   await click("查看备份");
   await screen.findByText("恢复中，已保护");
   expect(screen.getAllByRole("button", { name: "删除" })[1].hasAttribute("disabled")).toBe(true);
@@ -216,6 +243,7 @@ it("备份管理显示保护原因，仅在确认后删除指定快照并刷新"
 it("手动回滚明确覆盖范围，回执丢失后只读核实结果", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
+    if (path.endsWith("/latest")) return release;
     if (path.endsWith("/backups")) return [snapshot];
     if (options.method === "POST") {
       writes.push([path, JSON.parse(String(options.body))]);
@@ -243,6 +271,5 @@ it("旧版更新服务不可管理备份，仍可检查正式版", async () => {
   render(<SystemUpdatePage api={api} refresh={0} />);
   await click("查看备份");
   await screen.findByText(/请管理员重新运行安装脚本/);
-  await click("检查更新");
   await screen.findByText(release.notes);
 });
