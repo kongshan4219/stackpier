@@ -17,14 +17,19 @@ type healthPayload struct {
 
 // NewRouter builds the M0 HTTP router with health, auth verification, optional
 // extension routes registered via register, and global Bearer Token middleware.
-func NewRouter(masterKey string, logger *slog.Logger, register func(mux *http.ServeMux)) http.Handler {
+func NewRouter(masterKey string, logger *slog.Logger, register func(mux *http.ServeMux), updates ...*SystemUpdates) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", healthHandler)
 	mux.HandleFunc("GET /api/v1/auth/verify", auth.VerifyHandler)
 	if register != nil {
 		register(mux)
 	}
-	return auth.Middleware(masterKey, logger)(wrapMuxWithJSONNotFound(mux))
+	handler := wrapMuxWithJSONNotFound(mux)
+	if len(updates) > 0 {
+		updates[0].register(mux)
+		handler = updates[0].guard(handler)
+	}
+	return auth.Middleware(masterKey, logger)(handler)
 }
 
 func RegisterSystemdRoutes(mux *http.ServeMux, r *systemd.Runtime) {

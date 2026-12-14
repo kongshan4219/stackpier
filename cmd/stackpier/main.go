@@ -204,7 +204,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		api.RegisterServerRoutes(mux, serverSvc)
 		api.RegisterMetricsRoutes(mux, monitorSvc)
 		api.RegisterSystemdRoutes(mux, workloads)
-	})
+	}, api.NewSystemUpdates(db, filepath.Dir(opts.configPath)))
 
 	listenAddr := cfg.ListenAddr
 	if opts.listenAddrOverride != "" {

@@ -82,7 +82,7 @@ publish:
 	printf 'Package ready: %s\n' "$$out"
 	cd "$$work/assets"
 	gh release create "$$tag" $(ASSET) install.sh SHA256SUMS --repo $(RELEASE_REPO) \
-	  --verify-tag --draft --prerelease=$$PRERELEASE --title "StackPier $$tag" --notes "StackPier $$tag (Linux amd64)"
+	  --verify-tag --draft --prerelease=$$PRERELEASE --title "StackPier $$tag" --generate-notes
 	verify="$$work/verify"
 	mkdir "$$verify"
 	gh release download "$$tag" --repo $(RELEASE_REPO) --dir "$$verify" \

@@ -236,8 +236,9 @@ set -eu
 [[ $1 == committed ]] || exit 0
 while read -r old new ref; do
     [[ $ref == refs/tags/* ]] || continue
-    git push --quiet "$PUBLISH_REMOTE" "$new:$ref"
-    printf 'competitor %s\n' "$ref" >> "$PUBLISH_STATE/events"
+    # Git runs this hook from the fixture checkout. Some launchers filter its environment.
+    git push --quiet ../remote.git "$new:$ref"
+    printf 'competitor %s\n' "$ref" >> ../state/events
 done
 SH
     chmod +x .git/hooks/reference-transaction

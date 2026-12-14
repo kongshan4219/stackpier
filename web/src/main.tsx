@@ -9,6 +9,7 @@ import { QuickJump } from "./quick-jump";
 import { trackScrollbars } from "./scrollbars";
 import { Overview } from "./overview";
 import { ProjectsPage } from "./projects";
+import { SystemUpdatePage } from "./system-update";
 import { TasksPage } from "./resources";
 import { WorkloadsPage } from "./instance-workloads";
 import { ServersPage } from "./servers";
@@ -27,6 +28,7 @@ const pages = {
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
   "project-templates": { title: "项目模板", detail: "版本历史", icon: "package" },
   volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
+  "system-update": { title: "系统更新", detail: "系统更新", icon: "arrow-down-to-line" },
   tasks: { title: "任务记录", detail: "任务详情", icon: "clipboard-list" },
 } as const;
 
@@ -38,13 +40,14 @@ type Theme = "light" | "dark";
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
   { label: "资源与任务", pages: ["project-templates", "volumes", "tasks"] },
+  { label: "系统", pages: ["system-update"] },
 ];
 
 function readRoute(): Route {
   const [name, item] = location.hash.replace(/^#\/?/, "").split("/");
   if (!Object.hasOwn(pages, name)) return { page: "overview" };
   const page = name as Page;
-  if (!item || page === "overview") return { page };
+  if (!item || page === "overview" || page === "system-update") return { page };
   try { return { page, id: decodeURIComponent(item) }; }
   catch { return { page }; }
 }
@@ -265,7 +268,7 @@ function App() {
     setRestoreError(undefined);
   }
 
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, tasks: TasksPage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, tasks: TasksPage, "system-update": SystemUpdatePage };
   const View = views[route.page];
 
   if (!api) return <main className="access-screen">

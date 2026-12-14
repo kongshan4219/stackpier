@@ -11,6 +11,7 @@
 - [3. 响应封包与错误码表](#3-响应封包与错误码表)
 - [4. 端点与 DTO 合同](#4-端点与-dto-合同)
   - [4.7 M6 接口协议](#47-m6-接口协议)
+  - [4.8 系统更新](#48-系统更新)
 - [5. 待评审事项](#5-待评审事项)
 
 ---
@@ -93,6 +94,8 @@
 | `422` | `DOCKER_UNAVAILABLE` | Compose v2 或目标 Engine 不可用，或无法确认当前 Engine 与部署时的绑定一致 | `reason` |
 | `502` | `SSH_AUTH_FAILED` | SSH 用户名、密码、私钥或口令认证失败 | — |
 | `502` | `SSH_CONNECT_FAILED` | 无法建立到目标服务器的 TCP/SSH 连接 | — |
+| `502` | `UPDATE_CHECK_FAILED` | 无法取得有效的 GitHub 最新正式版信息 | — |
+| `503` | `UPDATE_UNAVAILABLE` | 本机未启用更新服务、无法读取版本或无法确认受理 | — |
 | `504` | `SSH_TIMEOUT` | 同步 SSH 操作（如 `probe`）超过硬超时 | `timeout_sec` |
 | `500` | `INTERNAL_ERROR` | 未分类服务端内部错误 | — |
 
@@ -676,7 +679,23 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 ---
 
+### 4.8 系统更新
+
+以下接口均要求主密钥，路径相对 `/api/v1`，沿用 §3 封包。版本采用 `vX.Y.Z`，已安装版本可能带 `-pre`。所有时间为 RFC 3339。
+
+| 方法与路径 | 成功响应 data |
+| --- | --- |
+| GET `/system/update` | 200，`current_version`、`enabled`、`reason`、`operation`。版本未知用空字符串，无记录用 null。 |
+| GET `/system/update/latest` | 200，`version`、`published_at`、`notes`（纯文本）、`url`、`newer`、`installable`（发行资产齐全）。 |
+| POST `/system/update` | 仅接收 JSON `{"version":"vX.Y.Z"}`。202 返回已受理操作，随后轮询本机状态。 |
+
+操作包含 `version`、`previous_version`、`status`、`updated_at`、`backup`、`message`。进度为 `downloading`、`backing_up`、`installing`、`verifying`、`rolling_back`，终态为 `succeeded`、`failed`、`rolled_back` 或 `recovery_required`。记录和错误不含令牌、上游原文或命令输出。
+
+非法输入返回 400 VALIDATION_ERROR，忙碌、重复提交或不满足升级条件返回 409 CONFLICT，发行信息不可用返回 502 UPDATE_CHECK_FAILED，本机更新服务不可用返回 503 UPDATE_UNAVAILABLE。
+
 ## 5. 待评审事项
+
+系统更新接口已确认，见 §4.8。
 
 当前一期（`P0`）HTTP API 协议与错误码规范待评审事项已全部确认并整合至上述对应章节。
 

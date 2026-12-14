@@ -25,7 +25,8 @@ import tempfile
 from unittest.mock import MagicMock, Mock, patch
 
 # Bash supplies the actual installer program on stdin and its chosen --version in argv.
-assert sys.argv.pop(1) == '-'
+assert sys.argv[1:3] == ['-I', '-c']
+del sys.argv[1:4]
 sys.stdout.reconfigure(newline='\n')
 source = sys.stdin.read()
 definitions, entry = source.split('\nparser = ', 1)
@@ -66,7 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
     initial.touch()
     host_os = Mock(O_RDONLY=os.O_RDONLY, O_DIRECTORY=0, geteuid=lambda: 0)
     installer.update(ROOT=root, INITIAL=initial, VERSION=work / 'VERSION', PENDING=work / '.pending-upgrade',
-                     os=host_os, unit_state=lambda: 'not-found', first_install=first_install, config=dict)
+                     os=host_os, install_updater=Mock(), unit_state=lambda: 'not-found', first_install=first_install, config=dict)
     with patch.object(subprocess, 'run', side_effect=command):
         exec('parser = ' + entry, installer)
 PY

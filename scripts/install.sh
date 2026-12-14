@@ -6,8 +6,9 @@ install_stackpier() {
 release_version=''
 if [[ $# == 0 && -n $release_version ]]; then set -- --version "$release_version"; fi
 if [[ $(uname -sm) != 'Linux x86_64' ]]; then echo '需要 Linux amd64' >&2; return 1; fi
-exec python3 - "$@" <<'PYTHON'
+exec python3 -I -c 'import sys; installer_source=sys.stdin.read(); exec(compile(installer_source,"install.sh","exec"))' "$@" <<'PYTHON'
 import argparse
+import datetime
 import errno
 import fcntl
 import hashlib
@@ -34,6 +35,7 @@ DATA = ROOT / 'data'
 VERSION = ROOT / 'VERSION'
 PENDING = ROOT / '.pending-upgrade'
 INITIAL = ROOT / '.installing'
+STATUS = ROOT / 'update-status.json'
 ASSET = 'stackpier-linux-amd64'
 TAG = r'v[0-9]+\.[0-9]+\.[0-9]+(?:-pre)?'
 FILES = ('stackpier', 'stackpier.service', 'config.json', 'VERSION', 'data')
@@ -101,8 +103,10 @@ def finish_upgrade():
 def download(version, work):
     base = 'https://github.com/kongshan4219/stackpier/releases/download/' + version
     for name in (ASSET, 'SHA256SUMS'):
-        run('curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
-            '--retry', '3', base + '/' + name, '-o', work / name)
+        limit = '268435456' if name == ASSET else '65536'
+        run('curl', '-q', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+            '--connect-timeout', '10', '--max-time', '180', '--max-filesize', limit,
+            '--retry', '2', base + '/' + name, '-o', work / name)
     sums = (work / 'SHA256SUMS').read_text().splitlines()
     digest = hashlib.sha256()
     with (work / ASSET).open('rb') as binary:
@@ -295,30 +299,55 @@ def restore():
     finish_upgrade()
 
 
-def upgrade(version, binary):
+def backup_templates(backup, protected):
+    target = backup / 'templates'
+    target.mkdir(mode=0o700)
+    for src in protected:
+        if src.is_symlink() or src == backup or src in backup.parents or backup in src.parents:
+            raise ValueError('请检查模板与备份目录')
+        if src.exists():
+            run('cp', '-a', '--reflink=auto', src, target)
+
+
+def upgrade(version, binary, report=None):
     backups = ROOT / 'backups'
     backups.mkdir(mode=0o700, exist_ok=True)
     backup = Path(tempfile.mkdtemp(dir=backups, prefix='backup-' + VERSION.read_text().strip() + '-'))
     print('升级前备份', backup, flush=True)
+    if report:
+        report('backing_up', backup=str(backup))
     systemctl('stop', UNIT.name)
     try:
         protected = template_paths(config())
         run('cp', '-a', '--reflink=auto', *(ROOT / n for n in FILES if n != 'data'), backup)
         copy_platform_data(DATA, backup / 'data', protected)
+        if report:
+            backup_templates(backup, protected)
         run('sync', '-f', backup)
         mark_pending(backup)
     except BaseException:
         systemctl('start', UNIT.name)
         raise
     try:
+        if report:
+            report('installing')
         os.replace(binary, ROOT / 'stackpier')
         write(UNIT, UNIT_TEXT, 0o644)
+        if report:
+            report('verifying')
         start()
-        write(VERSION, version + '\n')
+        write(VERSION, version + '\n', 0o644)
         finish_upgrade()
     except BaseException:
         if PENDING.exists():
+            if report:
+                try:
+                    report('rolling_back')
+                except OSError:
+                    pass  # Reporting failures must never prevent restoration.
             restore()
+            if report:
+                report('rolled_back', message='验证失败，已恢复并验证旧版本。')
         raise
 
 
@@ -357,8 +386,147 @@ def first_install(version, binary):
                 raise
             cfg['listen_addr'] = '127.0.0.1:' + str(port)
             write(CONFIG, json.dumps(cfg, indent=2) + '\n', 0o640, account.pw_gid)
-    write(VERSION, version + '\n')
+    write(VERSION, version + '\n', 0o644)
     INITIAL.unlink()
+
+
+def newer_release(current, target):
+    part = r'(0|[1-9][0-9]{0,8})'
+    stable = 'v' + r'\.'.join([part] * 3)
+    a = re.fullmatch(stable + '(-pre)?', current)
+    b = re.fullmatch(stable, target)
+    if not a or not b:
+        return False
+    return (*map(int, a.groups()[:3]), not a[4]) < (*map(int, b.groups()), True)
+
+
+def verify_latest(version):
+    # Never accept an asset URL, command, or filesystem path over the socket.
+    result = subprocess.check_output([
+        'curl', '-q', '-fsS', '--proto', '=https', '--max-time', '12', '--max-filesize', '2097152',
+        '-H', 'Accept: application/vnd.github+json', 'https://api.github.com/repos/kongshan4219/stackpier/releases/latest'])
+    info = json.loads(result)
+    assets = [a['name'] for a in info['assets']]
+    if (info['tag_name'] != version or info['draft'] or info['prerelease'] or not info['published_at']
+            or assets.count(ASSET) != 1 or assets.count('SHA256SUMS') != 1):
+        raise ValueError('官方正式版或资产已变化')
+
+
+def save_status(record):
+    record['updated_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+    write(STATUS, json.dumps(record, ensure_ascii=False) + '\n', 0o644)
+
+
+def perform_update(version, acknowledge):
+    current = VERSION.read_text().strip()
+    if not newer_release(current, version) or PENDING.exists() or INITIAL.exists():
+        raise ValueError('目标版本或本机安装状态不允许升级')
+    if STATUS.exists() and json.loads(STATUS.read_text())['status'] not in ('succeeded', 'rolled_back', 'failed'):
+        raise ValueError('请先核对上次更新状态')
+    record = dict(version=version, previous_version=current, backup='', message='', pid=os.getpid())
+
+    def report(phase, **fields):
+        record.update(status=phase, **fields)
+        save_status(record)
+
+    report('downloading')
+    try:
+        acknowledge(record)
+    except OSError:
+        pass  # A disconnected browser cannot cancel a persisted operation.
+    try:
+        verify_latest(version)
+        with tempfile.TemporaryDirectory(prefix='.download-', dir=ROOT) as tmp:
+            work = Path(tmp)
+            download(version, work)
+            upgrade(version, work / ASSET, report)
+    except Exception:
+        phase = record['status']
+        if phase == 'rolled_back':
+            return
+        if PENDING.exists() or phase == 'rolling_back':
+            report('recovery_required', message='恢复未完成，请管理员检查备份与服务日志并重新运行安装脚本。')
+            return
+        if phase == 'downloading':
+            report('failed', message='版本核对、下载或 SHA-256 校验失败，未替换程序。')
+            return
+        try:
+            wait_ready()
+        except Exception:
+            report('recovery_required', message='原服务未通过检查，请管理员检查服务日志和备份。')
+            return
+        report('failed', message='备份或安装失败，请检查可用空间和服务日志。')
+        return
+    report('succeeded', message='新版本已通过健康与鉴权检查。')
+
+
+def serve_update():
+    with socket.socket(fileno=0) as conn:
+        conn.settimeout(4)
+        line = conn.makefile('rb').readline(48)
+        if not line.endswith(b'\n'):
+            return
+        lock = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for path in (ROOT, CONFIG, VERSION, UNIT):
+            st = path.lstat()
+            if path.is_symlink() or st.st_uid or st.st_mode & 0o022:
+                raise ValueError('安装文件必须由 root 独占写入')
+        if unit_state() != 'loaded':
+            raise ValueError('本机服务未安装')
+        config()
+        perform_update(line[:-1].decode('ascii'),
+                       lambda op: conn.sendall((json.dumps(op) + '\n').encode()))
+
+
+def install_updater():
+    # Ship the same recovery code for CLI and socket activation in one release asset.
+    worker = installer_source.split('\nparser = ', 1)[0] + '\nserve_update()\n'
+    listener = ROOT / 'stackpier-update.socket'
+    service = ROOT / 'stackpier-update@.service'
+    for path in (listener, service):
+        link = Path('/etc/systemd/system') / path.name
+        if (link.exists() or link.is_symlink()) and link.resolve() != path:
+            raise ValueError('更新服务单元已存在，请先核对')
+    VERSION.chmod(0o644)
+    write(ROOT / 'update.py', worker)
+    write(service, '''[Unit]
+Description=StackPier system update
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/stackpier-server/update.py
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+''', 0o644)
+    write(listener, '''[Unit]
+Description=StackPier local update requests
+
+[Socket]
+ListenStream=/opt/stackpier-server/update.sock
+Accept=yes
+SocketUser=root
+SocketGroup=stackpier
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+''', 0o644)
+    systemctl('link', str(service))
+    systemctl('enable', str(listener))
+    systemctl('daemon-reload')
+    systemctl('start', listener.name)
+    # Only the CLI can reach this point under the exclusive lock after a verified start.
+    if STATUS.exists():
+        try:
+            record = json.loads(STATUS.read_text())
+            if record['status'] not in ('succeeded', 'failed', 'rolled_back'):
+                record.update(status='failed', message='上次更新中断，管理员已重新验证本机服务。')
+                save_status(record)
+        except (ValueError, TypeError, KeyError):
+            STATUS.rename(ROOT / 'update-status.invalid')
 
 
 def install(version):
@@ -388,6 +556,7 @@ def install(version):
         config()
         if VERSION.read_text().strip() == version:
             start()
+            install_updater()
             return
     with tempfile.TemporaryDirectory(prefix='.download-', dir=ROOT) as tmp:
         work = Path(tmp)
@@ -396,6 +565,7 @@ def install(version):
             upgrade(version, work / ASSET)
         else:
             first_install(version, work / ASSET)
+    install_updater()
 
 
 parser = argparse.ArgumentParser(description='安装或升级 StackPier Linux amd64 服务')

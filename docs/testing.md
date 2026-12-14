@@ -66,7 +66,11 @@ uv run --script test/browser-trust.py --monitor-offline
 ```bash
 bash scripts/test-publish.sh
 bash scripts/test-install-offline.sh
+python scripts/test-project-backup.py
+python scripts/test-system-update.py
 ```
+
+系统更新实测沿用[一次性客体步骤](../web/test/install-check.md)的宿主基线、命名空间检查及清理。使用全新的 `spbb-*` 客体，仅允许回环网络。把带 Web 的 Linux amd64 二进制 `stackpier-linux-amd64`、`scripts/install.sh`、`scripts/test-update-guest.py` 放在客体 `/root/bb`。把客体运行脚本中从 `cd v0.0.6` 开始的安装测试替换为 `python3 -I -u test-update-guest.py --disposable-guest`，通过标志为 `System update guest tests passed`。测试在客体内配置临时 TLS 证书和 hosts 模拟 GitHub，分别检查拒绝错误校验和、正常切换、启动失败恢复及同站点访问。不可在宿主运行。结束后销毁整个客体并比对宿主基线。
 
 验证控制台嵌入时，再用实际构建的产物检查同一地址的首页、静态资源、健康检查及鉴权接口。`make publish vX.Y.Z test` 会推送标签并发布测试版。它从固定的 `HEAD` 构建 Web、运行带 `webui` 标签的 Go 测试并生成 Linux amd64 二进制。待发布版本含前端改动时，单独运行该提交的 `npm test`。安装、升级和回滚的实机验收使用一次性 Linux/systemd 客体。[维护者本地发布](../README.md#维护者本地发布) · [安装器实机复跑步骤](../web/test/install-check.md)
 

@@ -170,6 +170,12 @@ function readFixture(path: string): Envelope<unknown> {
   const [, group, encodedId, section, action] = pathname.split("/");
   const id = encodedId && decodeURIComponent(encodedId);
   switch (group) {
+    case "system":
+      if (id === "update") return { data: section === "latest"
+        ? { version: "v0.4.0", newer: true, installable: true, published_at: at(60),
+          notes: "演示发行说明\n\n• 支持在控制台检查更新并查看发行说明。\n• 升级前自动备份平台数据与项目模板。\n• 服务重启后自动恢复进度。", url: "https://github.com/kongshan4219/stackpier/releases" }
+        : { current_version: "v0.3.0", enabled: false, reason: "只读演示仅展示示例版本与更新日志。", operation: null } };
+      throw new Error("未知系统接口");
     case "health": return { data: { status: "ok" } };
     case "servers": {
       if (!id) return list(servers);

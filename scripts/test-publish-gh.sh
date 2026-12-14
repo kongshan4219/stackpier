@@ -40,7 +40,7 @@ shift 3
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre)?$ ]] || invalid "release $action $tag"
 printf '%s %s\n' "$action" "$tag" >> "$events"
 release=$releases/$tag
-repo='' draft=unset pre=unset latest=unset verify=false destination=.
+repo='' draft=unset pre=unset latest=unset verify=false notes=false destination=.
 files=() patterns=()
 while (($#)); do
     case $1 in
@@ -50,7 +50,8 @@ while (($#)); do
         --prerelease=*) pre=${1#*=} ;;
         --latest=*) latest=${1#*=} ;;
         --verify-tag) verify=true ;;
-        --title|--notes) shift ;;
+        --title) shift ;;
+        --generate-notes) notes=true ;;
         --dir|-D) destination=${2:?}; shift ;;
         --pattern|-p) patterns+=("${2:?}"); shift ;;
         -*) invalid "$action $1" ;;
@@ -62,6 +63,7 @@ if [[ $repo == "$repository" ]]; then repo=$GH_HOST/$repo; fi
 [[ $repo == "github.com/$repository" ]] || invalid "release $action --repo $repo"
 case $action in
     create)
+        [[ $notes == true ]] || invalid 'missing --generate-notes'
         if [[ $verify == true ]]; then
             git --git-dir="$PUBLISH_REMOTE" show-ref --verify --quiet "refs/tags/$tag" || exit 1
         fi

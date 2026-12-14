@@ -1,0 +1,288 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kongshan4219/stackpier/internal/apperr"
+)
+
+const (
+	updatePath  = "/api/v1/system/update"
+	releasesURL = "https://api.github.com/repos/kongshan4219/stackpier/releases/latest"
+)
+
+var versionPattern = regexp.MustCompile(`^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-pre)?$`)
+
+func newerRelease(current, target string) bool {
+	a, b := versionPattern.FindStringSubmatch(current), versionPattern.FindStringSubmatch(target)
+	if a == nil || b == nil || b[4] != "" {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		left, _ := strconv.Atoi(a[i])
+		right, _ := strconv.Atoi(b[i])
+		if left != right {
+			return left < right
+		}
+	}
+	return a[4] == "-pre"
+}
+
+type releaseInfo struct {
+	Version     string    `json:"version"`
+	Published   time.Time `json:"published_at"`
+	Notes       string    `json:"notes"`
+	URL         string    `json:"url"`
+	Newer       bool      `json:"newer"`
+	Installable bool      `json:"installable"`
+}
+
+type updateOperation struct {
+	Version  string `json:"version"`
+	Previous string `json:"previous_version"`
+	Status   string `json:"status"`
+	Updated  string `json:"updated_at"`
+	Backup   string `json:"backup"`
+	Message  string `json:"message"`
+}
+
+func (op *updateOperation) active() bool {
+	if op == nil {
+		return false
+	}
+	switch op.Status {
+	case "succeeded", "failed", "rolled_back":
+		return false
+	default:
+		return true
+	}
+}
+
+type SystemUpdates struct {
+	db     *sql.DB
+	root   string
+	client *http.Client
+	ready  func() bool
+	send   func(context.Context, string) (*updateOperation, error)
+	gate   sync.RWMutex
+}
+
+func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
+	socket := filepath.Join(root, "update.sock")
+	return &SystemUpdates{db: db, root: root,
+		client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		ready: func() bool {
+			if root != "/opt/stackpier-server" {
+				return false
+			}
+			st, err := os.Lstat(socket)
+			return err == nil && st.Mode()&os.ModeSocket != 0
+		},
+		send: func(ctx context.Context, version string) (*updateOperation, error) {
+			return requestUpdate(ctx, socket, version)
+		}}
+}
+
+// The installer holds its lock and persists the first status before acknowledging.
+// It continues independently after the socket closes, including during restart.
+func requestUpdate(ctx context.Context, socket, version string) (*updateOperation, error) {
+	d := net.Dialer{Timeout: 3 * time.Second}
+	conn, err := d.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err = conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		return nil, err
+	}
+	if _, err = io.WriteString(conn, version+"\n"); err != nil {
+		return nil, err
+	}
+	var op updateOperation
+	if err = json.NewDecoder(io.LimitReader(conn, 4096)).Decode(&op); err != nil {
+		return nil, err
+	}
+	if op.Version != version || op.Status != "downloading" {
+		return nil, errors.New("update not acknowledged")
+	}
+	return &op, nil
+}
+
+func (u *SystemUpdates) version() string {
+	raw, err := os.ReadFile(filepath.Join(u.root, "VERSION"))
+	value := strings.TrimSpace(string(raw))
+	if err != nil || !versionPattern.MatchString(value) {
+		return ""
+	}
+	return value
+}
+
+func (u *SystemUpdates) operation() *updateOperation {
+	raw, err := os.ReadFile(filepath.Join(u.root, "update-status.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var record struct {
+		updateOperation
+		PID int `json:"pid"`
+	}
+	if err != nil || json.Unmarshal(raw, &record) != nil || record.Status == "" {
+		return &updateOperation{Status: "recovery_required", Message: "无法读取更新记录，请检查本机安装器。"}
+	}
+	if record.active() && record.PID > 0 && record.Status != "recovery_required" {
+		if _, err := os.Stat("/proc/" + strconv.Itoa(record.PID)); errors.Is(err, os.ErrNotExist) {
+			record.Status = "recovery_required"
+			record.Message = "更新进程已中断，请在主机上重新运行安装脚本检查备份。"
+		}
+	}
+	return &record.updateOperation
+}
+
+func (u *SystemUpdates) latest(ctx context.Context) (*releaseInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasesURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "StackPier-Update")
+	res, err := u.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var upstream struct {
+		Tag               string    `json:"tag_name"`
+		Body              string    `json:"body"`
+		Published         time.Time `json:"published_at"`
+		Prerelease, Draft bool
+		Assets            []struct{ Name string }
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	if err != nil || res.StatusCode != 200 || json.Unmarshal(body, &upstream) != nil ||
+		upstream.Draft || upstream.Prerelease || upstream.Published.IsZero() ||
+		!versionPattern.MatchString(upstream.Tag) || strings.HasSuffix(upstream.Tag, "-pre") {
+		return nil, errors.New("invalid GitHub release")
+	}
+	assets := map[string]int{}
+	for _, a := range upstream.Assets {
+		assets[a.Name]++
+	}
+	return &releaseInfo{Version: upstream.Tag, Published: upstream.Published, Notes: upstream.Body,
+		URL:         "https://github.com/kongshan4219/stackpier/releases/tag/" + upstream.Tag,
+		Newer:       newerRelease(u.version(), upstream.Tag),
+		Installable: assets["SHA256SUMS"] == 1 && assets["stackpier-linux-amd64"] == 1}, nil
+}
+
+var updateBusy = apperr.New(409, apperr.CodeConflict, "有更新或写操作正在执行，请稍后再试。", nil)
+var updateUnavailable = apperr.New(503, apperr.CodeUpdateUnavailable, "本机更新服务不可用，请检查安装状态。", nil)
+var checkFailed = apperr.New(502, apperr.CodeUpdateCheckFailed, "无法从 GitHub 读取最新正式版，请稍后重新检查。", nil)
+
+func (u *SystemUpdates) register(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+updatePath, func(w http.ResponseWriter, r *http.Request) {
+		current := u.version()
+		reason := ""
+		if current == "" || !u.ready() {
+			reason = "本机未启用系统更新，请管理员使用新版安装脚本启用。"
+		}
+		WriteData(w, 200, map[string]any{"current_version": current, "enabled": reason == "", "reason": reason, "operation": u.operation()})
+	})
+	mux.HandleFunc("GET "+updatePath+"/latest", func(w http.ResponseWriter, r *http.Request) {
+		release, err := u.latest(r.Context())
+		if err != nil {
+			WriteError(w, checkFailed)
+			return
+		}
+		WriteData(w, 200, release)
+	})
+	mux.HandleFunc("POST "+updatePath, u.submit)
+}
+
+// Serialize admission with other mutations. Once acknowledged, the on-disk
+// record continues this guard across process boundaries.
+func (u *SystemUpdates) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if r.Method == http.MethodPost && r.URL.Path == updatePath {
+				if !u.gate.TryLock() {
+					WriteError(w, updateBusy)
+					return
+				}
+				defer u.gate.Unlock()
+			} else {
+				if !u.gate.TryRLock() {
+					WriteError(w, updateBusy)
+					return
+				}
+				defer u.gate.RUnlock()
+			}
+			if u.operation().active() {
+				WriteError(w, updateBusy)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (u *SystemUpdates) submit(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Version string `json:"version"`
+	}
+	if err := DecodeJSON(w, r, &input); err != nil {
+		WriteError(w, err)
+		return
+	}
+	if r.URL.RawQuery != "" || !versionPattern.MatchString(input.Version) || strings.HasSuffix(input.Version, "-pre") {
+		WriteError(w, invalidParameter("version"))
+		return
+	}
+	current := u.version()
+	if !u.ready() || current == "" {
+		WriteError(w, updateUnavailable)
+		return
+	}
+	if !newerRelease(current, input.Version) {
+		WriteError(w, apperr.New(409, apperr.CodeConflict, "只能升级到更高的正式版。", nil))
+		return
+	}
+	var busy bool
+	err := u.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM tasks WHERE status IN ('pending','running'))
+  OR EXISTS(SELECT 1 FROM template_operations WHERE status IN ('pending','running'))
+  OR EXISTS(SELECT 1 FROM server_deletions WHERE status='running')`).Scan(&busy)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	if busy {
+		WriteError(w, apperr.New(409, apperr.CodeConflict, "请先等待部署、模板操作和服务器删除完成。", nil))
+		return
+	}
+	release, err := u.latest(r.Context())
+	if err != nil {
+		WriteError(w, checkFailed)
+		return
+	}
+	if release.Version != input.Version || !release.Installable || !release.Newer {
+		WriteError(w, apperr.New(409, apperr.CodeConflict, "发行版本或安装包已变化，请重新检查更新。", nil))
+		return
+	}
+	op, err := u.send(r.Context(), input.Version)
+	if err != nil {
+		WriteError(w, updateUnavailable)
+		return
+	}
+	WriteData(w, 202, op)
+}

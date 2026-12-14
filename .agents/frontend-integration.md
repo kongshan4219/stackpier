@@ -5,6 +5,11 @@
 - 本说明供 `web/` 的 API 客户端、状态管理、表单和前后端联调共用。前端命令见 [Web README](../web/README.md)。后端已实现 `M0`–`M5`，包括部署时同步映射、保目标差集卸载和服务器级映射目标管理。全量自动化、Linux 竞态和隔离实机验收结果见 [M5 Linux 验收记录](../docs/acceptance/m5-linux-verification.md)。
 - 按目标后端版本核对 [HTTP 协议](../docs/spec/api-protocol-spec.md)、[配置与状态](../docs/spec/data-model-spec.md)、[负载字段与远端限制](../docs/spec/remote-runtime-spec.md)、[验收场景](../docs/acceptance/acceptance-spec.md)及 [API 实现](../internal/api/)。遇到未提供的能力，将其列为待确认项，避免用模拟成功代替后端结果。
 
+## 系统更新
+
+- `#/system-update` 使用[HTTP API §4.8](../docs/spec/api-protocol-spec.md#48-系统更新)。主密钥只发送给本站 API。进入页面和刷新读取 `GET /system/update`，用户主动检查时才请求 `GET /system/update/latest`，发行说明按纯文本显示。
+- 仅当本机启用、版本更高、资产齐全且当前无更新或恢复阻塞时，确认后向 `POST /system/update` 提交目标 `version`。202 表示已受理。轮询本机状态，重启断线期间保留进度并重连，不自动重发写请求。区分升级成功、未切换失败、已回滚和需要人工恢复。
+
 ## M6 项目模板接口
 
 [M6 HTTP API §4.7](../docs/spec/api-protocol-spec.md#47-m6-接口协议) 已接入项目模板、历史清理、彻底删除服务器、二进制服务、systemd 常驻服务、定时任务、Docker Compose 与共用部署流程。下文「HTTP 客户端」及后续章节仍按 M0–M5 编写。
