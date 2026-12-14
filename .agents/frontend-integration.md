@@ -11,6 +11,9 @@
 - `notes` 是不可信的 Markdown 原文。仅渲染允许的元素，保留 HTML 字面文本，禁止加载图片。只允许无凭据的绝对 HTTPS 链接，以 `noopener noreferrer` 在新标签页打开。空日志保留提示。
 - 仅当本机启用、版本更高、资产齐全且当前无更新或恢复阻塞时，确认后向 `POST /system/update` 提交目标 `version`。202 表示已受理。轮询本机状态，重启断线期间保留进度并重连，不自动重发写请求。区分升级成功、未切换失败、已回滚和需要人工恢复。
 
+- 点击「查看备份」时读取 `GET /system/update/backups`。仅用返回的 `id`，按 `can_delete`、`can_restore` 和 `reason` 展示限制。旧更新器返回 503 时提示管理员更新安装脚本，保留检查正式版入口。
+- 单份删除需确认，`DELETE /system/update/backups/{id}` 不带正文。回滚需明确提示平台数据的覆盖范围，以 `POST /system/update/backups/{id}/restore` 确认目标 `version`。操作 `kind=restore` 时，`succeeded` 表示手动回滚成功，`rolled_back` 表示手动回滚失败且已恢复操作前状态。断线后只查询进度，禁止自动重发写请求。
+
 ## M6 项目模板接口
 
 [M6 HTTP API §4.7](../docs/spec/api-protocol-spec.md#47-m6-接口协议) 已接入项目模板、历史清理、彻底删除服务器、二进制服务、systemd 常驻服务、定时任务、Docker Compose 与共用部署流程。下文「HTTP 客户端」及后续章节仍按 M0–M5 编写。

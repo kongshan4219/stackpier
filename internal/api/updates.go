@@ -51,6 +51,7 @@ type releaseInfo struct {
 }
 
 type updateOperation struct {
+	Kind     string `json:"kind,omitempty"`
 	Version  string `json:"version"`
 	Previous string `json:"previous_version"`
 	Status   string `json:"status"`
@@ -72,12 +73,13 @@ func (op *updateOperation) active() bool {
 }
 
 type SystemUpdates struct {
-	db     *sql.DB
-	root   string
-	client *http.Client
-	ready  func() bool
-	send   func(context.Context, string) (*updateOperation, error)
-	gate   sync.RWMutex
+	db      *sql.DB
+	root    string
+	client  *http.Client
+	ready   func() bool
+	send    func(context.Context, string) (*updateOperation, error)
+	backups func(context.Context, backupRequest) (backupReply, error)
+	gate    sync.RWMutex
 }
 
 func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
@@ -91,6 +93,9 @@ func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
 			st, err := os.Lstat(socket)
 			return err == nil && st.Mode()&os.ModeSocket != 0
 		},
+		backups: func(ctx context.Context, req backupRequest) (backupReply, error) {
+			return requestBackup(ctx, socket, req)
+		},
 		send: func(ctx context.Context, version string) (*updateOperation, error) {
 			return requestUpdate(ctx, socket, version)
 		}}
@@ -99,20 +104,8 @@ func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
 // The installer holds its lock and persists the first status before acknowledging.
 // It continues independently after the socket closes, including during restart.
 func requestUpdate(ctx context.Context, socket, version string) (*updateOperation, error) {
-	d := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := d.DialContext(ctx, "unix", socket)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	if err = conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
-		return nil, err
-	}
-	if _, err = io.WriteString(conn, version+"\n"); err != nil {
-		return nil, err
-	}
 	var op updateOperation
-	if err = json.NewDecoder(io.LimitReader(conn, 4096)).Decode(&op); err != nil {
+	if err := exchangeUpdate(ctx, socket, version, &op); err != nil {
 		return nil, err
 	}
 	if op.Version != version || op.Status != "downloading" {
@@ -208,6 +201,9 @@ func (u *SystemUpdates) register(mux *http.ServeMux) {
 		WriteData(w, 200, release)
 	})
 	mux.HandleFunc("POST "+updatePath, u.submit)
+	mux.HandleFunc("GET "+backupsPath, u.manageBackups)
+	mux.HandleFunc("DELETE "+backupsPath+"/{id}", u.manageBackups)
+	mux.HandleFunc("POST "+backupsPath+"/{id}/restore", u.manageBackups)
 }
 
 // Serialize admission with other mutations. Once acknowledged, the on-disk
@@ -215,7 +211,7 @@ func (u *SystemUpdates) register(mux *http.ServeMux) {
 func (u *SystemUpdates) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if r.Method == http.MethodPost && r.URL.Path == updatePath {
+			if r.URL.Path == updatePath || strings.HasPrefix(r.URL.Path, backupsPath+"/") {
 				if !u.gate.TryLock() {
 					WriteError(w, updateBusy)
 					return
@@ -258,16 +254,8 @@ func (u *SystemUpdates) submit(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, apperr.New(409, apperr.CodeConflict, "只能升级到更高的正式版。", nil))
 		return
 	}
-	var busy bool
-	err := u.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM tasks WHERE status IN ('pending','running'))
-  OR EXISTS(SELECT 1 FROM template_operations WHERE status IN ('pending','running'))
-  OR EXISTS(SELECT 1 FROM server_deletions WHERE status='running')`).Scan(&busy)
-	if err != nil {
+	if err := u.checkIdle(r.Context()); err != nil {
 		WriteError(w, err)
-		return
-	}
-	if busy {
-		WriteError(w, apperr.New(409, apperr.CodeConflict, "请先等待部署、模板操作和服务器删除完成。", nil))
 		return
 	}
 	release, err := u.latest(r.Context())
@@ -285,4 +273,34 @@ func (u *SystemUpdates) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteData(w, 202, op)
+}
+
+func (u *SystemUpdates) checkIdle(ctx context.Context) error {
+	var busy bool
+	err := u.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE status IN ('pending','running'))
+  OR EXISTS(SELECT 1 FROM template_operations WHERE status IN ('pending','running'))
+  OR EXISTS(SELECT 1 FROM server_deletions WHERE status='running')`).Scan(&busy)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return apperr.New(409, apperr.CodeConflict, "请先等待部署、模板操作和服务器删除完成。", nil)
+	}
+	return nil
+}
+
+func exchangeUpdate(ctx context.Context, socket, request string, reply any) error {
+	d := net.Dialer{Timeout: 3 * time.Second}
+	conn, err := d.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err = conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return err
+	}
+	if _, err = io.WriteString(conn, request+"\n"); err != nil {
+		return err
+	}
+	return json.NewDecoder(io.LimitReader(conn, 2<<20)).Decode(reply)
 }

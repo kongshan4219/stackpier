@@ -172,10 +172,16 @@ function readFixture(path: string): Envelope<unknown> {
   const id = encodedId && decodeURIComponent(encodedId);
   switch (group) {
     case "system":
+      if (id === "update" && section === "backups") return { data: [
+        { id: "demo-1", version: "v0.3.1", size_bytes: 46200315, created_at: at(180), has_templates: true,
+          can_delete: true, can_restore: true, reason: "" },
+        { id: "demo-2", version: "v0.1.1", size_bytes: 23915724, created_at: at(8640), has_templates: false,
+          can_delete: true, can_restore: false, reason: "备份不完整或与当前安装不兼容" },
+      ] };
       if (id === "update") return { data: section === "latest"
         ? { version: "v0.4.0", newer: true, installable: true, published_at: at(60),
           notes: "### 演示发行说明\n\n- 支持在控制台检查更新并查看发行说明。\n- 升级前**自动备份**平台数据与项目模板。\n- 服务重启后自动恢复进度。", url: "https://github.com/kongshan4219/stackpier/releases" }
-        : { current_version: `v${webVersion}`, enabled: false, reason: "只读演示仅展示示例版本与更新日志。", operation: null } };
+        : { current_version: `v${webVersion}`, enabled: false, reason: "只读演示仅展示示例版本、备份和更新日志。", operation: null } };
       throw new Error("未知系统接口");
     case "health": return { data: { status: "ok" } };
     case "servers": {

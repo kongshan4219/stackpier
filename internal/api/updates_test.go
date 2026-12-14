@@ -125,6 +125,65 @@ func TestSystemUpdate(t *testing.T) {
 	if !strings.Contains(request("GET", path, "", true, 200), "rolled_back") {
 		t.Fatal("missing rollback status")
 	}
+	const backups = path + "/backups"
+	const id = "abcd1234abcd1234abcd1234abcd1234"
+	const selected = backups + "/" + id
+	const restore = selected + "/restore"
+	const target = `{"version":"v0.8.0"}`
+	request("GET", backups, "", false, 401)
+	request("DELETE", selected, "", false, 401)
+	request("POST", restore, target, false, 401)
+	request("POST", restore, `{"version":"v0.8.0","path":"other"}`, true, 400)
+	request("DELETE", selected, "{}", true, 400)
+	request("DELETE", backups+"/bogus", "", true, 400)
+	request("GET", backups+"?path=x", "", true, 400)
+	u.backups = func(_ context.Context, req backupRequest) (backupReply, error) {
+		return backupReply{}, io.EOF // Worker predates backup management.
+	}
+	request("GET", backups, "", true, 503)
+	var calls []string
+	u.backups = func(_ context.Context, req backupRequest) (backupReply, error) {
+		calls = append(calls, req.Action)
+		if req.Action == "list" {
+			return backupReply{Backups: []systemBackup{{ID: id, Version: "v0.8.0", CanRestore: true}}}, nil
+		}
+		if req.ID != id {
+			return backupReply{Error: "not_found"}, nil
+		}
+		if req.Action == "delete" {
+			return backupReply{Deleted: id}, nil
+		}
+		if req.Version != "v0.8.0" {
+			return backupReply{Error: "conflict"}, nil
+		}
+		write("update-status.json", `{"kind":"restore","version":"v0.8.0","status":"backing_up"}`)
+		return backupReply{Operation: &updateOperation{Kind: "restore", Version: req.Version, Status: "backing_up"}}, nil
+	}
+	if !strings.Contains(request("GET", backups, "", true, 200), `"can_restore":true`) {
+		t.Fatal("missing backup")
+	}
+	u.gate.RLock()
+	request("DELETE", selected, "", true, 409)
+	request("POST", restore, target, true, 409)
+	u.gate.RUnlock()
+	request("DELETE", backups+"/"+strings.Repeat("f", 32), "", true, 404)
+	request("POST", restore, post, true, 409)
+	if _, err := db.Exec("INSERT INTO template_operations VALUES('busy','running','{}')"); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", restore, target, true, 409)
+	if _, err := db.Exec("DELETE FROM template_operations"); err != nil {
+		t.Fatal(err)
+	}
+	request("DELETE", selected, "", true, 200)
+	request("POST", restore, target, true, 202)
+	request("POST", restore, target, true, 409)
+	request("DELETE", selected, "", true, 409)
+	request("POST", path, post, true, 409)
+	if !strings.Contains(request("GET", path, "", true, 200), `"kind":"restore"`) || strings.Join(calls, ",") != "list,delete,restore,delete,restore" {
+		t.Fatal("unexpected backup operations", calls)
+	}
+	write("update-status.json", `{"status":"succeeded","kind":"restore"}`)
 	for _, record := range []string{"broken", `{"status":"installing","pid":2147483647}`, `{"status":"recovery_required"}`} {
 		write("update-status.json", record)
 		if !strings.Contains(request("GET", path, "", true, 200), "recovery_required") {

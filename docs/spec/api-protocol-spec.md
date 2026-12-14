@@ -693,9 +693,19 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 非法输入返回 400 VALIDATION_ERROR，忙碌、重复提交或不满足升级条件返回 409 CONFLICT，发行信息不可用返回 502 UPDATE_CHECK_FAILED，本机更新服务不可用返回 503 UPDATE_UNAVAILABLE。
 
+**本机备份管理**　仅主密钥可访问。路径相对 `/api/v1`，备份 ID 由本机返回，为 32 位小写十六进制字符串。客户端不得提交文件路径、命令或下载地址。
+
+| 方法与路径 | 成功响应 data |
+| --- | --- |
+| GET `/system/update/backups` | 200，按时间倒序的快照数组。每项有 `id`、`version`、`created_at`、`size_bytes`、`has_templates`、`can_delete`、`can_restore`、`reason`。 |
+| DELETE `/system/update/backups/{id}` | 空正文。200 返回已删除的 `id`，仅删除该快照。 |
+| POST `/system/update/backups/{id}/restore` | 仅接收 `{"version":"vX.Y.Z"}` 确认目标快照的版本。202 返回已受理操作。 |
+
+手动回滚沿用 `GET /system/update` 轮询。操作新增可选 `kind`，升级为 `update`（旧记录省略），手动回滚为 `restore`。手动回滚时，`backup` 指向操作前的安全快照。沿用升级状态，`succeeded` 表示目标已验证，`rolled_back` 表示手动回滚失败后已恢复到操作前状态。非法输入返回 400，目标不存在返回 404，忙碌、受保护或不兼容返回 409，工作进程不可用或不支持返回 503。断线不得自动重发写请求。
+
 ## 5. 待评审事项
 
-系统更新接口已确认，见 §4.8。
+系统更新与本机备份管理已确认，见 §4.8。
 
 当前一期（`P0`）HTTP API 协议与错误码规范待评审事项已全部确认并整合至上述对应章节。
 

@@ -8,6 +8,9 @@ if [[ $# == 0 && -n $release_version ]]; then set -- --version "$release_version
 if [[ $(uname -sm) != 'Linux x86_64' ]]; then echo '需要 Linux amd64' >&2; return 1; fi
 exec python3 -I -c 'import sys; installer_source=sys.stdin.read(); exec(compile(installer_source,"install.sh","exec"))' "$@" <<'PYTHON'
 import argparse
+import contextlib
+import sqlite3
+import stat
 import datetime
 import errno
 import fcntl
@@ -309,10 +312,178 @@ def backup_templates(backup, protected):
             run('cp', '-a', '--reflink=auto', src, target)
 
 
-def upgrade(version, binary, report=None):
+BACKUP_NAME = re.compile(r'backup-(' + TAG + r')-([a-z0-9_]{8})')
+
+
+def private_directory(path):
+    st = path.lstat()
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o077
+
+
+def trusted_file(path):
+    st = path.lstat()
+    return stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
+
+
+def backup_id(path):
+    # Bind the confirmation to this directory, even if its name is later reused.
+    st = path.lstat()
+    raw = f'{path.name}:{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}'
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def backup_paths():
+    backups = ROOT / 'backups'
+    if not backups.exists():
+        return
+    if not private_directory(backups):
+        raise ValueError('备份目录权限异常')
+    protected = template_paths(config())
+    # A bind mount can share the same device number as the backup.
+    mounts = [line.split()[4] for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+    for path in backups.iterdir():
+        if not BACKUP_NAME.fullmatch(path.name) or not private_directory(path):
+            continue
+        if any(path == p or path in p.parents or p in path.parents for p in protected):
+            continue
+        if any(p == str(path) or p.startswith(str(path) + '/') for p in mounts):
+            continue
+        if (path / 'incomplete').exists() or all(os.path.lexists(path / n) for n in FILES):
+            yield path
+
+
+def tree_size(path):
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode):
+        return st.st_size
+    return sum(tree_size(child) for child in path.iterdir())
+
+
+def database_path(cfg):
+    db = (ROOT / cfg.get('db_path', './data/stackpier.db')).resolve()
+    return db.relative_to(DATA)
+
+
+def snapshot_digest(path):
+    # Only platform files can be restored. Template copies are never executed or restored.
+    digest = hashlib.sha256()
+
+    def add(item):
+        st = item.lstat()
+        digest.update(str(item.relative_to(path)).encode('utf-8', 'surrogateescape') + b'\0')
+        digest.update(f'{st.st_mode}:{st.st_uid}:{st.st_gid}:{st.st_size}\0'.encode())
+        if stat.S_ISDIR(st.st_mode):
+            for child in sorted(item.iterdir()):
+                add(child)
+        elif stat.S_ISREG(st.st_mode):
+            with item.open('rb') as src:
+                for chunk in iter(lambda: src.read(131072), b''):
+                    digest.update(chunk)
+        else:
+            raise ValueError('平台快照中有不支持的文件')
+    for name in FILES:
+        add(path / name)
+    return digest.hexdigest()
+
+
+def compatible(path, version):
+    try:
+        # Older releases lack the update API needed to reconnect after a switch.
+        if newer_release(version, 'v0.3.1') or not all(trusted_file(path / n) for n in FILES if n != 'data'):
+            return False
+        if (path / 'VERSION').read_text().strip() != version or not (path / 'stackpier').stat().st_mode & 0o100:
+            return False
+        if (path / 'incomplete').exists() or not stat.S_ISDIR((path / 'data').lstat().st_mode):
+            return False
+        cfg = config()
+        old = json.loads((path / 'config.json').read_text())
+        if template_paths(old) != template_paths(cfg) or database_path(old) != database_path(cfg):
+            return False
+        db = path / 'data' / database_path(cfg)
+        if db.resolve() != db or not stat.S_ISREG(db.lstat().st_mode):
+            return False
+        with (path / 'stackpier').open('rb') as binary:
+            if binary.read(6) != b'\x7fELF\x02\x01':
+                return False
+        with contextlib.closing(sqlite3.connect(db.as_uri() + '?mode=ro&immutable=1', uri=True)) as conn:
+            conn.execute('PRAGMA trusted_schema=OFF')
+            generation, schema = conn.execute('SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1').fetchone()
+            return generation == 'M6' and schema in (1, 2, 3)
+    except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
+        return False
+
+
+def verify_snapshot(path):
+    actual = snapshot_digest(path)
+    manifest = path / 'platform.sha256'
+    # Legacy snapshots have no manifest. They still require a private root-owned
+    # directory, trusted installation files, compatible layout and SQLite checks.
+    if os.path.lexists(manifest) and (not trusted_file(manifest) or manifest.read_text().strip() != actual):
+        raise ValueError('备份校验失败')
+    db = path / 'data' / database_path(config())
+    with contextlib.closing(sqlite3.connect(db.as_uri() + '?mode=ro&immutable=1', uri=True)) as conn:
+        conn.execute('PRAGMA trusted_schema=OFF')
+        if conn.execute('PRAGMA quick_check').fetchone() != ('ok',):
+            raise ValueError('数据库校验失败')
+
+
+def recovery_blocked():
+    if PENDING.exists() or INITIAL.exists():
+        return True
+    return STATUS.exists() and json.loads(STATUS.read_text())['status'] not in ('succeeded', 'failed', 'rolled_back')
+
+
+def backup_info(path, blocked):
+    version = BACKUP_NAME.fullmatch(path.name)[1]
+    created = datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc)
+    if blocked:
+        reason = '更新或恢复未完成，备份已保护'
+    elif not compatible(path, version):
+        reason = '备份不完整或与当前安装不兼容'
+    else:
+        reason = ''
+    return dict(id=backup_id(path), version=version, created_at=created.isoformat(),
+                size_bytes=tree_size(path), has_templates=(path / 'templates').is_dir(),
+                can_delete=not blocked, can_restore=not reason, reason=reason)
+
+
+def manage_backups(request, reply):
+    blocked = recovery_blocked()
+    if request == {'action': 'list'}:
+        items = [backup_info(p, blocked) for p in backup_paths()]
+        reply(dict(backups=sorted(items, key=lambda b: b['created_at'], reverse=True)))
+        return
+    if blocked:
+        raise ValueError('恢复未完成')
+    path = next((p for p in backup_paths() if backup_id(p) == request.get('id')), None)
+    if not path:
+        reply(dict(error='not_found'))
+        return
+    if request == {'action': 'delete', 'id': backup_id(path)}:
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise ValueError('无法安全删除')
+        shutil.rmtree(path)
+        if STATUS.exists():
+            record = json.loads(STATUS.read_text())
+            if record.get('backup') == str(path):
+                record['backup'] = ''
+                save_status(record)
+        reply(dict(deleted=request['id']))
+        return
+    version = BACKUP_NAME.fullmatch(path.name)[1]
+    if request != {'action': 'restore', 'id': backup_id(path), 'version': version} or not compatible(path, version):
+        raise ValueError('无法回滚到该备份')
+    verify_snapshot(path)
+    perform_update(version, lambda op: reply(dict(operation=op)), source=path)
+
+
+def upgrade(version, binary, report=None, source=None):
     backups = ROOT / 'backups'
     backups.mkdir(mode=0o700, exist_ok=True)
+    if not private_directory(backups):
+        raise ValueError('备份目录权限异常')
     backup = Path(tempfile.mkdtemp(dir=backups, prefix='backup-' + VERSION.read_text().strip() + '-'))
+    (backup / 'incomplete').touch()
     print('升级前备份', backup, flush=True)
     if report:
         report('backing_up', backup=str(backup))
@@ -323,6 +494,8 @@ def upgrade(version, binary, report=None):
         copy_platform_data(DATA, backup / 'data', protected)
         if report:
             backup_templates(backup, protected)
+        write(backup / 'platform.sha256', snapshot_digest(backup) + '\n')
+        (backup / 'incomplete').unlink()
         run('sync', '-f', backup)
         mark_pending(backup)
     except BaseException:
@@ -331,8 +504,17 @@ def upgrade(version, binary, report=None):
     try:
         if report:
             report('installing')
-        os.replace(binary, ROOT / 'stackpier')
-        write(UNIT, UNIT_TEXT, 0o644)
+        if source is None:
+            os.replace(binary, ROOT / 'stackpier')
+            write(UNIT, UNIT_TEXT, 0o644)
+        else:
+            # Keep the current account, credentials, service unit and live templates.
+            copy_platform_data(source / 'data', DATA, protected, restoring=True)
+            write(DATA / '.stackpier-restored', source.name + '\n')
+            with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+                staged = Path(tmp) / 'stackpier'
+                run('cp', '-a', '--reflink=auto', source / 'stackpier', staged)
+                os.replace(staged, ROOT / 'stackpier')
         if report:
             report('verifying')
         start()
@@ -347,7 +529,7 @@ def upgrade(version, binary, report=None):
                     pass  # Reporting failures must never prevent restoration.
             restore()
             if report:
-                report('rolled_back', message='验证失败，已恢复并验证旧版本。')
+                report('rolled_back', message='验证失败，已恢复并验证操作前的版本。')
         raise
 
 
@@ -417,29 +599,30 @@ def save_status(record):
     write(STATUS, json.dumps(record, ensure_ascii=False) + '\n', 0o644)
 
 
-def perform_update(version, acknowledge):
+def perform_update(version, acknowledge, source=None):
     current = VERSION.read_text().strip()
-    if not newer_release(current, version) or PENDING.exists() or INITIAL.exists():
-        raise ValueError('目标版本或本机安装状态不允许升级')
-    if STATUS.exists() and json.loads(STATUS.read_text())['status'] not in ('succeeded', 'rolled_back', 'failed'):
-        raise ValueError('请先核对上次更新状态')
-    record = dict(version=version, previous_version=current, backup='', message='', pid=os.getpid())
+    if recovery_blocked() or (source is None and not newer_release(current, version)):
+        raise ValueError('目标版本或本机安装状态不允许切换')
+    record = dict(kind='restore' if source else 'update', version=version, previous_version=current, backup='', message='', pid=os.getpid())
 
     def report(phase, **fields):
         record.update(status=phase, **fields)
         save_status(record)
 
-    report('downloading')
+    report('backing_up' if source else 'downloading')
     try:
         acknowledge(record)
     except OSError:
         pass  # A disconnected browser cannot cancel a persisted operation.
     try:
-        verify_latest(version)
-        with tempfile.TemporaryDirectory(prefix='.download-', dir=ROOT) as tmp:
-            work = Path(tmp)
-            download(version, work)
-            upgrade(version, work / ASSET, report)
+        if source:
+            upgrade(version, None, report, source)
+        else:
+            verify_latest(version)
+            with tempfile.TemporaryDirectory(prefix='.download-', dir=ROOT) as tmp:
+                work = Path(tmp)
+                download(version, work)
+                upgrade(version, work / ASSET, report)
     except Exception:
         phase = record['status']
         if phase == 'rolled_back':
@@ -455,19 +638,27 @@ def perform_update(version, acknowledge):
         except Exception:
             report('recovery_required', message='原服务未通过检查，请管理员检查服务日志和备份。')
             return
-        report('failed', message='备份或安装失败，请检查可用空间和服务日志。')
+        report('failed', message='备份或切换失败，请检查可用空间和服务日志。')
         return
-    report('succeeded', message='新版本已通过健康与鉴权检查。')
+    report('succeeded', message='目标版本已通过健康与鉴权检查。')
 
 
 def serve_update():
     with socket.socket(fileno=0) as conn:
         conn.settimeout(4)
-        line = conn.makefile('rb').readline(48)
+        line = conn.makefile('rb').readline(512)
         if not line.endswith(b'\n'):
             return
         lock = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def reply(payload):
+            conn.sendall((json.dumps(payload) + '\n').encode())
+
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            reply(dict(error='conflict'))
+            return
         for path in (ROOT, CONFIG, VERSION, UNIT):
             st = path.lstat()
             if path.is_symlink() or st.st_uid or st.st_mode & 0o022:
@@ -475,8 +666,16 @@ def serve_update():
         if unit_state() != 'loaded':
             raise ValueError('本机服务未安装')
         config()
-        perform_update(line[:-1].decode('ascii'),
-                       lambda op: conn.sendall((json.dumps(op) + '\n').encode()))
+        if line.startswith(b'{'):
+            try:
+                request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise ValueError('请求格式无效')
+                manage_backups(request, reply)
+            except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+                reply(dict(error='conflict'))
+            return
+        perform_update(line[:-1].decode('ascii'), reply)
 
 
 def install_updater():

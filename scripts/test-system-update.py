@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -47,7 +48,10 @@ class UpdateTest(unittest.TestCase):
                     shutil.copy2(src, dest)
 
         self.verify_latest = e['verify_latest']
-        e.update(run=copy, systemctl=Mock(), unit_state=lambda: 'loaded',
+        # POSIX ownership and permissions are covered inside test-update-guest.py.
+        e.update(private_directory=lambda p: p.is_dir() and not p.is_symlink(),
+                 trusted_file=lambda p: p.is_file() and not p.is_symlink(),
+                 run=copy, systemctl=Mock(), unit_state=lambda: 'loaded',
                  mark_pending=lambda path: e['PENDING'].write_text(path.name),
                  write=lambda path, value, *args: path.write_text(value), start=Mock(), wait_ready=Mock(),
                  verify_latest=Mock(), download=lambda tag, work: (work / e['ASSET']).write_bytes(b'new'))
@@ -55,6 +59,66 @@ class UpdateTest(unittest.TestCase):
     def update(self):
         self.env['perform_update']('v0.4.0', lambda status: None)
         return json.loads(self.env['STATUS'].read_text())
+
+    def rollback_source(self):
+        e = self.env
+        e['VERSION'].write_text('v0.3.1')
+        (self.root / 'stackpier').write_bytes(b'\x7fELF\x02\x01test')
+        with sqlite3.connect(e['DATA'] / 'stackpier.db') as conn:
+            conn.execute('CREATE TABLE stackpier_metadata (id, format_generation, schema_version)')
+            conn.execute("INSERT INTO stackpier_metadata VALUES(1,'M6',3)")
+        conn.close()
+        source = Path(self.update()['backup'])
+        (self.template / 'index').write_bytes(b'present')
+        (self.root / 'data/db').write_text('present')
+        e['CONFIG'].write_text('{"master_key":"current"}')
+        return source
+
+    def test_manual_restore(self):
+        source = self.rollback_source()
+        e = self.env
+        e['perform_update']('v0.3.1', lambda op: None, source)
+        op = json.loads(e['STATUS'].read_text())
+        self.assertEqual((op['kind'], op['status']), ('restore', 'succeeded'))
+        self.assertEqual((Path(op['backup']) / 'data/db').read_text(), 'present')
+        self.assertEqual((self.root / 'data/db').read_text(), 'old db')
+        self.assertEqual(json.loads(e['CONFIG'].read_text())['master_key'], 'current')
+        self.assertEqual((self.template/'index').read_bytes(), b'present')
+        self.assertFalse(e['PENDING'].exists())
+
+    def test_manual_restore_falls_back_to_safety_snapshot(self):
+        source = self.rollback_source()
+        e = self.env
+        e['start'] = Mock(side_effect=[RuntimeError('bad target'), None])
+        e['perform_update']('v0.3.1', lambda op: None, source)
+        self.assertEqual(json.loads(e['STATUS'].read_text())['status'], 'rolled_back')
+        self.assertEqual((self.root / 'stackpier').read_bytes(), b'new')
+        self.assertEqual((self.root / 'data/db').read_text(), 'present')
+        self.assertFalse(e['PENDING'].exists())
+
+    def test_manual_restore_interruption_and_recovery(self):
+        source = self.rollback_source()
+        e = self.env
+        e['start'] = Mock(side_effect=[RuntimeError(), RuntimeError(), None])
+        e['perform_update']('v0.3.1', lambda op: None, source)
+        op = json.loads(e['STATUS'].read_text())
+        self.assertEqual(op['status'], 'recovery_required')
+        self.assertEqual(e['PENDING'].read_text(), Path(op['backup']).name)
+        with self.assertRaises(ValueError):
+            e['manage_backups']({'action': 'delete', 'id': e['backup_id'](source)}, Mock())
+        e['restore']()
+        self.assertEqual((self.root / 'data/db').read_text(), 'present')
+        self.assertFalse(e['PENDING'].exists())
+
+    def test_bad_snapshot_is_rejected_before_stopping(self):
+        source = self.rollback_source()
+        e = self.env
+        e['systemctl'].reset_mock()
+        e['verify_snapshot'](source)
+        (source/'data/db').write_text('altered')
+        with self.assertRaises(ValueError):
+            e['verify_snapshot'](source)
+        e['systemctl'].assert_not_called()
 
     def test_versions(self):
         newer = self.env['newer_release']

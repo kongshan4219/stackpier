@@ -41,7 +41,7 @@ def test_backup(relative):
         for filename in ('stackpier', 'stackpier.service', 'VERSION', 'next'):
             (root / filename).write_text('v1.0.0')
         pending = root / '.pending-upgrade'
-        env.update(ROOT=root, DATA=data, CONFIG=root / 'config.json', VERSION=root / 'VERSION',
+        env.update(ROOT=root, private_directory=lambda p: p.is_dir(), DATA=data, CONFIG=root / 'config.json', VERSION=root / 'VERSION',
                    UNIT=root / 'stackpier.service', PENDING=pending, unit_state=lambda: 'not-found',
                    mark_pending=lambda path: pending.write_text(path.name), finish_upgrade=Mock(),
                    write=lambda path, value, *args: path.write_text(value), run=copy,

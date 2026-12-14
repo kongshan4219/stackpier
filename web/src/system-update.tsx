@@ -1,5 +1,6 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
+import { BackupPanel } from "./update-backups";
 import { Dialog } from "./projects";
 import { useQuery } from "./query";
 import { Badge, ErrorNotice, formatDate, Icon } from "./ui";
@@ -18,7 +19,12 @@ const phases = {
   rolled_back: ["已回滚", "pending"],
   recovery_required: ["需要人工恢复", "failed"],
 };
+const restoreLabels: Partial<Record<keyof typeof phases, string>> = {
+  backing_up: "正在备份当前状态", installing: "正在回滚", rolling_back: "正在恢复操作前状态",
+  succeeded: "回滚成功", failed: "回滚失败", rolled_back: "回滚失败，已恢复原状态",
+};
 type Operation = {
+  kind?: "restore" | "update";
   status: keyof typeof phases; previous_version: string; version: string;
   updated_at: string; message: string; backup: string;
 };
@@ -49,8 +55,8 @@ function UpdateRecord({ operation, offline }: { operation: Operation; offline: b
   const [label, tone] = phases[status] ?? ["正在获取状态", "unknown"];
   return <section className="panel" aria-live="polite">
     <div className="panel-header">
-      <h2>最近更新</h2>
-      <Badge value={tone} label={label} />
+      <h2>{operation.kind === "restore" ? "最近回滚" : "最近更新"}</h2>
+      <Badge value={tone} label={operation.kind === "restore" ? restoreLabels[status] ?? label : label} />
     </div>
     <div className="panel-body update-record">
       {version && <div className="update-version">{previous_version} <Icon name="arrow-right" size={15} /> {version}
@@ -71,11 +77,11 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
   const [confirm, setConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [lostReceipt, setLostReceipt] = useState<{ before: LocalStatus; version: string; error: unknown }>();
+  const [lostReceipt, setLostReceipt] = useState<{ before: LocalStatus; version: string; restoring: boolean; error: unknown }>();
   const local = query.data;
   const op = local?.operation;
   const reconciling = !!lostReceipt && local === lostReceipt.before;
-  const recovered = lostReceipt && op && op.version === lostReceipt.version &&
+  const recovered = lostReceipt && op && op.version === lostReceipt.version && (op.kind === "restore") === lostReceipt.restoring &&
     (!lostReceipt.before.operation || op.updated_at !== lostReceipt.before.operation.updated_at);
   const running = !!op && !["succeeded", "rolled_back", "failed", "recovery_required"].includes(op.status);
   const blocked = running || op?.status === "recovery_required";
@@ -106,17 +112,20 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
     }
   }
 
-  async function install() {
-    if (!canInstall || !release || !local || submitting) return;
+  async function submit(endpoint: string, version: string) {
+    const restoring = endpoint !== path;
+    if (!local?.enabled || busy || blocked || readOnly || (!restoring && !canInstall)) return;
+    setLostReceipt(undefined);
+    if (restoring) setRelease(undefined);
     setSubmitting(true);
     setError(undefined);
     try {
-      const { data } = await api<Operation>(path, { method: "POST", ...jsonBody({ version: release.version }) });
+      const { data } = await api<Operation>(endpoint, { method: "POST", ...jsonBody({ version }) });
       query.replace({ ...local, operation: data });
     } catch (e) {
       setRelease(undefined);
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) setError(e);
-      else setLostReceipt({ before: local, version: release.version, error: e });
+      else setLostReceipt({ before: local, version, restoring, error: e });
       query.reload();
     } finally {
       setConfirm(false);
@@ -144,6 +153,10 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
       <button className="button" onClick={query.reload}>重新读取状态</button></div>}
     <ErrorNotice error={error ?? (!reconciling && !recovered && lostReceipt?.error)} />
     {op && <UpdateRecord operation={op} offline={running && !!query.error} />}
+    {local && !running && !reconciling && (local.enabled || readOnly) && <BackupPanel api={api} readOnly={readOnly || blocked}
+      refresh={[refresh, op?.updated_at, op?.status].join("/")} version={local.current_version}
+      disabled={busy || query.loading || !!query.error}
+      restore={submit} onDelete={query.reload} />}
     <section className="panel">
       <div className="panel-header">
         <h2>更新日志</h2>
@@ -176,7 +189,7 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
       </div>
       <footer className="dialog-actions">
         <button className="button" disabled={submitting} onClick={() => setConfirm(false)}>取消</button>
-        <button className="button primary" disabled={!canInstall || submitting} onClick={install}>{submitting ? "正在提交…" : "确认升级"}</button>
+        <button className="button primary" disabled={!canInstall || submitting} onClick={() => submit(path, release.version)}>{submitting ? "正在提交…" : "确认升级"}</button>
       </footer>
     </Dialog>}
   </div>;

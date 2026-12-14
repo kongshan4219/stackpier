@@ -171,3 +171,66 @@ it("空白日志保留占位提示", async () => {
   await click("检查更新");
   await screen.findByText("此版本未提供更新日志。");
 });
+
+const snapshot = {
+  id: "abcd1234abcd1234abcd1234abcd1234", version: "v0.2.9", size_bytes: 1024,
+  created_at: "2026-12-01T08:00:00Z", has_templates: true, can_delete: true, can_restore: true, reason: "",
+};
+
+it("备份管理显示保护原因，仅在确认后删除指定快照并刷新", async () => {
+  const deleted: string[] = [];
+  const api = mockApi((path, options) => {
+    if (options.method === "DELETE") {
+      deleted.push(path);
+      return { id: snapshot.id };
+    }
+    if (path.endsWith("/backups")) return deleted.length ? [] : [snapshot,
+      { ...snapshot, id: "b".repeat(32), can_delete: false, can_restore: false, reason: "恢复中，已保护" }];
+    return status;
+  });
+  render(<SystemUpdatePage api={api} refresh={0} />);
+  await click("查看备份");
+  await screen.findByText("恢复中，已保护");
+  expect(screen.getAllByRole("button", { name: "删除" })[1].hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
+  await click("取消");
+  expect(deleted).toHaveLength(0);
+  fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
+  await click("确认删除");
+  await screen.findByText("暂无本机备份。");
+  expect(deleted).toEqual(["/system/update/backups/" + snapshot.id]);
+});
+
+it("手动回滚明确覆盖范围，回执丢失后只读核实结果", async () => {
+  const writes: unknown[] = [];
+  const api = mockApi((path, options) => {
+    if (path.endsWith("/backups")) return [snapshot];
+    if (options.method === "POST") {
+      writes.push([path, JSON.parse(String(options.body))]);
+      throw new Error("回执丢失");
+    }
+    return writes.length ? { ...status, current_version: snapshot.version, operation: {
+      kind: "restore", version: snapshot.version, previous_version: status.current_version, status: "succeeded",
+    } } : status;
+  });
+  render(<SystemUpdatePage api={api} refresh={0} />);
+  await click("查看备份");
+  await click("回滚");
+  await screen.findByText(/覆盖.*平台数据/);
+  await click("确认回滚");
+  await screen.findByText("回滚成功");
+  expect(writes).toEqual([["/system/update/backups/" + snapshot.id + "/restore", { version: snapshot.version }]]);
+  expect(screen.queryByText("回执丢失")).toBeNull();
+});
+
+it("旧版更新服务不可管理备份，仍可检查正式版", async () => {
+  const api = mockApi(path => {
+    if (path.endsWith("/backups")) throw new Error("请管理员重新运行安装脚本");
+    return path.endsWith("/latest") ? release : status;
+  });
+  render(<SystemUpdatePage api={api} refresh={0} />);
+  await click("查看备份");
+  await screen.findByText(/请管理员重新运行安装脚本/);
+  await click("检查更新");
+  await screen.findByText(release.notes);
+});

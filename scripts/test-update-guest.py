@@ -86,14 +86,15 @@ subjectAltName=DNS:github.com,DNS:api.github.com
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-def request(path=url, status=200, post=False, auth=True):
+def request(path=url, status=200, post=False, auth=True, method="GET", version=None):
     cfg = json.loads((root / 'config.json').read_text())
     client = http.client.HTTPConnection(cfg['listen_addr'], timeout=15)
     headers = {'Authorization': 'Bearer ' + cfg['master_key']} if auth else {}
-    if post:
+    if post or version:
+        method = "POST"
         headers['Content-Type'] = 'application/json'
     try:
-        client.request('POST' if post else 'GET', path, json.dumps({'version': GitHub.tag}) if post else None, headers)
+        client.request(method, path, json.dumps({'version': version or GitHub.tag}) if method == 'POST' else None, headers)
         response = client.getresponse()
         body = response.read()
         assert response.status == status, (path, response.status, status, body[:300])
@@ -136,6 +137,64 @@ def exercise(target, expected, version):
     assert request('/api/v1/workloads') == workloads
 
 
+def exercise_backups():
+    endpoint = url + '/backups'
+    request(endpoint, auth=False, status=401)
+    old = next((root/'backups').glob('backup-v0.3.1-*'))
+    digest = old/'platform.sha256'
+    digest.write_text('0'*64)
+    damaged = next(b for b in request(endpoint) if b['version'] == 'v0.3.1')
+    request(endpoint + '/' + damaged['id'] + '/restore', version='v0.3.1', status=409)
+    digest.unlink()  # Existing 0.3.1/0.3.2 installations have no manifest.
+    source = next(b for b in request(endpoint) if b['version'] == 'v0.3.1')
+    assert damaged['id'] != source['id']
+    request(endpoint + '/' + damaged['id'], method='DELETE', status=404)
+    assert source['can_delete'] and source['can_restore'] and source['has_templates'] and source['size_bytes'] > 0
+    action = endpoint + '/' + source['id']
+    target = action + '/restore'
+    request(action, method='DELETE', auth=False, status=401)
+    request(target, version='v0.3.1', auth=False, status=401)
+    request(target, version='v0.3.2', status=409)
+    request(endpoint + '/bad', method='DELETE', status=400)
+    request(endpoint + '/' + '0'*32, method='DELETE', status=404)
+    alias = root/'backups/backup-v0.3.1-abcdefgh'
+    alias.symlink_to(old)
+    assert len(request(endpoint)) == 2
+    alias.unlink()
+    pending = root/'.pending-upgrade'
+    pending.write_text(old.name + '\n' + Path('/proc/sys/kernel/random/boot_id').read_text())
+    try:
+        request(action, method='DELETE', status=409)
+        request(target, version='v0.3.1', status=409)
+    finally:
+        pending.unlink()
+    marker = root/'data/marker'
+    template = root/'data/artifacts/.fixture'
+    marker.write_text('new')
+    template.write_text('keep this template')
+    config = (root/'config.json').read_bytes()
+    op = request(target, version='v0.3.1', status=202)
+    assert op['kind'] == 'restore' and op['version'] == 'v0.3.1'
+    for _ in range(150):
+        op = json.loads((root/'update-status.json').read_bytes())
+        if op['status'] in ('succeeded','failed','rolled_back','recovery_required'):
+            break
+        time.sleep(.5)
+    assert op['status'] == 'succeeded', op
+    assert request()['current_version'] == 'v0.3.1'
+    assert (root/'stackpier').read_bytes() == (work/asset).read_bytes()
+    assert marker.read_text() == 'old' and template.read_text() == 'keep this template'
+    assert (root/'config.json').read_bytes() == config
+    safe = Path(op['backup'])
+    assert (safe/'data/marker').read_text() == 'new'
+    assert (safe/'templates/artifacts/.fixture').read_text() == 'keep this template'
+    assert request(action, method='DELETE')['id'] == source['id']
+    assert safe.exists() and not old.exists() and template.read_text() == 'keep this template'
+    request(action, method='DELETE', status=404)
+    assert request('/api/v1/workloads') == workloads
+    print('Backup list, protection, restore and deletion passed')
+
+
 if __name__ == '__main__':
     check_guest()
     start_fixture()
@@ -160,4 +219,5 @@ if __name__ == '__main__':
     assert saved.endswith(b'update fixture\n')
     exercise('v0.3.3', 'rolled_back', 'v0.3.2')
     assert (root / 'stackpier').read_bytes() == saved
+    exercise_backups()
     print('System update guest tests passed')

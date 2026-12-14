@@ -49,7 +49,19 @@
 .update-warning { color: var(--amber); margin-top: 12px; }
 .update-record { display: grid; justify-items: start; gap: 10px; }
 .update-record code { font-size: 12px; }
+.backup-header p, .backup-row { font-size: 13px; }
+.backup-header p { margin-top: 3px; }
+.backup-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 14px 20px; border-top: 1px solid var(--border);
+}
+.backup-row strong { font-size: 14px; }
+.backup-row .muted, .backup-reason { margin-top: 4px; }
+.backup-reason { color: var(--amber); }
+.backup-actions { display: flex; gap: 8px; }
 @media (max-width: 600px) {
+  .backup-row { padding: 14px; flex-wrap: wrap; }
+  .backup-actions { width: 100%; }
   .update-page .panel-body, .update-source { padding: 14px; }
   .update-source span { width: 100%; }
   .update-page .update-summary { padding-block: 16px; }
