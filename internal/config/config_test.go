@@ -15,6 +15,27 @@ import (
 
 var lowerHex64Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func TestTemplateStoragePaths(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.json")
+	for _, tc := range []struct {
+		root, db string
+		ok       bool
+	}{
+		{"projects", "data/app.db", true}, {"data/nested/projects", "data/app.db", true}, {"data", "data/app.db", false},
+		{"projects", "projects/service/app.db", false}, {".", "app.db", false}, {"data/.stackpier-restored", "data/app.db", false},
+	} {
+		raw, _ := json.Marshal(map[string]string{"master_key": "test", "artifact_dir": tc.root, "db_path": tc.db})
+		if err := os.WriteFile(file, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := config.LoadOrCreate(file)
+		if tc.ok != (err == nil) || tc.ok && cfg.ArtifactDir != filepath.Join(dir, tc.root) {
+			t.Fatalf("root=%s db=%s err=%v", tc.root, tc.db, err)
+		}
+	}
+}
+
 func TestConcurrentFirstLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	type result struct {
@@ -101,6 +122,9 @@ func TestLoadOrCreate_CreatesDefaultConfigWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOrCreate(%q) failed: %v", cfgPath, err)
 	}
+	if cfg.ComposeWaitTimeoutSec != 120 {
+		t.Fatalf("compose wait default = %d", cfg.ComposeWaitTimeoutSec)
+	}
 	if !created {
 		t.Fatalf("created = false, want true on first creation")
 	}
@@ -140,6 +164,7 @@ func TestLoadOrCreate_CreatesDefaultConfigWhenMissing(t *testing.T) {
 		"max_artifact_size_bytes",
 		"monitor_default_interval_sec",
 		"monitor_retention_days",
+		"deploy_timeout_sec", "compose_wait_timeout_sec",
 		"probe_timeout_sec",
 		"task_max_concurrency",
 		"task_output_max_bytes",
@@ -174,8 +199,8 @@ func TestLoadOrCreate_CreatesDefaultConfigWhenMissing(t *testing.T) {
 	if !filepath.IsAbs(cfg.DBPath) || cfg.DBPath != wantDBPath {
 		t.Fatalf("DBPath = %q, want %q", cfg.DBPath, wantDBPath)
 	}
-	if cfg.MaxArtifactSizeBytes != 268435456 {
-		t.Fatalf("MaxArtifactSizeBytes = %d, want 268435456", cfg.MaxArtifactSizeBytes)
+	if cfg.MaxArtifactSizeBytes != 1073741824 {
+		t.Fatalf("MaxArtifactSizeBytes = %d, want 1073741824", cfg.MaxArtifactSizeBytes)
 	}
 	if cfg.MonitorDefaultIntervalSec != 30 {
 		t.Fatalf("MonitorDefaultIntervalSec = %d, want 30", cfg.MonitorDefaultIntervalSec)
@@ -338,6 +363,14 @@ func TestLoadOrCreate_RejectsInvalidConfigsWithoutOverwriting(t *testing.T) {
 			raw:  `{"master_key": "` + sentinelSecret + `", "probe_timeout_sec": null}`,
 		},
 		{
+			name: "invalid compose readiness timeout", raw: `{"master_key": "` + sentinelSecret + `", "compose_wait_timeout_sec": 0}`,
+		}, {
+			name: "deploy_timeout_sec zero",
+			raw:  `{"master_key": "` + sentinelSecret + `", "deploy_timeout_sec": 0}`,
+		}, {
+			name: "deploy_timeout_sec overflow",
+			raw:  `{"master_key": "` + sentinelSecret + `", "deploy_timeout_sec": 9223372037}`,
+		}, {
 			name: "probe_timeout_sec zero",
 			raw:  `{"master_key": "` + sentinelSecret + `", "probe_timeout_sec": 0}`,
 		},

@@ -818,6 +818,7 @@ func validateLogMaxBytes(maxBytes int) (int, error) {
 }
 
 type unitRenderConfig struct {
+	WorkloadID       string
 	Description      string
 	WorkingDir       string
 	RunUser          string
@@ -859,6 +860,9 @@ func renderSystemdUnit(cfg unitRenderConfig) (string, error) {
 		"Type=simple",
 		"WorkingDirectory="+cfg.WorkingDir,
 	)
+	if cfg.WorkloadID != "" {
+		lines = append(lines, "LogExtraFields=STACKPIER_WORKLOAD_ID="+cfg.WorkloadID)
+	}
 	if cfg.RunUser != "" {
 		lines = append(lines, "User="+cfg.RunUser)
 	}

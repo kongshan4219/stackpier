@@ -92,8 +92,11 @@ func WithPollInterval(d time.Duration) Option {
 	}
 }
 
+func (s *Service) UseProjectTemplates() { s.projects = true }
+
 // Service manages asynchronous task admission, querying, recovery, and worker execution.
 type Service struct {
+	projects       bool
 	db             *sql.DB
 	completed      chan<- struct{}
 	maxConcurrency int
@@ -266,13 +269,25 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 		return Task{}, fmt.Errorf("insert task: %w", err)
 	}
 
-	nullArtifact := sql.NullString{String: artifactID, Valid: artifactID != ""}
-	if _, err := tx.ExecContext(ctx, `
+	if s.projects {
+		if req.BindTx == nil {
+			return Task{}, errors.New("missing project task binding")
+		}
+		if err = req.BindTx(ctx, tx, taskID); err != nil {
+			return Task{}, err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO task_executions(task_id,workload_id,input_json,created_at) VALUES(?,?,?,?)", taskID, workloadID, string(normalizedInput), now); err != nil {
+			return Task{}, err
+		}
+	} else {
+		nullArtifact := sql.NullString{String: artifactID, Valid: artifactID != ""}
+		if _, err := tx.ExecContext(ctx, `
 		INSERT INTO task_executions (task_id, workload_id, artifact_id, input_json, created_at)
 		VALUES (?, ?, ?, ?, ?)`,
-		taskID, workloadID, nullArtifact, string(normalizedInput), now,
-	); err != nil {
-		return Task{}, fmt.Errorf("insert task execution: %w", err)
+			taskID, workloadID, nullArtifact, string(normalizedInput), now,
+		); err != nil {
+			return Task{}, fmt.Errorf("insert task execution: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -410,13 +425,16 @@ func (s *Service) Get(ctx context.Context, id string) (Task, error) {
 		_ = tx.Rollback()
 	}()
 
-	row := tx.QueryRowContext(ctx, `SELECT `+taskSelectColumns+` FROM tasks WHERE id = ?`, id)
+	row := tx.QueryRowContext(ctx, `SELECT `+s.columns()+` FROM tasks WHERE id = ?`, id)
 	t, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, taskNotFoundError(id)
 	}
 	if err != nil {
 		return Task{}, fmt.Errorf("query task %s: %w", id, err)
+	}
+	if s.projects {
+		return t, nil
 	}
 	resultsByTask, err := loadTaskMappingResultsTx(ctx, tx, []string{t.ID})
 	if err != nil {
@@ -491,7 +509,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Task, int, err
 	pageArgs := append(append([]any{}, args...), limit, filter.Offset)
 	rows, err := tx.QueryContext(
 		ctx,
-		`SELECT `+taskSelectColumns+` FROM tasks`+whereSQL+` ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
+		`SELECT `+s.columns()+` FROM tasks`+whereSQL+` ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
 		pageArgs...,
 	)
 	if err != nil {
@@ -512,7 +530,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Task, int, err
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate task rows: %w", err)
 	}
-	if len(items) > 0 {
+	if len(items) > 0 && !s.projects {
 		taskIDs := make([]string, len(items))
 		for i := range items {
 			taskIDs[i] = items[i].ID
@@ -551,7 +569,7 @@ func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...Recover
 	}()
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT `+taskSelectColumns+` FROM tasks
+		SELECT `+s.columns()+` FROM tasks
 		WHERE status IN ('pending', 'running')
 		ORDER BY created_at ASC, rowid ASC`,
 	)
@@ -615,6 +633,11 @@ func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...Recover
 	}
 
 	for _, item := range interrupted {
+		if s.projects {
+			if err := finishProjectRefs(ctx, tx, item.ID); err != nil {
+				return 0, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_executions WHERE task_id = ?`, item.ID); err != nil {
 			return 0, fmt.Errorf("delete interrupted task_execution %s: %w", item.ID, err)
 		}
@@ -627,8 +650,30 @@ func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...Recover
 	return len(interrupted), nil
 }
 
+// Retain the dependencies of an interrupted write independently of task
+// lifetime. In particular a queued task that never ran creates no new hold.
+func finishProjectRefs(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO recovery_version_refs(workload_id,template_name,version)
+ SELECT w.id,r.template_name,r.version FROM task_version_refs r JOIN tasks t ON t.id=r.task_id
+ JOIN workloads w ON w.id=t.workload_id
+ WHERE t.id=? AND (json_extract(w.runtime_json,'$.StepTask')=t.id OR json_extract(w.runtime_json,'$.Intent')=t.id OR json_extract(w.runtime_json,'$.PublishTask')=t.id
+ OR (json_extract(w.runtime_json,'$.SyncTask')=t.id AND (json_extract(w.runtime_json,'$.Incomplete') OR json_extract(w.runtime_json,'$.Unverified'))))`, id)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM task_version_refs WHERE task_id=?", id)
+	return err
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
+}
+
+func (s *Service) columns() string {
+	if s.projects {
+		return taskSelectColumns + ",coalesce(template_name,''),target_version,config_revision,coalesce(error_details,'')"
+	}
+	return taskSelectColumns + ",'',NULL,NULL,''"
 }
 
 func scanTask(scanner rowScanner) (Task, error) {
@@ -639,6 +684,7 @@ func scanTask(scanner rowScanner) (Task, error) {
 		startedAt  sql.NullString
 		finishedAt sql.NullString
 	)
+	var details string
 	err := scanner.Scan(
 		&t.ID,
 		&t.ServerID,
@@ -652,8 +698,11 @@ func scanTask(scanner rowScanner) (Task, error) {
 		&t.SyncFailureStage,
 		&startedAt,
 		&finishedAt,
-		&t.CreatedAt,
+		&t.CreatedAt, &t.TemplateName, &t.TargetVersion, &t.ConfigRevision, &details,
 	)
+	if details != "" {
+		t.ErrorDetails = json.RawMessage(details)
+	}
 	if err != nil {
 		return Task{}, err
 	}

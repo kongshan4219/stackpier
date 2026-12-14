@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Api, Envelope } from "./api";
-import type { Artifact, Server, Task, Workload } from "./types";
+import type { Server, Task, Workload } from "./types";
 import { actionLabels, Badge, Empty, ErrorNotice, formatDate, Icon } from "./ui";
 
 interface Snapshot {
@@ -28,7 +28,7 @@ export function Overview({ api, refresh }: { api: Api; refresh: number }) {
     const options = { signal: controller.signal };
     Promise.allSettled([
       api<Server[]>("/servers", options), api<Workload[]>("/workloads", options),
-      api<Artifact[]>("/artifacts", options), api<Task[]>("/tasks?limit=5", options),
+      api<unknown[]>("/project-templates", options), api<Task[]>("/tasks?limit=5", options),
       api<Task[]>("/tasks?limit=1&status=running", options), api<Task[]>("/tasks?limit=1&status=pending", options),
     ]).then((results) => {
       if (controller.signal.aborted) return;
@@ -53,7 +53,7 @@ export function Overview({ api, refresh }: { api: Api; refresh: number }) {
   const stats = [
     { name: "服务器", number: servers?.length, info: online === undefined ? "受管主机" : online + " 台在线", icon: "server", tone: "indigo", route: "servers" },
     { name: "工作负载", number: workloads?.length, info: pending === undefined ? "部署与运行" : pending.length + " 项配置待部署", icon: "layers", tone: "blue", route: "workloads" },
-    { name: "成品", number: snapshot?.artifactTotal, info: "可用于部署的文件版本", icon: "package", tone: "teal", route: "artifacts" },
+    { name: "项目模板", number: snapshot?.artifactTotal, info: "目录与已登记版本", icon: "package", tone: "teal", route: "project-templates" },
     { name: "进行中任务", number: snapshot?.activeTotal, info: "排队与执行中的任务", icon: "activity", tone: "amber", route: "tasks" },
   ];
   const counts = new Map<string, number>();

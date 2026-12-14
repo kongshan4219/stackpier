@@ -31,9 +31,12 @@ const (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Open initializes a pure-Go SQLite database at dbPath, configures WAL/FK/busy_timeout
-// pragmas on a single persistent connection, and idempotently applies embedded SQL migrations.
-func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
+// OpenM5Fixture only constructs historical test fixtures. The server always uses Open.
+func OpenM5Fixture(ctx context.Context, dbPath string) (*sql.DB, error) {
+	return openSQLite(ctx, dbPath, true, false)
+}
+
+func openSQLite(ctx context.Context, dbPath string, historical, fresh bool) (*sql.DB, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -92,6 +95,36 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 		return nil, err
 	}
 
+	if !historical {
+		var version int
+		if !fresh {
+			if err := db.QueryRowContext(ctx, "SELECT schema_version FROM stackpier_metadata WHERE id=1").Scan(&version); err != nil {
+				return nil, err
+			}
+		}
+		if version < 3 {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return nil, err
+			}
+			defer tx.Rollback()
+			schema := lifecycleSchema
+			if version < 2 {
+				schema = projectRuntimeSchema + schema
+			}
+			if fresh {
+				schema = baseline + schema
+			}
+			if _, err = tx.ExecContext(ctx, schema); err != nil {
+				return nil, fmt.Errorf("initialize M6: %w", err)
+			}
+			if err = tx.Commit(); err != nil {
+				return nil, err
+			}
+		}
+		cleanup = false
+		return db, nil
+	}
 	if err := ensureMigrationsTable(ctx, db); err != nil {
 		return nil, err
 	}

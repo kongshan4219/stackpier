@@ -15,11 +15,12 @@
 | 维护规范、放置规则、ID 规则、子目录文档或过程稿边界 | [规范维护](documentation.md) |
 | 查阅统一领域词汇与中英文命名 | [术语表](glossary.md) |
 | 确认产品范围、场景、需求 ID 与里程碑 | [产品设计](product/product-design.md) |
+| 查阅 M6 项目模板与工作负载部署 | [产品范围](product/product-design.md#47-m6-目录成品部署)、[架构方案](architecture/architecture-design.md#91-m6-部署方案)、[HTTP](spec/api-protocol-spec.md#47-m6-接口协议)、[存储](spec/data-model-spec.md#53-m6-项目与版本)、[运行时](spec/remote-runtime-spec.md#36-m6-目录成品运行时)、[验收](acceptance/acceptance-spec.md#44-m6-验收标准) |
 | 确认模块边界、状态所有权、执行/存储/并发机制与架构决定 | [系统架构设计](architecture/architecture-design.md) |
 | 查阅 HTTP 端点与错误码 / 配置与 SQLite Schema / 远端落盘格式 | [API 协议规范](spec/api-protocol-spec.md)、[数据模型规范](spec/data-model-spec.md)、[远端运行时规范](spec/remote-runtime-spec.md) |
 | 设计测试、核对发布门槛或执行里程碑验收 | [验收与测试规范](acceptance/acceptance-spec.md) |
 | 核对 systemd 卸载时的缺失诊断、目标身份与重试结果 | [systemd 卸载目标身份实机复验](acceptance/systemd-remove-unit-verification.md) |
-| 查阅里程碑的实际验收结果与未测范围 | [M4 本地复验](acceptance/m4-local-verification.md)、[M4 首轮实机验收](acceptance/m4-linux-verification.md)、[M4 Linux 复验](acceptance/m4-linux-reverification.md)、[M4 合并后定向复验](acceptance/m4-final-verification.md)、[M4 合入主分支前复验](acceptance/m4-merge-verification.md)、[M5 Linux 实机验收](acceptance/m5-linux-verification.md) |
+| 查阅里程碑的实际验收结果与未测范围 | [M4 本地复验](acceptance/m4-local-verification.md)、[M4 首轮实机验收](acceptance/m4-linux-verification.md)、[M4 Linux 复验](acceptance/m4-linux-reverification.md)、[M4 合并后定向复验](acceptance/m4-final-verification.md)、[M4 合入主分支前复验](acceptance/m4-merge-verification.md)、[M5 Linux 实机验收](acceptance/m5-linux-verification.md)、[M6 第五阶段验证](acceptance/m6-lifecycle-verification.md)、[M6 第七批中断、时限与隔离复验](acceptance/m6-recovery-verification.md)、[M6 第八批表单、并发与权限复验](acceptance/m6-concurrency-verification.md)、[M6 部署与卸载中断复验](acceptance/m6-retry-verification.md)、[M6 正式验收与逐项放行](acceptance/m6-final-verification.md) |
 
 ## 工程规范
 
@@ -35,11 +36,11 @@
 | --- | --- | --- |
 | [术语表](glossary.md) | 术语 | 核心领域概念、状态/版本术语、远端边界词汇与中英文唯一用词表。 |
 | [产品设计](product/product-design.md) | 产品 | 定位与不可退回约束、目标/非目标/反目标、工作流 `WF-01`–`WF-04`、需求清单与后端里程碑。 |
-| [系统架构设计](architecture/architecture-design.md) | 架构 | 模块边界与状态所有权、进程生命周期、远端执行与隔离、存储、任务调度、安全边界、代码组织、架构决定 `D01`–`D13`。 |
+| [系统架构设计](architecture/architecture-design.md) | 架构 | 模块边界与状态所有权、进程生命周期、远端执行与隔离、存储、任务调度、安全边界、代码组织、架构决定 `D01`–`D17`。 |
 | [API 协议规范](spec/api-protocol-spec.md) | 规范 | HTTP `/api/v1` 协议、Bearer Token 鉴权、统一响应/错误封包、错误码表与全部端点 DTO。 |
 | [数据模型规范](spec/data-model-spec.md) | 规范 | JSON 配置文件、SQLite 参数与迁移、数据表 Schema、状态枚举与流转、本地成品存储布局。 |
 | [远端运行时规范](spec/remote-runtime-spec.md) | 规范 | 目标机前提与能力探测输出、受管命名空间与路径约束、四类 Workload 落盘与控制合同、主机探针采样口径。 |
-| [验收与测试规范](acceptance/acceptance-spec.md) | 验收 | 测试分层与隔离策略、里程碑发布门槛、可判定 P0 验收矩阵 `AT-*`/`AR-*`/`SEC-*`。 |
+| [验收与测试规范](acceptance/acceptance-spec.md) | 验收 | 测试分层与隔离策略、里程碑发布门槛、P0 与 M6 验收矩阵 `AT-*`/`AR-*`/`SEC-*`。 |
 
 ## 文档约定
 
@@ -66,10 +67,13 @@
 | --- | --- | --- |
 | `WF-01`–`WF-04` | 核心端到端工作流 | [产品设计 §3](product/product-design.md#3-核心闭环与端到端使用场景) |
 | `SYS` `SRV` `MON` `ART` `WKL` `TSK` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
-| `M0`–`M5` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
-| `D01`–`D13` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
+| `M0`–`M6` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
+| `D01`–`D17` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
 | `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 
 ## 过程稿
 
 单次任务的设计稿与实现计划不替代正式主题文档；存放位置与清理时机见[规范维护](documentation.md#文档分层与过程稿)。
+
+- [项目模板与工作负载部署方案](drafts/designs/artifact-deployment-requirements.md) 汇总 M6 开发顺序、四种表单和验收样例。
+- 早期讨论示例可参阅[设计记录](drafts/designs/artifact-deployment.md)和 [HTML 阅读版](drafts/designs/artifact-deployment-discussion.html)。

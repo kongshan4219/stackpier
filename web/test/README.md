@@ -2,6 +2,53 @@
 
 前端、后端和跨端测试的命令与适用范围见[统一测试指南](../../docs/testing.md)。本页是双机浏览器验收手册，开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
 
+## M6 回环中断恢复
+
+从 `web/` 运行 `uv run --offline --with playwright --with asyncssh python -B test/loopback-recovery.py`。脚本在临时目录构建带控制台的管理端，使用两个回环 SSH/SFTP 目标和独立 SQLite。它在一个任务尚在执行时结束临时管理端，重新启动后核对两实例的版本引用，再逐步中断计划、文件、清单和发布记录的写入。另验同版修复、异常记录、身份变更和保留数据卸载。脚本模拟 systemd 和远端主机权限，不连接虚拟机。
+
+另用两个独立目标在首次建立移入前后分别中断管理端，核对结果不明时保留绑定、已移入时只建立一次。恢复用例还覆盖中间版本缺档、两次连续中断、暂存归属、已确认的额外项自行消失、保留数据卸载回执丢失，以及整机删除遇同址新主机。
+
+## M6 项目模板
+
+从 `web/` 运行 `uv run --offline --with playwright --with asyncssh python -B test/browser-templates.py`。使用本机 Chrome 时设置 `STACKPIER_BROWSER=chrome`。脚本在四个独立目录中验证上传、取消确认、保留项拒绝、同名覆盖、真实读失败及全量扫描断线恢复。Windows 用字节锁制造读失败，Linux 需要以普通用户运行。流式上传按 1 KiB 和 1 GiB 两个上限分别测试恰好达到上限与多一个字节，临时盘建议预留 4 GiB。
+
+## M6 跨资源和发布故障
+
+从 `web/` 执行以下命令，默认从源码构建嵌入控制台的程序。若要复验已构建的交付文件，可将 `STACKPIER_TEST_BINARY` 设为已核对哈希的本机可执行文件绝对路径。夹具只复制程序到临时目录，以全新配置和数据库启动。Compose 离线解析可通过 `STACKPIER_TEST_COMPOSE` 指向 Docker Compose v2 独立程序。
+
+```sh
+uv run --offline --with playwright --with asyncssh python -B test/loopback-boundaries.py
+uv run --offline --with playwright --with asyncssh python -B test/loopback-publication.py
+```
+
+第一组覆盖数据库回滚、丢失实例关系、身份文件、整机删除及回执失效。第二组覆盖表单、版本顺序、运行限制、Compose 与发布事务。两组各自使用临时 SQLite、回环 SSH 与模拟运行时。可将 `M6_CASE` 设为相应脚本末尾 `run_cases` 列出的单个用例名。完整复跑前取消该变量。
+
+## M6 并发与整机删除
+
+从 `web/` 运行 `uv run --offline --with playwright --with asyncssh python -B test/loopback-concurrency.py`。使用本机 Chrome 时设置 `STACKPIER_BROWSER=chrome`。脚本只在临时目录运行打包版与两台回环 SSH/SFTP 目标，模拟 systemd，分别使用默认并发数和上限 2。它会强制结束自己启动的管理端，在同一数据目录重新启动，复核部署引用、清理和整机删除进度。
+
+验收时核对两组排队与重启结果，以及「删除中断」和「删除失败」各自的 `2/5`。脚本还会在临时数据库注入清理写入故障，检查刷新后的逐版状态、重新清理和模板删除确认失效。在 Windows 上另用打开的文件阻止第二项清理，检查部分正文已删除时原操作的 `1/3` 进度。
+
+## M6 双目标机验收
+
+默认完整运行还对比三类 systemd 在根目录和子目录的执行结果，使用同一模板的两个 Compose 项目核对环境插值、构建隔离、镜像与卷挂载。可分别用 `M6_ONLY=locations`、`M6_ONLY=context` 定向复跑。非 root 用户与 sudo 场景另用 `M6_ONLY=sudo`，其中也会验证首次建立前已有同名路径、断链和身份文件链接。完整运行前须取消 `M6_ONLY`。
+
+本轮使用开发机上的临时打包版管理端，另将 `.211` 和 `.213` 都作为测试目标。仅在确认两台虚拟机可用于实机部署、启停及卸载后，从 `web/` 运行 `uv run --offline --with playwright --with asyncssh python -B test/live-lifecycle.py --authorized-vms`。Chrome 可用时设置 `STACKPIER_BROWSER=chrome`。依赖本机受信任的 SSH 主机密钥、下文的本地凭据文件、仓库根目录的 `test-artifacts/` 副本来源和 `.213` 的 `busybox:1.37.0` 镜像。
+
+脚本以随机 `spm6` 前缀创建受管目录与实例，使用本机 TCP 转发隔离 B 的断线场景。A 在用 v2、B 在用 v4 时正常停止临时管理端，分别在 B 离线和重新连通时恢复同一份临时 SQLite 备份。核对部署关系状态、删除保护和锁定模板的历史清理边界。Windows 上用独立进程组向临时管理端发送 Ctrl+Break，需在支持控制台信号的终端运行。
+
+完整运行还会用相同标识分别验证两台机器上的运行数据、保留数据卸载和重部署冲突。Compose 就绪测试只将临时管理端的等待时间设为 3 秒。在 B 使用已有的 BusyBox 镜像部署两个包含同名服务的项目。等待失败后检查两副本日志、健康恢复和原任务状态，再恢复管理端默认配置。已授权的环境可设置 `M6_ONLY=bounds` 单独运行该场景。
+
+其余检查覆盖五个样例、混合 Compose、整机预检查失败和重试、保卷及外部挂载、同址重建。测试脚本遇到明确的 `server_busy` 时限时等待，重新预览后再提交。已受理的操作只查询进度。收尾时先完成实例卸载，再移除本轮专属测试镜像、卷和外部挂载夹具。按随机前缀核对两台机器的目录、单元、容器、网络、卷与镜像。既有的 `8080` 服务不参与本轮部署。
+
+从 `web/` 运行 `uv run --offline --with playwright --with asyncssh python -B -m unittest discover -s test -p test_live_lifecycle.py` 可离线验证预览与提交占用、异常收尾顺序和残留检测。测试使用模拟接口与 SSH 端点，不连接虚拟机。
+
+### 非 root 实测
+
+单独设置 `M6_ONLY=sudo` 后运行同一条 `live-lifecycle.py --authorized-vms` 命令，常规全量运行跳过本项。只在授权范围包含临时账号、sudo、文件属性和挂载操作的隔离测试机使用。B 需具备 `sudo`、`visudo`、`chattr` 及绑定挂载能力。A 只做清点。
+
+脚本在 B 使用随机测试名创建临时系统用户，公钥仅允许本次开发机来源。临时 sudo 规则在 10 分钟后过期，允许以 root 执行目录检查和 Python 远端程序，期间应按 root 权限保护测试会话。脚本使用 `nobody` 运行服务，给测试实例的 `.env` 临时加不可修改属性制造发布失败，并用符号链接和绑定挂载验证边界。正常收尾会检查临时用户、组、`/run/<测试名>` 和 `/etc/sudoers.d/<测试名>` 均已移除。意外中断时按输出的测试名复查这些资源和 `/opt/<测试名>` 下的挂载，核实归属后再清理。
+
 ## 两台测试机的分工
 
 | 位置 | 准备和用途 | 收尾检查 |

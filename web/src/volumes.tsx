@@ -2,13 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
 import type { Api } from "./api";
 import { useQuery } from "./query";
-import { MappingTargetInventory } from "./mapping-targets";
 import { useResourceOperation } from "./resource-operation";
 import type { Server, Volume } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, Icon } from "./ui";
 import "./volumes.css";
 
-type VolumeServer = Pick<Server, "id" | "name" | "host">;
+type VolumeServer = Pick<Server, "id" | "name" | "host" | "deletion">;
 type VolumeAction = { kind: "refresh" } | { kind: "delete"; volume: Volume };
 type Pending = VolumeAction["kind"];
 const volumeStates = { in_use: "使用中", unused: "未使用", absent: "已不存在", unknown: "待核实" };
@@ -16,8 +15,8 @@ const receiptLabels: Record<string, string> = {
   deleted: "已删除", absent: "现场确认已不存在", in_use: "仍有占用", unknown: "未能核实", failed: "删除失败",
 };
 
-function selectVolumeServer({ id, name, host }: Server): VolumeServer {
-  return { id, name, host };
+function selectVolumeServer({ id, name, host, deletion }: Server): VolumeServer {
+  return { id, name, host, deletion };
 }
 
 export function VolumesPage({ api, selectedId, refresh, readOnly }: {
@@ -47,7 +46,7 @@ export function VolumesPage({ api, selectedId, refresh, readOnly }: {
         </div>
         {selected && <a className="text-link" href={"#/servers/" + encodeURIComponent(selected.id)}>服务器详情 <Icon name="arrow-right" size={15} /></a>}
       </div>
-      {selected ? <StorageInventories key={selected.id} api={api} server={selected} refresh={refresh} readOnly={readOnly || !!servers.error} /> : <div className="panel"><Empty title="找不到所选服务器" /></div>}
+      {selected ? <StorageInventories key={selected.id} api={api} server={selected} refresh={refresh} readOnly={readOnly || !!servers.error || selected.deletion?.status === "running"} /> : <div className="panel"><Empty title="找不到所选服务器" /></div>}
     </> : servers.data && <div className="panel"><Empty title="暂无服务器"><a className="button" href="#/servers">打开服务器列表</a></Empty></div>}
   </div>;
 }
@@ -67,10 +66,7 @@ function operationError(error: unknown, kind: Pending): string | undefined {
 type InventoryProps = { api: Api; server: VolumeServer; refresh: number | string; readOnly: boolean; linked?: boolean };
 
 export function StorageInventories(props: InventoryProps) {
-  return <>
-    <MappingTargetInventory {...props} />
-    <VolumeInventory {...props} />
-  </>;
+  return <VolumeInventory {...props} />;
 }
 
 function VolumeInventory({ api, server, refresh, readOnly, linked }: InventoryProps) {

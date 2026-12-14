@@ -80,6 +80,10 @@ func IsValidStatus(status string) bool {
 // config_revision, artifact_id, purge_volumes) and must never hold sensitive
 // environment values or SSH credentials.
 type Task struct {
+	TemplateName     string          `json:"template_name,omitempty"`
+	TargetVersion    *int64          `json:"target_version,omitempty"`
+	ConfigRevision   *int            `json:"config_revision,omitempty"`
+	ErrorDetails     json.RawMessage `json:"error_details,omitempty"`
 	TaskID           string          `json:"task_id,omitempty"` // Acceptance response alias for polling.
 	ID               string          `json:"id"`
 	ServerID         string          `json:"server_id"`
@@ -130,6 +134,8 @@ type PreparedExecution struct {
 // (callers must execute all DB queries through the provided tx, not *sql.DB, because
 // SQLite uses a single serialized write connection).
 type EnqueueRequest struct {
+	// BindTx persists M6 version dependencies with the generated task id.
+	BindTx     func(context.Context, *sql.Tx, string) error
 	ServerID   string
 	WorkloadID string
 	Action     string

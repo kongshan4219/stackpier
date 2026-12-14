@@ -68,9 +68,18 @@ func (l *ComposeVolumeLedger) transaction(ctx context.Context, f func(*sql.Tx) e
 // BindFresh replaces the original BindEngine UPDATE, after checking the empty
 // project. Binding and the history starting point commit or roll back together.
 func (l *ComposeVolumeLedger) BindFresh(ctx context.Context) error {
+	return l.bindEmpty(ctx, true)
+}
+
+// ReserveProjectEngine records the verified empty origin without claiming
+// the instance directory. Only the subsequent identity intent fences it.
+func (l *ComposeVolumeLedger) ReserveProjectEngine(ctx context.Context) error {
+	return l.bindEmpty(ctx, false)
+}
+func (l *ComposeVolumeLedger) bindEmpty(ctx context.Context, touched bool) error {
 	return l.transaction(ctx, func(tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, `UPDATE workloads SET remote_touched=1,compose_endpoint=?,compose_engine_id=?
-			WHERE id=? AND type='docker_compose' AND remote_touched=0 AND deployed_revision=0 AND compose_endpoint='' AND compose_engine_id=''`, l.endpoint, l.engineID, l.workloadID)
+		r, err := tx.ExecContext(ctx, `UPDATE workloads SET remote_touched=?,compose_endpoint=?,compose_engine_id=?
+ WHERE id=? AND type='docker_compose' AND remote_touched=0 AND deployed_revision=0 AND compose_endpoint='' AND compose_engine_id=''`, touched, l.endpoint, l.engineID, l.workloadID)
 		if err != nil {
 			return err
 		}
@@ -236,6 +245,43 @@ func (l *ComposeVolumeLedger) Confirm(ctx context.Context, attemptID string, rec
 // in Snapshot even after this confirmation.
 func (l *ComposeVolumeLedger) ConfirmByName(ctx context.Context, attemptID string) error {
 	return l.confirm(ctx, attemptID, nil, true)
+}
+
+// ConfirmProjectVolumesTx runs after the verified release has been written,
+// in the same transaction as its container and mount sample. A late receipt
+// must match the original attempt, not the current editable configuration.
+func ConfirmProjectVolumesTx(ctx context.Context, tx *sql.Tx, p VolumeProject, taskID string) error {
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT t.status FROM tasks t
+ JOIN workloads w ON w.id=t.workload_id AND w.server_id=t.server_id
+ JOIN compose_volume_attempts a ON a.workload_id=w.id AND a.attempt_id=t.id
+ WHERE w.id=? AND w.server_id=? AND w.type='docker_compose'
+ AND w.compose_endpoint=? AND w.compose_engine_id=? AND a.endpoint=w.compose_endpoint AND a.engine_id=w.compose_engine_id
+ AND t.id=? AND t.action='deploy' AND t.status IN ('running','failed')
+ AND t.config_revision=a.revision AND a.revision=w.deployed_revision AND t.target_version=w.deployed_version
+ AND json_extract(w.runtime_json,'$.ReleaseTask')=t.id`, p.WorkloadID, p.ServerID, p.Endpoint, p.EngineID, taskID).Scan(&status)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE compose_volume_attempts SET confirmed=1
+ WHERE workload_id=? AND attempt_id=?`, p.WorkloadID, taskID); err != nil {
+		return err
+	}
+	if status == "running" {
+		// Normal completion installs both facts via docker_volume_deploy_succeeded.
+		return nil
+	}
+	// A recovered publication does not change the failed task or fire its
+	// success trigger. Keep the external veto and never infer roles from mounts.
+	if _, err = tx.ExecContext(ctx, `INSERT INTO compose_volume_deploy_sources
+ (workload_id,server_id,endpoint,engine_id,task_id) VALUES(?,?,?,?,?)`,
+		p.WorkloadID, p.ServerID, p.Endpoint, p.EngineID, taskID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO docker_volume_roles(server_id,endpoint,engine_id,name,role)
+ SELECT ?,?,?,actual_name,'managed' FROM compose_volume_items WHERE workload_id=? AND attempt_id=? AND role='managed'`,
+		p.ServerID, p.Endpoint, p.EngineID, p.WorkloadID, taskID)
+	return err
 }
 
 func (l *ComposeVolumeLedger) confirm(ctx context.Context, attemptID string, receipts []ComposeVolumeReceipt, byName bool) error {

@@ -16,9 +16,14 @@
 | 术语 | 英文标识 | 定义 | 不用于 |
 | --- | --- | --- | --- |
 | 服务器 | `Server` | 由 StackPier 通过纯 SSH 连接与管理的单台 Linux 目标主机及其连接配置、能力标记与在线状态。 | 不称「节点（Node）」「主机（Host）」作为实体名；`host` 仅指网络地址字段。 |
-| 工作负载 | `Workload` | 经 StackPier 统一配置、部署并控制生命周期的单个受管部署单元。一期固定覆盖 `binary`、`systemd_service`、`docker_compose`、`systemd_timer` 四类。 | 不与「项目（Project）」「服务（Service）」「应用（App）」混用指代数据库实体。 |
-| 驱动 | `Driver` | 按工作负载运行形态封装远端落盘、启停、状态探测、日志读取与卸载清理逻辑的内部实现（如 `systemd` 驱动、`docker_compose` 驱动）。 | 不指数据库驱动（SQLite 驱动直称「SQLite 驱动」）。 |
-| 成品 | `Artifact` | 用户上传至 StackPier 本地磁盘、按 SHA-256 校验的已编译交付物（如可执行二进制文件），供 `binary` 类工作负载部署引用。 | 不指源代码仓库、构建任务或 Git 提交。 |
+| 彻底删除服务器 | `Delete Server` | 一次移除整台服务器及其全部工作负载和历史。先完全卸载，原机已销毁且用户明确确认时仅清除管理机记录。 | 与单个工作负载的「完全卸载」及「删除项目模板」区分。 |
+| 工作负载 | `Workload` | 经 StackPier 统一配置、部署并控制生命周期的单个受管部署单元。覆盖 `binary`、`systemd_service`、`docker_compose`、`systemd_timer` 四类。 | 不与「项目（Project）」「服务（Service）」「应用（App）」混用指代数据库实体。 |
+| 驱动 | `Driver` | 封装 systemd 或 Docker Compose 特有的运行资源管理、发布、启停、状态、日志和卸载操作。四类工作负载共用的文件同步与恢复逻辑由部署流程统一管理。 | 不指数据库驱动（SQLite 驱动直称「SQLite 驱动」）。 |
+| 成品 | `Artifact` | 可部署的交付内容。M0–M5 以单个二进制文件交付，M6 以项目目录交付。 | 不与工作负载、镜像或构建任务混用。 |
+| 项目模板 | `Project Template`（名称字段 `template_name`） | 管理机上可复用的项目目录，按名称标识，包含待登记内容和独立的版本历史。多个工作负载可以引用同一模板，分别部署和升级。 | 与目标机上的工作负载、Compose 项目分开。`project_name` 专指 Docker Compose 项目名。 |
+| 部署关系待核实 | `Unverified Deployment Relations` | 恢复项目模板后，尚不能确认该模板关联的工作负载记录是否完整。 | 按模板判断，区别于单个实例暂时离线或一次部署结果待核实。 |
+| 版本清单 | `version.json` | 记录项目模板名称、版本号、前驱版本以及各条目的路径、类型、权限和文件内容摘要。 | `version` 是清单中的版本号字段。 |
+| 成品快照 | `Artifact Snapshot` | 某次登记时保存的完整项目内容。历史清理可以回收文件并留下清单。 | 编辑中的工作目录不属于快照。 |
 | 异步任务 | `Task` | 记录一次工作负载变更操作（部署、启动、停止、重启、手动触发、卸载）从排队、执行到结束的全过程状态、输出日志与错误信息的持久化记录。 | 不指目标机上的定时任务（定时任务统一称 `systemd_timer` 或「定时任务」）。 |
 | 监控样本 | `MetricSample` | 单次对某台服务器采集得到的资源占用快照（CPU、负载、内存、磁盘、网络速率与运行时长），按时间序列持久化于 SQLite。 | 不指工作负载的运行状态同步记录。 |
 | 连通探测 | `Probe` | 对指定服务器发起的同步 SSH 连通检查，采集主机基础信息（OS、架构、CPU 核数、内存总量）与运行能力标记（`sudo` / `systemd` / `docker_compose`）。 | 不指后台周期性的监控样本采集。 |
@@ -34,6 +39,11 @@
 | 观测状态 | `Observed State`（`observed_state`） | StackPier 最近一次经由远端同步观测到的工作负载实际运行状态（如 `running`、`stopped`、`failed`、`enabled`、`disabled`、`server_offline`、`unknown`）；所属服务器离线时明确标识为 `server_offline`，不使用上次同步结果。 |
 | 配置修订号 | `Config Revision`（`config_revision`） | 工作负载在数据库中的期望配置版本号；每次修改配置时单调递增。 |
 | 已部署修订号 | `Deployed Revision`（`deployed_revision`） | 已成功下发并在目标服务器生效的配置修订号；从未部署成功的草稿为 `0`。 |
+| 成品版本 | `Artifact Version` | 项目模板内一次登记的标识。修改工作负载配置与登记成品版本相互独立。 |
+| 已同步版本 | `Synced Version` | 目标机完整接收并核验项目文件后记下的版本。 |
+| 同步未完成 | `Incomplete Sync` | 正式部署目录已发生变更，但逐版同步中断，尚未成功恢复部署。该状态限制运行操作，独立于任务结果和实际运行状态。 |
+| 已卸载 | `Uninstalled` | M6 工作负载已移除运行资源和部署文件，仍保留运行数据、配置、标识与模板引用。可在原记录上重新部署或完全卸载。 |
+| 已部署成品版本 | `Deployed Version` | 工作负载最近一次确认发布成功的成品版本。运行状态另由观测结果表示。 |
 | 主机指纹 | `HostKey Fingerprint`（`host_key_fingerprint`） | 目标服务器 SSH 公钥的 SHA-256 指纹（`SHA256:...`），首次连接自动信任并保存，后续每次连接强制比对；重装或换密钥后由用户以布尔确认重信覆盖。 |
 | 能力标记 | Go `server.Capabilities`，HTTP `capabilities`，SQLite `servers.capabilities_json` | 通过 `Probe` 探测记录的目标机可执行能力集合（`sudo`、`systemd`、`docker_compose` 是否可用）。 |
 | 引用状态 | `Reference State`（`reference_state`） | 映射目标与有效工作负载配置之间的关联状态：`referenced`（仍有有效映射引用）、`unreferenced`（有效映射已移除或负载已卸载）、`detached`（关联负载经强制删库解除关联）。 |
@@ -55,16 +65,16 @@
 | 中文 | 英文 / 代码标识 | 约束说明 |
 | --- | --- | --- |
 | 服务器 | `Server` / `server` | 禁用「节点」「机器实例」作接口或表名 |
-| 工作负载 | `Workload` / `workload` | 统一指代四类受管部署项；API 路径用 `/workloads` |
+| 工作负载 | `Workload` / `workload` | 统一指代受管部署项；API 路径用 `/workloads` |
 | 二进制工作负载 | `binary` | 对应 `workloads.type = "binary"` |
 | systemd 服务 | `systemd_service` | 对应 `workloads.type = "systemd_service"` |
-| Docker Compose 项目 | `docker_compose` | 对应 `workloads.type = "docker_compose"` |
+| Docker Compose 工作负载 | `docker_compose` | 一个受管 Compose 项目对应一个工作负载，可包含多个服务。M6 中 Dockerfile 由服务的 `build` 声明引用。 |
 | 本机定时任务 | `systemd_timer` | 对应 `workloads.type = "systemd_timer"` |
 | 成品 | `Artifact` / `artifact` | 禁用「包（Package）」「构建物（Build）」混称 |
 | 异步任务 | `Task` / `task` | 禁用「作业（Job）」在接口与表名中混用 |
 | 监控样本 | `MetricSample` / `metric_samples` | 禁用「日志（Log）」指代资源指标 |
 | 连通探测 | `Probe` / `probe` | 对应 `POST /api/v1/servers/{id}/probe` |
-| 卸载移除 | `remove` | 指清理目标机受管资源并删除记录的异步动作；纯本地删除草稿或强制清理称「删除记录」 |
+| 卸载工作负载 | `remove` | 清理目标机上指定工作负载的受管资源。与管理机上的「删除项目模板」「清理历史版本」及 M6 的「删除草稿」区分。 |
 | 手动触发 | `trigger` | 专指立即执行一次 `systemd_timer` 对应的 `.service` |
 | 数据映射 | `data_mappings` | 四类工作负载共用的可选顶层字段；不称「挂载配置」「卷映射」 |
 | 映射目标 | Go `workload.MappingTarget`，SQLite `workload_mapping_targets` | 服务器级资源，API 路径为 `/servers/{id}/mapping-targets`，按 `(server_id, target_path)` 唯一标识一条路径记录。 |

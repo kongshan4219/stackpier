@@ -43,7 +43,7 @@ const states: Record<string, [label: string, tone: string]> = {
   deploying: ["部署中", "blue"], removing: ["卸载中", "blue"],
   server_offline: ["服务器离线", "red"], pending: ["排队中", "amber"],
   succeeded: ["成功", "green"], in_use: ["使用中", "blue"], unused: ["未使用", "neutral"],
-  absent: ["已不存在", "neutral"], connected: ["已连接", "green"],
+  uninstalled: ["已卸载", "neutral"], absent: ["已不存在", "neutral"], connected: ["已连接", "green"],
   referenced: ["已引用", "blue"], unreferenced: ["未引用", "neutral"], detached: ["已脱离", "amber"],
   configured_only: ["仅配置", "neutral"], synced: ["已同步", "green"],
   confirmed: ["已确认", "green"], not_started: ["未开始", "neutral"],
@@ -101,6 +101,7 @@ export function ErrorNotice({ error }: { error: unknown }) {
     <Icon name="circle-alert" size={17} />
     <div>{detail ?? message}
       {detail && error instanceof ApiError && error.code !== "UNAUTHORIZED" && message !== detail && <small>{message}</small>}
+      {error instanceof ApiError && typeof error.details?.path === "string" && <small>{error.details.path}</small>}
       {paths.length > 0 && <ul aria-label="相关路径">{paths.map((path, index) => <li key={index}><code>{path}</code></li>)}</ul>}
     </div>
   </div>;
@@ -128,6 +129,11 @@ export function formatSize(bytes?: number | null): string {
   return value.toLocaleString("zh-CN", { maximumFractionDigits: unit ? 1 : 0 }) + " " + units[unit];
 }
 
+export function TimerShutdown({ result }: { result: string }) {
+  return result === "disabled" ? <p>已核实定时计划已停用。</p>
+    : <p role="alert" className="project-warning">无法确认定时器已停用，仍可能触发。请尽快检查目标机。</p>;
+}
+
 export const actionLabels: Record<string, string> = {
   deploy: "部署", start: "启动", stop: "停止", restart: "重启", remove: "卸载", trigger: "立即触发",
 };
@@ -149,6 +155,7 @@ export const mappingResultLabels: Record<string, string> = {
 };
 
 export const syncFailureStageLabels: Record<string, string> = {
+  publish: "发布服务",
   prepare: "准备与校验（prepare）",
   sync: "同步文件/目录（sync）",
   deploy_workload: "部署工作负载（deploy_workload）",

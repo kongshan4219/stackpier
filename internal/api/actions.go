@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
@@ -34,6 +35,10 @@ func registerOperations(mux *http.ServeMux, o *workload.Operations) {
 		t.TaskID = t.ID
 		WriteData(w, http.StatusAccepted, t)
 	})
+	registerProjectReads(mux, o)
+}
+
+func registerProjectReads(mux *http.ServeMux, o *workload.Operations) {
 	mux.HandleFunc("POST /api/v1/workloads/{id}/sync", func(w http.ResponseWriter, r *http.Request) {
 		item, err := o.Sync(r.Context(), r.PathValue("id"))
 		if err != nil {
@@ -43,8 +48,18 @@ func registerOperations(mux *http.ServeMux, o *workload.Operations) {
 		WriteData(w, http.StatusOK, item)
 	})
 	mux.HandleFunc("GET /api/v1/workloads/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			WriteError(w, invalidParameter("query"))
+			return
+		}
+		service := query.Get("service")
+		if values, ok := query["service"]; ok && (len(values) != 1 || !driver.ProjectServiceName.MatchString(service)) {
+			WriteError(w, invalidParameter("service"))
+			return
+		}
 		lines := driver.DefaultLogLines
-		if values, ok := r.URL.Query()["lines"]; ok {
+		if values, ok := query["lines"]; ok {
 			var err error
 			lines, err = strconv.Atoi(values[0])
 			if err != nil || len(values) != 1 || lines < driver.MinLogLines || lines > driver.MaxLogLines {
@@ -53,7 +68,7 @@ func registerOperations(mux *http.ServeMux, o *workload.Operations) {
 			}
 		}
 		id := r.PathValue("id")
-		content, err := o.Logs(r.Context(), id, lines)
+		content, err := o.ProjectLogs(r.Context(), id, lines, service)
 		if err != nil {
 			WriteError(w, err)
 			return

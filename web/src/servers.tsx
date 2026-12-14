@@ -7,6 +7,7 @@ import { useResourceOperation } from "./resource-operation";
 import type { Metric, Server } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 import { StorageInventories } from "./volumes";
+import { DeletionPanel, deletionSummary } from "./server-deletion";
 import "./servers.css";
 
 interface ServersPageProps {
@@ -56,6 +57,11 @@ function ServerList({ api, refresh, readOnly }: PageContext) {
     return data.map(withoutCredentials);
   }, [api]);
   const list = useQuery(read, refresh);
+  useEffect(() => {
+    if (!list.data?.some(s => s.deletion?.status === "running")) return;
+    const timer = window.setTimeout(list.reload, 1200);
+    return () => clearTimeout(timer);
+  }, [list.data, list.error]);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [creating, setCreating] = useState(false);
@@ -114,7 +120,7 @@ function ServerList({ api, refresh, readOnly }: PageContext) {
                       <a className="servers-link" href={`#${serverPath(server.id)}`}>{server.name}</a>
                     </div>
                   </td>
-                  <td role="cell"><Badge value={serverStatus(server)} /></td>
+                  <td role="cell"><Badge value={serverStatus(server)} />{server.deletion && <div>{deletionSummary(server.deletion)}</div>}</td>
                   <td role="cell" className="servers-host">
                     <span className="mono">{hostAddress(server)}</span>
                     <span className="muted">{server.username}</span>
@@ -155,12 +161,14 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
   const trust = useResourceOperation(api, path);
   const { revision, pending, message, error: trustError } = trust.operation;
   const detail = useQuery(read, `${refresh}:${revision}`);
-  const server = detail.data;
+  const [deleting, setDeleting] = useState(false);
+  const [gone, setGone] = useState(false);
+  const server = gone ? undefined : detail.data;
   const [editing, setEditing] = useState<Server | null>(null);
   const [probing, setProbing] = useState(false);
   const [failure, setFailure] = useState<{ error: unknown; address: string }>();
   const [feedback, setFeedback] = useState("");
-  const busy = probing || !!pending;
+  const busy = probing || !!pending || deleting || server?.deletion?.status === "running";
 
   async function probe() {
     if (!server || trust.get().pending) return;
@@ -223,7 +231,8 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
             </div>
           )}
         </header>
-        {detail.error != null && (
+        {!readOnly && <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />}
+        {!gone && detail.error != null && (
           <div className="servers-feedback">
             <ErrorNotice error={detail.error} />
             <button type="button" className="button ghost" onClick={detail.reload}>重新读取详情</button>
@@ -231,7 +240,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
         )}
         {detail.loading && !server && <p className="muted" role="status">正在读取服务器详情…</p>}
         {failure && <ProbeError error={failure.error} server={server} onTrust={
-          server && hostAddress(server) === failure.address && !readOnly && !detail.loading && !detail.error ? confirmHostKey : undefined
+          server && hostAddress(server) === failure.address && !readOnly && !busy && !detail.loading && !detail.error ? confirmHostKey : undefined
         } />}
         <ErrorNotice error={trustError} />
         {message && <p className="servers-feedback muted" role="status">{message}</p>}
@@ -243,7 +252,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
       {server && (
         <>
           <ServerMonitoring api={api} path={path} server={server} refresh={refresh} />
-          <StorageInventories api={api} server={server} refresh={`${refresh}:${server.updated_at}`} readOnly={readOnly || !!detail.error} linked />
+          <StorageInventories api={api} server={server} refresh={`${refresh}:${server.updated_at}`} readOnly={readOnly || busy || !!detail.error} linked />
         </>
       )}
       {editing && !readOnly && (

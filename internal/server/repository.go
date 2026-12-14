@@ -30,8 +30,10 @@ var (
 
 // Repository manages SQLite persistence for the servers table.
 type Repository struct {
-	db         *sql.DB
-	operations operationGates
+	deletions      *Deletions
+	legacyMappings bool
+	db             *sql.DB
+	operations     operationGates
 }
 
 var (
@@ -231,7 +233,7 @@ func (r *Repository) Update(ctx context.Context, srv Server) error {
 	if err := requireRowAffected(res); err != nil {
 		return err
 	}
-	if err := syncMappingHistoryOnDestinationChangeTx(ctx, tx, srv.ID, existing, srv); err != nil {
+	if err := r.syncMappingHistoryOnDestinationChangeTx(ctx, tx, srv.ID, existing, srv); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -270,7 +272,13 @@ type draftWorkloadMappingsRow struct {
 	dataMappingsJSON string
 }
 
-func syncMappingHistoryOnDestinationChangeTx(ctx context.Context, tx *sql.Tx, serverID string, existing, next Server) error {
+// EnableM5FixtureMappings is used only by historical mapping test fixtures.
+func (r *Repository) EnableM5FixtureMappings() { r.legacyMappings = true }
+
+func (r *Repository) syncMappingHistoryOnDestinationChangeTx(ctx context.Context, tx *sql.Tx, serverID string, existing, next Server) error {
+	if !r.legacyMappings {
+		return nil
+	}
 	if existing.Host != next.Host || existing.Port != next.Port {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE workload_mapping_targets
@@ -618,7 +626,7 @@ func (r *Repository) updateInTxLocked(
 		}
 	}
 
-	if err := syncMappingHistoryOnDestinationChangeTx(ctx, tx, id, existing, next); err != nil {
+	if err := r.syncMappingHistoryOnDestinationChangeTx(ctx, tx, id, existing, next); err != nil {
 		return Server{}, err
 	}
 

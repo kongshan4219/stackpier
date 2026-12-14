@@ -274,7 +274,7 @@ func (s *Service) tryClaimNextTask(ctx context.Context) (claimedTask, bool, erro
 	}()
 
 	row := tx.QueryRowContext(ctx, `
-		SELECT `+taskSelectColumns+` FROM tasks
+		SELECT `+s.columns()+` FROM tasks
 		WHERE status = 'pending'
 		ORDER BY created_at ASC, rowid ASC
 		LIMIT 1`,
@@ -310,8 +310,12 @@ func (s *Service) tryClaimNextTask(ctx context.Context) (claimedTask, bool, erro
 		execArtifactID sql.NullString
 		execInputStr   string
 	)
+	artifactField := "artifact_id"
+	if s.projects {
+		artifactField = "NULL"
+	}
 	err = tx.QueryRowContext(ctx, `
-		SELECT workload_id, artifact_id, input_json
+		SELECT workload_id, `+artifactField+`, input_json
 		FROM task_executions
 		WHERE task_id = ?`,
 		tsk.ID,
@@ -680,6 +684,11 @@ func (s *Service) runCompleteTx(
 		}
 	}
 
+	if s.projects {
+		if err := finishProjectRefs(ctx, tx, taskID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM task_executions WHERE task_id = ?`, taskID); err != nil {
 		return fmt.Errorf("delete task_execution %s: %w", taskID, err)
 	}

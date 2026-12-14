@@ -29,7 +29,7 @@ func (d *DockerComposeDriver) checkGlobalDirectoryInventoryForPaths(ctx context.
 	return d.checkDirectoryInventoryWithScope(ctx, target, priv, dirs, volumes, "", true)
 }
 
-func (d *DockerComposeDriver) checkDirectoryInventoryWithScope(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, volumes map[string]bool, project string, scanAll bool) error {
+func (d *DockerComposeDriver) checkDirectoryInventoryWithScope(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, volumes map[string]bool, project string, scanAll bool, owned ...string) error {
 	if len(dirs) == 0 && project == "" {
 		return nil
 	}
@@ -40,7 +40,7 @@ func (d *DockerComposeDriver) checkDirectoryInventoryWithScope(ctx context.Conte
 	sources := map[string]bool{}
 	checked := directoryReferencesUnknown()
 	err := exec.ExecDuplex(ctx, target, cLocaleCmd(priv.dockerEnv()+"docker system dial-stdio"), func(stream io.ReadWriter) error {
-		s := directorySession{ctx: ctx, stream: stream}
+		s := directorySession{ctx: ctx, stream: stream, owned: owned}
 		checked = s.inventory(priv.engine.ID, dirs, volumes, sources, project, scanAll)
 		return checked
 	})
@@ -57,6 +57,7 @@ func (d *DockerComposeDriver) checkDirectoryInventoryWithScope(ctx context.Conte
 }
 
 type directorySession struct {
+	owned  []string
 	ctx    context.Context
 	stream io.ReadWriter
 	api    string
@@ -118,6 +119,9 @@ func (s *directorySession) inventory(engineID string, dirs []string, volumes, so
 
 func (s directorySession) containerSources(dirs []string, project string, volumes, sources map[string]bool) error {
 	return walkBoundContainerSummaries(s.ctx, s.stream, s.api, func(c boundContainerSummary) error {
+		if slices.Contains(s.owned, c.ID) {
+			return nil
+		}
 		if project != "" && c.Labels["com.docker.compose.project"] == project {
 			return commandFailedError("verify managed project is absent", 1, "")
 		}

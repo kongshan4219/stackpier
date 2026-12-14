@@ -28,9 +28,9 @@ func boolPtr(v bool) *bool    { return &v }
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
-	db, err := store.Open(context.Background(), dbPath)
+	db, err := store.OpenM5Fixture(context.Background(), dbPath)
 	if err != nil {
-		t.Fatalf("store.Open(%q) failed: %v", dbPath, err)
+		t.Fatalf("store.OpenM5Fixture(%q) failed: %v", dbPath, err)
 	}
 	t.Cleanup(func() {
 		_ = db.Close()
@@ -823,7 +823,7 @@ func TestM4ProbeDrain(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "drain.db")
-			db, err := store.Open(ctx, path)
+			db, err := store.OpenM5Fixture(ctx, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -887,7 +887,7 @@ func TestM4ProbeDrain(t *testing.T) {
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reopened, err := store.Open(ctx, path)
+			reopened, err := store.OpenM5Fixture(ctx, path)
 			if err != nil {
 				t.Fatal(err)
 			}

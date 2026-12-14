@@ -1,0 +1,184 @@
+"""打包版模板流程。仅用浏览器私有目录代替系统文件选择器，HTTP 走真实回环后端。"""
+
+import asyncio
+import os
+from pathlib import Path
+import secrets
+import tempfile
+
+from playwright.async_api import async_playwright, expect
+from browser_trust_fixture import backend
+
+
+async def exercise(page, url, key, root):
+    await page.goto(url)
+    await page.get_by_placeholder("输入 master_key").fill(key)
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    await button("验证密钥").click()
+    await page.locator('a[href="#/project-templates"]:visible').first.click()
+    await button("上传目录").click()
+    await page.evaluate("""async () => {
+        const root = await navigator.storage.getDirectory();
+        const demo = await root.getDirectoryHandle("example", {create: true});
+        const dir = await demo.getDirectoryHandle("nested", {create: true});
+        await dir.getDirectoryHandle("empty", {create: true});
+        await dir.getDirectoryHandle(".history", {create: true});
+        const file = await demo.getFileHandle(".env", {create: true});
+        const writer = await file.createWritable();
+        await writer.write("fixture");
+        await writer.close();
+        window.showDirectoryPicker = async () => demo;
+    }""")
+    await button("选择目录").click()
+    await expect(page.get_by_text("目录包含平台保留内容", exact=False)).to_be_visible()
+    await expect(button("检查并上传")).to_be_disabled()
+    await page.evaluate("""async () => {
+        const dir = await (await showDirectoryPicker()).getDirectoryHandle("nested");
+        await dir.removeEntry(".history");
+    }""")
+    for i in range(2):
+        if i:
+            await button("上传目录").click()
+        await button("选择目录").click()
+        await button("检查并上传").click()
+        if i:
+            await button("确认覆盖").click()
+        await expect(page.get_by_role("dialog")).to_have_count(0)
+    await page.set_viewport_size({"width": 390, "height": 844})
+    assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    await button("立即扫描").click()
+    await expect(page.get_by_text("最新登记版 ", exact=False)).to_be_visible()
+    await page.get_by_role("link", name="版本历史").click()
+    for entry in (".env", "nested/empty/"):
+        await expect(page.get_by_text(entry, exact=True)).to_be_visible()
+    await expect(page.get_by_text("fixture", exact=True)).to_have_count(0)
+    assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    await page.set_viewport_size({"width": 1280, "height": 800})
+    await page.get_by_role("link", name="返回列表").click()
+    await button("删除模板 example").click()
+    await expect(button("确认删除")).to_be_disabled()
+    await page.get_by_label("输入完整模板名称以确认").fill("example")
+    async with page.expect_response(
+        lambda reply: reply.request.method == "DELETE" and reply.url.endswith("/project-templates/example"),
+        timeout=15000,
+    ) as receipt:
+        await button("确认删除").click()
+    response = await receipt.value
+    assert response.status == 200 and (await response.json())["data"]["deleted"]
+    await expect(page.get_by_text("还没有项目模板")).to_be_visible()
+    await page.locator('a[href="#/workloads"]:visible').first.click()
+    await expect(page.get_by_text("暂无工作负载", exact=True)).to_be_visible()
+
+    template = root / "data/artifacts/worker"
+    (template / "ops/bin").mkdir(parents=True)
+    (template / "ops/bin/tool").write_text("fixture")
+    (template / "ops/compose.prod.yaml").write_text("services: {}")
+    await button("新建工作负载").click()
+    # Lose only the first progress request. The accepted operation continues on the manager.
+    polls = []
+    scans = []
+
+    def record(request):
+        if "/template-operations/" in request.url:
+            polls.append(request.url)
+        if request.method == "POST" and request.url.endswith("/scan"):
+            scans.append(request.url)
+
+    page.on("request", record)
+    await page.route("**/api/v1/template-operations/*", lambda route: route.abort(), times=1)
+    async with page.expect_response(lambda r: r.url.endswith("/worker/scan") and r.status == 202) as response:
+        await button("立即扫描 · worker").click()
+    operation = (await (await response.value).json())["data"]["operation_id"]
+    await expect(button("重新查询进度")).to_be_visible()
+    await page.reload()
+    await button("新建工作负载").click()
+    await expect(page.locator(".project-progress")).to_contain_text("worker · 已登记")
+    assert len(scans) == 1 and len(polls) >= 2 and all(p.endswith("/" + operation) for p in polls)
+    await page.get_by_role("combobox", name="项目模板", exact=True).select_option("worker")
+    await button("展开目录 ops").click()
+    await button("设为工作目录 ops/bin").click()
+    await button("展开目录 ops/bin").click()
+    await button("选择程序文件 ops/bin/tool").click()
+    await expect(page.get_by_role("combobox", name="程序文件")).to_have_value("ops/bin/tool")
+    await expect(page.get_by_role("combobox", name="工作目录")).to_have_value("ops/bin")
+    await page.set_viewport_size({"width": 390, "height": 844})
+    dialog = page.get_by_role("dialog")
+    assert await dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await page.get_by_role("combobox", name="工作负载类型").select_option("docker_compose")
+    await page.get_by_label("搜索相对路径").fill("compose.prod")
+    await button("选择 Compose 文件 ops/compose.prod.yaml").click()
+    await expect(page.get_by_role("combobox", name="Compose 文件")).to_have_value("ops/compose.prod.yaml")
+    await expect(page.get_by_role("combobox", name="工作目录")).to_have_count(0)
+    assert await dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await button("取消").click()
+
+
+async def concurrent_scans(browser, url, key, root):
+    # Both tabs open before either scan is accepted. Drop progress reads only.
+    context = await browser.new_context()
+    context.set_default_timeout(6000)
+    polls, posts = [], []
+
+    def record(request):
+        if request.url.endswith("/scan") and request.method == "POST":
+            posts.append(request.url)
+        if "/template-operations/" in request.url:
+            polls.append(request.url.split("/")[-1])
+
+    async def open_form():
+        page = await context.new_page()
+        await page.goto(url)
+        if await page.get_by_placeholder("输入 master_key").is_visible():
+            await page.get_by_placeholder("输入 master_key").fill(key)
+            await page.get_by_role("button", name="验证密钥", exact=True).click()
+        await page.locator('a[href="#/workloads"]:visible').first.click()
+        await page.get_by_role("button", name="新建工作负载", exact=True).click()
+        return page
+
+    try:
+        context.on("request", record)
+        names = ("first", "second")
+        for name in names:
+            folder = root / "data/artifacts" / name
+            folder.mkdir()
+            (folder / "app").write_text("test")
+        tabs = [await open_form() for _ in names]
+        ids = []
+        for name, tab in zip(names, tabs):
+            await tab.route("**/api/v1/template-operations/*", lambda route: route.abort())
+            async with tab.expect_response(lambda r: r.url.endswith("/" + name + "/scan") and r.status == 202) as response:
+                await tab.get_by_role("button", name="立即扫描 · " + name, exact=True).click()
+            ids.append((await (await response.value).json())["data"]["operation_id"])
+            await expect(tab.get_by_text("重新查询进度")).to_be_visible()
+        for tab in tabs:
+            await tab.close()
+        polls.clear()
+        page = await open_form()
+        for name in names:
+            await expect(page.get_by_text(name + " · 已登记", exact=True)).to_be_visible()
+        assert len(set(ids)) == 2 and set(polls) == set(ids) and len(posts) == 2
+        await expect(page.get_by_role("combobox", name="项目模板", exact=True)).to_have_value("")
+    finally:
+        await context.close()
+
+
+async def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        key = secrets.token_hex(32)
+        async with backend(Path(tmp), key) as url, async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel=os.getenv("STACKPIER_BROWSER") or None)
+            try:
+                page = await browser.new_page()
+                page.set_default_timeout(6000)
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                await exercise(page, url, key, Path(tmp))
+                await concurrent_scans(browser, url, key, Path(tmp))
+                assert not errors, errors
+                print("项目模板打包版浏览器检查通过")
+            finally:
+                await browser.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

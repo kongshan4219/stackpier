@@ -77,7 +77,7 @@ func (h m4OutputHost) Exec(ctx context.Context, target remote.Target, cmd string
 func m4OutputEnv(t *testing.T) *m4APIEnv {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.Open(t.Context(), filepath.Join(dir, "output.db"))
+	db, err := store.OpenM5Fixture(t.Context(), filepath.Join(dir, "output.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func m4OutputEnv(t *testing.T) *m4APIEnv {
 	repo := server.NewRepository(db)
 	logger := slog.New(slog.NewTextHandler(&apiSyncBuffer{}, nil))
 	srv := server.NewService(repo, host, 30, 10, logger)
-	rt := systemd.New(db, config.Config{DataDir: dir, MasterKey: m4TestMasterKey}, repo, host, logger)
+	rt := systemd.NewM5Fixture(db, config.Config{DataDir: dir, MasterKey: m4TestMasterKey}, repo, host, logger)
 	if err := rt.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

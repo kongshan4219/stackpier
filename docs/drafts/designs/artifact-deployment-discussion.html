@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目模板与工作负载部署 · StackPier 讨论稿</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #192e2b;
+      --muted: #536860;
+      --accent: #176853;
+      --line: #cdd9d2;
+      --paper: #fafbf7;
+      --tint: #eaf3ed;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.8 'Source Sans 3', 'Microsoft YaHei', 'PingFang SC', sans-serif; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .page { max-width: 1180px; margin: auto; padding: 2.5rem clamp(1rem, 4vw, 3.25rem) 4rem; }
+    header { padding: 1rem 0 2rem; border-top: 4px solid var(--accent); border-bottom: 1px solid var(--line); }
+    .meta { margin: 0 0 .7rem; color: var(--accent); font-size: .87rem; font-weight: 700; }
+    h1, h2, h3, p { margin: 0; }
+    h1, h2 { font-family: 'Source Han Serif SC', 'Noto Serif CJK SC', SimSun, serif; }
+    h1 { font-size: clamp(2rem, 4.5vw, 3.4rem); line-height: 1.3; }
+    header p:last-child { max-width: 48rem; margin-top: .8rem; font-size: 1.09rem; }
+    .layout { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: clamp(1.5rem, 4vw, 3.5rem); }
+    nav { position: sticky; top: 1.5rem; align-self: start; margin-top: 2.25rem; border-left: 2px solid var(--line); padding-left: 1rem; }
+    nav a { display: block; padding: .24rem 0; text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    main { min-width: 0; }
+    section { padding: 2rem 0; border-bottom: 1px solid var(--line); }
+    h2 { margin-bottom: .8rem; font-size: clamp(1.4rem, 2.8vw, 1.85rem); line-height: 1.45; }
+    h3 { margin: 1.25rem 0 .35rem; font-size: 1.07rem; }
+    p + p, table + p { margin-top: .75rem; }
+    code { font: .9em/1.55 'IBM Plex Mono', Consolas, monospace; overflow-wrap: anywhere; }
+    .note { margin-top: 1rem; padding: .8rem 1rem; border-left: 3px solid var(--accent); background: var(--tint); }
+    table { width: 100%; margin: 1rem 0 0; border-collapse: collapse; font-size: .96rem; }
+    caption { text-align: left; margin-bottom: .5rem; font-weight: 700; }
+    th, td { text-align: left; vertical-align: top; padding: .65rem .75rem; border-bottom: 1px solid var(--line); }
+    thead { background: var(--tint); }
+    tbody th { font-weight: 600; }
+    .types th:first-child { width: 23%; }
+    .changes th:first-child { width: 27%; }
+    ul { padding-left: 1.35rem; margin: .6rem 0 0; }
+    li + li { margin-top: .45rem; }
+    footer { padding-top: 1.5rem; color: var(--muted); font-size: .9rem; }
+    footer a { display: inline-block; margin-right: 1.1rem; }
+    @media (max-width: 760px) {
+      .page { padding-top: 1rem; }
+      .layout { display: block; }
+      nav { position: static; display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin: .9rem 0 0; padding: 0; border: 0; }
+      section { padding: 1.6rem 0; }
+      th, td { padding: .5rem .35rem; }
+      .types th:first-child { width: 24%; }
+    }
+    @media print {
+      body { background: white; font-size: 10pt; }
+      .page { max-width: none; padding: 0; }
+      .layout { display: block; }
+      nav { display: none; }
+      header, section { padding: .7rem 0; }
+      h2, h3, caption { break-after: avoid; }
+      tr, .note { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <p class="meta">StackPier · 设计讨论稿</p>
+      <h1>项目模板与工作负载部署</h1>
+      <p>在「项目模板」中填写模板名称并上传目录。你可以直接编辑目录里的文件，手动扫描登记版本，再将最新已登记快照部署到目标服务器。</p>
+    </header>
+    <div class="layout">
+      <nav aria-label="阅读目录">
+        <a href="#workflow">用户操作</a>
+        <a href="#types">四种部署表单</a>
+        <a href="#manifest">版本清单</a>
+        <a href="#scan">三种扫描入口</a>
+        <a href="#upgrade">一次升级示例</a>
+        <a href="#questions">部署和存储边界</a>
+      </nav>
+      <main>
+        <section id="workflow">
+          <h2>用户操作</h2>
+          <p><strong>每次部署都以模板最新已登记版本为目标，工作负载类型决定部署方式。</strong> 即使只有一个脚本，也用一个项目目录装下它。同一版成品可以部署到多台服务器。</p>
+          <p>例如，项目目录里同时有 <code>compose.yaml</code>、<code>Dockerfile</code> 和 <code>scripts/backup.sh</code>。创建 Compose 工作负载时选 <code>compose.yaml</code>，由它引用 Dockerfile。创建定时任务时填写备份命令和执行周期。发布新版成品后，各工作负载可以分别决定何时升级。</p>
+          <p class="note"><strong>M6 设计讨论稿</strong>　当前生效的接口仍以正式规范为准。新版本的范围见<a href="../../product/product-design.md#47-m6-目录成品部署">产品设计 §4.7</a>。</p>
+        </section>
+        <section id="types">
+          <h2>四种工作负载的部署表单</h2>
+          <p>本轮以 <code>test-artifacts/</code> 中现有五个项目为样例。上传时填写模板名称并选择目录。创建工作负载时，选择目标服务器、类型和项目模板，填写工作负载名称和同服务器唯一的标识。可选项包括备注和环境变量。常驻服务的部署期望默认为「运行」，也可选「停止」。定时任务默认为「启用」，也可选「停用」。</p>
+          <p>选择模板后，表单显示最新已登记版本的毫秒时间戳。工作负载保存模板引用和入口配置，每次部署使用届时最新的已登记快照。文件选择器从该版清单列出相对路径。若新版已移除所配置的入口，部署前提示缺失路径，用户可编辑入口。五个样例各自携带 <code>smoke-data/message.txt</code>，无需填写工作负载文件映射。</p>
+          <table class="types">
+            <thead><tr><th scope="col">类型与项目模板</th><th scope="col">用户填写的类型专用字段</th><th scope="col">样例填写值</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">二进制服务 <code>binary</code></th><td>必选程序文件，可选启动参数，每个参数单独一项。平台根据入口和参数生成启动命令。</td><td>程序选 <code>heartbeat.sh</code>，参数留空。</td></tr>
+              <tr><th scope="row">systemd 服务 <code>systemd-service</code></th><td>必填启动命令（ExecStart），默认工作目录为目标机上的成品部署目录。</td><td><code>/bin/sh ./start.sh</code>。</td></tr>
+              <tr><th scope="row">systemd 定时任务 <code>systemd-timer</code></th><td>必填执行命令、计划格式和表达式。格式可选五段 Cron 或 systemd OnCalendar，「补跑错过的计划」默认开启。</td><td>命令 <code>/bin/sh ./run.sh</code>，选 Cron，填 <code>* * * * *</code>，每分钟执行一次。</td></tr>
+              <tr><th scope="row">Docker Compose <code>docker-compose</code></th><td>必选 Compose 文件，由文件声明镜像、构建、拉取策略和挂载。</td><td>选 <code>compose.yaml</code>。其相对挂载 <code>./smoke-data:/smoke-data:ro</code> 随项目解析。</td></tr>
+              <tr><th scope="row">Docker Compose 构建样例 <code>dockerfile</code></th><td>在样例副本添加 <code>compose.yaml</code>，为服务声明 <code>build: .</code>。</td><td>选择新增的 Compose 文件，目标机使用同目录 Dockerfile 构建。</td></tr>
+            </tbody>
+          </table>
+          <p>三个 systemd 类型均以部署目录为默认工作目录，可选填运行用户。两个常驻类型可调整重启策略，默认 <code>on-failure</code>。Compose 插值以同目录 <code>.env</code> 为默认值，平台变量优先。容器内变量由 Compose 文件声明。容器挂载描述目标机与容器的运行关系，其来源的卸载归属另见下文。</p>
+        </section>
+        <section id="manifest">
+          <h2>版本清单放在哪里，怎样区分版本？</h2>
+          <p><strong>项目模板的清单只保存在 <code>.history/&lt;时间戳&gt;/</code>，每个版本一份。</strong> 版本清单 <code>version.json</code> 记录该版的目录内容。清单中的 <code>version</code> 字段与目录名使用同一个毫秒时间戳。模板根目录只供查看和编辑，不放清单。</p>
+          <p>手动登记时，现场读取模板目录，实时计算每个文件的 SHA-256，并按相对路径与最新已登记清单比较。清单也记录目录和空目录。同一路径的文件只以 SHA-256 判断内容变化。例如，只给脚本增加执行权限时，沿用原版本。需要登记新版时，把本次清单与成品内容一同保存到新的时间戳目录。</p>
+          <h3>怎样从 v1 升到 v3？</h3>
+          <p>假设同一模板依次在 09:00、10:00、11:00 发布了三份清单，下文简称 v1、v2、v3。工作负载当前在 v1，最新已登记版本是 v3，点击部署就会更新到 v3。部署必须按 <code>version</code> 的顺序逐步应用清单：先完成 <strong>v1 → v2</strong>，再完成 <strong>v2 → v3</strong>。</p>
+          <p>例如 v1 没有 <code>compat/</code>，v2 新增它，v3 又移除了它。只比较首尾会得到“这个路径没有变化”。正式写入前检查整个升级过程，如有运行数据占用 <code>compat/</code>，在 v1 就会停止升级。无冲突时先新增该目录，再按下一版清单删除。Compose 在修改正式目录前为 v3 准备镜像，逐版同步后只发布 v3。缺少中间清单或所需快照时，应停止升级并指出缺失版本。</p>
+          <p class="note"><strong>中断后保留进度。</strong> 如果 v2 → v3 同步到一半断线，目标机的版本清单仍是 v2。用户重新部署时，核对该清单、未完成记录和实际文件，补齐 v2 → v3 后继续到本次目标。整步成功后才更新清单。同步未完成时禁止启动、重启及定时任务触发，直到恢复部署成功。</p>
+          <h3>哪些旧版本可以清理？</h3>
+          <p>假设模板已有 v1 至 v5，服务器 A 用 v2，服务器 B 用 v4。清理前读取所有服务器上该模板的已部署版本，最早的是 v2，所以这次只清理 v1 的快照文件。v2 和它之后的每一版都保留，包括逐版更新时要经过的 v3。即使此时 A 正在部署 v5，清理仍可按此界限进行，A 需要经过的版本都有完整快照。v1 的版本清单和 <code>.pruned</code> 标记留在 v1 目录里，远端运行数据另行管理。</p>
+          <p>若 A 在 v2 保留运行数据卸载，B 仍部署 v4，且没有其他任务依赖旧版，清理界限就变为 v4。A 可用 v5 的完整快照重新部署，跳过 v3、v4，写入前仍须检查保留数据的路径冲突。</p>
+          <p>如果任一相关服务器的部署情况无法核实，或者核对所有服务器后确认该模板没有部署实例，就暂缓本次清理，保留该模板的全部历史快照。下次清理时重新核对。</p>
+        </section>
+        <section id="scan">
+          <h2>直接在管理机改文件，如何更新项目模板？</h2>
+          <p><strong>自动扫描只提醒有更新，手动扫描才登记版本。</strong> 每天北京时间 05:00 只检查带标记的模板。「项目模板」页的「扫描全部」包含无标记模板，模板菜单「立即扫描」只检查当前模板。</p>
+          <table class="changes">
+            <caption>在管理机上直接修改项目模板</caption>
+            <thead><tr><th scope="col">你做的改动</th><th scope="col">后台自动扫描（有标记）</th><th scope="col">手动「扫描全部」</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">修改 <code>web-api/conf/app.yaml</code></th><td>提醒模板有更新</td><td>内容有变化，登记新版</td></tr>
+              <tr><th scope="row">新复制一个 <code>worker/</code></th><td>提醒发现新模板</td><td>登记第一版并写入版本清单</td></tr>
+              <tr><th scope="row">内容与上版相同</th><td>没有内容更新</td><td>沿用已登记版本</td></tr>
+            </tbody>
+          </table>
+          <p>Web 自动扫描开关默认关闭，直接增删根部的 <code>.stackpier-scan</code> 文件。模板锁 <code>.stackpier-lock</code> 由创建者移除，锁定时所有扫描跳过该模板。</p>
+          <p class="note"><strong>上传只接受业务内容。</strong> 任意层级出现 <code>.history</code>、<code>.stackpier-scan</code>、<code>.stackpier-lock</code>、<code>version.json</code> 或 <code>.pruned</code>，整次上传都会被拒绝。管理机只在规定位置识别这些平台项。</p>
+        </section>
+        <section id="upgrade">
+          <h2>一次升级，哪些文件会被删？</h2>
+          <p><strong>用户提出的约定是按顶层路径划分归属。</strong> 成品提供的顶层目录由成品完整管理。应用需要保留的数据，写入成品未占用的顶层文件或目录，例如 <code>app.db</code> 或 <code>uploads/</code>。应用可以在 <code>uploads/</code> 下继续建立任意层级的文件。</p>
+          <table class="changes">
+            <caption>同一工作负载从 v1 升级到 v2</caption>
+            <thead><tr><th scope="col">目标机路径</th><th scope="col">发生了什么</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>bin/app</code></th><td>v2 的文件摘要变了</td><td>更新程序</td></tr>
+              <tr><th scope="row"><code>conf/old.yaml</code></th><td>v2 保留 <code>conf/</code>，移除了旧配置</td><td>删除旧配置</td></tr>
+              <tr><th scope="row"><code>plugins/</code></th><td>v2 整个移除了旧版提供的目录</td><td>根据 v1 清单删除整个目录</td></tr>
+              <tr><th scope="row"><code>uploads/a.jpg</code></th><td>应用生成，两版成品均未占用 <code>uploads/</code></td><td>原地保留</td></tr>
+              <tr><th scope="row"><code>uploads/</code></th><td>远端已有运行数据目录，v2 首次提供同名目录</td><td>写入前拒绝部署，提示冲突路径，等用户手动处理后重试</td></tr>
+            </tbody>
+          </table>
+          <h3>两轮同步和清单各解决什么？</h3>
+          <p>讨论中的做法是先对成品提供的子目录执行类似 <code>rsync --delete</code> 的镜像同步，再同步根目录并保留目标端独有项。这能同时更新 <code>conf/</code> 和保留 <code>uploads/</code>。如果 <code>plugins/</code> 整个从新版消失，这两轮都碰不到它。每一步对比相邻两版的清单，就能找出该步消失的顶层条目，并定向清理。这里讨论的是同步行为，具体传输工具仍可沿用项目现有能力。</p>
+          <h3>卸载时怎样处理运行数据？</h3>
+          <p>选择<strong>「卸载工作负载（保留运行数据）」</strong>时，移除服务及其部署文件，保留目标机上的 <code>uploads/</code> 等运行数据。原记录显示「已卸载」，保留配置、标识和模板引用，可原地重新部署。选择<strong>「完全卸载工作负载」</strong>时，同时移除可确认属于该实例的受管运行数据。成功后删除记录，释放标识并解除模板引用。两种操作都保留管理机上的项目模板、所有 Docker 卷和外部挂载来源。已停止的实例和「已卸载」的记录都阻止删除模板。</p>
+          <p>随版本交付的文件统一放进成品目录。新版本退出单文件成品、内联文件正文和工作负载文件映射流程。</p>
+        </section>
+        <section id="questions">
+          <h2>部署和存储边界</h2>
+          <ul>
+            <li>四类工作负载共用逐版同步。Compose 在目标机用最终版快照准备镜像，成功后按需停容器、同步并发布整个项目。普通重启不构建、不拉取。</li>
+            <li>两种卸载均保留所有 Docker 卷和外部挂载来源。可独立删除符合条件的单个 Docker 卷。</li>
+          </ul>
+        </section>
+        <footer>
+          <p>当前生效的 StackPier 规范</p>
+          <a href="../../product/product-design.md">产品设计 §4.4–4.5</a>
+          <a href="../../spec/data-model-spec.md">数据模型 §5.1</a>
+          <a href="../../spec/remote-runtime-spec.md">远端运行时 §3</a>
+        </footer>
+      </main>
+    </div>
+  </div>
+  <script>
+    // srcdoc 中的相对链接按宿主地址解析，目录在预览文档内直接定位。
+    if (location.href === 'about:srcdoc') {
+      for (const link of document.querySelectorAll('nav a[href^="#"]')) {
+        const section = document.getElementById(link.hash.slice(1));
+        section.tabIndex = -1;
+        link.addEventListener('click', event => {
+          event.preventDefault();
+          section.focus({ preventScroll: true });
+          section.scrollIntoView({ block: 'start' });
+        });
+      }
+    }
+  </script>
+</body>
+</html>

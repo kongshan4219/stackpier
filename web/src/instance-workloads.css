@@ -1,0 +1,47 @@
+.instance-form, .instance-form fieldset { display: grid; gap: 14px; min-width: 0; }
+.instance-form fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 0; border: none; }
+.instance-form .wide { grid-column: 1 / -1; }
+.instance-form .field, .instance-form select, .instance-form input { min-width: 0; width: 100%; }
+.instance-form .instance-check { display: flex; align-items: center; gap: 8px; }
+.instance-form .instance-check input { width: auto; }
+.manifest-tree { min-width: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 13px; }
+.manifest-tree ul { list-style: none; padding: 0; margin: 0; }
+.manifest-tree > ul { max-height: 220px; overflow: auto; padding: 5px; }
+.manifest-tree > ul:empty { display: none; }
+.manifest-tree ul ul { margin-left: 14px; padding-left: 6px; border-left: 1px solid var(--line); }
+.manifest-tree .muted { padding: 6px 12px; }
+.manifest-header, .manifest-row, .manifest-tree button { display: flex; align-items: center; gap: 6px; }
+.manifest-header { justify-content: space-between; min-height: 36px; padding: 3px 10px; background: var(--soft); font-weight: 600; }
+.manifest-tree button { padding: 6px; border: 0; background: transparent; text-align: left; min-height: 32px; border-radius: 6px; }
+.manifest-tree button:focus-visible { outline-offset: -2px; }
+.manifest-tree button:hover { background: var(--soft); }
+.manifest-tree button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); }
+.manifest-row > button:first-child, .manifest-tree code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.manifest-row > svg, .manifest-row button svg { color: var(--accent-text); flex-shrink: 0; }
+.manifest-assign { font-size: 12px; color: var(--accent-text); white-space: nowrap; }
+.manifest-tree .manifest-file { width: 100%; padding-left: 26px; }
+.manifest-file small { color: var(--green); background: var(--green-soft); padding: 2px 6px; border-radius: 5px; }
+.instance-line, .instance-meta { display: flex; gap: 9px; align-items: center; }
+.instance-meta { flex-wrap: wrap; color: var(--muted); }
+.instance-panel { overflow-wrap: anywhere; }
+.instance-panel h2, .instance-meta a { min-width: 0; }
+.instance-panel .resources-actions { flex-wrap: wrap; }
+.instance-versions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border-radius: 10px; overflow: hidden; }
+.instance-versions > div { display: grid; gap: 6px; background: var(--soft); color: var(--muted); padding: 14px; font-size: 12px; }
+.instance-versions code { color: var(--ink); font-size: 13px; }
+.instance-summary, .instance-status { display: grid; gap: 8px; }
+.instance-summary p { margin: 0; }
+.instance-status { justify-items: start; min-width: 90px; }
+.instance-status small { color: var(--muted); }
+.compose-services { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+.compose-services table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.compose-services td, .compose-services th { text-align: left; padding: 11px 14px; white-space: nowrap; }
+.compose-services thead { background: var(--soft); color: var(--muted); }
+.compose-services tbody tr + tr { border-top: 1px solid var(--line); }
+@media (max-width: 620px) {
+  .instance-versions { grid-template-columns: 1fr; width: 100%; }
+  .instance-versions > div { display: flex; justify-content: space-between; padding: 10px; }
+  .instance-form fieldset { grid-template-columns: minmax(0, 1fr); }
+  .instance-panel .resources-toolbar { flex-wrap: wrap; }
+  .project-dialog .dialog-actions { flex-wrap: wrap; }
+}

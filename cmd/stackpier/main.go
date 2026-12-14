@@ -138,6 +138,22 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	}
 	owned = append(owned, runResource{"store", db.Close})
 
+	// The installer rolls back platform data independently of template storage.
+	// Clear the flag first. A crash before marker removal repeats this safely.
+	restored := filepath.Join(cfg.DataDir, ".stackpier-restored")
+	verifyRestore := false
+	if _, statErr := os.Lstat(restored); statErr == nil {
+		if _, err = db.ExecContext(ctx, "UPDATE project_templates SET deployment_relations_verified=0"); err != nil {
+			return fmt.Errorf("invalidate restored template relations: %w", err)
+		}
+		if err = os.Remove(restored); err != nil {
+			return fmt.Errorf("consume database restore marker: %w", err)
+		}
+		verifyRestore = true
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+
 	synced, err := store.SyncMasterKey(ctx, db, cfg.MasterKey)
 	if err != nil {
 		return fmt.Errorf("sync master_key: %w", err)
@@ -170,6 +186,11 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	)
 
 	workloads := systemd.New(db, cfg, serverRepo, sshClient, logger)
+	if verifyRestore {
+		workloads.Projects.SetRestoreCheck(workloads.Operations.VerifyRestoredInstance)
+	}
+	defer func() { runErr = errors.Join(runErr, workloads.Projects.Shutdown()) }()
+	defer workloads.Deletions.Close()
 	if err := workloads.Start(ctx); err != nil {
 		return fmt.Errorf("initialize workloads: %w", err)
 	}

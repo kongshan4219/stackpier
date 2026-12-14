@@ -92,7 +92,7 @@ func TestComposeVolumeMigrationFrom010(t *testing.T) {
 func TestComposeVolumeDowngradeFence(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "rollback.db")
-	db, err := Open(ctx, path)
+	db, err := OpenM5Fixture(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}

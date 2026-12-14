@@ -500,7 +500,7 @@ func setupM5APIEnv(t *testing.T) *m5APIEnv {
 	if err := os.MkdirAll(srcRoot, 0o755); err != nil {
 		t.Fatalf("mkdir srcRoot: %v", err)
 	}
-	db, err := store.Open(context.Background(), filepath.Join(dir, "m5-api.db"))
+	db, err := store.OpenM5Fixture(context.Background(), filepath.Join(dir, "m5-api.db"))
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}
@@ -512,7 +512,7 @@ func setupM5APIEnv(t *testing.T) *m5APIEnv {
 
 	serverRepo := server.NewRepository(db)
 	serverSvc := server.NewService(serverRepo, host, 30, 10, logger)
-	rt := systemd.New(
+	rt := systemd.NewM5Fixture(
 		db,
 		config.Config{
 			DataDir:              dir,

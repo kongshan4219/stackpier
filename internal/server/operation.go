@@ -10,8 +10,10 @@ import (
 const maxOperationWait = 2 * time.Minute
 
 type operationGates struct {
-	mu   sync.Mutex
-	byID map[string]*operationGate
+	mu       sync.Mutex
+	byID     map[string]*operationGate
+	readers  map[string]int
+	deleting map[string]bool
 }
 
 type operationGate struct {
@@ -30,6 +32,10 @@ func (r *Repository) AcquireOperation(ctx context.Context, id string) (func(), e
 
 	g := &r.operations
 	g.mu.Lock()
+	if g.deleting[id] {
+		g.mu.Unlock()
+		return nil, deletionBusy()
+	}
 	e := g.byID[id]
 	if e == nil {
 		if g.byID == nil {

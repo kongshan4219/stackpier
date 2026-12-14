@@ -88,7 +88,56 @@ func TestDuplicateStorage(t *testing.T) {
 	}
 }
 
-func TestRunRecoversAndCleansBeforeServing(t *testing.T) {
+func TestRunVerifiesCompleteRestoredDatabase(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	cfg, _, err := config.LoadOrCreate(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Join(cfg.ArtifactDir, "demo"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	startAndStop := func() {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		_, exited := startRunForTest(t, ctx, runOptions{configPath: configPath, listenAddrOverride: "127.0.0.1:0"}, nil)
+		cancel()
+		if err := waitRunExit(t, exited); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startAndStop()
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	if _, err = db.Exec("VACUUM INTO ?", backup); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(backup, cfg.DBPath); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(cfg.DataDir, ".stackpier-restored"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	startAndStop()
+	db, err = store.Open(t.Context(), cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var verified bool
+	if err = db.QueryRow("SELECT deployment_relations_verified FROM project_templates WHERE template_name='demo'").Scan(&verified); err != nil || !verified {
+		t.Fatalf("complete recovered database still restricted: %v %v", verified, err)
+	}
+}
+
+func TestRunRecoversTasksAndPreservesLegacyFiles(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dir := t.TempDir()
@@ -115,9 +164,15 @@ func TestRunRecoversAndCleansBeforeServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = os.WriteFile(filepath.Join(cfg.DataDir, ".stackpier-restored"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO project_templates(template_name) VALUES('example')"); err != nil {
+		t.Fatal(err)
+	}
 	for i, status := range []string{"pending", "running"} {
 		id := fmt.Sprint(i)
-		_, err = db.Exec(`INSERT INTO workloads(id,server_id,slug,name,type,spec_json,desired_state,observed_state,created_at,updated_at) VALUES(?,'s',?,'fixture','systemd_service','{}','running','deploying',?,?)`, id, "w"+id, now, now)
+		_, err = db.Exec(`INSERT INTO workloads(id,template_name,server_id,slug,name,type,spec_json,desired_state,observed_state,created_at,updated_at) VALUES(?,'example','s',?,'fixture','systemd_service','{}','running','deploying',?,?)`, id, "w"+id, now, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,6 +193,14 @@ func TestRunRecoversAndCleansBeforeServing(t *testing.T) {
 		}
 	}()
 	client := &http.Client{Timeout: 3 * time.Second}
+	var verified bool
+	if e := db.QueryRow("SELECT deployment_relations_verified FROM project_templates WHERE template_name='example'").Scan(&verified); e != nil || verified {
+		t.Fatalf("restored history is trusted: %v %v", verified, e)
+	}
+	code, _, body := doHTTPRequest(t, client, "GET", "http://"+addr+"/api/v1/workloads/0", cfg.MasterKey)
+	if code != 200 || !strings.Contains(string(body), `"template_name":"example"`) || strings.Contains(string(body), "data_mappings") {
+		t.Fatalf("unexpected project response %d %s", code, body)
+	}
 	for _, id := range []string{"0", "1"} {
 		code, _, body := doHTTPRequest(t, client, "GET", "http://"+addr+"/api/v1/tasks/"+id, cfg.MasterKey)
 		var response struct {
@@ -155,7 +218,7 @@ func TestRunRecoversAndCleansBeforeServing(t *testing.T) {
 	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM task_executions)+(SELECT COUNT(*) FROM workloads WHERE observed_state='deploying')`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("recovery leftovers=%d err=%v", left, err)
 	}
-	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+	if content, err := os.ReadFile(orphan); err != nil || string(content) != "partial" {
 		t.Fatalf("orphan stat=%v", err)
 	}
 }

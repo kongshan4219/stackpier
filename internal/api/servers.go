@@ -10,7 +10,7 @@ type trustHostKeyRequest struct {
 	ConfirmChange bool `json:"confirm_change"`
 }
 
-// RegisterServerRoutes mounts all 7 /api/v1/servers* endpoints on mux.
+// RegisterServerRoutes mounts the /api/v1/servers* endpoints on mux.
 func RegisterServerRoutes(mux *http.ServeMux, svc *server.Service) {
 	if mux == nil || svc == nil {
 		return
@@ -21,7 +21,47 @@ func RegisterServerRoutes(mux *http.ServeMux, svc *server.Service) {
 	mux.HandleFunc("POST /api/v1/servers", h.create)
 	mux.HandleFunc("GET /api/v1/servers/{id}", h.get)
 	mux.HandleFunc("PATCH /api/v1/servers/{id}", h.patch)
-	mux.HandleFunc("DELETE /api/v1/servers/{id}", h.delete)
+	if d := svc.Deletions(); d != nil {
+		mux.HandleFunc("POST /api/v1/servers/{id}/delete-preview", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery != "" || r.ContentLength != 0 {
+				WriteError(w, invalidParameter("delete-preview"))
+				return
+			}
+			out, err := d.Preview(r.Context(), r.PathValue("id"))
+			if err != nil {
+				WriteError(w, err)
+				return
+			}
+			WriteData(w, 200, out)
+		})
+		mux.HandleFunc("DELETE /api/v1/servers/{id}", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery != "" {
+				WriteError(w, invalidParameter("delete"))
+				return
+			}
+			var in server.DeleteConfirmation
+			if err := DecodeJSON(w, r, &in); err != nil {
+				WriteError(w, err)
+				return
+			}
+			id, err := svc.StartDeletion(r.Context(), r.PathValue("id"), in)
+			if err != nil {
+				WriteError(w, err)
+				return
+			}
+			WriteData(w, 202, map[string]string{"operation_id": id})
+		})
+		mux.HandleFunc("GET /api/v1/server-deletions/{id}", func(w http.ResponseWriter, r *http.Request) {
+			out, err := d.Result(r.Context(), r.PathValue("id"))
+			if err != nil {
+				WriteError(w, err)
+				return
+			}
+			WriteData(w, 200, out)
+		})
+	} else {
+		mux.HandleFunc("DELETE /api/v1/servers/{id}", h.delete)
+	}
 	mux.HandleFunc("POST /api/v1/servers/{id}/probe", h.probe)
 	mux.HandleFunc("POST /api/v1/servers/{id}/trust-host-key", h.trustHostKey)
 }

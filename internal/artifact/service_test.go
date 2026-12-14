@@ -38,7 +38,7 @@ func (b *syncLogBuffer) String() string {
 func openTestService(t *testing.T, maxBytes int64) (*Service, string, *syncLogBuffer) {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	db, err := store.OpenM5Fixture(t.Context(), filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

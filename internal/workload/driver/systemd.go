@@ -972,12 +972,16 @@ func (d *remoteDriver) createStageDir(ctx context.Context, target remote.Target,
 // run selects the command output policy. Collision checks and ownership-guarded
 // cleanup on lost acknowledgement are the same for every workload type.
 func (d *remoteDriver) createStageDirUsing(ctx context.Context, target remote.Target, stageDir string, output io.Writer, run func(string) (string, int, error)) error {
-	if !isSafeStageDir(stageDir) {
-		return validationError("stage_dir", "invalid_stage_dir", "invalid staging directory path")
-	}
 	token, err := d.randHex(16)
 	if err != nil {
 		return err
+	}
+	return d.createOwnedStage(ctx, target, stageDir, token, output, run)
+}
+
+func (d *remoteDriver) createOwnedStage(ctx context.Context, target remote.Target, stageDir, token string, output io.Writer, run func(string) (string, int, error)) error {
+	if !isSafeStageDir(stageDir) {
+		return validationError("stage_dir", "invalid_stage_dir", "invalid staging directory path")
 	}
 	marker := ShellQuote(path.Join(stageDir, ".owner-"+token))
 	// Roll back only after exclusive mkdir succeeds. Isolate the redirection:

@@ -91,7 +91,7 @@ func volumeCompose(project string) string {
 func newVolumeAPI(t *testing.T) (*m4APIEnv, *volumeEngine) {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.Open(t.Context(), filepath.Join(dir, "volumes.db"))
+	db, err := store.OpenM5Fixture(t.Context(), filepath.Join(dir, "volumes.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func newVolumeAPI(t *testing.T) (*m4APIEnv, *volumeEngine) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	repo := server.NewRepository(db)
 	svc := server.NewService(repo, h, 30, 10, logger)
-	rt := systemd.New(db, config.Config{DataDir: dir, MasterKey: m4TestMasterKey, ProbeTimeoutSec: 10, TaskMaxConcurrency: 1}, repo, h, logger)
+	rt := systemd.NewM5Fixture(db, config.Config{DataDir: dir, MasterKey: m4TestMasterKey, ProbeTimeoutSec: 10, TaskMaxConcurrency: 1}, repo, h, logger)
 	if err := rt.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 
@@ -20,6 +21,13 @@ LOOPBACK = '127.0.0.1'
 
 
 def build(root):
+    if candidate := os.getenv('STACKPIER_TEST_BINARY'):
+        # A release check must never start the original executable alongside
+        # its configuration. Only copy the binary into this test's temp dir.
+        source = Path(candidate)
+        if not source.is_absolute() or not source.is_file():
+            raise ValueError('STACKPIER_TEST_BINARY 必须是已构建程序的绝对路径')
+        return Path(shutil.copy2(source, root / ('stackpier.exe' if os.name == 'nt' else 'stackpier')))
     vite = WEB / 'node_modules/vite/bin/vite.js'
     if not vite.is_file() or not (BACKEND / 'go.mod').is_file():
         raise RuntimeError('需要仓库根目录的 go.mod，并在 web/ 执行 npm ci 安装前端依赖。')
@@ -41,19 +49,28 @@ def build(root):
 
 
 @asynccontextmanager
-async def backend(root, key):
-    binary = build(root)
+async def backend(root, key, *, binary=None, graceful=False, timeouts=None, concurrency=None, crash=False,
+                  max_artifact_size=None):
+    binary = binary or build(root)
     # The executable resolves both config.json and its relative storage paths here.
     config = {'listen_addr': LOOPBACK + ':0', 'data_dir': './data',
               'db_path': './data/trust.db', 'master_key': key}
+    if concurrency is not None:
+        config['task_max_concurrency'] = concurrency
+    if max_artifact_size is not None:
+        config['max_artifact_size_bytes'] = max_artifact_size
+    if timeouts:
+        assert timeouts.keys() <= {'probe_timeout_sec', 'deploy_timeout_sec', 'compose_wait_timeout_sec'}
+        config.update(timeouts)
     (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
     # Use the address reported by this child after bind(0). Never probe a candidate port.
     with (root / 'backend.log').open('wb') as log:
-        process = subprocess.Popen([binary], cwd=root, stdin=subprocess.DEVNULL,
+        group = subprocess.CREATE_NEW_PROCESS_GROUP if graceful and os.name == 'nt' else 0
+        process = subprocess.Popen([binary], cwd=root, stdin=subprocess.DEVNULL, creationflags=group,
                                    stdout=subprocess.DEVNULL, stderr=log)
         try:
             print(f'本轮后端 PID {process.pid}，可执行文件 {binary}', flush=True)
-            for _ in range(200):
+            for _ in range(900 if graceful else 200):
                 if process.poll() is not None:
                     raise RuntimeError(f'本轮后端启动失败，退出码 {process.returncode}')
                 match = re.search(rb'msg="http server listening" addr=127\.0\.0\.1:(\d+)\b',
@@ -65,12 +82,19 @@ async def backend(root, key):
             raise RuntimeError('本轮后端未报告回环监听地址。')
         finally:
             if process.poll() is None:
-                process.terminate()
+                if crash:
+                    process.kill()
+                elif group:
+                    process.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    process.terminate()
                 try:
                     process.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
+                if graceful and process.returncode != 0:
+                    raise RuntimeError('临时管理端未正常退出，无法验证停机备份')
 
 
 class ProbeSSH(asyncssh.SSHServer):

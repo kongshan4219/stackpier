@@ -142,6 +142,13 @@ function find<T extends { id: string }>(data: T[], id: string): T {
   return value;
 }
 
+const exampleVersion = demoTime - 60 * 60_000;
+const instances = workloads.filter(w => w.type === "binary").map(w => ({
+  ...w, template_name: "worker", latest_version: exampleVersion, synced_version: exampleVersion,
+  deployed_version: exampleVersion, remote_touched: true, uninstalled: false, start_block_reason: null,
+  spec_json: { executable: "bin/worker", working_dir: ".", args: [], restart_policy: "on-failure" }, env_json: {},
+}));
+
 function readFixture(path: string): Envelope<unknown> {
   const { pathname, searchParams } = new URL(path, "http://demo.local");
   const [, group, encodedId, section, action] = pathname.split("/");
@@ -178,13 +185,22 @@ function readFixture(path: string): Envelope<unknown> {
     }
     case "workloads": {
       if (id) {
-        const workload = find(workloads, id);
+        const workload = find(instances, id);
         if (section === "logs") return { data: { workload_id: id, lines: 2, content: "[示例] " + workload.name + " 已加载配置。\n[示例] 等待下一次任务。" } };
         return { data: workload };
       }
       const serverId = searchParams.get("server_id");
       const type = searchParams.get("type");
-      return list(workloads.filter((item) => (!serverId || item.server_id === serverId) && (!type || item.type === type)));
+      return list(instances.filter((item) => (!serverId || item.server_id === serverId) && (!type || item.type === type)));
+    }
+    case "project-templates": {
+      const template = { template_name: "worker", latest_version: exampleVersion, directory_missing: false,
+        deployment_relations_verified: true, has_updates: false, locked: false, auto_scan: false };
+      if (!id) return list([template]);
+      if (id !== template.template_name) throw new ApiError(404, "NOT_FOUND", "未找到演示模板。");
+      if (section !== "versions") return { data: template };
+      if (!action) return list([{ version: exampleVersion, state: "complete" }]);
+      return { data: { entries: [{ path: "bin", type: "directory" }, { path: "bin/worker", type: "file" }] } };
     }
     case "artifacts": return id ? { data: find(artifacts, id) } : list(artifacts);
     case "tasks": {

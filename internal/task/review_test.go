@@ -278,7 +278,7 @@ func TestClaimWaitingForConnection(t *testing.T) {
 func TestConcurrentStopKeepsRestartedPoolActive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "task.db"))
+	db, err := store.OpenM5Fixture(ctx, filepath.Join(t.TempDir(), "task.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

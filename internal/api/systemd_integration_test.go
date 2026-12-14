@@ -199,7 +199,7 @@ func (m *systemdHost) checkUpload(t *testing.T, id, artifact, arg, token string)
 func setupSystemd(t *testing.T) (*workloadTestEnv, *systemdHost, *systemd.Runtime) {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.Open(context.Background(), filepath.Join(dir, "test.db"))
+	db, err := store.OpenM5Fixture(context.Background(), filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func setupSystemd(t *testing.T) (*workloadTestEnv, *systemdHost, *systemd.Runtim
 	logBuf := &apiSyncBuffer{}
 	logger := slog.New(slog.NewTextHandler(logBuf, nil))
 	srv := server.NewService(repo, host, 30, 10, logger)
-	runtime := systemd.New(db, config.Config{DataDir: dir, MasterKey: workloadAPIKey, MaxArtifactSizeBytes: 1024, ProbeTimeoutSec: 10, TaskMaxConcurrency: 2}, repo, host, logger)
+	runtime := systemd.NewM5Fixture(db, config.Config{DataDir: dir, MasterKey: workloadAPIKey, MaxArtifactSizeBytes: 1024, ProbeTimeoutSec: 10, TaskMaxConcurrency: 2}, repo, host, logger)
 	if err := runtime.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -765,12 +765,12 @@ func TestEnvironmentHistoryAfterRestart(t *testing.T) {
 	if err := e.db.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &file); err != nil {
 		t.Fatal(err)
 	}
-	db, err := store.Open(ctx, file)
+	db, err := store.OpenM5Fixture(ctx, file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	r := systemd.New(db, config.Config{DataDir: filepath.Dir(file), MasterKey: "rotated-api-key", ProbeTimeoutSec: 2}, server.NewRepository(db), host, nil)
+	r := systemd.NewM5Fixture(db, config.Config{DataDir: filepath.Dir(file), MasterKey: "rotated-api-key", ProbeTimeoutSec: 2}, server.NewRepository(db), host, nil)
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

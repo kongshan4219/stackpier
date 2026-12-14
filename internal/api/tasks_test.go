@@ -40,7 +40,7 @@ func setupTaskAPIEnv(t *testing.T, runner task.Runner) *taskAPIEnv {
 	t.Helper()
 
 	dir := t.TempDir()
-	db, err := store.Open(context.Background(), filepath.Join(dir, "stackpier.db"))
+	db, err := store.OpenM5Fixture(context.Background(), filepath.Join(dir, "stackpier.db"))
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}

@@ -63,7 +63,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "nested", "data", "stackpier.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -276,7 +276,7 @@ func TestOpen_PragmasMigrationsAndMasterKeySync(t *testing.T) {
 	}
 	closedFirst = true
 
-	reopened, err := store.Open(ctx, dbPath)
+	reopened, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("re-open Open(%q) failed: %v", dbPath, err)
 	}
@@ -389,7 +389,7 @@ func TestOpen_ConcurrentWritesDoNotTriggerSQLiteBusy(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -463,7 +463,7 @@ func TestOpen_RejectsInvalidPathAndCanceledContext(t *testing.T) {
 
 	t.Run("empty path", func(t *testing.T) {
 		t.Parallel()
-		db, err := store.Open(ctx, "")
+		db, err := store.OpenM5Fixture(ctx, "")
 		if err == nil {
 			_ = db.Close()
 			t.Fatal("Open(\"\") succeeded, want error")
@@ -472,7 +472,7 @@ func TestOpen_RejectsInvalidPathAndCanceledContext(t *testing.T) {
 
 	t.Run("whitespace path", func(t *testing.T) {
 		t.Parallel()
-		db, err := store.Open(ctx, "   \t\n  ")
+		db, err := store.OpenM5Fixture(ctx, "   \t\n  ")
 		if err == nil {
 			_ = db.Close()
 			t.Fatal("Open(whitespace) succeeded, want error")
@@ -482,7 +482,7 @@ func TestOpen_RejectsInvalidPathAndCanceledContext(t *testing.T) {
 	t.Run("path is existing directory", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		db, err := store.Open(ctx, dir)
+		db, err := store.OpenM5Fixture(ctx, dir)
 		if err == nil {
 			_ = db.Close()
 			t.Fatalf("Open(%q) on directory succeeded, want error", dir)
@@ -495,7 +495,7 @@ func TestOpen_RejectsInvalidPathAndCanceledContext(t *testing.T) {
 		if err := os.WriteFile(parentFile, []byte("x"), 0o600); err != nil {
 			t.Fatalf("create regular file failed: %v", err)
 		}
-		db, err := store.Open(ctx, filepath.Join(parentFile, "stackpier.db"))
+		db, err := store.OpenM5Fixture(ctx, filepath.Join(parentFile, "stackpier.db"))
 		if err == nil {
 			_ = db.Close()
 			t.Fatal("Open with file as parent directory succeeded, want error")
@@ -508,7 +508,7 @@ func TestOpen_RejectsInvalidPathAndCanceledContext(t *testing.T) {
 		cancel()
 
 		dbPath := filepath.Join(t.TempDir(), "canceled.db")
-		db, err := store.Open(canceledCtx, dbPath)
+		db, err := store.OpenM5Fixture(canceledCtx, dbPath)
 		if err == nil {
 			_ = db.Close()
 			t.Fatal("Open with canceled context succeeded, want error")
@@ -525,7 +525,7 @@ func TestOpen_RejectsInvalidPathAndCanceledContext(t *testing.T) {
 			t.Fatalf("write corrupt file failed: %v", err)
 		}
 
-		db, err := store.Open(ctx, dbPath)
+		db, err := store.OpenM5Fixture(ctx, dbPath)
 		if err == nil {
 			_ = db.Close()
 			t.Fatal("Open on corrupted file succeeded, want error")
@@ -542,7 +542,7 @@ func TestSyncMasterKey_ValidationAndSecretRedaction(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "validation.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -599,7 +599,7 @@ func TestOpen_EnforcesForeignKeyConstraint(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "fk.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -628,7 +628,7 @@ func TestOpen_ConnectionPragmasSurviveReconnect(t *testing.T) {
 	setupDB := func(t *testing.T, ctx context.Context) *sql.DB {
 		t.Helper()
 		dbPath := filepath.Join(t.TempDir(), "reconnect.db")
-		db, err := store.Open(ctx, dbPath)
+		db, err := store.OpenM5Fixture(ctx, dbPath)
 		if err != nil {
 			t.Fatalf("Open(%q) failed: %v", dbPath, err)
 		}
@@ -770,7 +770,7 @@ func TestOpen_TightensDirectoryAndFilePermissions(t *testing.T) {
 	innerDir := filepath.Join(outerDir, "secure-inner")
 	dbPath := filepath.Join(innerDir, "stackpier.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -809,7 +809,7 @@ func TestOpen_TightensDirectoryAndFilePermissions(t *testing.T) {
 		t.Fatalf("os.Chmod(%q, 0644) failed: %v", dbPath, err)
 	}
 
-	reopened, err := store.Open(ctx, dbPath)
+	reopened, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("reopen Open(%q) failed: %v", dbPath, err)
 	}
@@ -832,7 +832,7 @@ func TestOpen_MetricSamplesMigrationAndCascadeDelete(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "metric-samples.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -943,7 +943,7 @@ func TestOpen_WorkloadsMigrationConstraintsAndIdempotency(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "workloads.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -1079,7 +1079,7 @@ func TestOpen_WorkloadsMigrationConstraintsAndIdempotency(t *testing.T) {
 	}
 	closed = true
 
-	reopened, err := store.Open(ctx, dbPath)
+	reopened, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("reopen db failed: %v", err)
 	}
@@ -1101,7 +1101,7 @@ func TestOpen_Migration006TasksSchemaAndConstraints(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "tasks.db")
 
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q) failed: %v", dbPath, err)
 	}
@@ -1356,7 +1356,7 @@ func TestOpen_Migration006TasksSchemaAndConstraints(t *testing.T) {
 	}
 	closed = true
 
-	reopened, err := store.Open(ctx, dbPath)
+	reopened, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("reopen db failed: %v", err)
 	}

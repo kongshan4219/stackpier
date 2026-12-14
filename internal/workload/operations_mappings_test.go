@@ -145,6 +145,7 @@ func newMappingOpsHarness(t *testing.T, startWorker bool) *mappingOpsHarness {
 	dataDir := t.TempDir()
 	sourceRoot := t.TempDir()
 	servers := server.NewRepository(db)
+	servers.EnableM5FixtureMappings()
 	svc := workload.NewService(db, nil, absentDraftDirectory)
 	tasks := task.NewService(db, nil, task.WithMaxConcurrency(2))
 	svc.SetActiveTaskCheck(tasks.ActiveTaskIDTx)

@@ -1,0 +1,92 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ProjectsPage } from "../../src/projects";
+import { collectDirectory, droppedFolder } from "../../src/project-directory";
+import { StorageInventories } from "../../src/volumes";
+import { mockApi } from "./component-api";
+
+afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
+
+function folder(name: string, children: unknown[]) {
+  return { name, kind: "directory", async *values() { yield* children; } };
+}
+
+function file(name: string, value: string) {
+  return { name, kind: "file", getFile: async () => new File([value], name) };
+}
+
+async function choose(entries: unknown[]) {
+  const call = vi.fn((path: string, _options: RequestInit) => {
+    if (path === "/project-templates") return [];
+    if (path.endsWith("/upload-preview")) return { blockers: [], upload_token: "token", requires_overwrite_confirmation: true };
+    if (path.endsWith("/upload")) return { template_name: "站点" };
+    throw new Error(path);
+  });
+  vi.stubGlobal("showDirectoryPicker", async () => folder("站点", entries));
+  render(<ProjectsPage api={mockApi((path, options) => call(path, options))} refresh={0} />);
+  await screen.findByText("还没有项目模板");
+  fireEvent.click(screen.getByRole("button", { name: "上传目录" }));
+  fireEvent.click(screen.getByRole("button", { name: "选择目录" }));
+  return call;
+}
+
+it("keeps history cleanup available while a template lock stops scans", async () => {
+  render(<ProjectsPage api={mockApi(() => [{ template_name: "demo", locked: true, latest_version: 4,
+    deployment_relations_verified: true }])} refresh={0} />);
+  const cleanup = await screen.findByRole("button", { name: "清理历史版本" });
+  expect(cleanup.hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "立即扫描" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("checkbox").hasAttribute("disabled")).toBe(true);
+});
+
+it("rejects platform content anywhere before sending any upload request", async () => {
+  const call = await choose([file("ok", "hello"), folder("子目录", [folder(".history", [])])]);
+  expect((await screen.findByRole("alert")).textContent).toContain("子目录/.history");
+  expect(call.mock.calls.every(([path]) => path === "/project-templates")).toBe(true);
+});
+
+it("includes empty directories, hidden files and waits for explicit overwrite confirmation", async () => {
+  const call = await choose([file(".env", ""), folder("空目录", [])]);
+  await screen.findByDisplayValue("站点");
+  fireEvent.click(screen.getByRole("button", { name: "检查并上传" }));
+  const confirm = await screen.findByRole("button", { name: "确认覆盖" });
+  expect(call.mock.calls.some(([path]) => path.endsWith("/upload"))).toBe(false);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(call.mock.calls.some(([path]) => path.endsWith("/upload"))).toBe(true));
+  const data = call.mock.calls.find(([path]) => path.endsWith("/upload"))![1].body as FormData;
+  expect([...data.keys()]).toEqual(["manifest", "file_0"]);
+  expect(JSON.parse(String(data.get("manifest")))).toMatchObject({
+    template_name: "站点", upload_token: "token", confirm_overwrite: true,
+    entries: [{ path: ".env", type: "file", file_index: 0 }, { path: "空目录", type: "directory" }],
+  });
+});
+
+it("reads every drag-and-drop batch and rejects reserved entries even in the last batch", async () => {
+  const batches = [
+    [{ name: "app", isFile: true, file: (ok: (f: File) => void) => ok(new File(["ok"], "app")) }],
+    [{ name: ".history", isDirectory: true }],
+    [],
+  ];
+  const directory = droppedFolder({
+    name: "demo", createReader: () => ({ readEntries: (next: (entries: unknown) => void) => next(batches.shift()) }),
+  } as unknown as FileSystemDirectoryEntry);
+  await expect(collectDirectory(directory, 1024)).rejects.toThrow(".history");
+});
+
+it("does not offer upload if the browser cannot enumerate the full directory", async () => {
+  vi.stubGlobal("showDirectoryPicker", undefined);
+  render(<ProjectsPage api={mockApi(() => [])} refresh={0} />);
+  await screen.findByText("还没有项目模板");
+  fireEvent.click(screen.getByRole("button", { name: "上传目录" }));
+  fireEvent.click(screen.getByRole("button", { name: "选择目录" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("无法完整枚举目录");
+  expect(screen.getByRole("button", { name: "检查并上传" }).hasAttribute("disabled")).toBe(true);
+});
+
+it("only queries Docker volumes from server storage", async () => {
+  const paths: string[] = [];
+  render(<StorageInventories api={mockApi((path) => { paths.push(path); return []; })}
+    server={{ id: "edge", name: "edge", host: "edge.test" }} readOnly={false} refresh={0} />);
+  await waitFor(() => expect(paths).toContain("/servers/edge/docker-volumes"));
+  expect(paths).toEqual(["/servers/edge/docker-volumes"]);
+});

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { MappingTarget, Volume } from "../../src/types";
+import { MappingTargetInventory } from "../../src/mapping-targets";
 import { StorageInventories } from "../../src/volumes";
 import { deferred, mockApi } from "./component-api";
 
@@ -33,7 +34,7 @@ function renderInventory({ targets = () => [], volumes = () => [], remove = vi.f
     }
     throw new Error(`Unexpected request ${options.method} ${path}`);
   });
-  const inventory = (refresh: number) => <StorageInventories api={api} server={server} refresh={refresh} readOnly={false} />;
+  const inventory = (refresh: number) => <><MappingTargetInventory api={api} server={server} refresh={refresh} readOnly={false} /><StorageInventories api={api} server={server} refresh={refresh} readOnly={false} /></>;
   const view = render(inventory(0));
   return { refresh: () => view.rerender(inventory(1)) };
 }

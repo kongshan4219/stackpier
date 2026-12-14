@@ -150,7 +150,7 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "servers-api.db")
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}
@@ -452,7 +452,7 @@ func TestServerRoutes_RejectsNullJSONPayloadsAndFields(t *testing.T) {
 
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "null-check.db")
-	db, err := store.Open(ctx, dbPath)
+	db, err := store.OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}
@@ -665,7 +665,7 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "e2e-ssh.db"))
+	db, err := store.OpenM5Fixture(ctx, filepath.Join(t.TempDir(), "e2e-ssh.db"))
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}

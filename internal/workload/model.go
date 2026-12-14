@@ -58,7 +58,8 @@ const (
 // Per product specification, Env is stored in plaintext and returned on authenticated API responses,
 // and empty Env always serializes as {} rather than null.
 type Workload struct {
-	ID                string            `json:"id"`
+	ID                string `json:"id"`
+	ProjectStatus     `json:"-"`
 	ServerID          string            `json:"server_id"`
 	Slug              string            `json:"slug"`
 	Name              string            `json:"name"`
@@ -80,6 +81,9 @@ type Workload struct {
 // MarshalJSON exposes the protocol fields alongside the original API aliases.
 func (w Workload) MarshalJSON() ([]byte, error) {
 	type legacy Workload
+	if w.TemplateName != "" {
+		return w.marshalProject()
+	}
 	return json.Marshal(struct {
 		legacy
 		SpecJSON json.RawMessage   `json:"spec_json"`

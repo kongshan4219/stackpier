@@ -169,7 +169,7 @@ func TestMigration014_FreshAndUpgradeAndConstraints(t *testing.T) {
 	}
 
 	// 2. Open with current store.Open to apply 014.
-	db, err := Open(ctx, dbPath)
+	db, err := OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open upgraded db: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestMigration014_FreshAndUpgradeAndConstraints(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close db: %v", err)
 	}
-	reopened, err := Open(ctx, dbPath)
+	reopened, err := OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("reopen db: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestMigration014_LegacyWriterFencing(t *testing.T) {
 	defer func() { _ = claimStmt.Close() }()
 
 	// Upgrade via current store.Open (applies 014) and mark wl-mapped as using data_mappings.
-	upgraded, err := Open(ctx, dbPath)
+	upgraded, err := OpenM5Fixture(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open upgraded: %v", err)
 	}

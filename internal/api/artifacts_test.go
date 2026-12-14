@@ -28,7 +28,7 @@ const artifactsURL = "/api/v1/artifacts"
 func artifactRouter(t *testing.T, checks ...artifact.ReferenceCheck) (http.Handler, string) {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	db, err := store.OpenM5Fixture(t.Context(), filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func assertNoArtifactFiles(t *testing.T, dir string) {
 
 func TestArtifactRegisterNilSafe(t *testing.T) {
 	dir := t.TempDir()
-	db, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	db, err := store.OpenM5Fixture(t.Context(), filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

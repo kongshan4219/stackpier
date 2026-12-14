@@ -191,12 +191,24 @@ func (s *Service) Get(ctx context.Context, id string) (Server, error) {
 	if err != nil {
 		return Server{}, err
 	}
-	return srv, nil
+	if d := s.repo.deletions; d != nil {
+		srv.Deletion, err = d.latest(ctx, id)
+	}
+	return srv, err
 }
 
 // List returns all server records.
 func (s *Service) List(ctx context.Context) ([]Server, error) {
-	return s.repo.List(ctx)
+	list, err := s.repo.List(ctx)
+	if err == nil && s.repo.deletions != nil {
+		for i := range list {
+			list[i].Deletion, err = s.repo.deletions.latest(ctx, list[i].ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return list, err
 }
 
 const dbWriteTimeout = 5 * time.Second
@@ -364,6 +376,13 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 // collects host hardware/OS metadata and capabilities within the probe deadline, and
 // updates the server record's status accordingly.
 func (s *Service) Probe(ctx context.Context, id string) (Server, error) {
+	if s.repo != nil {
+		release, e := s.repo.Observe(ctx, id)
+		if e != nil {
+			return Server{}, e
+		}
+		defer release()
+	}
 	s.offlineMu.Lock()
 	if s.probesDrained != nil {
 		s.offlineMu.Unlock()
@@ -607,6 +626,13 @@ func (s *Service) flushOffline() {
 // TrustHostKey requires explicit confirmChange == true, reconnects to fetch the remote
 // SSH host public key fingerprint, and overwrites the stored fingerprint in SQLite.
 func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange bool) (Server, error) {
+	if s.repo != nil {
+		release, e := s.repo.Observe(ctx, id)
+		if e != nil {
+			return Server{}, e
+		}
+		defer release()
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

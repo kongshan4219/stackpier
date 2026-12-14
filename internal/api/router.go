@@ -28,6 +28,16 @@ func NewRouter(masterKey string, logger *slog.Logger, register func(mux *http.Se
 }
 
 func RegisterSystemdRoutes(mux *http.ServeMux, r *systemd.Runtime) {
+	if r.Projects != nil {
+		RegisterProjectRoutes(mux, r.Projects)
+		registerProjectWorkloads(mux, r)
+		RegisterTaskRoutes(mux, r.Tasks)
+		registerDockerVolumeRoutes(mux, r.Operations)
+		h := &workloadHandlers{svc: r.Workloads}
+		mux.HandleFunc("GET /api/v1/workloads", h.list)
+		mux.HandleFunc("GET /api/v1/workloads/{id}", h.get)
+		return
+	}
 	RegisterArtifactRoutes(mux, r.Artifacts)
 	RegisterWorkloadRoutes(mux, r.Workloads)
 	RegisterTaskRoutes(mux, r.Tasks)

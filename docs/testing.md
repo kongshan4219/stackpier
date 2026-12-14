@@ -57,6 +57,8 @@ uv run --script test/browser-trust.py --monitor-offline
 
 **双 Linux 主机验收。** 验证真实部署、重部署、卸载或定时任务时，先核对服务机 `8080` 常驻实例运行的是本次待测版本。`prepare` 从正在运行的服务复制二进制，在 `18082` 启动本轮隔离实例。每个实例都有自己的同源页面和 API。准备本机凭据文件 `web/.agents/test-backend.local.md`，按同一轮标识完成准备、操作和回收。验收时核对页面、任务与目标机日志，收尾确认两台机器的 `status` 均为 `absent` 且常驻实例仍健康。[当前测试实例](../web/.agents/test-backend.md#当前验收入口) · [双机命令、预期日志与中断恢复](../web/test/README.md#准备执行和回收)
 
+按[验收规范 §4.4](acceptance/acceptance-spec.md#两台目标机的交叉验证)验证 M6 两台独立目标机之间的版本保护与操作隔离时，使用[开发机临时管理端和双目标机脚本](../web/test/README.md#m6-双目标机验收)。复查[第五阶段验证记录](acceptance/m6-lifecycle-verification.md)了解环境、场景及未测范围。
+
 ## 打包与安装验证
 
 在仓库根目录按改动选择离线回归。在 Git Bash 或 Linux Bash 中准备 GNU Make、Git 和 Python 3.8+。发布回归脚本用临时 Git 仓库和模拟的 `gh` 校验版本与附件，安装器测试在本地校验版本参数和下载选择。

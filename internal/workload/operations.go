@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"crypto/cipher"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -24,19 +25,22 @@ import (
 
 // Operations owns task admission, remote execution and observed state updates.
 type Operations struct {
-	workloads *Service
-	tasks     *task.Service
-	servers   *server.Repository
-	systemd   *driver.SystemdDriver
-	compose   *driver.DockerComposeDriver
-	cfg       config.Config
-	history   cipher.AEAD
+	deploymentKey [32]byte
+	workloads     *Service
+	tasks         *task.Service
+	servers       *server.Repository
+	systemd       *driver.SystemdDriver
+	compose       *driver.DockerComposeDriver
+	cfg           config.Config
+	history       cipher.AEAD
 	// sourceRoot resolves relative data_mappings local sources; empty means the executable directory.
 	sourceRoot string
 }
 
 func NewOperations(w *Service, t *task.Service, s *server.Repository, sd *driver.SystemdDriver, cd *driver.DockerComposeDriver, c config.Config) *Operations {
-	return &Operations{workloads: w, tasks: t, servers: s, systemd: sd, compose: cd, cfg: c}
+	o := &Operations{workloads: w, tasks: t, servers: s, systemd: sd, compose: cd, cfg: c}
+	rand.Read(o.deploymentKey[:])
+	return o
 }
 
 // NewDraftDirectoryCheck uses the same target-specific drivers and probe deadline as live operations.
@@ -187,6 +191,9 @@ func (o *Operations) Recover(ctx context.Context) error {
 				}
 			}
 		}
+		if o.workloads.projects {
+			return nil
+		}
 		return recoverInterruptedMappingTasksTx(ctx, tx, items)
 	})
 	return err
@@ -215,7 +222,7 @@ func (o *Operations) reference(ctx context.Context, w Workload) (driver.Workload
 			return driver.WorkloadRef{}, secrets, false, err
 		}
 		mappingDraft := false
-		if touchedDraft && engine.Endpoint == "" && engine.ID == "" {
+		if !o.workloads.projects && touchedDraft && engine.Endpoint == "" && engine.ID == "" {
 			mappingDraft, err = o.hasSyncedMappingEvidence(ctx, w.ID)
 			if err != nil {
 				return driver.WorkloadRef{}, secrets, false, err
@@ -233,6 +240,9 @@ func (o *Operations) reference(ctx context.Context, w Workload) (driver.Workload
 }
 
 func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.ExecutionResult, error) {
+	if o.workloads.projects {
+		return o.runProject(ctx, e)
+	}
 	var snap executionSnapshot
 	if err := json.Unmarshal(e.InputJSON, &snap); err != nil {
 		return task.ExecutionResult{}, err
@@ -947,6 +957,17 @@ func queryContext(ctx context.Context, timeoutSec int) (context.Context, context
 }
 
 func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
+	if o.workloads.projects {
+		current, err := o.workloads.Get(ctx, id)
+		if err != nil {
+			return Workload{}, err
+		}
+		release, err := o.servers.Observe(ctx, current.ServerID)
+		if err != nil {
+			return Workload{}, err
+		}
+		defer release()
+	}
 	// Capture the task generation before the probe. An older observation must never
 	// overwrite a newly admitted action or its terminal state.
 	var syncGeneration int64
@@ -966,15 +987,33 @@ func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 	if err != nil || active {
 		return w, err
 	}
+	if o.workloads.projects && (w.Touched == 0 || w.Runtime.Removed) {
+		return w, nil
+	}
 	ref, secrets, offline, err := o.reference(ctx, w)
 	if err != nil {
 		return w, err
 	}
 	state := ObservedStateServerOffline
+	var services any
 	if !offline {
 		probe, cancel := o.queryContext(ctx)
 		defer cancel()
-		state, err = o.syncByType(probe, w.Type, driver.SyncStatusRequest{WorkloadRef: ref})
+		if o.workloads.projects {
+			var site driver.Site
+			site, err = o.projectDriver(w.Type).Project(probe, ref, driver.ProjectCommand{Op: "inspect", Identity: identity(w), Compose: composeCommand(w)})
+			if err == nil && site.Compose != nil {
+				w.Runtime.Services = site.Compose.Services
+				b, _ := json.Marshal(site.Compose.Services)
+				services = string(b)
+			}
+			state = site.Unit
+			if err == nil && confirmPublication(&w, site) {
+				return o.acceptReceipt(ctx, w, ref, site, syncGeneration)
+			}
+		} else {
+			state, err = o.syncByType(probe, w.Type, driver.SyncStatusRequest{WorkloadRef: ref})
+		}
 		if err != nil {
 			return w, redactOperationError(err, secrets)
 		}
@@ -984,7 +1023,13 @@ func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 	if !offline {
 		syncedAt = &now
 	}
-	_, err = o.workloads.db.ExecContext(ctx, `UPDATE workloads SET observed_state=?,last_synced_at=COALESCE(?,last_synced_at),updated_at=? WHERE id=? AND sync_generation=? AND ?=(SELECT COALESCE(MAX(rowid),0) FROM tasks WHERE workload_id=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE workload_id=? AND status IN ('pending','running'))`, state, syncedAt, now, id, syncGeneration, generation, id, id)
+	updates := "observed_state=?,last_synced_at=COALESCE(?,last_synced_at),updated_at=?"
+	args := []any{state, syncedAt, now}
+	if o.workloads.projects && w.Type == TypeDockerCompose {
+		updates += ",runtime_json=json_set(runtime_json,'$.Services',json(?))"
+		args = append(args, services)
+	}
+	_, err = o.workloads.db.ExecContext(ctx, `UPDATE workloads SET `+updates+` WHERE id=? AND sync_generation=? AND ?=(SELECT COALESCE(MAX(rowid),0) FROM tasks WHERE workload_id=?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE workload_id=? AND status IN ('pending','running'))`, append(args, id, syncGeneration, generation, id, id)...)
 	if err != nil {
 		return w, err
 	}
@@ -992,9 +1037,19 @@ func (o *Operations) Sync(ctx context.Context, id string) (Workload, error) {
 }
 
 func (o *Operations) Logs(ctx context.Context, id string, lines int) (string, error) {
+	return o.ProjectLogs(ctx, id, lines, "")
+}
+func (o *Operations) ProjectLogs(ctx context.Context, id string, lines int, service string) (string, error) {
 	w, err := o.workloads.Get(ctx, id)
 	if err != nil {
 		return "", err
+	}
+	if o.workloads.projects {
+		release, err := o.servers.Observe(ctx, w.ServerID)
+		if err != nil {
+			return "", err
+		}
+		defer release()
 	}
 	ref, secrets, _, err := o.reference(ctx, w)
 	if err != nil {
@@ -1002,7 +1057,23 @@ func (o *Operations) Logs(ctx context.Context, id string, lines int) (string, er
 	}
 	probe, cancel := o.queryContext(ctx)
 	defer cancel()
-	logs, err := o.readLogsByType(probe, w.Type, driver.ReadLogsRequest{WorkloadRef: ref, Lines: lines})
+	var logs string
+	if service != "" && (!o.workloads.projects || w.Type != TypeDockerCompose || !driver.ProjectServiceName.MatchString(service)) {
+		return "", validationError("service", "invalid_service", "请选择本项目内的服务")
+	}
+	if o.workloads.projects {
+		c := composeCommand(w)
+		if c != nil {
+			c.Filter = service
+		}
+		site, e := o.projectDriver(w.Type).Project(probe, ref, driver.ProjectCommand{Op: "logs", Identity: identity(w), Lines: lines, Compose: c})
+		logs, err = site.Logs, e
+		if e == nil && w.Type != TypeDockerCompose && (!w.Runtime.knownUnit(site) || site.UnitSHA == "") {
+			return "", projectConflict("unit_identity")
+		}
+	} else {
+		logs, err = o.readLogsByType(probe, w.Type, driver.ReadLogsRequest{WorkloadRef: ref, Lines: lines})
+	}
 	// A deploy can be admitted while logs are being read. Include its snapshot too.
 	latest, historyErr := o.historicalSecrets(ctx, w)
 	if historyErr != nil {

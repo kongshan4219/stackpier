@@ -1,6 +1,14 @@
 # StackPier Web
 
-`web/` 是 StackPier 的 React + TypeScript 控制台，与 Go 后端在同一仓库维护。控制台包含运行总览、服务器与监控、工作负载、成品库、服务器存储和任务记录。四类工作负载都支持在部署时从后端同步文件或目录。可在任务详情查看逐目标结果，在「服务器存储」查看映射目标和 Docker 卷。
+`web/` 是 StackPier 的 React + TypeScript 控制台，与 Go 后端在同一仓库维护。M6 第五阶段提供项目模板与历史清理、运行总览、服务器与监控、整机彻底删除、Docker 卷、二进制服务、systemd 常驻服务、定时任务、Docker Compose 及任务查询。
+
+在「项目模板」中选择或拖入一个目录，确认上传后点击「立即扫描」登记版本。选择目录需要浏览器支持完整枚举，浏览器的目录选择器通常需要 HTTPS 或本机地址。模板的任何一层包含 `.history`、`.pruned`、`.stackpier-scan`、`.stackpier-lock` 或 `version.json` 都会导致整次上传被拒绝。版本页仅展示清单，不提供下载。
+
+在 `web/` 下可用 `uv run --with playwright --with asyncssh python -B test/browser-projects.py` 验证打包版目录流程。默认使用 Playwright Chromium，可将环境变量 `STACKPIER_BROWSER` 设为 `chrome` 使用已安装的 Chrome。测试在临时目录构建后端并绑定回环地址，用浏览器私有目录替代系统文件对话框。
+
+在同一目录执行 `uv run --with playwright --with asyncssh python -B test/browser-binary.py`，验证三类 systemd 负载的草稿、预览、部署、控制、中断恢复和卸载。定时任务覆盖日历规则、手动触发、执行中拒绝部署、暂停竞争和发布失败后的停用结果。使用打包版、临时回环 SSH/SFTP 和隔离目录。测试替代目标机的 systemd、日历解析、日志、宿主路径检查及 Linux 原子移动和目录刷盘操作。仍需在独立 Linux 目标机验收系统级行为。
+
+在 `web/` 执行 `uv run --with playwright --with asyncssh python -B test/browser-compose.py`，验证打包版的混合项目、服务状态与日志、镜像准备失败、容器清理预览、发布失败、控制与保卷卸载。测试共用临时 SSH/SFTP 目标，使用模拟 Docker 命令和只读 Engine 响应。设置 `STACKPIER_TEST_COMPOSE` 为独立 Compose v2 可执行文件的绝对路径可用真实 `config --format json` 离线解析。实际构建、拉取、健康检查和卷操作另需 Linux 实机验收。
 
 ## 访问控制台
 

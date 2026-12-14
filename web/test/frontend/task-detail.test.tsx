@@ -40,7 +40,7 @@ async function pollTo(terminal: Task) {
   return read;
 }
 
-it("polls a running deployment to success and presents its output and confirmed mapping", async () => {
+it("polls a running deployment to success and presents its output without historical mappings", async () => {
   const output = "读取配置完成\n部署完成";
   const read = await pollTo({ ...running, status: "succeeded", finished_at: finishedAt, output, mapping_results: [mapping] });
   const details = within(screen.getByRole("region", { name: "部署任务" }));
@@ -49,15 +49,12 @@ it("polls a running deployment to success and presents its output and confirmed 
   expect(details.getByText("7")).toBeTruthy();
   expect(details.queryByText("失败原因")).toBeNull();
   expect(screen.getByLabelText("任务输出", { selector: "pre" }).textContent).toBe(output);
-  const row = within(screen.getByRole("row", { name: /config\/app\.toml/ }));
-  for (const name of [mapping.target_path, "文件", mapping.raw_mapping, "已确认"]) {
-    expect(row.getByRole("cell", { name })).toBeTruthy();
-  }
+  expect(screen.queryByText(mapping.target_path)).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
   expect(read).toHaveBeenCalledTimes(2);
 });
 
-it("polls to a failed deployment and links a namespace conflict to the affected server's inventory", async () => {
+it("polls to a failed deployment and explains a namespace conflict without obsolete actions", async () => {
   const reason = "首次部署复查失败 (reason=namespace_residuals_exist; paths=/srv/reports/data)";
   const read = await pollTo({ ...running, status: "failed", finished_at: finishedAt, sync_failure_stage: "prepare",
     error_code: "CONFLICT", error_message: reason, mapping_results: [{ ...mapping, result: "not_started" }],
@@ -68,8 +65,8 @@ it("polls to a failed deployment and links a namespace conflict to the affected 
   expect(details.getByText(reason)).toBeTruthy();
   expect(details.getByText("准备与校验（prepare）")).toBeTruthy();
   const guidance = within(details.getByRole("complementary", { name: "首次部署复查发现工作目录路径已被占用" }));
-  expect(guidance.getByRole("link", { name: "映射目标清单" }).getAttribute("href")).toBe("#/volumes/edge");
-  expect(screen.getByRole("cell", { name: "未开始" })).toBeTruthy();
+  expect(guidance.queryByRole("link", { name: "映射目标清单" })).toBeNull();
+  expect(guidance.getByText(/确认文件归属/)).toBeTruthy();
   expect(screen.getByText("此任务没有输出。")).toBeTruthy();
   await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
   expect(read).toHaveBeenCalledTimes(2);

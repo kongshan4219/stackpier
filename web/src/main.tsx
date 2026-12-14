@@ -5,12 +5,13 @@ import "@fontsource-variable/manrope";
 import { ApiError, makeApi } from "./api";
 import type { Api } from "./api";
 import { Overview } from "./overview";
-import { ArtifactsPage, TasksPage } from "./resources";
+import { ProjectsPage } from "./projects";
+import { TasksPage } from "./resources";
+import { WorkloadsPage } from "./instance-workloads";
 import { ServersPage } from "./servers";
 import { clearSavedKey, readSavedKey, saveKey, verifyKey } from "./session";
 import { ErrorNotice, Icon } from "./ui";
 import { VolumesPage } from "./volumes";
-import { WorkloadsPage } from "./workloads";
 import "./styles.css";
 
 // Keep the sample dataset outside the embedded production bundle.
@@ -22,7 +23,7 @@ const pages = {
   overview: { title: "总览", detail: "总览", icon: "dashboard" },
   servers: { title: "服务器", detail: "服务器详情", icon: "server" },
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
-  artifacts: { title: "成品库", detail: "成品详情", icon: "package" },
+  "project-templates": { title: "项目模板", detail: "版本历史", icon: "package" },
   volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
   tasks: { title: "任务记录", detail: "任务详情", icon: "clipboard-list" },
 } as const;
@@ -34,7 +35,7 @@ type Theme = "light" | "dark";
 
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
-  { label: "部署与运行", pages: ["artifacts", "volumes", "tasks"] },
+  { label: "部署与运行", pages: ["project-templates", "volumes", "tasks"] },
 ];
 
 function readRoute(): Route {
@@ -241,7 +242,7 @@ function App() {
     setRestoreError(undefined);
   }
 
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, artifacts: ArtifactsPage, volumes: VolumesPage, tasks: TasksPage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, tasks: TasksPage };
   const View = views[route.page];
 
   return <>

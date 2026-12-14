@@ -99,7 +99,7 @@ func (f *runtimeFakeRemote) Exec(_ context.Context, _ remote.Target, cmd string)
 func TestRuntimeAssemblesSystemdAndComposeDrivers(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	db, err := store.Open(ctx, filepath.Join(dir, "runtime.db"))
+	db, err := store.OpenM5Fixture(ctx, filepath.Join(dir, "runtime.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestRuntimeAssemblesSystemdAndComposeDrivers(t *testing.T) {
 		ProbeTimeoutSec:      5,
 		TaskMaxConcurrency:   2,
 	}
-	rt := New(db, cfg, server.NewRepository(db), fake, nil)
+	rt := NewM5Fixture(db, cfg, server.NewRepository(db), fake, nil)
 	if err := rt.Start(ctx); err != nil {
 		t.Fatalf("Runtime.Start: %v", err)
 	}

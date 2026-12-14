@@ -1,0 +1,304 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { jsonBody } from "./api";
+import type { Api } from "./api";
+import { collectDirectory, droppedFolder } from "./project-directory";
+import type { Directory } from "./project-directory";
+import { useQuery } from "./query";
+import { useTemplateOperation, type OperationProgress } from "./template-operation";
+import { Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import "./projects.css";
+
+type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
+export type Project = {
+  template_name: string; latest_version: number | null; locked: boolean; auto_scan: boolean;
+  directory_missing: boolean; has_updates: boolean; problem?: string; deployment_relations_verified: boolean;
+};
+type Blocker = { reason: string; message: string };
+type UploadCheck = { blockers: Blocker[]; upload_token?: string; requires_overwrite_confirmation: boolean };
+type DeleteCheck = {
+  blockers: Blocker[]; template_name: string; delete_token?: string; storage_path: string;
+  version_count: number | null; size_bytes: number | null; has_unregistered_changes: boolean | null;
+  directory_missing: boolean; workloads: { id: string; name: string; server_id: string; observed_state: string }[];
+};
+type Version = { version: number; state: string };
+export type Manifest = { entries: { path: string; type: string; sha256?: string }[] };
+const base = "/project-templates";
+const project = (name: string) => base + "/" + encodeURIComponent(name);
+const messages: Record<string, string> = {
+  registered: "已登记", unchanged: "未变化", skipped: "已跳过", failed: "失败", interrupted: "已中断",
+  locked: "模板已锁定", content_changed: "读取期间目录有变化", recovery_required: "需要检查模板恢复记录",
+  directory_missing: "目录缺失", history_conflict: "请核对历史版本归属", history_missing: "历史版本缺失",
+  read_failed: "读取失败", template_busy: "模板正被使用", empty_project: "没有普通文件",
+  reserved_name: "含平台保留内容", unsafe_entry: "包含不支持的文件类型", manager_restarted: "管理机已重启",
+  pending: "等待扫描", running: "扫描中", completed: "扫描结束", not_started: "未开始",
+  unsafe_directory: "目录不可用，请核对类型和挂载位置", mount_boundary: "目录跨越挂载点", invalid_path: "路径无效",
+  invalid_version: "版本号无效", snapshot_damaged: "版本快照已损坏", manifest_missing: "缺少版本清单",
+  deferred: "清理暂缓", cleaned: "已清理", no_deployment: "暂无已部署实例，保留全部版本",
+  relations_unverified: "部署关系待核实", version_unverified: "无法核实所有目标机的在用版本，请检查连接和部署记录",
+  scope_changed: "保护范围已变化，请重新清理", directory_unavailable: "模板目录不可用",
+  storage_error: "无法保存操作进度", name_mismatch: "模板名称与目录名称不一致",
+  complete: "完整", pruned: "已清理", damaged: "已损坏", incomplete: "清理未完成",
+};
+const label = (value: string) => messages[value] ?? value;
+
+export function Dialog({ title, close, busy, children }: { title: string; close: () => void; busy: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog className="modal project-dialog" ref={ref} aria-label={title} onCancel={event => {
+    event.preventDefault();
+    if (!busy) close();
+  }}>
+    <div className="resources-toolbar"><h2>{title}</h2>
+      <button type="button" disabled={busy} className="icon-button" aria-label="关闭" onClick={close}><Icon name="x" /></button>
+    </div>
+    {children}
+  </dialog>;
+}
+
+function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number; close: () => void; uploaded: () => void }) {
+  const [name, setName] = useState("");
+  const [auto, setAuto] = useState(false);
+  const [selection, setSelection] = useState<Awaited<ReturnType<typeof collectDirectory>>>();
+  const [check, setCheck] = useState<UploadCheck>();
+  const [error, setError] = useState<unknown>();
+  const [busy, setBusy] = useState(false);
+
+  async function select(drop?: FileSystemEntry | null) {
+    setSelection(undefined); setCheck(undefined); setError(undefined); setBusy(true);
+    try {
+      const picker = (window as Window & { showDirectoryPicker?: () => Promise<Directory> }).showDirectoryPicker;
+      if (drop !== undefined && !drop?.isDirectory) throw new Error("请拖入一个完整的目录。");
+      if (!drop && !picker) throw new Error("浏览器无法完整枚举目录。请拖入目录，或通过 HTTPS 或本机地址使用支持目录选择的浏览器。");
+      const dir = drop ? droppedFolder(drop as FileSystemDirectoryEntry) : await picker!.call(window);
+      const contents = await collectDirectory(dir, limit);
+      setSelection(contents); setName(dir.name);
+    } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === "AbortError")) {
+        setError(cause instanceof DOMException ? new Error("无法完整读取目录，已取消本次上传。") : cause);
+      }
+    } finally { setBusy(false); }
+  }
+
+  async function submit() {
+    if (!selection || busy || !name.trim()) return;
+    setError(undefined); setBusy(true);
+    try {
+      const preview = check ?? (await api<UploadCheck>(base + "/upload-preview", {
+        method: "POST", ...jsonBody({ template_name: name }),
+      })).data;
+      if (preview.blockers.length || !preview.upload_token) {
+        throw new Error(preview.blockers.map(item => item.message).join(" ") || "无法取得上传凭据。");
+      }
+      if (preview.requires_overwrite_confirmation && !check) { setCheck(preview); return; }
+      const data = new FormData();
+      data.append("manifest", JSON.stringify({
+        template_name: name, upload_token: preview.upload_token, entries: selection.entries,
+        auto_scan: auto, ...(check ? { confirm_overwrite: true } : {}),
+      }));
+      selection.files.forEach((file, index) => data.append("file_" + index, file));
+      await api(base + "/upload", { method: "POST", body: data });
+      uploaded();
+    } catch (cause) { setCheck(undefined); setError(cause); }
+    finally { setBusy(false); }
+  }
+
+  return <Dialog title="上传项目目录" close={close} busy={busy}>
+    <p className="muted">包含隐藏文件和空目录。上传后需手动扫描，才能登记新版本。</p>
+    <div className="project-drop" onDragOver={e => e.preventDefault()} onDrop={event => {
+      event.preventDefault();
+      if (!busy) void select(event.dataTransfer.items.length === 1 ? event.dataTransfer.items[0].webkitGetAsEntry?.() ?? null : null);
+    }}>
+      <Icon name="upload-cloud" size={28} />
+      <button type="button" className="button" onClick={() => void select()} disabled={busy}>选择目录</button>
+      <small>{selection ? selection.files.length + " 个文件 · " + (selection.entries.length - selection.files.length) + " 个目录 · " + formatSize(selection.size)
+        : "或将一个目录拖到这里 · 上限 " + formatSize(limit)}</small>
+    </div>
+    <label className="field">模板名称<input value={name} disabled={busy} onChange={e => { setName(e.target.value); setCheck(undefined); }} /></label>
+    <label><input type="checkbox" checked={auto} disabled={busy} onChange={e => setAuto(e.target.checked)} /> 新建时开启每日检查，同名模板保留原设置</label>
+    {check && <p className="project-warning" role="alert">「{name}」有未登记的内容。上传会替换整个工作目录，已登记的历史版本将保留。</p>}
+    <ErrorNotice error={error} />
+    <footer className="dialog-actions">
+      <button className="button" disabled={busy} onClick={close}>取消</button>
+      <button className="button primary" disabled={busy || !selection || !name.trim()} onClick={() => void submit()}>
+        {busy ? "处理中…" : check ? "确认覆盖" : "检查并上传"}
+      </button>
+    </footer>
+  </Dialog>;
+}
+
+function DeleteDialog({ api, check, close, removed }: { api: Api; check: DeleteCheck; close: () => void; removed: () => void }) {
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const allowed = check.delete_token && !check.blockers.length && !error;
+  async function remove() {
+    if (!allowed || busy || confirmation !== check.template_name) return;
+    setBusy(true);
+    try {
+      const result = await api<{ deleted: boolean }>(project(check.template_name), {
+        method: "DELETE", ...jsonBody({ confirm_template_name: confirmation, delete_token: check.delete_token }),
+      });
+      if (!result.data.deleted) throw new Error("删除结果待核实。请刷新列表。");
+      removed();
+    } catch (cause) { setError(cause); setConfirmation(""); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title="删除项目模板" close={close} busy={busy}>
+    <strong>{check.template_name}</strong><code>{check.storage_path}</code>
+    <p>{check.directory_missing ? "目录已缺失，仅删除管理机上的索引记录。" : check.version_count === null ? "无法核实目录内容，暂时无法删除。" :
+      "将删除管理机上的工作目录和全部 " + check.version_count + " 个历史版本，共 " + formatSize(check.size_bytes) + "。此操作无法撤销。"}</p>
+    {check.has_unregistered_changes && <p className="project-warning">包含尚未登记的内容。</p>}
+    {check.workloads.map(w => <div key={w.id}>{w.name} · {w.server_id} · {w.observed_state}</div>)}
+    {check.blockers.map(b => <p role="alert" key={b.reason}>{b.message}</p>)}
+    <ErrorNotice error={error} />
+    {allowed && <label className="field">输入完整模板名称以确认<input value={confirmation} onChange={e => setConfirmation(e.target.value)} /></label>}
+    <footer className="dialog-actions">
+      <button className="button" disabled={busy} onClick={close}>取消</button>
+      <button className="button danger" disabled={busy || !allowed || confirmation !== check.template_name} onClick={() => void remove()}>确认删除</button>
+    </footer>
+  </Dialog>;
+}
+
+function Versions({ api, name, refresh }: { api: Api; name: string; refresh: number }) {
+  const path = project(name) + "/versions";
+  const versions = useQuery(useCallback(async (signal: AbortSignal) => (await api<Version[]>(path, { signal })).data, [api, path]), refresh);
+  const [chosen, choose] = useState<number>();
+  const version = chosen ?? versions.data?.[0]?.version;
+  const manifest = useQuery(useCallback(async (signal: AbortSignal) =>
+    version ? (await api<Manifest>(path + "/" + version, { signal })).data : undefined, [api, path, version]), refresh);
+  return <section className="panel resources-panel">
+    <div className="panel-header"><h2>{name}</h2><a className="button" href={"#" + base}>返回列表</a></div>
+    <ErrorNotice error={versions.error ?? manifest.error} />
+    {versions.data?.length === 0 && <Empty title="尚未登记版本" description="在模板列表点击「立即扫描」登记首版。" />}
+    {!!versions.data?.length && <div className="project-versions">
+      <div>{versions.data.map(v => <button type="button" key={v.version} aria-pressed={v.version === version} onClick={() => choose(v.version)}>
+        <strong>{v.version}</strong><small>{formatDate(new Date(v.version).toISOString())} · {label(v.state)}</small>
+      </button>)}</div>
+      <div className="project-manifest"><h3>版本清单</h3>
+        {manifest.loading ? <p>读取中…</p> : !manifest.error && manifest.data?.entries.map(e =>
+          <div key={e.path}><Icon name={e.type === "file" ? "file-text" : "box"} size={16} />
+            <code>{e.path}{e.type === "directory" && "/"}</code>{e.sha256 && <small title={e.sha256}>{e.sha256.slice(0, 12)}</small>}
+          </div>)}
+      </div>
+    </div>}
+  </section>;
+}
+
+export function TemplateProgress({ operation }: { operation: ReturnType<typeof useTemplateOperation> }) {
+  return <>{operation.items.map(item => <ProgressItem key={item.id} {...item} />)}</>;
+}
+
+function ProgressItem({ progress, active, error, retry, dismiss }: OperationProgress) {
+  if (error) return <div className="wide">
+    <ErrorNotice error={error} />
+    {active && <button type="button" className="button" onClick={retry}>重新查询进度</button>}
+  </div>;
+  if (!progress) return active ? <p className="wide muted" role="status">正在查询模板操作进度…</p> : null;
+  if (progress.kind === "cleanup") return <details className="project-progress" open>
+    <summary>{progress.template_name} · {({ pending: "等待清理", running: "清理中", completed: "清理完成" } as Record<string, string>)[progress.status] ?? label(progress.status)}
+      {progress.total !== null && ` · ${progress.processed}/${progress.total}`}
+      {progress.reason && " · " + label(progress.reason)}</summary>
+    {progress.cleanup_before_version && <p>最早在用版本 {progress.cleanup_before_version}，保留该版本及以后的正文和全部清单。</p>}
+    {progress.items.map(item => <p key={item.version}>{item.version} · {item.result === "running" ? "清理中" : label(item.result)} {item.reason && label(item.reason)}</p>)}
+    {dismiss && <button className="button" type="button" onClick={dismiss}>关闭此结果</button>}
+  </details>;
+  return <details className="project-progress wide" open={progress.kind === "scan" || progress.counts.failed + progress.counts.skipped > 0}>
+    <summary>{label(progress.status)} · {progress.processed}/{progress.total ?? "—"} {progress.reason && label(progress.reason)}
+      <span>{Object.entries(progress.counts).map(([k, n]) => label(k) + " " + n).join("　")}</span>
+    </summary>
+    {progress.items.map(i => <p key={i.template_name}>{i.template_name} · {label(i.result)} {i.reason && label(i.reason)} {i.path && <code>{i.path}</code>}</p>)}
+  </details>;
+}
+
+export function ProjectsPage(props: Props) {
+  return props.selectedId
+    ? <Versions api={props.api} name={props.selectedId} refresh={props.refresh} />
+    : <ProjectList {...props} />;
+}
+
+function ProjectList({ api, refresh, readOnly }: Props) {
+  const [upload, setUpload] = useState(false);
+  const [prompt, setPrompt] = useState<DeleteCheck>();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState<unknown>();
+  const query = useQuery(useCallback((signal: AbortSignal) => api<Project[]>(base, { signal }), [api]), refresh);
+  const { reload } = query;
+  const operation = useTemplateOperation(api, "templates", reload, !readOnly);
+  const editorScan = useTemplateOperation(api, "editor", reload, !readOnly);
+
+  async function run(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true); setError(undefined); setMessage("");
+    try { await action(); } catch (cause) { setError(cause); }
+    finally { setBusy(false); }
+  }
+  function scan(name?: string, action = "scan") {
+    void run(async () => {
+      const { data } = await api<{ operation_id: string }>((name ? project(name) : base) + "/" + action, { method: "POST" });
+      operation.track(data.operation_id);
+    });
+  }
+
+  const items = query.data?.data;
+  const disabled = busy || operation.active;
+  return <div className="resources-page projects">
+    <section className="panel resources-panel">
+      <header className="panel-header resources-toolbar">
+        <div><h2>模板目录</h2><p className="muted resources-count">每日 05:00（北京时间）检查已开启提醒的模板。手动扫描会登记有变化的版本。</p></div>
+        {!readOnly && <div className="resources-actions">
+          <button className="button" disabled={disabled} onClick={() => scan()}><Icon name="refresh" size={16} />扫描全部</button>
+          <button className="button primary" disabled={busy || query.loading || !!query.error} onClick={() => setUpload(true)}><Icon name="upload" size={16} />上传目录</button>
+        </div>}
+      </header>
+      <ErrorNotice error={error ?? query.error} />
+      {message && <p role="status" className="resources-feedback">{message}</p>}
+      <TemplateProgress operation={operation} />
+      <TemplateProgress operation={editorScan} />
+      {!items && query.loading && <p role="status">正在读取模板…</p>}
+      {items?.length === 0 && <Empty title="还没有项目模板" description="上传完整的项目目录，或在管理机准备目录后点击「扫描全部」。"/>}
+      {items?.map(item => {
+        const name = item.template_name;
+        const url = project(name);
+        return <article className="project-row" key={name}>
+          <span className="project-symbol"><Icon name="package" size={21} /></span>
+          <div className="project-name"><a className="resources-link" href={"#" + url}>{name}</a>
+            <small>{item.directory_missing ? "目录缺失" : item.latest_version ? "最新登记版 " + item.latest_version : "尚未登记"}</small>
+            {item.locked && <small className="project-warning">已锁定，请由创建者在管理机移除锁文件。</small>}
+            {!item.deployment_relations_verified && <small className="project-warning">部署关系待核实</small>}
+            {item.problem && <small className="project-warning">{label(item.problem)}</small>}
+          </div>
+          {item.has_updates && <span className="project-warning">有更新</span>}
+          <div className="resources-actions">
+            <label><input type="checkbox" checked={item.auto_scan} disabled={readOnly || busy || item.directory_missing || item.locked}
+              onChange={() => void run(async () => {
+                await api(url, { method: "PATCH", ...jsonBody({ auto_scan: !item.auto_scan }) }); reload();
+              })} /> 每日检查</label>
+            <a className="button" href={"#" + url}>版本历史</a>
+            {!readOnly && <>
+              <button className="button" disabled={disabled || item.locked || item.directory_missing ||
+                editorScan.items.some(scan => scan.active && scan.progress?.items.some(i => i.template_name === name))}
+                onClick={() => scan(name)}>立即扫描</button>
+              <button className="button" disabled={disabled || !item.latest_version || item.directory_missing}
+                title="核实全部目标机后，清理早于最早在用版本且没有任务依赖的快照正文，保留全部清单"
+                onClick={() => scan(name, "cleanup")}>清理历史版本</button>
+              <button className="icon-button" aria-label={"删除模板 " + name} disabled={busy}
+                onClick={() => void run(async () => setPrompt((await api<DeleteCheck>(url + "/delete-preview", { method: "POST" })).data))}>
+                <Icon name="trash" size={17} />
+              </button>
+            </>}
+          </div>
+        </article>;
+      })}
+    </section>
+    {upload && <UploadDialog api={api} limit={query.data?.meta?.max_artifact_size_bytes ?? 1073741824}
+      close={() => setUpload(false)} uploaded={() => { setUpload(false); setMessage("上传完成，请点击「立即扫描」登记版本。"); reload(); }} />}
+    {prompt && <DeleteDialog api={api} check={prompt} close={() => { setPrompt(undefined); reload(); }}
+      removed={() => { setPrompt(undefined); setMessage("项目模板已删除。"); reload(); }} />}
+  </div>;
+}

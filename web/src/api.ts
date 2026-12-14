@@ -1,6 +1,6 @@
 export interface Envelope<T> {
   data: T;
-  meta?: { total: number };
+  meta?: { total: number; max_artifact_size_bytes?: number };
 }
 
 export type Api = <T>(path: string, options?: RequestInit) => Promise<Envelope<T>>;

@@ -212,6 +212,16 @@ func (s *Service) collectOnce(
 		return apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "monitor service dependencies are not configured", nil)
 	}
 
+	if repo, ok := s.servers.(*server.Repository); ok {
+		release, err := repo.Observe(ctx, srv.ID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if _, err = repo.GetByID(ctx, srv.ID); err != nil {
+			return err
+		}
+	}
 	cmd := BuildMetricCommand(prevCPU == nil)
 	sampleCtx, sampleCancel := context.WithTimeout(ctx, s.opts.SampleTimeout)
 	defer sampleCancel()

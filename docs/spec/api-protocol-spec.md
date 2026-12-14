@@ -10,6 +10,7 @@
 - [2. 鉴权合同](#2-鉴权合同)
 - [3. 响应封包与错误码表](#3-响应封包与错误码表)
 - [4. 端点与 DTO 合同](#4-端点与-dto-合同)
+  - [4.7 M6 接口协议](#47-m6-接口协议)
 - [5. 待评审事项](#5-待评审事项)
 
 ---
@@ -238,6 +239,445 @@
 | `sync_failure_stage` | 同步相关失败阶段 `prepare`、`sync` 或 `deploy_workload`，成功时省略。 |
 | `mapping_results` | 逐目标结果数组，每项含 `target_path`、`kind`、`raw_mapping`、`result`、`updated_at`。`result` 为 `confirmed`、`unknown` 或 `not_started`。成功任务也可有结果，无结果时省略。 |
 
+### 4.7 M6 接口协议
+
+本节用于 M6 全新安装，Web 与后端同步切换。§4.1–4.6 记录前序里程碑接口。M6 退出 §4.4 的单文件接口和 §4.2.2 的映射目标接口，不提供模板目录或历史快照下载，保留 §4.2.1 的独立卷管理。
+
+**资源路径与名称（已确认）。** 以下路径统一以 `/api/v1` 为前缀，沿用鉴权、响应封包和错误详情。项目模板按名称标识，路径中的 `{name}` 对应 `template_name`。模板列表、目录上传、工作负载的模板引用和[版本清单](data-model-spec.md#版本清单与版本链)均使用 `template_name`。`project_name` 只表示 Docker Compose 项目名，例如卷挂载记录中的 `mounts[].project_name`，不能作为模板引用。
+
+工作负载详情沿用 `GET /workloads/{id}`。部署等工作负载动作按任务 ID 查询 `GET /tasks/{id}`。模板扫描和历史清理按操作 ID 查询 `GET /template-operations/{id}`。彻底删除服务器按操作 ID 查询 `GET /server-deletions/{operation_id}`，服务器记录清除后仍可在有效期内取得回执。
+
+**实施进度。** M6 接口与[结构化错误](#结构化错误与预览阻止项)已确认。第一阶段接入项目模板的上传、扫描、版本查询、开关、删除及扫描进度查询。第二阶段接入二进制服务的配置、部署、运行控制、日志与卸载。第三阶段将共用部署流程扩展到 systemd 常驻服务与定时任务。第四阶段接入 Docker Compose 的项目部署、控制、服务状态和日志。第五阶段接入历史清理、服务器彻底删除及其进度与回执。
+
+| 入口 | 用途与可观察结果 |
+| --- | --- |
+| `POST /servers/{id}/delete-preview` | 从管理机记录生成[整机删除预览](#彻底删除服务器)，离线时仍可查看。 |
+| `DELETE /servers/{id}` | 核对整机范围、完整服务器名称、删除凭据和原机销毁声明。受理后返回 `202` 和 `data.operation_id`。 |
+| `GET /server-deletions/{operation_id}` | 查询[服务器删除进度与成功回执](#服务器删除进度与成功回执)。返回 `200` 和当前进度或成功回执，操作不存在或回执失效时返回 `404`。 |
+| `GET /project-templates` | 列出 `template_name`、`latest_version`（未登记时为 `null`）、`has_updates`、`auto_scan`、`locked`、`directory_missing`、`deployment_relations_verified` 及适用的 `problem`。列表的 `meta.max_artifact_size_bytes` 给出上传内容上限。 |
+| `POST /project-templates/upload-preview` | 只提交 `template_name`，返回上传阻止项。允许上传时提供上传凭据和覆盖确认要求。检查不登记版本，不替换目录。 |
+| `POST /project-templates/upload` | 按下方[目录上传协议](#目录上传协议)接收工作目录。成功只更新待登记内容，不登记版本、不自动部署。 |
+| `POST /project-templates/scan`、`POST /project-templates/{name}/scan` | 分别受理「扫描全部」和单个模板的「立即扫描」，返回 `202` 和 `data.operation_id`，逐项报告登记、未变化、跳过或失败原因。 |
+| `PATCH /project-templates/{name}` | 仅设置自动扫描开关，直接增删扫描标记并回读结果。不提供改名或解除模板锁的操作。 |
+| `POST /project-templates/{name}/delete-preview` | 只读核对删除范围，返回模板信息、关联工作负载和阻止删除的原因。允许删除时才返回 `delete_token`。 |
+| `DELETE /project-templates/{name}` | 按下方[删除项目模板](#删除项目模板)核验完整名称及凭据，重新检查删除条件。只操作管理机，不触发远端卸载。 |
+| `GET /project-templates/{name}/versions`、`GET /project-templates/{name}/versions/{version}` | 分别返回各版状态（完整、已清理、清理未完成、已损坏）和指定版本的清单。文件选择器读取只读路径和类型。 |
+| `POST /project-templates/{name}/cleanup` | 清理历史版本。返回 `202` 和 `data.operation_id`。每次都重新核实清理界限和受保护版本。无可靠界限时整项暂缓。 |
+| `GET /template-operations/{id}` | 按操作 ID 查询[模板操作进度](#模板操作进度)，返回 `200` 和逐项结果。刷新或重新打开页面后仍可查。 |
+| `POST /workloads`、`PATCH /workloads/{id}` | 按[工作负载配置与部署](#工作负载配置与部署)提交公共字段和 `spec_json`。创建或改选模板时拒绝未登记首版或目录缺失的模板。仅首次写入目标机前的草稿可改选模板。保存不自动部署。 |
+| `GET /workloads/{id}` | 查询工作负载详情。Compose 通过 [`compose_services`](#compose-服务状态与日志) 按服务列出各容器的状态。 |
+| `GET /workloads/{id}/logs` | 读取近期运行日志。Compose 可用 `service` 筛选单个服务，省略时查询整个项目。 |
+| `DELETE /workloads/{id}` | 仅删除从未写入目标机且无活跃任务的草稿。成功返回 `200` 和 `{"data":{"deleted":true}}`。有活跃任务返回 `409 WORKLOAD_BUSY`，已写入目标机（含部分写入失败或「已卸载」）返回 `409 WORKLOAD_REMOTE_ACTIVE`。M6 不接受 `force_local` 参数，携带时返回 `400 VALIDATION_ERROR`，不删除记录。 |
+| `POST /workloads/{id}/deploy-preview` | 只读核对目标机与版本链，按[部署预览与确认](#部署预览与确认)返回计划和阻止部署的原因。预览不创建任务。 |
+| `POST /workloads/{id}/actions/{action}` | 沿用 `202` 和任务 ID。`deploy` 仅提交 `deploy_token`，客户端不能指定目标版本。`remove` 仅卸载指定工作负载，显式提交 `remove_mode`。`keep_data` 保留运行数据，`full` 完全卸载。均不删除项目模板，不接受删卷参数。 |
+
+**并发冲突。** 同一工作负载已有排队或执行中的变更任务时，重复或冲突动作立即返回 `409 WORKLOAD_BUSY`。同一模板的互斥操作、整机删除与其他变更冲突时返回 `409`，指出资源和占用原因，不再创建任务或操作。扫描全部时将冲突记为该模板的跳过原因，继续其他模板。仅因全局执行名额已满而等待的无冲突任务仍返回 `202`。
+
+**卸载结果。** 客户端按任务 ID 查询终态。`keep_data` 成功后，工作负载列表和详情仍返回原 ID、配置、标识与模板引用，显示「已卸载」。允许对原 ID 执行 `deploy` 或 `remove`（`full`）。`full` 成功后原详情返回 `404`。彻底删除服务器前仍可查任务历史。任务受理、失败或结果不明时不得移除记录或释放标识。
+
+#### 结构化错误与预览阻止项
+
+**同步请求。** 沿用 [§3 的响应封包与错误码](#3-响应封包与错误码表)。请求失败时返回相应 HTTP 状态和 `error.code`、`error.message`，有可定位信息时附 `error.details`。已有专用错误码优先。M6 的项目模板与服务器删除保护按本节处理。
+
+| HTTP 状态与错误码 | 场景及可用详情 |
+| --- | --- |
+| `400 VALIDATION_ERROR` | 请求字段、路径、确认名称或凭据格式错误，缺少确认或必填凭据，或将其他资源、操作的凭据用于本次请求。上传命中平台保留内容时整批拒绝，返回 `reason=reserved_name` 和相对路径 `path`。 |
+| `401 UNAUTHORIZED` | 缺少或无效的主密钥。预览凭据失效不影响 API 鉴权。 |
+| `404 NOT_FOUND` | 请求的资源或操作不存在，含已失效的整机删除成功回执。 |
+| `409 CONFLICT` | 资源被占用、模板被引用、运行控制受限、原预览凭据失效或确认范围变化。已有专用码如 `WORKLOAD_BUSY`、`WORKLOAD_REMOTE_ACTIVE`、`SSH_HOSTKEY_MISMATCH` 时沿用。 |
+| `413 PAYLOAD_TOO_LARGE` | 请求或上传超过限制，可附 `max_bytes`。 |
+| `422 REMOTE_PERMISSION_DENIED`、`422 DOCKER_UNAVAILABLE` | 目标机权限不足、Compose 或目标 Engine 不可用等。 |
+| `502 SSH_AUTH_FAILED`、`502 SSH_CONNECT_FAILED`、`504 SSH_TIMEOUT` | SSH 认证失败、连接失败或超时。 |
+| `500 INTERNAL_ERROR` | 未预期的内部错误，不返回底层异常原文。 |
+
+`reason` 是稳定的英文原因标识。按需携带 `field`、`path`、`template_name`、`version`、`stage`、`service`、`container` 等定位信息。字段使用请求中的名称，例如 `spec_json.executable`。项目内路径相对项目根目录。保留专用错误已有的 `paths`、`workload_ids`、`active_task_id` 等字段。可选的 `action` 提示下一步，`preview_again` 表示必须重新预览并由用户确认。
+
+**预览。** 检查正常完成即返回 `200`。上传预检查、删除项目模板和彻底删除服务器使用 `data.blockers`，部署预览使用 `data.conflicts`。无阻止项时对应数组为 `[]`。每项包含 `reason`、`message` 及适用的定位信息。存在阻止项时省略对应的 `upload_token`、`delete_token` 或 `deploy_token`，页面展示原因并禁用确认。鉴权失败、参数非法、SSH 超时等导致检查未完成时按同步请求失败处理，不发凭据。
+
+例如，部署预览发现运行数据冲突时，响应包含以下字段。
+
+```json
+{
+  "data": {
+    "conflicts": [
+      {"reason": "runtime_data_conflict", "version": 1760000100000, "path": "data", "message": "该路径已被运行数据占用"}
+    ]
+  }
+}
+```
+
+**确认提交。** 预览后版本、配置或操作范围发生变化，旧凭据失效时返回 `409 CONFLICT`，并设置 `details.reason=preview_stale` 和 `details.action=preview_again`。拒绝本次提交，不创建任务或操作，不替换文件或删除资源。清除旧凭据及确认选择，重新预览。以下示例适用于部署确认。
+
+```json
+{
+  "error": {
+    "code": "CONFLICT",
+    "message": "项目模板版本已更新，请重新预览部署",
+    "details": {"reason": "preview_stale", "template_name": "orders", "action": "preview_again"}
+  }
+}
+```
+
+**后台执行。** `202` 只表示已受理。`GET /api/v1/tasks/{id}` 查询到失败任务时仍返回 `200`，`data.status` 为 `failed`。沿用 `error_code`、`error_message`，在 `error_details` 中按上述规则给出可用的结构化信息。详情反映任务执行时的现场，不能按查询时的最新版本重算。例如同步前复核发现新增的未确认删除项时，任务详情包含以下字段。
+
+```json
+{
+  "data": {
+    "status": "failed",
+    "error_code": "CONFLICT",
+    "error_message": "发现未经确认的删除项，请重新预览部署",
+    "error_details": {"reason": "preview_stale", "action": "preview_again", "stage": "sync", "version": 1760000100000, "path": "static/upload.jpg"}
+  }
+}
+```
+
+模板操作与整机删除仍按各自的 `status`、`items[].result` 和 `reason` 展示逐项结果。查询请求自身失败时返回相应 HTTP 错误。所有消息、详情和输出均须脱敏，禁止回显主密钥、预览凭据、SSH 凭据及环境变量值。Web 按状态、错误码、`reason` 和 `action` 判断处理方式，文案只供展示。未知原因保留通用提示。需要用户确认的操作禁止自动重试。
+
+#### 彻底删除服务器
+
+**整机预览（已确认）。** `POST /api/v1/servers/{id}/delete-preview` 只读管理机记录，不连接目标机，不执行卸载预检查。原服务器离线时仍可预览。返回 `200`，`data` 包含以下内容。
+
+| 字段 | 含义 |
+| --- | --- |
+| `server_id`、`name`、`host`、`port` | 服务器身份、完整名称和地址。 |
+| `workloads`、`template_names` | 全部工作负载及其记录状态、关联模板名称。`state_source` 固定为 `records`。逐项提供 `workload_id`、名称、`slug`、类型、模板、修订、在用及同步版本、`observed_state`、`uninstalled` 和 `requires_uninstall`。离线时明确标注状态来源，不把上次观测当成实时状态。关联模板不会被删除。 |
+| `data_to_delete`、`retained_resources` | 按[数据模型 §5.3](data-model-spec.md#彻底删除服务器)列出服务器信息、部署记录、任务历史、监控、凭据等清除范围，仅列类别，不返回凭据值。明确保留所有 Docker 卷与外部挂载来源。 |
+| `active_tasks`、`blockers` | 排队或执行中的任务 ID 数组及整机删除的[阻止项](#结构化错误与预览阻止项)。即使只有草稿或仅剩历史记录也要检查。 |
+| `delete_token` | 仅满足受理条件时发放，绑定整机删除操作、服务器 ID、名称、地址和本次工作负载、模板引用及清理范围。不得跨服务器使用或与模板删除凭据混用。 |
+
+预览时若后台观测或其他操作已占用服务器，无法受理整机删除，返回 `200`，在 `blockers` 中说明 `server_busy` 并省略凭据。预览不占用服务器。提交时再次检查互斥状态，预览后才发生的占用仍会导致 `409 CONFLICT`，原因是 `server_busy`。
+
+**提交确认（已确认）。** M6 的 `DELETE /api/v1/servers/{id}` 按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)处理，取代 §4.2 中存在工作负载即返回 `SERVER_HAS_WORKLOADS` 的规则。用户手动输入完整服务器名称。正常删除请求示例如下。
+
+```json
+{
+  "confirm_server_name": "production-01",
+  "delete_token": "example-server-delete-token",
+  "confirm_original_server_destroyed": false
+}
+```
+
+服务端复核完整名称、凭据与原服务器 ID、当前删除范围和活跃任务。名称不符、缺少确认、凭据无效、范围变化或存在排队及执行中的任务时拒绝受理。范围变化须重新预览并确认。禁止选择部分工作负载、指定跳过项或传入 `force_local`。两种处理方式均执行以上检查。
+
+服务器改名会使先前签发的凭据失效。携带原凭据和原名称提交时，按[确认提交](#结构化错误与预览阻止项)返回 `409 CONFLICT`、`preview_stale` 和 `preview_again`。凭据仍对应当前范围但输入名称有误时，返回 `400 VALIDATION_ERROR` 和 `name_mismatch`。
+
+**异步受理。** 服务器列表和详情的可选字段 `deletion` 返回最近一次整机删除进度，结构与[进度查询](#服务器删除进度与成功回执)一致。工作负载的 `server_deleting` 表示其服务器正在删除。验证通过且受理成功后，立即返回 `202` 和 `data.operation_id`，不等待远端清理。服务器列表和详情返回删除状态、操作 ID、当前阶段、已完成数和待卸载总数，页面重新打开时可恢复查询。执行期间拒绝重复删除及对该服务器、工作负载、卷等资源的其他变更。
+
+**原机销毁声明。** `confirm_original_server_destroyed` 使用布尔值。确认页默认不勾选，每次重新预览都重置选择。
+
+- `false` 时先在后台对全部待卸载实例进行只读预检查，全部通过后才逐个完全卸载，全部核实完成后再清除管理机记录。超时、失联、认证或卸载失败时停止，不自动切换处理方式。
+- 仅当用户在本次确认中额外勾选「原服务器已销毁，无法执行卸载」时才可提交 `true`。该删除操作不连接原地址，不做远端预检查或卸载，只清除管理机记录。回执明确未执行远端卸载。单个工作负载没有此选项。
+
+#### 服务器删除进度与成功回执
+
+**查询（已确认）。** 使用 `GET /api/v1/server-deletions/{operation_id}`，按受理时返回的操作 ID 查询。服务器记录清除后，原操作 ID 在回执有效期内仍可查询。返回 `200` 时，执行中、失败或中断的 `data` 包含以下字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `operation_id`、`status` | 操作 ID 和状态。执行中为 `running`，失败为 `failed`，管理机重启打断执行为 `interrupted`。 |
+| `phase` | 当前或停止时的阶段。整机预检查为 `precheck`，逐项卸载为 `uninstall`，管理机清理为 `cleanup`。已确认原机销毁或无需远端卸载时直接进入清理阶段。 |
+| `completed`、`total` | 本次已核实完全卸载的实例数与本次待卸载总数。未写入的草稿不计入。总数为零时只显示阶段。 |
+| `items`、`reason` | `items` 按 `workload_id` 列出逐项 `result`，可取 `not_started`、`running`、`uninstalled`、`failed` 或 `unknown`。`unknown` 表示结果待核实。失败或中断时在操作或对应项的 `reason` 中提供脱敏原因。 |
+
+**中断与重试。** 预检查失败时指出阻塞项并说明尚未卸载。卸载中途停止时，仍可查询已确认的进度和剩余记录。管理机重启后不自动继续。重试须重新预览和确认，由服务端核实已完成项及剩余范围，结果不明时先核对现场。客户端不能指定跳过项。
+
+**成功回执（已确认）。** 只有管理机清理事务提交成功后，才返回 `200` 和成功回执。事务一并清除服务器及关联数据、历史和持久化删除进度。旧服务器 ID 不再提供服务器、工作负载、任务、监控或卷历史的查询及操作。按操作 ID 在管理机进程内存中保留回执 **10 分钟**，从提交成功时起计，查询不续期。响应的 `data` 仅含以下两个字段，不含服务器信息、工作负载或逐项历史。
+
+```json
+{"data":{"status":"succeeded","result":"uninstalled"}}
+```
+
+| `result` | 含义 |
+| --- | --- |
+| `uninstalled` | 所需远端卸载均已核实完成，管理机记录已清除。包括先前已完成卸载、本次只需重试最终清理的情况。 |
+| `records_only` | 本次明确确认原服务器已销毁，仅清除管理机记录，未执行远端卸载。 |
+| `no_remote_work` | 正常删除时原本就没有需要远端卸载的实例，例如只有从未写入的草稿。管理机记录已清除。 |
+
+**回执失效。** 操作 ID 不存在、成功回执已满 10 分钟或成功后管理机重启，查询均返回 `404 NOT_FOUND`。Web 重新获取服务器列表，按原 `server_id` 核对。原记录仍在时显示其实际状态，已不存在时只提示原服务器记录已不存在，无法取得本次回执。列表读取失败时提示结果待核实。不能仅凭 `404` 判定成功或重新提交删除，也不得按相同 IP 或名称转到新服务器。
+
+#### 模板操作进度
+
+**受理与查询（已确认）。** 「扫描全部」「立即扫描」「清理历史版本」受理成功后均返回 `202` 和 `{"data":{"operation_id":"op-1"}}`，由管理机后台执行。关闭页面不取消操作。使用 `GET /api/v1/template-operations/{id}` 查询同一条记录。工作负载任务仍通过 `/tasks/{id}` 查询。
+
+| `data` 字段 | 含义 |
+| --- | --- |
+| `operation_id`、`kind` | 操作 ID 和类型。`scan_all` 扫描全部，`scan` 扫描单个模板，`cleanup` 清理一个模板的历史。 |
+| `status`、`reason` | `pending` 待执行，`running` 执行中，`completed` 已处理完毕，`failed` 操作失败停止，`deferred` 清理暂缓，`interrupted` 管理机重启中断。暂缓、失败或中断时给出脱敏原因。 |
+| `total`、`processed` | 扫描按模板计数，清理按计划版本计数。范围尚未确定时 `total` 为 `null`。`processed` 对扫描统计已得出逐项结果的模板，对清理只统计已确认清理完成的版本。 |
+| `items` | 逐项列出对象、`result` 及适用的 `reason`。尚未处理的项为 `not_started`，正在处理的项为 `running`。未开始项不计入进度。 |
+
+**扫描。** 每项用 `template_name` 标识。`counts` 分别统计新登记 `registered`、未变化 `unchanged`、跳过 `skipped` 和失败 `failed`，四项之和等于 `processed`。锁定、复制中或读取期间内容变化时跳过，读取出错时报告失败。跳过或失败均保留原版本，继续其他模板。`completed` 只表示已扫描完全部模板，页面须明确展示失败和跳过的数量及原因。例如以下操作处理了 5 个模板。
+
+```json
+{
+  "data": {
+    "operation_id": "op-1", "kind": "scan_all", "status": "completed",
+    "total": 5, "processed": 5,
+    "counts": {"registered": 1, "unchanged": 1, "skipped": 2, "failed": 1},
+    "items": [
+      {"template_name": "nginx", "result": "registered"},
+      {"template_name": "redis", "result": "unchanged"},
+      {"template_name": "mysql", "result": "skipped", "reason": "locked"},
+      {"template_name": "web-api", "result": "skipped", "reason": "content_changed"},
+      {"template_name": "backup", "result": "failed", "reason": "read_failed"}
+    ]
+  }
+}
+```
+
+**清理。** 返回 `template_name` 和最早在用版本 `cleanup_before_version`。无法确定可靠界限时该字段为 `null`，整项暂缓。每项用 `version` 标识。核实已清理后记 `cleaned`，开始删除正文后未能完成的版本记 `incomplete`，该版开始删除前检查失败记 `failed`。任一步失败时立即停止，操作状态为 `failed`，报告失败版本和原因，后续版本保持 `not_started`。保留[逐版清理记录](data-model-spec.md#磁盘恢复与索引)。
+
+**管理机重启。** 尚未结束的操作标记为 `interrupted`，保留已确认的进度和结果，不自动重试。无法确认结果的进行中项记 `interrupted`，已知清理未完成的版本记 `incomplete`，后续未开始项保持 `not_started`。用户再次执行时受理为新操作，清理前重新核对保护范围。
+
+#### 删除项目模板
+
+**删除预览（已确认）。** `POST /api/v1/project-templates/{name}/delete-preview` 按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)核对删除条件。预览不修改模板或工作负载。检查完成后返回 `200`，`data` 包含以下信息。
+
+| 字段 | 含义 |
+| --- | --- |
+| `template_name`、`storage_path`、`directory_missing` | 完整模板名称、管理机上的存储路径及目录是否缺失。路径仅用于展示，服务端自行确定删除目标。 |
+| `version_count`、`size_bytes`、`has_unregistered_changes` | 历史版本数、模板工作目录及历史所占的总字节数、是否有未登记修改。目录缺失时无法核实的值返回 `null`。 |
+| `workloads`、`blockers` | 关联工作负载及删除的[阻止项](#结构化错误与预览阻止项)。包含草稿、已停止和保留运行数据卸载的实例。无关联或无阻塞项时对应数组为空。 |
+| `delete_token` | 仅检查通过时发放。绑定模板名称、目录身份及存在状态、工作内容和版本历史。不能用 `upload_token` 代替。 |
+
+**提交删除。** 用户手动输入完整模板名称后，向 `DELETE /api/v1/project-templates/{name}` 提交 JSON。以下示例对应 `my-app`。
+
+```json
+{
+  "confirm_template_name": "my-app",
+  "delete_token": "example-delete-token"
+}
+```
+
+1. 路径中的模板名称、`confirm_template_name` 与凭据绑定的名称须完全一致。缺少凭据、凭据无效或名称不符时拒绝删除。
+2. 在模板互斥范围内复核现场。锁定、存在相关在途任务、有任何工作负载引用、目录归属不明或无法核实卸载结果时均拒绝。提交时对新增引用和删除互斥检查，二者不能同时成功。
+3. 工作内容或版本历史变化、目录消失、重新出现或被替换时，旧凭据失效，须重新预览并确认。不得按同名路径删除替代目录。
+4. 检查通过后，仅删除该模板的工作目录、全部历史和索引。若预览和提交时均确认目录缺失，只删除索引。完成后按 §3.1 返回 `200` 和 `{"data":{"deleted":true}}`。全程不调用目标机卸载。
+
+#### 目录上传协议
+
+**上传预检查（已确认）。** Web 完整枚举并预检所选目录后，先向 `POST /api/v1/project-templates/upload-preview` 提交 JSON `{"template_name":"my-app"}`，不传文件。管理机检查当前目录、锁、历史归属和最新登记版，按相对路径、条目类型和逐文件 SHA-256 核对未登记修改，包含空目录的增删。不能只看更新提醒、文件大小或修改时间。
+
+| 管理机现场 | 预检查结果 |
+| --- | --- |
+| 全新模板，或现有目录与最新登记版一致 | 返回 `upload_token`，`requires_overwrite_confirmation` 为 `false`。直接上传。 |
+| 有未登记修改，或已有业务内容但从未登记首版 | 返回 `upload_token`，`requires_overwrite_confirmation` 为 `true`。用户确认前不发送文件。 |
+| 已锁定、已知模板目录缺失或历史归属异常 | 返回 `blockers` 说明原因，不发放上传凭据。不能把缺失目录视为新模板。 |
+
+预检查完成返回 `200`。无法完成检查时按[结构化错误](#结构化错误与预览阻止项)处理，不发放凭据。以下示例允许上传且需要确认覆盖。
+
+```json
+{"data":{"blockers":[],"upload_token":"example-token","requires_overwrite_confirmation":true}}
+```
+
+`upload_token` 是服务端签发的不透明凭据，绑定模板名称、目录是否存在、检查时的工作内容、登记版本及确认要求。等待用户确认期间不锁定模板。正式上传仍须鉴权，所有上传均须在 `manifest` 中携带对应凭据。需要确认时，只有用户明确同意后才附加 `confirm_overwrite: true`。取消则结束本次操作。无需确认时省略该字段。
+
+**编码（已确认）。** `POST /api/v1/project-templates/upload` 使用一次 `multipart/form-data` 请求。第一部分为唯一的 `manifest` 文本字段，内容为 UTF-8 JSON。后续每个普通文件各占一个二进制字段。管理机在手动扫描登记版本时计算内容摘要并生成 `version.json`。下例为确认覆盖后的上传清单。
+
+```json
+{
+  "template_name": "my-app",
+  "upload_token": "example-token",
+  "confirm_overwrite": true,
+  "auto_scan": false,
+  "entries": [
+    {"path": "compose.yaml", "type": "file", "file_index": 0},
+    {"path": "config", "type": "directory"},
+    {"path": "config/app.yaml", "type": "file", "file_index": 1},
+    {"path": "logs", "type": "directory"}
+  ]
+}
+```
+
+上例中 `file_0` 传输 `compose.yaml`，`file_1` 传输 `config/app.yaml`。`logs` 为空目录。`auto_scan` 为可选布尔值，新模板默认关闭，同名上传始终保留原开关。
+
+| 校验对象 | 规则 |
+| --- | --- |
+| `entries` | 列出所选目录下的全部普通文件和子目录，含中间目录及空目录，至少一个普通文件。根目录本身不列入。`directory` 不带 `file_index`，不传文件内容。拒绝软链接和其他类型。 |
+| `path` | 相对所选目录，用 `/` 分隔。保留中文、普通隐藏文件和不同目录中的同名文件。拒绝绝对路径、越界、空路径段、`.`、`..`、重复路径、缺失父目录或文件与目录冲突。任一层级命中[平台保留名称](data-model-spec.md#项目目录与保留名称)即整批拒绝并指出路径，不能过滤后继续。 |
+| `file_index` | `file` 必填，值为从 0 开始连续且唯一的整数。每个索引 `n` 恰好对应一个 `file_<n>` 字段，按照索引匹配，不依赖接收顺序。缺少、多出或重复的文件字段均拒绝。零字节文件仍须有对应字段。 |
+| 文件字段 | 落盘路径只取清单里的 `path`。`filename` 只允许普通文件名，不得包含路径或使用保留名称。拒绝重复清单、未知字段和格式错误的请求。 |
+
+**接收与提交。** Web 预检保留名称和文件总大小，无法完整枚举时阻止上传并提示原因。服务端读取 `manifest` 后先核对凭据、模板名称和所需的覆盖确认，再独立校验清单、路径与实际文件字段，依次将文件流写入扫描范围外的暂存区，禁止将全部文件内容载入内存。按实际接收的全部文件内容累计字节，超过 `max_artifact_size_bytes` 返回 `413`。管理机直接扫描不受此限。
+
+完整接收并核验整批内容后才允许更新工作目录。接收中断、超限或任一项校验失败时清除本次暂存，原工作目录、历史和标记不变。覆盖确认不能绕过上述检查。
+
+**替换前复核。** 文件接收完成后，在同一模板的互斥范围内再次核实目录、工作内容、登记版本、锁和历史归属。若原本不存在的同名目录已经出现、工作内容或登记版本已改变，或不再满足上传条件，拒绝旧请求并清除本次暂存，保留现场、历史和标记。凭据缺失、无效、与模板不符或缺少必要确认时同样拒绝。`confirm_overwrite: true` 不能单独授权覆盖。重新预检查后按最新结果征求确认，不自动沿用上次选择。
+
+#### 工作负载配置与部署
+
+**创建与编辑（已确认）。** `POST /api/v1/workloads` 创建，成功返回 `201`。`PATCH /api/v1/workloads/{id}` 局部更新，成功返回 `200`。两者均返回保存后的工作负载，只使用 `spec_json` 和 `env_json`，不返回 `spec` 或 `env` 别名。请求使用下列公共字段，`spec_json` 和 `env_json` 直接传 JSON 对象。
+
+| 字段 | 创建 | 编辑 |
+| --- | --- | --- |
+| `server_id`、`slug`、`type` | 必填。指定服务器、该服务器内唯一标识和工作负载类型。 | 创建后固定，不能提交。 |
+| `template_name` | 必填。引用项目模板。 | 仅首次写入目标机前可改选。 |
+| `name`、`description` | 显示名称必填，备注可选。 | 可分别修改。 |
+| `desired_state` | 必填。常驻类选 `running` 或 `stopped`，定时任务选 `enabled` 或 `disabled`。表单分别预选 `running`、`enabled`。 | 可修改，按原类型校验。 |
+| `env_json` | 可选。环境变量名到字符串值的映射，默认 `{}`。 | 提交时整体替换，`{}` 清空全部变量。 |
+| `spec_json` | 必填。按下表校验类型专用配置。 | 提交时整体替换，必须包含该类型的全部必填项。 |
+
+**类型专用配置（已确认）。** 表中列出每种 `type` 允许的全部 `spec_json` 字段。
+
+| `type` | 必填 | 可选 |
+| --- | --- | --- |
+| `binary` | `executable` 程序文件相对路径 | `args` 按顺序传入的字符串数组，默认空数组。可设 `working_dir`、`run_user`、`restart_policy`。 |
+| `systemd_service` | `exec_start` 启动命令 | `working_dir`、`run_user`、`restart_policy`。 |
+| `systemd_timer` | `exec_start` 执行命令、`schedule_type`（`cron` 或 `on_calendar`）、`schedule`（五段 Cron 或原生 OnCalendar 表达式） | `working_dir`、`run_user`、`persistent`。补跑开关 `persistent` 默认 `true`。 |
+| `docker_compose` | `compose_file` 项目内的 Compose 文件相对路径 | 无。构建、镜像、端口、网络、挂载和重启策略均由 Compose 文件声明。 |
+
+三个 systemd 类型的 `working_dir` 默认 `.`，`run_user` 可省略。二进制服务和 systemd 常驻服务的 `restart_policy` 默认 `on-failure`。运行方式见[远端运行时 §3.6](remote-runtime-spec.md#36-m6-目录成品运行时)。
+
+创建二进制服务的请求示例如下。
+
+```json
+{
+  "server_id": "srv-1",
+  "slug": "orders-api",
+  "type": "binary",
+  "template_name": "orders",
+  "name": "订单服务",
+  "description": "订单查询接口",
+  "desired_state": "running",
+  "env_json": {"LOG_LEVEL": "info"},
+  "spec_json": {
+    "executable": "bin/server",
+    "args": ["--port", "8080"],
+    "working_dir": ".",
+    "run_user": "app",
+    "restart_policy": "on-failure"
+  }
+}
+```
+
+`systemd_service` 的 `spec_json` 示例
+
+```json
+{"exec_start":"/bin/sh ./start.sh","working_dir":".","run_user":"app","restart_policy":"on-failure"}
+```
+
+`systemd_timer` 的 `spec_json` 示例
+
+```json
+{"exec_start":"/bin/sh ./run.sh","schedule_type":"cron","schedule":"0 2 * * *","persistent":true,"working_dir":".","run_user":"app"}
+```
+
+`docker_compose` 的 `spec_json` 示例
+
+```json
+{"compose_file":"compose.yaml"}
+```
+
+**普通编辑。** `PATCH` 省略的顶层字段保持原值。已提交的对象不与旧对象逐键合并，省略的可选配置按默认值处理。例如 `{"name":"订单查询","env_json":{}}` 只修改名称并清空环境变量，原 `spec_json` 完整保留。
+
+**草稿改选模板。** 改选时按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)重置运行配置。保存时同时提交新的 `template_name` 和完整的 `spec_json`。此时省略 `env_json` 也会清空旧环境变量。可提交重新填写的变量。模板引用、配置和环境变量一起校验、一起保存，失败时原记录与配置修订号均不变。首次写入目标机后即使部署失败或已保留数据卸载，也不能更换模板。
+
+**拒绝的输入。** 顶层和 `spec_json` 均只接受约定字段。拒绝空补丁、显式 `null`、别名 `spec`、`env`、跨类型字段和未知字段。客户端不能指定部署版本。M6 不接受 `artifact_id`、`config_files`、`script_content`、`compose_yaml`、`data_mappings`、`extra_unit_options`、`pull_before_up`、`dockerfile` 类型或独立的构建、端口及挂载字段。
+
+**入口与路径校验。** `executable`、`compose_file` 和 `working_dir` 均相对项目根目录解析。保存时按最新已登记版核验所选文件和目录，部署受理时按本次目标版复核。所选入口文件必须是普通文件，不限制名称和扩展名。运行工作目录限项目根目录或清单中的目录。缺失或类型不符时返回具体路径。保存成功时以 `data.validated_version` 返回本次校验的版本，供表单提示版本变化。该字段只读，不固定下次部署版本。保存不会自动下发配置。命令、参数及环境变量不做路径推断，Compose 在部署时另行核验构建来源、卷及宿主路径。
+
+#### 部署预览与确认
+
+**只读预览（已确认）。** 首次部署、保留数据卸载后重新部署、跨版升级、同版重部署和中断恢复均先请求 `POST /api/v1/workloads/{id}/deploy-preview`。服务端根据最新登记版和最新保存的配置，按[远端运行时 §3.6](remote-runtime-spec.md#36-m6-目录成品运行时)连接目标机只读核实现场。预览期间不写入目标机、不构建或拉取镜像、不停服、不暂停定时器，也不创建部署任务。
+
+| 预览字段 | 用途 |
+| --- | --- |
+| `template_name`、`deployed_version`、`synced_version`、`target_version` | 项目模板、上次成功发布版本、最后完整同步版本及本次目标版本。没有相应记录的版本为 `null`。 |
+| `sync_versions` | 按同步顺序列出版本号。例如上次发布 v1、已同步 v2、目标 v4 时，返回 v2、v3、v4 对应的版本号。同版只列该版。首次部署和卸载后重新部署只列目标版。「已卸载」明确显示当前无部署，卸载前的版本仅供追溯。 |
+| `config_revision`、`deployed_revision`、`has_pending_changes` | 最新保存的配置修订、最近成功发布的配置修订及配置变更提示。 |
+| `file_changes` | `added`、`modified`、`deleted` 分别统计逐步同步计划中的文件新增、修改和删除次数。中间版本新增、下一版删除的文件分别计入新增与删除。 |
+| `repairs`、`extra_deletions`、`unexpected_overwrites` | 分别列出需修复、额外删除和异常覆盖的相对路径，标明涉及的版本。 |
+| `conflicts` | 按[预览阻止项](#结构化错误与预览阻止项)列出阻止部署的原因及适用的版本、路径，包括中间版占用独立运行数据及目标版与卸载后保留数据的冲突。 |
+| `create_directories`、`removed_services` | `create_directories` 列出将创建的运行数据目录相对路径，`removed_services` 按容器列出 `service` 和 `container` 名称。没有相关变更时返回空数组。 |
+| `deploy_token` | 只在检查通过后返回，绑定工作负载、目标机、模板、版本链、配置修订及待确认的变更范围。无法核实现场或存在阻塞冲突时不发放。 |
+
+**确认与受理。** 用户确认后，请求 `POST /api/v1/workloads/{id}/actions/deploy`，JSON 正文只提交本次预览凭据。
+
+```json
+{"deploy_token":"example-deploy-token"}
+```
+
+1. 服务端核对实例、模板、目标版本、配置修订与预览范围。缺少凭据、凭据不匹配或自行指定版本、路径均拒绝。模板、目标版本或配置修订已变化时要求重新预览确认，不创建任务。
+2. 受理时按[架构设计 §9.1](../architecture/architecture-design.md#91-m6-部署方案)固定执行输入、确认范围及版本引用，返回 `202` 和 `data.task_id`。通过 `GET /api/v1/tasks/{id}` 查询结果。排队或执行期间新登记的版本和保存的配置留待下次部署。
+3. 执行时复查现场。出现未经确认的删除、异常覆盖或扩大 Compose 清理范围时，执行相关操作前停止，报告对应路径或容器并要求重新预览。已经受理的任务保留失败结果，不能自动扩大操作范围。已确认要额外删除的文件自行消失时允许继续。
+
+#### 部署状态与运行控制
+
+**实例状态。** `remote_touched` 表示曾写入正式目录或首次写入结果待核实。`uninstalled` 表示已保留运行数据卸载。`sync_incomplete` 和 `sync_target_version` 分别表示尚有同步限制及中断步骤目标版本。工作负载列表和详情均返回这些字段。
+
+**同步进度与控制。** 工作负载查询保留配置修订、「配置待部署」标识和运行观测，单独返回最新登记版、最近成功部署版、最后完整同步版、「同步未完成」标识及中断步骤的目标版。任务详情给出固定目标版、阶段、进度及脱敏失败信息。已完成任务不得因后来登记新版而改写结果。
+
+同步未完成时提示用户重新部署。详情、日志、配置编辑、停止和部署仍可用。正常启动和重启只使用已发布配置，部署才应用最新保存的配置。
+
+**常驻服务和定时任务。** 常驻服务支持 `start`、`stop`、`restart`。定时任务通过 `start` 和 `stop` 启用和停用计划，`trigger` 立即执行一次已发布的 oneshot 服务。三项动作均不带业务参数，返回 `202` 和 `data.task_id`。手动执行不改变计划状态。目标机日历校验失败时预览返回 `invalid_calendar`，发现任务执行中时返回 `timer_running`，均不发放部署凭据。
+
+定时器发布失败时，任务的 `error_details.timer_shutdown` 为 `disabled` 表示已核实计划停用或不存在，为 `unconfirmed` 表示无法核实停用，仍可能触发。该结果仅反映当次发布结束时的检查，已开始执行的任务不会因此退出。
+
+#### 发布失败后的控制
+
+M6 工作负载列表和详情返回只读字段 `start_block_reason`，说明[同步或发布异常](remote-runtime-spec.md#发布失败与运行控制)对适用的 `start`、`restart` 和 `trigger` 的限制。
+
+| 值 | 含义 |
+| --- | --- |
+| `sync_incomplete` | 正式同步中断且限制尚未解除。与发布限制并存时优先返回。 |
+| `release_unverified` | 首次发布失败，或不能确认当前资源仍可按上次成功发布运行。文件同步已完成时，单独的发布失败不标为同步中断。 |
+| `null` | 无上述限制。仍须检查工作负载类型、草稿或卸载状态、任务互斥和资源归属。 |
+
+有阻止原因时，Web 禁用相应动作并提示重新部署。服务端沿用 `WORKLOAD_BUSY` 等专用冲突检查，已知受限的适用动作在入队前返回 `409 CONFLICT`，`error.details.reason` 与查询值一致，不创建任务。受理后复查才发现限制时，执行前停止并通过[任务错误详情](#结构化错误与预览阻止项)报告原因。
+
+详情、日志、配置编辑、重新部署、`stop` 和 `remove` 不受上述限制。首次发布失败后，即使没有成功发布记录，也可停止已核实归属的残留运行资源。沿用日志归属、卸载范围和其他安全检查。
+
+#### Compose 服务状态与日志
+
+**项目与容器（已确认）。** `GET /api/v1/workloads/{id}` 沿用 `observed_state` 和 `last_synced_at` 表示整体状态与最近成功观测时间。仅 `docker_compose` 详情增加 `compose_services`。每项按服务名 `service` 分组，`containers` 列出该服务的全部容器，每个副本单独展示。以下为详情响应的部分字段。
+
+```json
+{
+  "data": {
+    "observed_state": "running",
+    "last_synced_at": "2026-12-13T10:30:00+08:00",
+    "compose_services": [
+      {"service": "api", "containers": [
+        {"name": "api-1", "state": "running", "health": "healthy", "exit_code": null},
+        {"name": "api-2", "state": "running", "health": "healthy", "exit_code": null}
+      ]},
+      {"service": "redis", "containers": [
+        {"name": "redis-1", "state": "running", "health": "none", "exit_code": null}
+      ]},
+      {"service": "migrate", "containers": [
+        {"name": "migrate-1", "state": "exited", "health": null, "exit_code": 0, "completed": true}
+      ]}
+    ]
+  }
+}
+```
+
+| 容器字段 | 展示与判断 |
+| --- | --- |
+| `name`、`state` | 容器名称与实际运行状态，不能用某个副本代替整个服务。 |
+| `health` | `starting`、`healthy`、`unhealthy` 分别表示检查启动中、健康、不健康。已确认未配置健康检查时返回 `none`，显示「未配置」。不可用时返回 `null`。 |
+| `exit_code` | 已退出且取得退出码时返回整数，包括 `0`。仍在运行或未知时为 `null`。 |
+| `completed` | 仅当该服务被明确声明为 `service_completed_successfully` 依赖且容器正常退出时返回 `true`，页面显示「已完成」。其他情况省略，不能仅凭退出码为零推断。 |
+
+服务已知但没有容器时返回空的 `containers`。已确认项目中没有服务时 `compose_services` 为 `[]`，尚无有效观测时为 `null`。服务器离线时 `observed_state` 为 `server_offline`，`compose_services` 为 `null`，可以保留最近成功观测时间，不显示过期的运行和健康状态。
+
+**服务日志（已确认）。** 以下两种请求分别读取整个项目和 `api` 服务全部副本的日志。
+
+```http
+GET /api/v1/workloads/{id}/logs?lines=200
+GET /api/v1/workloads/{id}/logs?service=api&lines=200
+```
+
+- 仅 Compose 支持可选参数 `service`。服务名必须精确匹配当前工作负载绑定项目内的一个服务。空值、重复传参、项目内不存在的服务名或非 Compose 负载携带该参数均返回 `400 VALIDATION_ERROR`，指明 `field` 为 `service`。无法核实归属时停止查询，不能退回全部日志。
+- `lines` 只允许一个整数，默认 `200`，范围 `1` 至 `2000`，非法或重复返回 `400 VALIDATION_ERROR`。Compose 按每个容器取尾部行数，合并结果可超过请求行数。
+- 成功返回 `200` 和 `data.workload_id`、`data.content`、`data.lines`。`lines` 回显实际采用的请求参数。`content` 保留容器前缀，按[远端运行时 §3.6](remote-runtime-spec.md#36-m6-目录成品运行时)限制长度并脱敏。
+
+**控制范围。** 部署、启停、重启和卸载始终作用于整个项目，不接受服务或容器目标。服务状态和「已完成」标识只用于查看。Compose 就绪等待使用全局设置，工作负载和单次部署均无等待时间字段。超时在任务中报告就绪阶段失败，详情和日志继续可查。
+
+---
+
 ## 5. 待评审事项
 
 当前一期（`P0`）HTTP API 协议与错误码规范待评审事项已全部确认并整合至上述对应章节。
+
+M6 HTTP API 待评审事项已全部确认，见 [§4.7](#47-m6-接口协议)。

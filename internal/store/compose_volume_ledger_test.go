@@ -11,7 +11,7 @@ import (
 
 func openVolumeDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db, err := Open(t.Context(), path)
+	db, err := OpenM5Fixture(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

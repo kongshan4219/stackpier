@@ -227,6 +227,46 @@ def start():
     wait_ready()
 
 
+def template_paths(cfg):
+    location = cfg.get('artifact_dir', './data/artifacts')
+    if not isinstance(location, str) or not location.strip():
+        raise ValueError('artifact_dir 需要非空路径')
+    path = (ROOT / location.strip()).resolve()
+    if path == DATA or path in DATA.parents:
+        raise ValueError('artifact_dir 不得包含平台数据目录')
+    return {path, path.with_name('.' + path.name + '.stackpier')}
+
+
+def copy_platform_data(src, dst, protected, restoring=False):
+    # Walk only ancestors of template storage. Never copy, replace or descend
+    # into a project tree, its storage lock, or a pending replacement journal.
+    if src.is_symlink() or dst.is_symlink():
+        raise ValueError('数据目录不能是符号链接')
+    if not dst.exists() and src.exists():
+        dst.mkdir(mode=0o700)
+        if hasattr(os, 'chown'):
+            os.chown(dst, src.stat().st_uid, src.stat().st_gid)
+        shutil.copystat(src, dst)
+    names = {p.name for p in src.iterdir()} if src.exists() else set()
+    if restoring and dst.exists():
+        names.update(p.name for p in dst.iterdir())
+    for name in names:
+        origin, target = src / name, dst / name
+        live = target if restoring else origin
+        if live in protected:
+            continue
+        if any(live in p.parents for p in protected):
+            copy_platform_data(origin, target, protected, restoring)
+            continue
+        if restoring:
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            elif target.exists():
+                shutil.rmtree(target)
+        if origin.exists() or origin.is_symlink():
+            run('cp', '-a', '--reflink=auto', origin, target)
+
+
 def restore():
     name = PENDING.read_text().splitlines()[0]
     if not re.fullmatch(r'backup-[\w.-]+', name):
@@ -237,13 +277,15 @@ def restore():
         raise ValueError('升级备份缺少文件，请核对 ' + str(backup))
     if unit_state() != 'not-found':
         systemctl('stop', UNIT.name)
+    protected = template_paths(json.loads((backup / 'config.json').read_text()))
+    if CONFIG.exists():
+        protected.update(template_paths(json.loads(CONFIG.read_text())))
     with tempfile.TemporaryDirectory(prefix='.restore-', dir=ROOT) as tmp:
         for filename in FILES:
             target = ROOT / filename
             if filename == 'data':
-                if target.exists():
-                    shutil.rmtree(target)
-                run('cp', '-a', '--reflink=auto', backup / filename, target)
+                copy_platform_data(backup / filename, target, protected, restoring=True)
+                write(target / '.stackpier-restored', name + '\n')
             else:
                 staged = Path(tmp) / filename
                 run('cp', '-a', '--reflink=auto', backup / filename, staged)
@@ -260,7 +302,9 @@ def upgrade(version, binary):
     print('升级前备份', backup, flush=True)
     systemctl('stop', UNIT.name)
     try:
-        run('cp', '-a', '--reflink=auto', *(ROOT / n for n in FILES), backup)
+        protected = template_paths(config())
+        run('cp', '-a', '--reflink=auto', *(ROOT / n for n in FILES if n != 'data'), backup)
+        copy_platform_data(DATA, backup / 'data', protected)
         run('sync', '-f', backup)
         mark_pending(backup)
     except BaseException:

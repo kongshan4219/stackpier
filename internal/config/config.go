@@ -18,16 +18,18 @@ import (
 const (
 	DefaultFileName = "config.json"
 
-	DefaultListenAddr                 = ":8080"
-	DefaultDataDir                    = "./data"
-	DefaultDBFileName                 = "stackpier.db"
-	DefaultDBPath                     = "./data/stackpier.db"
-	DefaultMaxArtifactSizeBytes int64 = 256 * 1024 * 1024 // 268435456 (256 MiB)
-	DefaultMonitorIntervalSec         = 30
-	DefaultMonitorRetentionDays       = 7
-	DefaultProbeTimeoutSec            = 10
-	DefaultTaskMaxConcurrency         = 4
-	DefaultTaskOutputMaxBytes         = 512 * 1024 // 524288 (512 KiB)
+	DefaultListenAddr                  = ":8080"
+	DefaultDataDir                     = "./data"
+	DefaultDBFileName                  = "stackpier.db"
+	DefaultDBPath                      = "./data/stackpier.db"
+	DefaultMaxArtifactSizeBytes  int64 = 1 << 30 // 1 GiB of directory content
+	DefaultMonitorIntervalSec          = 30
+	DefaultMonitorRetentionDays        = 7
+	DefaultDeployTimeoutSec            = 1800
+	DefaultComposeWaitTimeoutSec       = 120
+	DefaultProbeTimeoutSec             = 10
+	DefaultTaskMaxConcurrency          = 4
+	DefaultTaskOutputMaxBytes          = 512 * 1024 // 524288 (512 KiB)
 
 	MinMaxArtifactSizeBytes int64 = 1024
 	MinMonitorIntervalSec         = 5
@@ -45,10 +47,13 @@ type Config struct {
 	ListenAddr                string `json:"listen_addr"`
 	DataDir                   string `json:"data_dir"`
 	DBPath                    string `json:"db_path"`
+	ArtifactDir               string `json:"artifact_dir,omitempty"`
 	MasterKey                 string `json:"master_key"`
 	MaxArtifactSizeBytes      int64  `json:"max_artifact_size_bytes"`
 	MonitorDefaultIntervalSec int    `json:"monitor_default_interval_sec"`
 	MonitorRetentionDays      int    `json:"monitor_retention_days"`
+	DeployTimeoutSec          int    `json:"deploy_timeout_sec"`
+	ComposeWaitTimeoutSec     int    `json:"compose_wait_timeout_sec"`
 	ProbeTimeoutSec           int    `json:"probe_timeout_sec"`
 	TaskMaxConcurrency        int    `json:"task_max_concurrency"`
 	TaskOutputMaxBytes        int    `json:"task_output_max_bytes"`
@@ -71,10 +76,13 @@ type rawConfig struct {
 	ListenAddr                optionalField[string] `json:"listen_addr"`
 	DataDir                   optionalField[string] `json:"data_dir"`
 	DBPath                    optionalField[string] `json:"db_path"`
+	ArtifactDir               optionalField[string] `json:"artifact_dir,omitempty"`
 	MasterKey                 optionalField[string] `json:"master_key"`
 	MaxArtifactSizeBytes      optionalField[int64]  `json:"max_artifact_size_bytes"`
 	MonitorDefaultIntervalSec optionalField[int]    `json:"monitor_default_interval_sec"`
 	MonitorRetentionDays      optionalField[int]    `json:"monitor_retention_days"`
+	DeployTimeoutSec          optionalField[int]    `json:"deploy_timeout_sec"`
+	ComposeWaitTimeoutSec     optionalField[int]    `json:"compose_wait_timeout_sec"`
 	ProbeTimeoutSec           optionalField[int]    `json:"probe_timeout_sec"`
 	TaskMaxConcurrency        optionalField[int]    `json:"task_max_concurrency"`
 	TaskOutputMaxBytes        optionalField[int]    `json:"task_output_max_bytes"`
@@ -165,6 +173,8 @@ func createDefaultConfig(path string) error {
 		MaxArtifactSizeBytes:      DefaultMaxArtifactSizeBytes,
 		MonitorDefaultIntervalSec: DefaultMonitorIntervalSec,
 		MonitorRetentionDays:      DefaultMonitorRetentionDays,
+		DeployTimeoutSec:          DefaultDeployTimeoutSec,
+		ComposeWaitTimeoutSec:     DefaultComposeWaitTimeoutSec,
 		ProbeTimeoutSec:           DefaultProbeTimeoutSec,
 		TaskMaxConcurrency:        DefaultTaskMaxConcurrency,
 		TaskOutputMaxBytes:        DefaultTaskOutputMaxBytes,
@@ -251,6 +261,8 @@ func validateAndResolve(raw *rawConfig, configDir string) (Config, error) {
 		MaxArtifactSizeBytes:      DefaultMaxArtifactSizeBytes,
 		MonitorDefaultIntervalSec: DefaultMonitorIntervalSec,
 		MonitorRetentionDays:      DefaultMonitorRetentionDays,
+		DeployTimeoutSec:          DefaultDeployTimeoutSec,
+		ComposeWaitTimeoutSec:     DefaultComposeWaitTimeoutSec,
 		ProbeTimeoutSec:           DefaultProbeTimeoutSec,
 		TaskMaxConcurrency:        DefaultTaskMaxConcurrency,
 		TaskOutputMaxBytes:        DefaultTaskOutputMaxBytes,
@@ -287,6 +299,20 @@ func validateAndResolve(raw *rawConfig, configDir string) (Config, error) {
 		cfg.DBPath = filepath.Join(cfg.DataDir, DefaultDBFileName)
 	}
 
+	cfg.ArtifactDir = filepath.Join(cfg.DataDir, "artifacts")
+	if raw.ArtifactDir.Set {
+		v := strings.TrimSpace(raw.ArtifactDir.Value)
+		if v == "" {
+			return Config{}, errors.New("invalid artifact_dir: must not be empty")
+		}
+		cfg.ArtifactDir = resolvePath(configDir, v)
+	}
+	for _, protected := range []string{cfg.DataDir, cfg.DBPath, cfg.DBPath + "-wal", cfg.DBPath + "-journal", cfg.DBPath + "-shm", cfg.DBPath + ".lock", filepath.Join(configDir, DefaultFileName),
+		filepath.Join(cfg.DataDir, ".stackpier-restored"), filepath.Join(cfg.DataDir, ".stackpier.lock"), filepath.Join(cfg.DataDir, ".env-history.key")} {
+		if rel, err := filepath.Rel(cfg.ArtifactDir, protected); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return Config{}, errors.New("artifact_dir must not contain configuration or storage")
+		}
+	}
 	if !raw.MasterKey.Set {
 		return Config{}, errors.New("invalid master_key: required")
 	}
@@ -317,6 +343,21 @@ func validateAndResolve(raw *rawConfig, configDir string) (Config, error) {
 		cfg.MonitorRetentionDays = raw.MonitorRetentionDays.Value
 	}
 
+	if raw.DeployTimeoutSec.Set {
+		if raw.DeployTimeoutSec.Value < 1 || int64(raw.DeployTimeoutSec.Value) > 9223372036 {
+			return Config{}, errors.New("invalid deploy_timeout_sec")
+		}
+		cfg.DeployTimeoutSec = raw.DeployTimeoutSec.Value
+	}
+	if raw.ComposeWaitTimeoutSec.Set {
+		if raw.ComposeWaitTimeoutSec.Value < 1 {
+			return Config{}, errors.New("invalid compose_wait_timeout_sec")
+		}
+		cfg.ComposeWaitTimeoutSec = raw.ComposeWaitTimeoutSec.Value
+	}
+	if int64(cfg.ComposeWaitTimeoutSec) > 9223372036-int64(cfg.DeployTimeoutSec) {
+		return Config{}, errors.New("invalid combined deployment timeout")
+	}
 	if raw.ProbeTimeoutSec.Set {
 		if raw.ProbeTimeoutSec.Value < MinProbeTimeoutSec {
 			return Config{}, fmt.Errorf("invalid probe_timeout_sec: must be >= %d", MinProbeTimeoutSec)

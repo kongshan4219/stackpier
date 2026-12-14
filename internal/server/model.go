@@ -37,6 +37,7 @@ type Capabilities struct {
 // and returned on authenticated API responses, but must never be written to logs
 // or error details.
 type Server struct {
+	Deletion              *DeletionProgress `json:"deletion,omitempty"`
 	observationGeneration int64
 	ID                    string       `json:"id"`
 	Name                  string       `json:"name"`

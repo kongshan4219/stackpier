@@ -823,7 +823,7 @@ func setupM4APIEnv(t *testing.T) *m4APIEnv {
 	t.Helper()
 
 	dir := t.TempDir()
-	db, err := store.Open(context.Background(), filepath.Join(dir, "m4-api.db"))
+	db, err := store.OpenM5Fixture(context.Background(), filepath.Join(dir, "m4-api.db"))
 	if err != nil {
 		t.Fatalf("store.Open failed: %v", err)
 	}
@@ -835,7 +835,7 @@ func setupM4APIEnv(t *testing.T) *m4APIEnv {
 
 	serverRepo := server.NewRepository(db)
 	serverSvc := server.NewService(serverRepo, host, 30, 10, logger)
-	rt := systemd.New(
+	rt := systemd.NewM5Fixture(
 		db,
 		config.Config{
 			DataDir:              dir,

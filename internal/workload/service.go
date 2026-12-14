@@ -36,6 +36,8 @@ type DraftDirectoryCheck func(ctx context.Context, workloadType string, ref driv
 
 // Service manages workload configuration persistence, validation, and artifact references.
 type Service struct {
+	projects       bool
+	templates      *artifact.Projects
 	db             *sql.DB
 	servers        *server.Repository
 	logger         *slog.Logger
@@ -88,6 +90,17 @@ func (s *Service) getActiveTaskCheck() ActiveTaskCheck {
 	check := s.activeTaskCheck
 	s.checkMu.RUnlock()
 	return check
+}
+
+func (s *Service) UseProjectTemplates(p *artifact.Projects) { s.projects = true; s.templates = p }
+func (s *Service) selectColumns() string {
+	if s.projects {
+		return strings.Replace(workloadSelectJoinColumns, "w.data_mappings_json", `json_object('template_name',w.template_name,'deployed_version',w.deployed_version,'synced_version',w.synced_version,
+		'latest_version',(SELECT latest_version FROM project_templates WHERE template_name=w.template_name),
+		'touched',w.remote_touched,'runtime',json(w.runtime_json),
+        'server_deleting',json(CASE WHEN EXISTS(SELECT 1 FROM server_deletions d WHERE d.server_id=w.server_id AND d.status='running') THEN 'true' ELSE 'false' END))`, 1)
+	}
+	return workloadSelectJoinColumns
 }
 
 const workloadSelectJoinColumns = `
@@ -330,7 +343,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Workload, erro
 		args = append(args, filter.Type)
 	}
 
-	query := `SELECT ` + workloadSelectJoinColumns + ` FROM workloads w JOIN servers s ON s.id = w.server_id`
+	query := `SELECT ` + s.selectColumns() + ` FROM workloads w JOIN servers s ON s.id = w.server_id`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
 	}
@@ -346,7 +359,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Workload, erro
 
 	items := make([]Workload, 0)
 	for rows.Next() {
-		w, serverStatus, err := scanWorkloadWithServerStatus(rows)
+		w, serverStatus, err := s.scanWorkloadWithServerStatus(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan workload row: %w", err)
 		}
@@ -370,10 +383,10 @@ func (s *Service) Get(ctx context.Context, id string) (Workload, error) {
 	}
 
 	row := s.db.QueryRowContext(ctx,
-		`SELECT `+workloadSelectJoinColumns+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
+		`SELECT `+s.selectColumns()+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
 		id,
 	)
-	w, serverStatus, err := scanWorkloadWithServerStatus(row)
+	w, serverStatus, err := s.scanWorkloadWithServerStatus(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workload{}, resourceNotFound("workload", id)
 	}
@@ -381,6 +394,7 @@ func (s *Service) Get(ctx context.Context, id string) (Workload, error) {
 		return Workload{}, fmt.Errorf("query workload by id: %w", err)
 	}
 	finalizeWorkloadDTO(&w, serverStatus)
+	w.detail = true
 	return w, nil
 }
 
@@ -395,10 +409,10 @@ func (s *Service) GetByIDTx(ctx context.Context, tx *sql.Tx, id string) (Workloa
 	}
 
 	row := tx.QueryRowContext(ctx,
-		`SELECT `+workloadSelectJoinColumns+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
+		`SELECT `+s.selectColumns()+` FROM workloads w JOIN servers s ON s.id = w.server_id WHERE w.id = ?`,
 		id,
 	)
-	w, serverStatus, err := scanWorkloadWithServerStatus(row)
+	w, serverStatus, err := s.scanWorkloadWithServerStatus(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workload{}, "", resourceNotFound("workload", id)
 	}
@@ -911,14 +925,14 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) {
+func (s *Service) scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) {
 	var (
-		w               Workload
-		specStr         string
-		envStr          string
-		dataMappingsStr string
-		lastSyncedAt    sql.NullString
-		serverStatus    string
+		w            Workload
+		specStr      string
+		envStr       string
+		source       string
+		lastSyncedAt sql.NullString
+		serverStatus string
 	)
 
 	err := scanner.Scan(
@@ -930,7 +944,7 @@ func scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) 
 		&w.Type,
 		&specStr,
 		&envStr,
-		&dataMappingsStr,
+		&source,
 		&w.ConfigRevision,
 		&w.DeployedRevision,
 		&w.DesiredState,
@@ -965,7 +979,11 @@ func scanWorkloadWithServerStatus(scanner rowScanner) (Workload, string, error) 
 		}
 	}
 
-	if trimmedDM := strings.TrimSpace(dataMappingsStr); trimmedDM != "" && trimmedDM != "{}" {
+	if s.projects {
+		if err := json.Unmarshal([]byte(source), &w.ProjectStatus); err != nil {
+			return Workload{}, "", err
+		}
+	} else if trimmedDM := strings.TrimSpace(source); trimmedDM != "" && trimmedDM != "{}" {
 		if err := json.Unmarshal([]byte(trimmedDM), &w.DataMappings); err != nil {
 			return Workload{}, "", fmt.Errorf("unmarshal data_mappings_json: %w", err)
 		}

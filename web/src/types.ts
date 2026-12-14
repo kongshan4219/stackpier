@@ -1,4 +1,15 @@
+export interface Deletion {
+  operation_id: string;
+  status: "running" | "interrupted" | "failed";
+  phase: "precheck" | "uninstall" | "cleanup";
+  completed: number;
+  total: number;
+  items: { workload_id: string; result: string; reason?: string }[];
+  reason?: string;
+}
+
 export interface Server {
+  deletion?: Deletion;
   id: string;
   name: string;
   host: string;
@@ -153,6 +164,9 @@ interface TaskPayload {
 }
 
 export interface Task {
+  template_name?: string;
+  target_version?: number;
+  error_details?: { service?: string; timer_shutdown?: "disabled" | "unconfirmed"; stage?: string; reason?: string; version?: number; path?: string };
   id: string;
   task_id?: string;
   action: string;
