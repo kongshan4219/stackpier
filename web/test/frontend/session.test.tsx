@@ -96,3 +96,24 @@ it("先前页面迟到的 401 不会清除其他页面刚保存的密钥", async
   expect(localStorage.getItem(saved)).toBe("other-tab-key");
   expect(screen.queryByRole("button", { name: "退出会话" })).toBeNull();
 });
+
+it("快速跳转仅在已接入时可用，按名称查找资源并通过键盘打开详情", async () => {
+  localStorage.setItem(saved, "session-key");
+  await loadApp(async path => {
+    if (path === "/api/v1/auth/verify") return Response.json({ data: { valid: true } });
+    if (path === "/api/v1/project-templates") return Response.json({ data: [{ template_name: "web #1" }] });
+    return Response.json({ data: [] });
+  });
+  await screen.findByRole("button", { name: "退出会话" });
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const search = within(await screen.findByRole("dialog", { name: "快速跳转" }));
+  const input = search.getByRole("combobox");
+  fireEvent.change(input, { target: { value: "web" } });
+  await search.findByRole("option", { name: /web #1/ });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(location.hash).toBe("#/project-templates/web%20%231");
+  expect(screen.queryByRole("dialog", { name: "快速跳转" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "退出会话" }));
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  expect(screen.queryByRole("dialog", { name: "快速跳转" })).toBeNull();
+});

@@ -385,7 +385,7 @@ async def exercise(root, target, api, page, url, key):
     await page.locator('a[href="#/' + path + '"]').first.click()
     await expect(page.get_by_text('api-2', exact=True)).to_be_visible()
     await expect(page.get_by_text('已完成', exact=True)).to_be_visible()
-    observed = await page.get_by_text('最近观测', exact=False).inner_text()
+    observed = await page.get_by_text('最近观测', exact=True).locator('..').locator('dd').inner_text()
     with closing(sqlite3.connect(root / 'data/trust.db')) as db:
         previous, = db.execute('SELECT status FROM servers WHERE id=?', (server['id'],)).fetchone()
         with db:
@@ -395,7 +395,7 @@ async def exercise(root, target, api, page, url, key):
             await expect(page.get_by_text('服务器离线', exact=True)).to_be_visible()
             await expect(page.get_by_text('暂无有效的容器观测')).to_be_visible()
             await expect(page.get_by_role('table', name='服务与容器')).to_have_count(0)
-            await expect(page.get_by_text('最近观测', exact=False)).to_have_text(observed)
+            await expect(page.get_by_text('最近观测', exact=True).locator('..').locator('dd')).to_have_text(observed)
         finally:
             with db:
                 db.execute("UPDATE servers SET status=? WHERE id=?", (previous, server['id']))
@@ -411,6 +411,8 @@ async def exercise(root, target, api, page, url, key):
     await expect(logs).not_to_contain_text('from-project')
     await page.get_by_label('筛选服务').select_option(value='')
     await expect(logs).to_contain_text('db-1')
+    await page.keyboard.press("Escape")
+    await expect(button("查看日志")).to_be_focused()
     for query in ('service=foreign', 'service=', 'service=api&service=db'):
         assert (await call(path + '/logs?' + query, method='GET', want=400))['code'] == 'VALIDATION_ERROR'
     for body in (dict(service='api'), dict(container='api-1')):

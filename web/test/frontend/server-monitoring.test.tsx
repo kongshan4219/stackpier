@@ -83,7 +83,6 @@ it("preserves the last sample when refreshing it fails and clears the error on r
 });
 
 it("keeps the latest sample visible when history fails and retries only the history query", async () => {
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   const latest = vi.fn().mockResolvedValue({ ...sample, collected_at: new Date(now).toISOString() });
   const history = vi.fn().mockRejectedValueOnce(new Error("历史查询暂不可用")).mockResolvedValue([
     { ...sample, collected_at: new Date(now).toISOString(), cpu_percent: 61 },
@@ -101,6 +100,20 @@ it("keeps the latest sample visible when history fails and retries only the hist
   expect(panel.queryByRole("alert")).toBeNull();
   expect(latest).toHaveBeenCalledTimes(1);
   expect(history).toHaveBeenCalledTimes(2);
+});
+
+it("可用键盘查看主机历史采样，区分零值和缺失值", async () => {
+  const panel = await renderMonitoring(async () => null, async () => [
+    { ...sample, cpu_percent: 0 },
+    { ...sample, collected_at: new Date(now).toISOString(), mem_total_bytes: 0 },
+  ]);
+  const cpu = await panel.findByRole("slider", { name: "查看 CPU 历史采样" });
+  fireEvent.keyDown(cpu, { key: "ArrowLeft" });
+  expect(cpu.getAttribute("aria-valuetext")).toContain("CPU 0%");
+  const memory = panel.getByRole("slider", { name: "查看 内存 历史采样" });
+  expect(memory.getAttribute("aria-valuetext")).toContain("内存 —");
+  fireEvent.keyDown(memory, { key: "Home" });
+  expect(memory.getAttribute("aria-valuetext")).toContain("内存 25%");
 });
 
 it("switches history duration and aggregation step and ignores the late response for the old range", async () => {

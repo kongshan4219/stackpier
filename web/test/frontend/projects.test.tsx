@@ -30,6 +30,21 @@ async function choose(entries: unknown[]) {
   return call;
 }
 
+it("模板可单独查看有更新的目录，再清空组合筛选", async () => {
+  render(<ProjectsPage api={mockApi(() => [
+    { template_name: "old", has_updates: false, auto_scan: false },
+    { template_name: "new", has_updates: true, auto_scan: true },
+  ])} refresh={0} readOnly />);
+  await screen.findByText("old");
+  fireEvent.click(screen.getByRole("button", { name: "仅有更新" }));
+  expect(screen.queryByText("old")).toBeNull();
+  expect(screen.getByText("new")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "old" } });
+  expect(screen.getByText("没有匹配的模板")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  expect(screen.getByText("old")).toBeTruthy();
+});
+
 it("keeps history cleanup available while a template lock stops scans", async () => {
   render(<ProjectsPage api={mockApi(() => [{ template_name: "demo", locked: true, latest_version: 4,
     deployment_relations_verified: true }])} refresh={0} />);

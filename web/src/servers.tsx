@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
+import { useMetricHistory, ranges, resources, percentLabel, type HistoryRange } from "./metrics";
+import { MetricChart } from "./usage-chart";
 import { useQuery } from "./query";
 import { useResourceOperation } from "./resource-operation";
 import type { Metric, Server } from "./types";
-import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import { Badge, Empty, ErrorNotice, formatDate, formatSize, hostAddress, Icon, SearchField, useModal } from "./ui";
 import { StorageInventories } from "./volumes";
 import { DeletionPanel, deletionSummary } from "./server-deletion";
 import "./servers.css";
@@ -26,11 +28,6 @@ function withoutCredentials({ ssh_secret: _secret, ssh_passphrase: _passphrase, 
 
 function serverPath(id: string) {
   return `/servers/${encodeURIComponent(id)}`;
-}
-
-function hostAddress(server: Server) {
-  const { host, port } = server;
-  return `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
 }
 
 function displayDate(value?: string | null) {
@@ -72,28 +69,23 @@ function ServerList({ api, refresh, readOnly }: PageContext) {
   ));
 
   return (
-    <section className="panel servers-panel" aria-label="服务器列表">
-      <header className="panel-header servers-header">
+    <section className="collection" aria-label="服务器列表">
+      <header className="page-heading servers-header">
         <div>
           <h2>服务器列表</h2>
-          {list.data && <p className="muted">共 {list.data.length} 台服务器{readOnly && " · 本地只读演示"}</p>}
+          {list.data && <p className="muted">共 {list.data.length} 台服务器{(term || status) && " · 匹配 " + matching?.length + " 台"}</p>}
         </div>
         {!readOnly && <button type="button" className="button primary" onClick={() => setCreating(true)}><Icon name="plus" size={16} />新建服务器</button>}
       </header>
-      <div className="servers-filters">
-        <label className="field">
-          <span>搜索服务器</span>
-          <input type="search" placeholder="名称、主机或用户名" value={search} onChange={(event) => setSearch(event.target.value)} />
-        </label>
-        <label className="field">
-          <span>服务器状态</span>
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="">全部状态</option>
-            <option value="online">在线</option>
-            <option value="offline">离线</option>
-            <option value="unknown">待探测</option>
-          </select>
-        </label>
+      <div className="list-filters">
+        <SearchField label="搜索服务器" placeholder="名称、主机或用户名" value={search} onChange={setSearch} />
+        <select aria-label="服务器状态" value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="">全部状态</option>
+          <option value="online">在线</option>
+          <option value="offline">离线</option>
+          <option value="unknown">待探测</option>
+        </select>
+        {(term || status) && <button className="button ghost" onClick={() => { setSearch(""); setStatus(""); }}>重置筛选</button>}
       </div>
       {list.error != null && (
         <div className="servers-feedback">
@@ -103,20 +95,21 @@ function ServerList({ api, refresh, readOnly }: PageContext) {
       )}
       {list.loading && !list.data && <p className="muted" role="status">正在读取服务器列表…</p>}
       {matching && (matching.length ? (
-        <div className="table-scroll servers-list-wrap">
+        <div className="panel table-scroll servers-list-wrap">
           <table className="data-table servers-list" role="table" aria-label="服务器">
             <thead role="rowgroup"><tr role="row">
               <th scope="col" role="columnheader">名称</th>
               <th scope="col" role="columnheader">状态</th>
               <th scope="col" role="columnheader">SSH 主机</th>
+              <th scope="col" role="columnheader">系统与配置</th>
               <th scope="col" role="columnheader">最近连通</th>
             </tr></thead>
             <tbody role="rowgroup">
               {matching.map((server) => (
-                <tr key={server.id} role="row">
+                <tr className="detail-row" key={server.id} role="row">
                   <td role="cell">
                     <div className="servers-name">
-                      <span className="servers-server-icon"><Icon name="server" size={17} /></span>
+                      <span className="resource-icon"><Icon name="server" size={17} /></span>
                       <a className="servers-link" href={`#${serverPath(server.id)}`}>{server.name}</a>
                     </div>
                   </td>
@@ -124,6 +117,10 @@ function ServerList({ api, refresh, readOnly }: PageContext) {
                   <td role="cell" className="servers-host">
                     <span className="mono">{hostAddress(server)}</span>
                     <span className="muted">{server.username}</span>
+                  </td>
+                  <td role="cell" className="servers-config">
+                    {server.os_info || "—"}
+                    <small>{[server.cpu_cores > 0 && server.cpu_cores + " 核", server.memory_total_bytes > 0 && formatSize(server.memory_total_bytes)].filter(Boolean).join(" · ")}</small>
                   </td>
                   <td role="cell" className="servers-last-seen">
                     <span className="servers-mobile-label" aria-hidden="true">最近连通 </span>{displayDate(server.last_seen_at)}
@@ -231,7 +228,6 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
             </div>
           )}
         </header>
-        {!readOnly && <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />}
         {!gone && detail.error != null && (
           <div className="servers-feedback">
             <ErrorNotice error={detail.error} />
@@ -248,6 +244,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
         {pending === "trust-host-key" && <p className="servers-feedback muted" role="status">正在重新读取 SSH 主机指纹…</p>}
         {feedback && <p className="servers-feedback muted" role="status">{feedback}</p>}
         {server && <ServerFacts server={server} />}
+        {!readOnly && <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />}
       </section>
       {server && (
         <>
@@ -357,19 +354,13 @@ function ServerForm({ api, server, onClose, onSaved }: {
   onSaved: (server: Server) => void;
 }) {
   const titleId = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const [auth, setAuth] = useState<Server["auth_type"]>(server?.auth_type ?? "password");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
   const isKey = auth === "private_key";
   const needsSecret = !server || auth !== server.auth_type;
   const secretHint = needsSecret ? undefined : "留空保留现有凭据";
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
 
   function dismiss() {
     dialog.current?.close();
@@ -432,7 +423,7 @@ function ServerForm({ api, server, onClose, onSaved }: {
   }
 
   return (
-    <dialog ref={dialog} className="servers-dialog" aria-labelledby={titleId} closedby={saving ? "none" : "closerequest"}
+    <dialog ref={dialog} className="servers-dialog sheet" aria-labelledby={titleId} closedby={saving ? "none" : "closerequest"}
       onCancel={(event) => {
         event.preventDefault();
         if (!saving) dismiss();
@@ -446,84 +437,63 @@ function ServerForm({ api, server, onClose, onSaved }: {
       <form onSubmit={save}>
         <header className="servers-header">
           <h2 id={titleId}>{server ? "编辑服务器" : "新建服务器"}</h2>
+          <button className="icon-button" type="button" aria-label="关闭" disabled={saving} onClick={dismiss}><Icon name="x" /></button>
         </header>
-        <fieldset disabled={saving} className="form-grid servers-form-grid">
-          <label className="field">服务器名称<input name="name" defaultValue={server?.name} required autoFocus /></label>
-          <label className="field">主机地址<input name="host" defaultValue={server?.host} placeholder="IP 地址或域名" required /></label>
-          <label className="field">SSH 端口<input name="port" type="number" min="1" max="65535" step="1" defaultValue={server?.port ?? 22} required /></label>
-          <label className="field">SSH 用户名<input name="username" defaultValue={server?.username} autoComplete="off" required /></label>
-          <label className="field servers-form-wide">
-            认证方式
-            <select value={auth} onChange={(event) => setAuth(event.target.value === "private_key" ? "private_key" : "password")}>
-              <option value="password">密码</option><option value="private_key">私钥</option>
-            </select>
-          </label>
-          {isKey ? (
-            <>
-              <label className="field servers-form-wide">
-                SSH 私钥
-                <textarea name="ssh_secret" rows={4} placeholder={secretHint} required={needsSecret} spellCheck={false} autoComplete="off" />
-              </label>
-              <label className="field servers-form-wide">
-                私钥口令（可选）
-                <input name="ssh_passphrase" type="password" placeholder={server ? "留空保留现有口令" : undefined} autoComplete="new-password" />
-              </label>
-            </>
-          ) : (
+        <div className="sheet-content">
+          <fieldset disabled={saving} className="form-grid servers-form-grid">
+            <h3 className="servers-form-wide">连接信息</h3>
+            <label className="field">服务器名称<input name="name" defaultValue={server?.name} required autoFocus /></label>
+            <label className="field">主机地址<input name="host" defaultValue={server?.host} placeholder="IP 地址或域名" required /></label>
+            <label className="field">SSH 端口<input name="port" type="number" min="1" max="65535" step="1" defaultValue={server?.port ?? 22} required /></label>
+            <label className="field">SSH 用户名<input name="username" defaultValue={server?.username} autoComplete="off" required /></label>
+            <h3 className="servers-form-wide">SSH 认证</h3>
             <label className="field servers-form-wide">
-              SSH 密码
-              <input name="ssh_secret" type="password" placeholder={secretHint} required={needsSecret} autoComplete="new-password" />
+              认证方式
+              <select value={auth} onChange={(event) => setAuth(event.target.value === "private_key" ? "private_key" : "password")}>
+                <option value="password">密码</option><option value="private_key">私钥</option>
+              </select>
             </label>
-          )}
-          <label className="field">受管目录<input name="managed_root" defaultValue={server?.managed_root ?? "/opt/stackpier"} required /></label>
-          <label className="field">
-            采集间隔（秒）
-            <input name="monitor_interval_sec" type="number" min="5" step="1" defaultValue={server?.monitor_interval_sec} placeholder="沿用后端默认值" required={Boolean(server)} />
-          </label>
-          <label className="servers-checkbox"><input name="use_sudo" type="checkbox" defaultChecked={server?.use_sudo} />启用 sudo 提权</label>
-          <label className="servers-checkbox"><input name="monitor_enabled" type="checkbox" defaultChecked={server?.monitor_enabled ?? true} />启用监控采集</label>
-          {server && (
-            <label className="field servers-form-wide">
-              SSH 主机指纹（SHA-256，只读）
-              <input className="mono" value={server.host_key_fingerprint || "首次连通后记录"} readOnly />
+            {isKey ? (
+              <>
+                <label className="field servers-form-wide">
+                  SSH 私钥
+                  <textarea name="ssh_secret" rows={4} placeholder={secretHint} required={needsSecret} spellCheck={false} autoComplete="off" />
+                </label>
+                <label className="field servers-form-wide">
+                  私钥口令（可选）
+                  <input name="ssh_passphrase" type="password" placeholder={server ? "留空保留现有口令" : undefined} autoComplete="new-password" />
+                </label>
+              </>
+            ) : (
+              <label className="field servers-form-wide">
+                SSH 密码
+                <input name="ssh_secret" type="password" placeholder={secretHint} required={needsSecret} autoComplete="new-password" />
+              </label>
+            )}
+            <h3 className="servers-form-wide">管理与监控</h3>
+            <label className="field">受管目录<input name="managed_root" defaultValue={server?.managed_root ?? "/opt/stackpier"} required /></label>
+            <label className="field">
+              采集间隔（秒）
+              <input name="monitor_interval_sec" type="number" min="5" step="1" defaultValue={server?.monitor_interval_sec} placeholder="沿用后端默认值" required={Boolean(server)} />
             </label>
-          )}
-        </fieldset>
-        {error != null && <FormError error={error} />}
+            <label className="servers-checkbox"><input name="use_sudo" type="checkbox" defaultChecked={server?.use_sudo} />启用 sudo 提权</label>
+            <label className="servers-checkbox"><input name="monitor_enabled" type="checkbox" defaultChecked={server?.monitor_enabled ?? true} />启用监控采集</label>
+            {server && (
+              <label className="field servers-form-wide">
+                SSH 主机指纹（SHA-256，只读）
+                <input className="mono" value={server.host_key_fingerprint || "首次连通后记录"} readOnly />
+              </label>
+            )}
+          </fieldset>
+        </div>
         <footer className="servers-actions servers-form-actions">
+          {error != null && <div className="form-error"><FormError error={error} /></div>}
           <button type="button" className="button ghost" disabled={saving} onClick={dismiss}>取消</button>
           <button type="submit" className="button primary" disabled={saving}>{saving ? "正在保存…" : "保存服务器"}</button>
         </footer>
       </form>
     </dialog>
   );
-}
-
-const hour = 3_600_000;
-const ranges = [
-  { label: "最近 1 小时", duration: hour, step: 60 },
-  { label: "最近 24 小时", duration: 24 * hour, step: 600 },
-  { label: "最近 7 天", duration: 7 * 24 * hour, step: 3_600 },
-];
-
-type HistoryRange = typeof ranges[number];
-
-function percentage(value: number) {
-  return Number.isFinite(value) ? Math.min(Math.max(0, value), 100) : null;
-}
-
-function ratio(used: number, total: number) {
-  return total > 0 ? percentage((used / total) * 100) : null;
-}
-
-const resources = [
-  { key: "cpu", label: "CPU", icon: "cpu", read: (sample: Metric) => percentage(sample.cpu_percent) },
-  { key: "memory", label: "内存", icon: "memory", read: (sample: Metric) => ratio(sample.mem_used_bytes, sample.mem_total_bytes) },
-  { key: "disk", label: "根分区磁盘", icon: "hard-drive", read: (sample: Metric) => ratio(sample.disk_used_bytes, sample.disk_total_bytes) },
-];
-
-function percentLabel(value: number | null) {
-  return value === null ? "—" : `${Number(value.toFixed(1))}%`;
 }
 
 function capacity(used: number, total: number) {
@@ -597,20 +567,7 @@ function MetricHistory({ api, path, range, refresh, revision, interval }: {
   revision: number;
   interval: number;
 }) {
-  const read = useCallback(async (signal: AbortSignal) => {
-    const to = Date.now();
-    const from = to - range.duration;
-    const params = new URLSearchParams({
-      from: new Date(from).toISOString(),
-      to: new Date(to).toISOString(),
-      step: `${range.step}s`,
-    });
-    const { data } = await api<Metric[]>(`${path}/metrics?${params}`, { signal });
-    const samples = data.map((sample) => ({ time: Date.parse(sample.collected_at), sample }))
-      .filter(({ time }) => Number.isFinite(time)).sort((a, b) => a.time - b.time);
-    return { from, to, samples };
-  }, [api, path, range]);
-  const history = useQuery(read, `${refresh}:${revision}`);
+  const history = useMetricHistory(api, path, range, `${refresh}:${revision}`);
   const { data, loading, error, reload } = history;
 
   return (
@@ -625,13 +582,8 @@ function MetricHistory({ api, path, range, refresh, revision, interval }: {
       {data && (data.samples.length ? (
         <>
           <div className="servers-metric-grid">
-            {resources.map((resource) => {
-              const points = data.samples.map(({ time, sample }) => ({ time, value: resource.read(sample) }));
-              return (
-                <Trend key={resource.key} resource={resource} points={points} from={Math.min(data.from, data.samples[0].time)}
-                  to={data.to} gap={Math.max(range.step, interval) * 2_500} />
-              );
-            })}
+            {resources.map(resource => <MetricChart key={resource.key + data.to} data={data}
+              resource={resource} gap={Math.max(range.step, interval) * 2_500} />)}
           </div>
           <p className="servers-history-dates muted">
             <span>{formatDate(new Date(Math.min(data.from, data.samples[0].time)).toISOString())}</span>
@@ -641,80 +593,5 @@ function MetricHistory({ api, path, range, refresh, revision, interval }: {
         </>
       ) : <Empty title="此时间范围内暂无样本" />)}
     </>
-  );
-}
-
-type TrendPoint = { time: number; value: number | null };
-
-function Trend({ resource, points, from, to, gap }: {
-  resource: typeof resources[number];
-  points: TrendPoint[];
-  from: number;
-  to: number;
-  gap: number;
-}) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const values = points.flatMap(({ value }) => value === null ? [] : [value]);
-  const summary = values.length ? `最低 ${percentLabel(Math.min(...values))}，最高 ${percentLabel(Math.max(...values))}` : "暂无有效数据";
-
-  useEffect(() => {
-    const element = canvas.current;
-    const context = element?.getContext("2d");
-    if (!element || !context) return;
-
-    function draw() {
-      if (!element || !context) return;
-      const { clientWidth: width, clientHeight: height } = element;
-      if (!width || !height) return;
-      const density = window.devicePixelRatio || 1;
-      element.width = Math.round(width * density);
-      element.height = Math.round(height * density);
-      context.setTransform(density, 0, 0, density, 0, 0);
-      context.strokeStyle = getComputedStyle(element).color;
-      context.fillStyle = context.strokeStyle;
-      context.lineWidth = 1.6;
-      const inset = 3;
-      let previousTime: number | undefined;
-      const dots: [number, number][] = [];
-      context.beginPath();
-      for (const { time, value } of points) {
-        if (value === null) {
-          previousTime = undefined;
-          continue;
-        }
-        const x = inset + ((time - from) / (to - from)) * (width - 2 * inset);
-        const y = inset + (1 - value / 100) * (height - 2 * inset);
-        if (previousTime !== undefined && time - previousTime <= gap) {
-          context.lineTo(x, y);
-        } else {
-          context.moveTo(x, y);
-          dots.push([x, y]);
-        }
-        previousTime = time;
-      }
-      context.stroke();
-      for (const [x, y] of dots) {
-        context.beginPath();
-        context.arc(x, y, 2, 0, 2 * Math.PI);
-        context.fill();
-      }
-    }
-
-    draw();
-    const observer = new ResizeObserver(draw);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [points, from, to, gap]);
-
-  return (
-    <figure className="servers-trend" data-resource={resource.key}>
-      <figcaption><strong>{resource.label}</strong><small className="muted">{summary}</small></figcaption>
-      {values.length > 0 && (
-        <div className="servers-plot">
-          <div aria-hidden="true" className="servers-axis"><span>100%</span><span>50%</span><span>0%</span></div>
-          <canvas ref={canvas} role="img" aria-label={`${resource.label}使用率趋势，${summary}`} />
-        </div>
-      )}
-    </figure>
   );
 }

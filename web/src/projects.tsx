@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useCallback, useRef, useState } from "react";
+import type { ReactNode, RefObject } from "react";
 import { jsonBody } from "./api";
 import type { Api } from "./api";
 import { collectDirectory, droppedFolder } from "./project-directory";
 import type { Directory } from "./project-directory";
 import { useQuery } from "./query";
 import { useTemplateOperation, type OperationProgress } from "./template-operation";
-import { Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import { Empty, ErrorNotice, FilterToggle, formatDate, formatSize, Icon, SearchField, useModal } from "./ui";
 import "./projects.css";
 
 type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
@@ -42,14 +42,12 @@ const messages: Record<string, string> = {
 };
 const label = (value: string) => messages[value] ?? value;
 
-export function Dialog({ title, close, busy, children }: { title: string; close: () => void; busy: boolean; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-  return <dialog className="modal project-dialog" ref={ref} aria-label={title} onCancel={event => {
+export function Dialog({ title, close, busy, sheet, trigger, children }: {
+  title: string; close: () => void; busy: boolean; sheet?: boolean; children: ReactNode;
+  trigger?: RefObject<HTMLButtonElement | null>;
+}) {
+  const ref = useModal(trigger);
+  return <dialog className={sheet ? "project-dialog sheet" : "project-dialog modal"} ref={ref} aria-label={title} onCancel={event => {
     event.preventDefault();
     if (!busy) close();
   }}>
@@ -108,20 +106,22 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
   }
 
   return <Dialog title="上传项目目录" close={close} busy={busy}>
-    <p className="muted">包含隐藏文件和空目录。上传后需手动扫描，才能登记新版本。</p>
-    <div className="project-drop" onDragOver={e => e.preventDefault()} onDrop={event => {
-      event.preventDefault();
-      if (!busy) void select(event.dataTransfer.items.length === 1 ? event.dataTransfer.items[0].webkitGetAsEntry?.() ?? null : null);
-    }}>
-      <Icon name="upload-cloud" size={28} />
-      <button type="button" className="button" onClick={() => void select()} disabled={busy}>选择目录</button>
-      <small>{selection ? selection.files.length + " 个文件 · " + (selection.entries.length - selection.files.length) + " 个目录 · " + formatSize(selection.size)
-        : "或将一个目录拖到这里 · 上限 " + formatSize(limit)}</small>
+    <div className="dialog-body">
+      <p className="muted">包含隐藏文件和空目录。上传后需手动扫描，才能登记新版本。</p>
+      <div className="project-drop" onDragOver={e => e.preventDefault()} onDrop={event => {
+        event.preventDefault();
+        if (!busy) void select(event.dataTransfer.items.length === 1 ? event.dataTransfer.items[0].webkitGetAsEntry?.() ?? null : null);
+      }}>
+        <Icon name="upload-cloud" size={28} />
+        <button type="button" className="button" onClick={() => void select()} disabled={busy}>选择目录</button>
+        <small>{selection ? selection.files.length + " 个文件 · " + (selection.entries.length - selection.files.length) + " 个目录 · " + formatSize(selection.size)
+          : "或将一个目录拖到这里 · 上限 " + formatSize(limit)}</small>
+      </div>
+      <label className="field">模板名称<input value={name} disabled={busy} onChange={e => { setName(e.target.value); setCheck(undefined); }} /></label>
+      <label><input type="checkbox" checked={auto} disabled={busy} onChange={e => setAuto(e.target.checked)} /> 新建时开启每日检查，同名模板保留原设置</label>
+      {check && <p className="project-warning" role="alert">「{name}」有未登记的内容。上传会替换整个工作目录，已登记的历史版本将保留。</p>}
+      <ErrorNotice error={error} />
     </div>
-    <label className="field">模板名称<input value={name} disabled={busy} onChange={e => { setName(e.target.value); setCheck(undefined); }} /></label>
-    <label><input type="checkbox" checked={auto} disabled={busy} onChange={e => setAuto(e.target.checked)} /> 新建时开启每日检查，同名模板保留原设置</label>
-    {check && <p className="project-warning" role="alert">「{name}」有未登记的内容。上传会替换整个工作目录，已登记的历史版本将保留。</p>}
-    <ErrorNotice error={error} />
     <footer className="dialog-actions">
       <button className="button" disabled={busy} onClick={close}>取消</button>
       <button className="button primary" disabled={busy || !selection || !name.trim()} onClick={() => void submit()}>
@@ -131,7 +131,9 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
   </Dialog>;
 }
 
-function DeleteDialog({ api, check, close, removed }: { api: Api; check: DeleteCheck; close: () => void; removed: () => void }) {
+function DeleteDialog({ api, check, close, removed, trigger }: {
+  api: Api; check: DeleteCheck; close: () => void; removed: () => void; trigger: RefObject<HTMLButtonElement | null>;
+}) {
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -148,15 +150,17 @@ function DeleteDialog({ api, check, close, removed }: { api: Api; check: DeleteC
     } catch (cause) { setError(cause); setConfirmation(""); }
     finally { setBusy(false); }
   }
-  return <Dialog title="删除项目模板" close={close} busy={busy}>
-    <strong>{check.template_name}</strong><code>{check.storage_path}</code>
-    <p>{check.directory_missing ? "目录已缺失，仅删除管理机上的索引记录。" : check.version_count === null ? "无法核实目录内容，暂时无法删除。" :
-      "将删除管理机上的工作目录和全部 " + check.version_count + " 个历史版本，共 " + formatSize(check.size_bytes) + "。此操作无法撤销。"}</p>
-    {check.has_unregistered_changes && <p className="project-warning">包含尚未登记的内容。</p>}
-    {check.workloads.map(w => <div key={w.id}>{w.name} · {w.server_id} · {w.observed_state}</div>)}
-    {check.blockers.map(b => <p role="alert" key={b.reason}>{b.message}</p>)}
-    <ErrorNotice error={error} />
-    {allowed && <label className="field">输入完整模板名称以确认<input value={confirmation} onChange={e => setConfirmation(e.target.value)} /></label>}
+  return <Dialog title="删除项目模板" trigger={trigger} close={close} busy={busy}>
+    <div className="dialog-body">
+      <strong>{check.template_name}</strong><code>{check.storage_path}</code>
+      <p>{check.directory_missing ? "目录已缺失，仅删除管理机上的索引记录。" : check.version_count === null ? "无法核实目录内容，暂时无法删除。" :
+        "将删除管理机上的工作目录和全部 " + check.version_count + " 个历史版本，共 " + formatSize(check.size_bytes) + "。此操作无法撤销。"}</p>
+      {check.has_unregistered_changes && <p className="project-warning">包含尚未登记的内容。</p>}
+      {check.workloads.map(w => <div key={w.id}>{w.name} · {w.server_id} · {w.observed_state}</div>)}
+      {check.blockers.map(b => <p role="alert" key={b.reason}>{b.message}</p>)}
+      <ErrorNotice error={error} />
+      {allowed && <label className="field">输入完整模板名称以确认<input value={confirmation} onChange={e => setConfirmation(e.target.value)} /></label>}
+    </div>
     <footer className="dialog-actions">
       <button className="button" disabled={busy} onClick={close}>取消</button>
       <button className="button danger" disabled={busy || !allowed || confirmation !== check.template_name} onClick={() => void remove()}>确认删除</button>
@@ -172,14 +176,14 @@ function Versions({ api, name, refresh }: { api: Api; name: string; refresh: num
   const manifest = useQuery(useCallback(async (signal: AbortSignal) =>
     version ? (await api<Manifest>(path + "/" + version, { signal })).data : undefined, [api, path, version]), refresh);
   return <section className="panel resources-panel">
-    <div className="panel-header"><h2>{name}</h2><a className="button" href={"#" + base}>返回列表</a></div>
+    <div className="panel-header"><h2>{name}</h2><a className="button" href={"#" + base}><Icon name="arrow-left" size={16} />返回列表</a></div>
     <ErrorNotice error={versions.error ?? manifest.error} />
     {versions.data?.length === 0 && <Empty title="尚未登记版本" description="在模板列表点击「立即扫描」登记首版。" />}
     {!!versions.data?.length && <div className="project-versions">
       <div>{versions.data.map(v => <button type="button" key={v.version} aria-pressed={v.version === version} onClick={() => choose(v.version)}>
         <strong>{v.version}</strong><small>{formatDate(new Date(v.version).toISOString())} · {label(v.state)}</small>
       </button>)}</div>
-      <div className="project-manifest"><h3>版本清单</h3>
+      <div className="project-manifest"><h3>版本清单 {manifest.data && <span className="count">{manifest.data.entries.length}</span>}</h3>
         {manifest.loading ? <p>读取中…</p> : !manifest.error && manifest.data?.entries.map(e =>
           <div key={e.path}><Icon name={e.type === "file" ? "file-text" : "box"} size={16} />
             <code>{e.path}{e.type === "directory" && "/"}</code>{e.sha256 && <small title={e.sha256}>{e.sha256.slice(0, 12)}</small>}
@@ -222,7 +226,10 @@ export function ProjectsPage(props: Props) {
 }
 
 function ProjectList({ api, refresh, readOnly }: Props) {
+  const [search, setSearch] = useState("");
+  const [updatesOnly, setUpdatesOnly] = useState(false);
   const [upload, setUpload] = useState(false);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [prompt, setPrompt] = useState<DeleteCheck>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -246,27 +253,35 @@ function ProjectList({ api, refresh, readOnly }: Props) {
   }
 
   const items = query.data?.data;
+  const term = search.trim().toLowerCase();
+  const visible = items?.filter(item => (!updatesOnly || item.has_updates) && item.template_name.toLowerCase().includes(term));
   const disabled = busy || operation.active;
   return <div className="resources-page projects">
-    <section className="panel resources-panel">
-      <header className="panel-header resources-toolbar">
-        <div><h2>模板目录</h2><p className="muted resources-count">每日 05:00（北京时间）检查已开启提醒的模板。手动扫描会登记有变化的版本。</p></div>
+    <section className="collection">
+      <header className="page-heading">
+        <div><h2>模板目录</h2>{visible && <span className="count">{visible.length}</span>}</div>
         {!readOnly && <div className="resources-actions">
           <button className="button" disabled={disabled} onClick={() => scan()}><Icon name="refresh" size={16} />扫描全部</button>
           <button className="button primary" disabled={busy || query.loading || !!query.error} onClick={() => setUpload(true)}><Icon name="upload" size={16} />上传目录</button>
         </div>}
       </header>
+      <div className="list-filters">
+        <SearchField label="搜索模板" placeholder="搜索模板名称" value={search} onChange={setSearch} />
+        <FilterToggle label="仅有更新" active={updatesOnly} onChange={setUpdatesOnly} />
+        {(search || updatesOnly) && <button className="button ghost" onClick={() => { setSearch(""); setUpdatesOnly(false); }}>重置筛选</button>}
+      </div>
       <ErrorNotice error={error ?? query.error} />
       {message && <p role="status" className="resources-feedback">{message}</p>}
       <TemplateProgress operation={operation} />
       <TemplateProgress operation={editorScan} />
       {!items && query.loading && <p role="status">正在读取模板…</p>}
       {items?.length === 0 && <Empty title="还没有项目模板" description="上传完整的项目目录，或在管理机准备目录后点击「扫描全部」。"/>}
-      {items?.map(item => {
+      {!!items?.length && !visible?.length && <Empty title="没有匹配的模板" />}
+      {!!visible?.length && <div className="panel project-list">{visible.map(item => {
         const name = item.template_name;
         const url = project(name);
         return <article className="project-row" key={name}>
-          <span className="project-symbol"><Icon name="package" size={21} /></span>
+          <span className="resource-icon"><Icon name="package" size={17} /></span>
           <div className="project-name"><a className="resources-link" href={"#" + url}>{name}</a>
             <small>{item.directory_missing ? "目录缺失" : item.latest_version ? "最新登记版 " + item.latest_version : "尚未登记"}</small>
             {item.locked && <small className="project-warning">已锁定，请由创建者在管理机移除锁文件。</small>}
@@ -279,7 +294,7 @@ function ProjectList({ api, refresh, readOnly }: Props) {
               onChange={() => void run(async () => {
                 await api(url, { method: "PATCH", ...jsonBody({ auto_scan: !item.auto_scan }) }); reload();
               })} /> 每日检查</label>
-            <a className="button" href={"#" + url}>版本历史</a>
+            <a className="button ghost" href={"#" + url}><Icon name="clock" size={16} />版本历史</a>
             {!readOnly && <>
               <button className="button" disabled={disabled || item.locked || item.directory_missing ||
                 editorScan.items.some(scan => scan.active && scan.progress?.items.some(i => i.template_name === name))}
@@ -288,17 +303,21 @@ function ProjectList({ api, refresh, readOnly }: Props) {
                 title="核实全部目标机后，清理早于最早在用版本且没有任务依赖的快照正文，保留全部清单"
                 onClick={() => scan(name, "cleanup")}>清理历史版本</button>
               <button className="icon-button" aria-label={"删除模板 " + name} disabled={busy}
-                onClick={() => void run(async () => setPrompt((await api<DeleteCheck>(url + "/delete-preview", { method: "POST" })).data))}>
+                onClick={event => {
+                  deleteTrigger.current = event.currentTarget;
+                  void run(async () => setPrompt((await api<DeleteCheck>(url + "/delete-preview", { method: "POST" })).data));
+                }}>
                 <Icon name="trash" size={17} />
               </button>
             </>}
           </div>
         </article>;
-      })}
+      })}</div>}
+      <p className="collection-footnote"><Icon name="clock" size={14} />每日 05:00（北京时间）检查已开启提醒的模板。手动扫描会登记有变化的版本。</p>
     </section>
     {upload && <UploadDialog api={api} limit={query.data?.meta?.max_artifact_size_bytes ?? 1073741824}
       close={() => setUpload(false)} uploaded={() => { setUpload(false); setMessage("上传完成，请点击「立即扫描」登记版本。"); reload(); }} />}
-    {prompt && <DeleteDialog api={api} check={prompt} close={() => { setPrompt(undefined); reload(); }}
+    {prompt && <DeleteDialog trigger={deleteTrigger} api={api} check={prompt} close={() => { setPrompt(undefined); reload(); }}
       removed={() => { setPrompt(undefined); setMessage("项目模板已删除。"); reload(); }} />}
   </div>;
 }

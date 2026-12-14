@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TasksPage } from "../../src/resources";
 import type { MappingResult, Task } from "../../src/types";
@@ -70,4 +70,16 @@ it("polls to a failed deployment and explains a namespace conflict without obsol
   expect(screen.getByText("此任务没有输出。")).toBeTruthy();
   await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("切换任务状态重置查询并保留目标详情链接", async () => {
+  const read = vi.fn((path: string) => path.endsWith("&status=failed") ? [{ ...running, status: "failed" }] : []);
+  render(<TasksPage api={mockApi(read)} refresh={0} />);
+  await screen.findByText("暂无任务");
+  const filter = within(screen.getByRole("group", { name: "任务状态" }));
+  fireEvent.click(filter.getByRole("button", { name: "失败" }));
+  expect((await screen.findByRole("link", { name: "部署" })).getAttribute("href")).toBe("#/tasks/deployment-12");
+  expect(read.mock.calls.at(-1)?.[0]).toBe("/tasks?limit=20&offset=0&status=failed");
+  fireEvent.click(filter.getByRole("button", { name: "全部" }));
+  await screen.findByText("暂无任务");
 });

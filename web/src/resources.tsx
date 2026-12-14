@@ -18,6 +18,7 @@ type RequestState<T> = {
 const pollInterval = 3_000;
 const taskPageSize = 20;
 const taskStatuses = [
+  ["", "全部"],
   ["pending", "排队中"],
   ["running", "运行中"],
   ["succeeded", "成功"],
@@ -82,7 +83,7 @@ function resourcePath(resource: "tasks", id: string) {
 
 function ResourceTable({ label, columns, children }: { label: string; columns: string[]; children: ReactNode }) {
   return (
-    <div className="table-scroll resources-table" role="region" aria-label={label} tabIndex={0}>
+    <div className="panel table-scroll resources-table" role="region" aria-label={label} tabIndex={0}>
       <table className="data-table" aria-label={label}>
         <thead>
           <tr>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr>
@@ -93,9 +94,9 @@ function ResourceTable({ label, columns, children }: { label: string; columns: s
   );
 }
 
-function DetailField({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+function DetailField({ label, children, wide, startRow }: { label: string; children: ReactNode; wide?: boolean; startRow?: boolean }) {
   return (
-    <div className={wide ? "resources-detail-wide" : undefined}>
+    <div className={wide ? "resources-detail-wide" : startRow ? "resources-detail-start" : undefined}>
       <dt className="muted">{label}</dt>
       <dd>{children}</dd>
     </div>
@@ -151,21 +152,18 @@ function TasksList({ api, refresh, filter, onFilter }: ResourcePageProps & { fil
   }, [onFilter, outsideRange, pageCount, status]);
 
   return (
-    <section className="panel resources-panel" aria-labelledby="tasks-list-heading">
-      <header className="panel-header resources-toolbar">
+    <section className="collection task-list" aria-labelledby="tasks-list-heading">
+      <header className="page-heading">
         <div>
           <h2 id="tasks-list-heading">任务列表</h2>
           {total !== undefined && <p className="muted resources-count">共 {total} 项</p>}
         </div>
-        <button className="button ghost" type="button" onClick={query.reload} disabled={query.pending}><Icon name="refresh" size={16} />刷新</button>
+        <button className="button" type="button" onClick={query.reload} disabled={query.pending}><Icon name="refresh" size={16} />刷新</button>
       </header>
-      <label className="field resources-filter">
-        <span>任务状态</span>
-        <select value={status} onChange={(event) => onFilter({ status: event.target.value, page: 0 })}>
-          <option value="">全部状态</option>
-          {taskStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </label>
+      <div className="task-filters" role="group" aria-label="任务状态">
+        {taskStatuses.map(([value, label]) => <button key={value} type="button" aria-pressed={status === value}
+          onClick={() => onFilter({ status: value, page: 0 })}>{label}</button>)}
+      </div>
       {query.error && <ErrorNotice error={query.error.cause} />}
       {tasks && total === undefined && <p role="alert">服务端未返回任务总数，暂时无法翻页。</p>}
       {((query.pending && !tasks) || outsideRange) && <p className="muted" role="status">正在读取任务…</p>}
@@ -174,11 +172,12 @@ function TasksList({ api, refresh, filter, onFilter }: ResourcePageProps & { fil
           {tasks.map((task) => {
             const { name, slug } = taskTarget(task);
             return (
-              <tr key={task.id}>
-                <td>
-                  <a className="resources-link" href={`#${resourcePath("tasks", task.id)}`}>{actionLabels[task.action] ?? task.action}</a>
-                  <code className="mono muted resources-cell-note">{task.id}</code>
-                </td>
+              <tr key={task.id} className="detail-row">
+                <td><div className="resource-name">
+                  <span className="resource-icon"><Icon name={task.action === "deploy" ? "upload-cloud" : task.action === "remove" ? "trash" : "activity"} size={16} /></span>
+                  <div><a className="resources-link" href={`#${resourcePath("tasks", task.id)}`}>{actionLabels[task.action] ?? task.action}</a>
+                  <code className="mono muted resources-cell-note">{task.id}</code></div>
+                </div></td>
                 <td>{name || slug || task.workload_id || "—"}</td>
                 <td className="resources-nowrap"><Badge value={task.status} /></td>
                 <td className="resources-nowrap"><DateValue value={task.created_at} /></td>
@@ -210,7 +209,7 @@ function TaskDetail({ api, id, refresh }: { api: Api; id: string; refresh: numbe
   return (
     <>
       <section className="panel resources-panel" aria-labelledby="task-detail-heading">
-        <div className="resources-toolbar">
+        <div className="resources-toolbar task-toolbar">
           <a className="resources-link resources-back" href="#/tasks"><Icon name="arrow-left" size={16} />返回任务列表</a>
           <button className="button ghost" type="button" onClick={query.reload} disabled={query.pending}><Icon name="refresh" size={16} />刷新</button>
         </div>
@@ -222,13 +221,17 @@ function TaskDetail({ api, id, refresh }: { api: Api; id: string; refresh: numbe
         {query.pending && !task && <p className="muted" role="status">正在读取任务…</p>}
         {task && (
           <dl className="resources-details">
+            {task.error_message && <div className="resources-detail-wide task-failure">
+              <dt><Icon name="circle-alert" size={15} />失败原因</dt>
+              <dd>{task.error_message}</dd>
+            </div>}
             <DetailField label="任务 ID"><code className="mono">{task.id}</code></DetailField>
             <DetailField label="服务器 ID"><code className="mono">{task.server_id}</code></DetailField>
             <DetailField label="目标工作负载">{target?.name || target?.slug || "—"}</DetailField>
             <DetailField label="工作负载 ID"><code className="mono">{task.workload_id ?? "—"}</code></DetailField>
             {target?.slug && <DetailField label="工作负载标识"><code className="mono">{target.slug}</code></DetailField>}
             {target?.revision !== undefined && <DetailField label="配置修订">{target.revision}</DetailField>}
-            <DetailField label="创建时间"><DateValue value={task.created_at} /></DetailField>
+            <DetailField label="创建时间" startRow><DateValue value={task.created_at} /></DetailField>
             <DetailField label="开始时间"><DateValue value={task.started_at} /></DetailField>
             <DetailField label="结束时间"><DateValue value={task.finished_at} /></DetailField>
             {task.template_name && <DetailField label="项目模板">{task.template_name}</DetailField>}
@@ -237,7 +240,6 @@ function TaskDetail({ api, id, refresh }: { api: Api; id: string; refresh: numbe
             {task.error_details && <DetailField label="失败位置" wide>{[task.error_details.stage, task.error_details.version, task.error_details.service, task.error_details.path, task.error_details.reason].filter(Boolean).join(" · ")}</DetailField>}
             {task.sync_failure_stage && <DetailField label="失败阶段">{syncFailureStageLabels[task.sync_failure_stage] ?? task.sync_failure_stage}</DetailField>}
             {task.error_code && <DetailField label="错误代码"><code className="mono">{task.error_code}</code></DetailField>}
-            {task.error_message && <DetailField label="失败原因" wide>{task.error_message}</DetailField>}
           </dl>
         )}
         {task?.action === "deploy" && task.status === "failed" && task.error_code === "CONFLICT" &&

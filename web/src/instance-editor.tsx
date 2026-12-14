@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import type { FormEvent } from "react";
 import { jsonBody } from "./api";
 import type { Api } from "./api";
@@ -41,6 +41,7 @@ const templateURL = (name: string) => "/project-templates/" + encodeURIComponent
 type Props = { api: Api; item?: ProjectWorkload; close: () => void; saved: (item: ProjectWorkload) => void };
 
 export function ProjectEditor({ api, item, close, saved }: Props) {
+  const formId = useId();
   const [kind, setKind] = useState<Kind>(item?.type ?? "binary");
   const timer = kind === "systemd_timer";
   const binary = kind === "binary";
@@ -130,11 +131,14 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
   }
 
   if (updated) return <Dialog title="项目模板已更新" close={() => saved(updated)} busy={false}>
-    <p>填写期间登记了新版本，已按版本 {updated.validated_version} 重新校验并保存。请在部署前核对变更。</p>
-    <button className="button primary" onClick={() => saved(updated)}>查看工作负载</button>
+    <div className="dialog-body">
+      <p>填写期间登记了新版本，已按版本 {updated.validated_version} 重新校验并保存。请在部署前核对变更。</p>
+      <button className="button primary" onClick={() => saved(updated)}>查看工作负载</button>
+    </div>
   </Dialog>;
+  const notice = error ?? servers.error ?? projects.error ?? manifest.error;
   return <Dialog title={item ? "编辑" + kinds[kind] : "新建工作负载"} busy={busy} close={close}>
-    <form onSubmit={submit} className="instance-form">
+    <form id={formId} onSubmit={submit} className="dialog-body instance-form">
       <fieldset disabled={busy || waiting}>
         <label className="field wide">工作负载类型<select disabled={!!item} value={kind} onChange={event => {
           const next = event.target.value as Kind;
@@ -153,6 +157,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
             : <><option value="running">运行中</option><option value="stopped">已停止</option></>}
         </select></label>
         <label className="field wide">备注<input name="description" defaultValue={item?.description} /></label>
+        <h3 className="wide form-section">模板与运行配置</h3>
         <label className="field wide">项目模板<select required value={name} disabled={item?.remote_touched} onChange={e => choose(e.target.value)}>
           <option value="">选择已登记的模板</option>
           {projects.data?.map(t => <option key={t.template_name} value={t.template_name} disabled={!t.latest_version || t.directory_missing}>
@@ -190,7 +195,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
           <small className="muted wide">在目标机按所选文件构建和发布整个项目。下方变量优先于同目录的 .env，容器环境由 Compose 文件声明。</small>
         </> : <>
         {!binary && <>
-          <label className="field wide">{timer ? "执行命令" : "启动命令"}<input required value={program.exec_start}
+          <label className="field wide">{timer ? "执行命令" : "启动命令"}<input className="mono" required value={program.exec_start}
             placeholder={timer ? "/bin/sh ./job.sh" : "/usr/bin/node app.js"} onChange={e => setProgram({ ...program, exec_start: e.target.value })} /></label>
           <small className="muted wide">使用 systemd 原生 ExecStart 语法。需要 Shell 时请显式调用，例如 /bin/sh ./run.sh。</small>
         </>}
@@ -218,24 +223,26 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
           {policies.map(p => <option key={p}>{p}</option>)}
         </select></label>}
         {binary && args.map((arg, i) => <div className="instance-line wide" key={i}>
-          <input aria-label={"参数 " + (i + 1)} value={arg} onChange={e => setProgram({ ...program, args: args.map((v, j) => i === j ? e.target.value : v) })} />
+          <label className="field">参数 {i + 1}<input className="mono" aria-label={"参数 " + (i + 1)} value={arg} onChange={e => setProgram({ ...program, args: args.map((v, j) => i === j ? e.target.value : v) })} /></label>
           <button type="button" className="icon-button" aria-label="删除参数" onClick={() => setProgram({ ...program, args: args.filter((_, j) => i !== j) })}><Icon name="x" /></button>
         </div>)}
         {binary && <button type="button" className="button wide" onClick={() => setProgram({ ...program, args: [...args, ""] })}>添加启动参数</button>}
         </>}
+        {env.length > 0 && <h3 className="wide form-section">环境变量</h3>}
         {env.map(([key, value], i) => <div className="instance-line wide" key={i}>
-          <input required aria-label="变量名" placeholder="变量名" value={key} onChange={e => setEnv(env.map((v, j) => i === j ? [e.target.value, value] : v))} />
-          <input type="password" autoComplete="off" aria-label="变量值" placeholder="变量值" value={value} onChange={e => setEnv(env.map((v, j) => i === j ? [key, e.target.value] : v))} />
+          <label className="field">变量名<input className="mono" required aria-label="变量名" placeholder="APP_ENV" value={key} onChange={e => setEnv(env.map((v, j) => i === j ? [e.target.value, value] : v))} /></label>
+          <label className="field">变量值<input type="password" autoComplete="off" aria-label="变量值" placeholder="production" value={value} onChange={e => setEnv(env.map((v, j) => i === j ? [key, e.target.value] : v))} /></label>
           <button type="button" className="icon-button" aria-label="删除变量" onClick={() => setEnv(env.filter((_, j) => j !== i))}><Icon name="x" /></button>
         </div>)}
-        <button type="button" className="button wide" onClick={() => setEnv([...env, ["", ""]])}>添加环境变量</button>
+        <button type="button" className="button wide" onClick={() => setEnv([...env, ["", ""]])}><Icon name="plus" size={15} />添加环境变量</button>
       </fieldset>
-      <p className="muted">保存时核对项目路径，部署后配置生效。</p>
-      <ErrorNotice error={error ?? servers.error ?? projects.error ?? manifest.error} />
-      <footer className="dialog-actions">
-        <button type="button" className="button" onClick={close} disabled={busy}>取消</button>
-        <button className="button primary" disabled={busy || waiting || !valid || pendingName !== undefined}>{item ? "保存配置" : "保存草稿"}</button>
-      </footer>
     </form>
+    <footer className="instance-footer">
+      {notice ? <ErrorNotice error={notice} /> : <p className="muted">保存时核对项目路径，部署后配置生效。</p>}
+      <div className="dialog-actions">
+        <button type="button" className="button" onClick={close} disabled={busy}>取消</button>
+        <button type="submit" form={formId} className="button primary" disabled={busy || waiting || !valid || pendingName !== undefined}>{item ? "保存配置" : "保存草稿"}</button>
+      </div>
+    </footer>
   </Dialog>;
 }

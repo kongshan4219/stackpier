@@ -1,28 +1,47 @@
-.project-dialog.modal { width: min(510px, calc(100vw - 32px)); padding: 24px; overflow-wrap: anywhere; }
-.project-dialog[open] { display: grid; gap: 18px; }
-.project-dialog h2, .project-dialog p { margin: 0; }
-.project-dialog .dialog-actions { margin: 0; }
-.project-dialog code { white-space: normal; }
 .project-drop { display: grid; gap: 12px; background: var(--soft); padding: 24px; border: 1px dashed var(--subtle); border-radius: 13px; justify-items: center; color: var(--muted); }
 .project-drop > svg { color: var(--accent-text); }
-.project-row { display: flex; align-items: center; gap: 14px; padding: 16px 0 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.project-row { display: flex; align-items: center; gap: 12px; padding: 14px 18px; flex-wrap: wrap; }
+.project-row:hover { background: var(--surface-hover); }
+.project-row + .project-row { border-top: 1px solid var(--border); }
 .project-row label { margin-right: 6px; }
-.project-symbol { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; color: var(--accent-text); background: var(--accent-soft); }
-.project-name { min-width: 0; flex: 1 1 180px; overflow-wrap: anywhere; display: grid; gap: 5px; }
+.project-row .resources-actions { gap: 7px; }
+.project-row .button { font-size: 12px; min-height: 30px; padding-inline: 10px; }
+.project-list { overflow: hidden; }
+.project-name { min-width: 0; flex: 1 1 155px; overflow-wrap: anywhere; display: grid; gap: 2px; }
+.project-name > .resources-link { color: var(--ink); font-size: 14px; justify-self: start; }
+.projects .resources-actions label { font-size: 13px; cursor: pointer; }
+.projects .resources-actions input[type=checkbox] {
+  appearance: none; width: 32px; height: 18px; border-radius: 12px; background: var(--subtle);
+  margin: 0 4px 0 0; cursor: pointer; padding: 3px;
+}
+.projects .resources-actions input[type=checkbox]::before {
+  content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: white;
+}
+.projects .resources-actions input[type=checkbox]:checked { background: var(--accent); }
+.projects .resources-actions input[type=checkbox]:checked::before { transform: translateX(14px); }
+.projects .resources-actions input[type=checkbox]:disabled { cursor: not-allowed; opacity: .6; }
+.projects .icon-button:hover { color: var(--red); }
+.project-versions button:hover { background: var(--soft); }
 .project-name small, .project-versions small { color: var(--muted); font-size: 12px; }
 .projects input[type=checkbox], .project-dialog input[type=checkbox] { accent-color: var(--accent); vertical-align: middle; }
+.project-row > .project-warning { font-size: 12px; }
 .project-warning, .project-name small.project-warning { color: var(--amber); background: var(--amber-soft); border-radius: 6px; padding: 5px 8px; }
 .project-progress { background: var(--soft); padding: 14px; border-radius: 10px; overflow-wrap: anywhere; }
 .project-progress summary { cursor: pointer; font-weight: 600; }
 .project-progress summary span { display: block; margin-top: 6px; font-weight: 400; color: var(--muted); }
 .project-progress p { padding-top: 7px; }
 .project-versions { display: grid; grid-template-columns: minmax(185px, 26%) minmax(0, 1fr); gap: 24px; border-top: 1px solid var(--line); padding-top: 16px; }
-.project-versions button { text-align: left; padding: 12px; display: grid; gap: 6px; border: 0; width: 100%; color: var(--ink); background: transparent; border-radius: 8px; cursor: pointer; }
+.project-versions button { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: left; padding: 12px; display: grid; gap: 6px; border: 0; width: 100%; color: var(--ink); background: transparent; border-radius: 8px; cursor: pointer; }
 .project-versions button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); }
+.project-versions > div:first-child { max-height: 62dvh; overflow-y: auto; }
 .project-manifest h3 { padding: 6px 0 12px; }
 .project-manifest > div { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding: 10px 0; }
 .project-manifest code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
+  .projects .list-filters .search-field { flex: 1; min-width: 145px; }
   .project-versions { grid-template-columns: 100%; }
+  .project-versions > div:first-child { max-height: 25dvh; }
+  .project-row { padding: 14px; }
+  .project-row .resource-icon { display: none; }
   .project-row .resources-actions { flex-basis: 100%; }
 }

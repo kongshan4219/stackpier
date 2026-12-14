@@ -4,12 +4,12 @@ import {
   ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Clock3,
   Cloud, CodeXml, Copy, Cpu, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff,
   FileArchive, FileText, HardDrive, KeyRound, Layers3, LayoutDashboard, Link2, ListTodo,
-  LoaderCircle, LockKeyhole, LogIn, LogOut, MemoryStick, Menu, Monitor, Moon, Network, Package,
+  LoaderCircle, LockKeyhole, LogIn, LogOut, MemoryStick, Menu, Monitor, Moon, Network, Package, PanelLeft,
   Pause, Pencil, Play, PlugZap, Plus, Radio, RefreshCw, Search, Server, ShieldCheck,
   SquareTerminal, Sun, Terminal, Trash2, Upload, UploadCloud, Wifi, WifiOff, X, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { ApiError } from "./api";
 
 const icons: Record<string, LucideIcon> = {
@@ -24,12 +24,25 @@ const icons: Record<string, LucideIcon> = {
   "external-link": ExternalLink, eye: Eye, "eye-off": EyeOff, "file-archive": FileArchive,
   "file-text": FileText, "hard-drive": HardDrive, key: KeyRound, layers: Layers3, link: Link2,
   loader: LoaderCircle, lock: LockKeyhole, "log-in": LogIn, "log-out": LogOut, memory: MemoryStick,
-  menu: Menu, monitor: Monitor, moon: Moon, network: Network, package: Package, pause: Pause, pencil: Pencil,
+  panel: PanelLeft, menu: Menu, monitor: Monitor, moon: Moon, network: Network, package: Package, pause: Pause, pencil: Pencil,
   play: Play, plug: PlugZap, plus: Plus, radio: Radio, refresh: RefreshCw, search: Search,
   server: Server, shield: ShieldCheck, sun: Sun, terminal: Terminal, "square-terminal": SquareTerminal,
   tasks: ListTodo, trash: Trash2, upload: Upload, "upload-cloud": UploadCloud,
   wifi: Wifi, "wifi-off": WifiOff, x: X, zap: Zap,
 };
+
+export function useModal(trigger?: RefObject<HTMLElement | null>) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    // An async preview can temporarily disable (and blur) its trigger.
+    if (document.activeElement === document.body) trigger?.current?.focus({ preventScroll: true });
+    dialog.showModal();
+    // Close before React detaches the dialog so the browser restores focus.
+    return () => dialog.close();
+  }, [trigger]);
+  return ref;
+}
 
 export function Icon({ name, size = 18 }: { name: string; size?: number }) {
   const Glyph = icons[name] ?? Circle;
@@ -53,6 +66,21 @@ const states: Record<string, [label: string, tone: string]> = {
 export function Badge({ value, label }: { value: string; label?: string }) {
   const [text, tone] = states[value] ?? [value || "—", "neutral"];
   return <span className="badge" data-tone={tone}><span aria-hidden="true" />{label ?? text}</span>;
+}
+
+export function SearchField({ label, placeholder, value, onChange }: {
+  label: string; placeholder: string; value: string; onChange: (text: string) => void;
+}) {
+  return <label className="search-field">
+    <Icon name="search" size={16} />
+    <input type="search" aria-label={label} placeholder={placeholder} value={value} onChange={event => onChange(event.target.value)} />
+  </label>;
+}
+
+export function FilterToggle({ label, active, onChange }: { label: string; active: boolean; onChange: (value: boolean) => void }) {
+  return <button type="button" className="button filter-toggle" aria-pressed={active} onClick={() => onChange(!active)}>
+    <Icon name={active ? "check" : "plus"} size={15} />{label}
+  </button>;
 }
 
 export function Empty({ title, description, children }: {
@@ -115,6 +143,11 @@ export function formatDate(value?: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : dateFormat.format(date);
+}
+
+export function hostAddress(server: { host: string; port: number }) {
+  const { host, port } = server;
+  return `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
 }
 
 export function formatSize(bytes?: number | null): string {

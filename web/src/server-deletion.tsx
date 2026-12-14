@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { Dialog } from "./projects";
 import type { Deletion, Server } from "./types";
@@ -60,6 +60,7 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
   const [progress, show] = useState<Deletion>();
   const [notice, inform] = useState("");
   const [error, fail] = useState<unknown>();
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [preview, review] = useState<Preview>();
   const [name, setName] = useState("");
   const [destroyed, declare] = useState(false);
@@ -144,8 +145,8 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
   }
 
   const p = progress ?? server?.deletion;
-  return <div className="servers-feedback">
-    {server && !op && <button className="button danger" disabled={disabled || pending} onClick={() => void confirm(false)}>
+  return <div className="servers-feedback server-removal">
+    {server && !op && <button ref={deleteTrigger} className="button danger" disabled={disabled || pending} onClick={() => void confirm(false)}>
       <Icon name="trash" size={15} />彻底删除
     </button>}
     {p && <details open>
@@ -157,19 +158,21 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
     {notice && <p role="status">{notice}</p>}
     {op && paused && <button className="button" onClick={() => { inform(""); retry(n => n + 1); }}>重新查询</button>}
     <ErrorNotice error={error} />
-    {preview && <Dialog title="彻底删除服务器" close={() => review(undefined)} busy={pending}>
-      <p><strong>{preview.name}</strong> · {preview.host}:{preview.port}</p>
-      <p>以下为管理机记录，未连接目标机。共 {preview.workloads.length} 个工作负载。</p>
-      {preview.workloads.map(w => <p key={w.workload_id}>{w.name}（{w.slug}） · {w.template_name} · {
-        w.uninstalled ? "已卸载，仍有运行数据" : !w.requires_uninstall ? "草稿" : w.deployed_version ? "部署版 " + w.deployed_version + " · " + (observations[w.observed_state] ?? "状态未知") : "首次写入待核实"}</p>)}
-      <p>将清除{preview.data_to_delete.join("、")}。此操作无法撤销。</p>
-      <p>保留{preview.retained_resources.join("、")}。关联模板为{preview.template_names.join("、") || "无"}。</p>
-      {preview.active_tasks.map(task => <p key={task}>活跃任务 {task}</p>)}
-      {preview.blockers.map(b => <p role="alert" key={b.reason}>{b.message}</p>)}
-      <label className="field">输入完整服务器名称以确认<input autoComplete="off" disabled={pending} value={name} onChange={e => setName(e.target.value)} /></label>
-      <label className="servers-checkbox"><input type="checkbox" disabled={pending} checked={destroyed} onChange={e => declare(e.target.checked)} />原服务器已销毁，无法执行卸载</label>
-      <p>{destroyed ? "仅清除管理机记录，不连接原地址，不执行远端卸载。" : "先检查所有实例，再逐个完全卸载。遇到失败立即停止。"}</p>
-      <div className="servers-actions">
+    {preview && <Dialog title="彻底删除服务器" trigger={deleteTrigger} close={() => review(undefined)} busy={pending}>
+      <div className="dialog-body">
+        <p><strong>{preview.name}</strong> · {preview.host}:{preview.port}</p>
+        <p>以下为管理机记录，未连接目标机。共 {preview.workloads.length} 个工作负载。</p>
+        {preview.workloads.map(w => <p key={w.workload_id}>{w.name}（{w.slug}） · {w.template_name} · {
+          w.uninstalled ? "已卸载，仍有运行数据" : !w.requires_uninstall ? "草稿" : w.deployed_version ? "部署版 " + w.deployed_version + " · " + (observations[w.observed_state] ?? "状态未知") : "首次写入待核实"}</p>)}
+        <p>将清除{preview.data_to_delete.join("、")}。此操作无法撤销。</p>
+        <p>保留{preview.retained_resources.join("、")}。关联模板为{preview.template_names.join("、") || "无"}。</p>
+        {preview.active_tasks.map(task => <p key={task}>活跃任务 {task}</p>)}
+        {preview.blockers.map(b => <p role="alert" key={b.reason}>{b.message}</p>)}
+        <label className="field">输入完整服务器名称以确认<input autoComplete="off" disabled={pending} value={name} onChange={e => setName(e.target.value)} /></label>
+        <label className="servers-checkbox"><input type="checkbox" disabled={pending} checked={destroyed} onChange={e => declare(e.target.checked)} />原服务器已销毁，无法执行卸载</label>
+        <p>{destroyed ? "仅清除管理机记录，不连接原地址，不执行远端卸载。" : "先检查所有实例，再逐个完全卸载。遇到失败立即停止。"}</p>
+      </div>
+      <div className="dialog-actions">
         <button className="button" disabled={pending} onClick={() => review(undefined)}>取消</button>
         <button className="button danger" disabled={pending || !preview.delete_token || !!preview.blockers.length || name !== preview.name}
           onClick={() => void confirm(true)}>确认彻底删除</button>

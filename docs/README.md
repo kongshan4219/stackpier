@@ -7,7 +7,8 @@
 | 本次任务 | 先读什么 |
 | --- | --- |
 | 了解项目定位、当前范围与技术栈 | [根 README](../README.md) |
-| 开发 Web 控制台、联调 HTTP API 或复跑浏览器工作流 | [Web README](../web/README.md)、[前端对接说明](../.agents/frontend-integration.md)、[前端测试说明](../web/test/README.md) |
+| 设计或调整控制台页面、组件、主题与交互 | [Web 设计规范](design-system.md)、[Web 开发规范](../web/AGENTS.md) |
+| 开发 Web 控制台、联调 HTTP API 或复跑浏览器工作流 | [Web README](../web/README.md)（[访问控制台与快捷键](../web/README.md#访问控制台)）、[前端对接说明](../.agents/frontend-integration.md)、[前端测试说明](../web/test/README.md) |
 | 浏览已实现功能、按方法或路径筛选 HTTP 接口 | [已实现功能清单（HTML，可在浏览器中打开）](implemented-features.html) |
 | 按改动选择前端、后端、跨端或发布测试，查找命令和通过标准 | [StackPier 测试指南](testing.md) |
 | 明确阶段门、需求变更或接口调整 | [开发流程](development-workflow.md) |
@@ -27,6 +28,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [开发流程](development-workflow.md) | 阶段门、需求与决策、开工与阅读、实现变更、验证与交付。 |
+| [Web 设计规范](design-system.md) | 以 Supabase Design System 为基准的控制台布局、视觉样式、交互与界面检查。 |
 | [工作区与版本管理](workspace.md) | 资源隔离、分支与提交类型、首次提交、本地分支与 worktree 收尾。 |
 | [规范维护](documentation.md) | 事实归属、放置规则、ID 规则、正式文档与过程稿分层、子目录规范维护规则。 |
 

@@ -39,6 +39,20 @@ function renderInventory({ targets = () => [], volumes = () => [], remove = vi.f
   return { refresh: () => view.rerender(inventory(1)) };
 }
 
+it("按卷名筛选本地清单并重置，保留每条记录对应的删除权限", async () => {
+  renderInventory({ volumes: () => [volume, { ...volume, id: "log", state: "in_use", name: "gateway_log" }] });
+  const search = await screen.findByRole("searchbox", { name: "搜索 Docker 卷" });
+  fireEvent.change(search, { target: { value: " LOG " } });
+  expect(screen.getByText("gateway_log")).toBeTruthy();
+  expect(screen.queryByText(volume.name)).toBeNull();
+  expect(screen.queryByRole("button", { name: /^删除卷 / })).toBeNull();
+  fireEvent.change(search, { target: { value: "db" } });
+  expect(screen.getByText("没有匹配的卷")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  expect(screen.getByText(volume.name)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "删除卷 " + volume.name })).toBeTruthy();
+});
+
 it("requires the exact remote path, allows cancellation, and reloads the inventory after a matching receipt", async () => {
   const receipt = deferred<MappingTarget>();
   const remove = vi.fn((_path: string, _options: RequestInit) => receipt.promise);

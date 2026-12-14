@@ -2,8 +2,11 @@ import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "r
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/manrope";
+import "./styles.css";
 import { ApiError, makeApi } from "./api";
 import type { Api } from "./api";
+import { QuickJump } from "./quick-jump";
+import { trackScrollbars } from "./scrollbars";
 import { Overview } from "./overview";
 import { ProjectsPage } from "./projects";
 import { TasksPage } from "./resources";
@@ -12,7 +15,6 @@ import { ServersPage } from "./servers";
 import { clearSavedKey, readSavedKey, saveKey, verifyKey } from "./session";
 import { ErrorNotice, Icon } from "./ui";
 import { VolumesPage } from "./volumes";
-import "./styles.css";
 
 // Keep the sample dataset outside the embedded production bundle.
 const devDemoApi: Api | undefined = import.meta.env.STACKPIER_DEV_DEMO
@@ -35,7 +37,7 @@ type Theme = "light" | "dark";
 
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
-  { label: "部署与运行", pages: ["project-templates", "volumes", "tasks"] },
+  { label: "资源与任务", pages: ["project-templates", "volumes", "tasks"] },
 ];
 
 function readRoute(): Route {
@@ -55,27 +57,30 @@ function initialTheme(): Theme {
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function Brand({ onNavigate }: { onNavigate?: () => void }) {
-  return <a className="brand" href="#/overview" aria-label="StackPier 总览" onClick={onNavigate}>
-    <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
-    <span><strong>StackPier</strong><small>基础设施控制台</small></span>
-  </a>;
+const destinations = navigation.flatMap(group => group.pages.map(path => ({ path, ...pages[path], note: group.label })));
+
+function Brand() {
+  return <span className="brand"><img src="/mark.svg" width="30" height="30" alt="" /><strong>StackPier</strong></span>;
 }
 
 function Sidebar({ active, connected, status, onNavigate }: { active: Page; connected: boolean; status: string; onNavigate?: () => void }) {
   return <>
-    <div className="sidebar-brand"><Brand onNavigate={onNavigate} /></div>
+    <div className="sidebar-brand">
+      <a href="#/overview" aria-label="StackPier 总览" onClick={onNavigate}><Brand /></a>
+      {onNavigate && <button className="icon-button" aria-label="关闭导航" onClick={onNavigate}><Icon name="x" /></button>}
+    </div>
     <nav className="navigation" aria-label="主导航">
       {navigation.map((group) => <div className="nav-group" key={group.label}><p>{group.label}</p>
-        {group.pages.map((page) => <a href={"#/" + page} key={page} aria-current={active === page ? "page" : undefined} onClick={onNavigate}>
-          <Icon name={pages[page].icon} size={19} /><span>{pages[page].title}</span>{active === page && <span className="nav-active-dot" />}
+        {group.pages.map((page) => <a href={"#/" + page} key={page} title={pages[page].title}
+          aria-label={pages[page].title} aria-current={active === page ? "page" : undefined} onClick={onNavigate}>
+          <Icon name={pages[page].icon} size={17} /><span>{pages[page].title}</span>
         </a>)}
       </div>)}
     </nav>
-    <div className="sidebar-footer">
-      <span className="environment-icon"><Icon name={connected ? "plug" : "monitor"} size={17} /></span>
-      <span><strong>当前工作空间</strong><small>{status}</small></span>
-      <i data-live={connected} aria-hidden="true" />
+    <div className="sidebar-scene" aria-hidden="true" />
+    <div className="sidebar-footer" title={status}>
+      <span className="environment-icon"><Icon name={connected ? "shield" : "monitor"} /></span>
+      <span><strong>{connected ? location.host : "本地演示"}</strong><small><i />{status}</small></span>
     </div>
   </>;
 }
@@ -117,22 +122,24 @@ function AccessKeyDialog({ onDemo, onConnected, sessionExpired }: {
   }
 
   return <dialog className="modal connect-dialog" ref={modal} closedby="none" aria-labelledby="connect-title" onCancel={(event) => event.preventDefault()}>
+    <div className="connect-art" aria-hidden="true">
+      <Brand />
+      <p>基础设施控制台</p>
+      <div className="connect-scene" />
+    </div>
     <form onSubmit={connect}>
-      <div className="dialog-heading">
-        <span className="stat-icon" data-color="indigo"><Icon name="key" size={21} /></span>
-      </div>
       <h2 id="connect-title">输入访问密钥</h2>
-      <p>{sessionExpired ? "当前密钥已失效。请输入新的访问密钥。" : "请输入此 StackPier 实例 config.json 中的 master_key。"}</p>
-      <label className="field">访问密钥<span className="password-field">
-        <input name="key" type={visible ? "text" : "password"} autoComplete="off" spellCheck={false} autoCapitalize="none" placeholder="输入 master_key" required autoFocus />
+      <p>{sessionExpired ? "当前密钥已失效。请输入新的访问密钥。" : <>使用实例 <code>config.json</code> 中的 <code>master_key</code> 连接控制台。</>}</p>
+      <label className="field" htmlFor="access-key">访问密钥</label>
+      <div className="password-field">
+        <Icon name="key" size={17} />
+        <input id="access-key" name="key" type={visible ? "text" : "password"} autoComplete="off" spellCheck={false} autoCapitalize="none" placeholder="输入 master_key" required autoFocus />
         <button type="button" className="icon-button" aria-label={visible ? "隐藏访问密钥" : "显示访问密钥"} onClick={() => setVisible((previous) => !previous)}><Icon name={visible ? "eye-off" : "eye"} size={17} /></button>
-      </span></label>
-      <p>验证通过后，此浏览器会记住密钥。退出会话会清除保存的密钥。</p>
+      </div>
       <ErrorNotice error={error} />
-      <footer className="dialog-actions">
-        {devDemoApi && <button type="button" className="button" disabled={busy} onClick={onDemo}>浏览只读演示</button>}
-        <button type="submit" className="button primary" disabled={busy}><Icon name="key" size={16} />{busy ? "正在验证…" : "验证密钥"}</button>
-      </footer>
+      <button type="submit" className="button primary" disabled={busy}>{busy ? "正在验证…" : "验证密钥"}<Icon name={busy ? "loader" : "arrow-right"} size={17} /></button>
+      {devDemoApi && <button type="button" className="button demo-button" disabled={busy} onClick={onDemo}><Icon name="monitor" size={16} />浏览只读演示</button>}
+      <small><Icon name="lock" size={14} />验证后密钥将保存在此浏览器，退出会话时清除。</small>
     </form>
   </dialog>;
 }
@@ -146,6 +153,8 @@ function App() {
   const [demo, setDemo] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [collapsed, setCollapsed] = useState(false);
+  const [jumpOpen, setJumpOpen] = useState(false);
   const sidebar = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const activeSession = useRef<Session>(null);
@@ -153,6 +162,8 @@ function App() {
   const restoring = Boolean(restoringKey);
   const status = restoring ? "正在验证密钥" : connected ? "密钥已验证" : devDemoApi && demo ? "只读演示" : "等待验证";
   const current = pages[route.page];
+
+  useEffect(trackScrollbars, []);
 
   useEffect(() => {
     const update = () => {
@@ -222,6 +233,18 @@ function App() {
     }, session.abort.signal);
   }, [session, demo]);
 
+  useEffect(() => {
+    if (!api) { setJumpOpen(false); return; }
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k" || event.isComposing) return;
+      if (document.querySelector("dialog[open]") && !jumpOpen) return;
+      event.preventDefault();
+      setJumpOpen(!jumpOpen);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [api, jumpOpen]);
+
   function startSession(token: string) {
     saveKey(token);
     activateSession(token);
@@ -245,39 +268,50 @@ function App() {
   const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, tasks: TasksPage };
   const View = views[route.page];
 
-  return <>
-    <a className="skip-link" href="#main-content" onClick={(event) => { event.preventDefault(); heading.current?.focus(); }}>跳到主要内容</a>
+  if (!api) return <main className="access-screen">
+    {restoreError != null ? <div className="restore-feedback panel">
+      <ErrorNotice error={restoreError} />
+      <div className="restore-actions">
+        <button type="button" className="button" onClick={retryRestore}><Icon name="refresh" size={16} />重试验证</button>
+        <button type="button" className="button ghost" onClick={stopSession}>清除已保存密钥</button>
+      </div>
+    </div> : restoring ? <p className="muted" role="status">正在验证已保存的访问密钥…</p>
+      : <AccessKeyDialog onDemo={() => { setSessionExpired(false); setDemo(true); }} onConnected={startSession} sessionExpired={sessionExpired} />}
+  </main>;
+
+  const toggleLabel = collapsed ? "展开侧栏" : "收起侧栏";
+  const themeLabel = theme === "light" ? "切换深色主题" : "切换浅色主题";
+  return <div className="console" data-collapsed={collapsed}>
+    <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); heading.current?.focus(); }}>跳到主要内容</a>
     <aside className="desktop-sidebar"><Sidebar active={route.page} connected={connected} status={status} /></aside>
-    <dialog className="mobile-sidebar" ref={sidebar} aria-label="导航菜单" onClick={(event) => { if (event.currentTarget === event.target) sidebar.current?.close(); }}>
+    <dialog className="mobile-sidebar" ref={sidebar} aria-label="导航菜单" onClick={event => { if (event.currentTarget === event.target) sidebar.current?.close(); }}>
       <div className="mobile-sidebar-inner"><Sidebar active={route.page} connected={connected} status={status} onNavigate={() => sidebar.current?.close()} /></div>
     </dialog>
     <div className="workspace">
       <header className="topbar">
-        <div className="breadcrumbs"><button type="button" className="icon-button menu-toggle" aria-label="打开导航" onClick={() => sidebar.current?.showModal()}><Icon name="menu" size={21} /></button>
-          <span className="breadcrumb-root">{route.id ? <a href={"#/" + route.page}>{current.title}</a> : "工作空间"}</span><Icon name="chevron-right" size={13} /><span>{route.id && route.page === "volumes" ? "按服务器" : route.id ? "详情" : current.title}</span>
+        <div className="breadcrumbs">
+          <button className="icon-button menu-toggle" aria-label="打开导航" onClick={() => sidebar.current?.showModal()}><Icon name="menu" size={21} /></button>
+          <button className="icon-button sidebar-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon name="panel" size={19} /></button>
+          <span className="crumb-group">{navigation.find(group => group.pages.includes(route.page))?.label}</span>
+          {route.id && route.page !== "volumes" && <a href={"#/" + route.page}>{current.title}</a>}
+          <h1 ref={heading} tabIndex={-1}>{route.id ? current.detail : current.title}</h1>
         </div>
         <div className="top-actions">
-          <span className="mode-label" data-live={connected}><i />{status}</span>
-          <button type="button" className="icon-button theme-button" title={theme === "light" ? "切换深色主题" : "切换浅色主题"} aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"} onClick={() => setTheme((previous) => previous === "light" ? "dark" : "light")}><Icon name={theme === "light" ? "moon" : "sun"} size={18} /></button>
-          {connected && <button type="button" className="button disconnect-button" onClick={stopSession}><Icon name="log-out" size={16} /><span>退出会话</span></button>}
-          {devDemoApi && demo && <button type="button" className="button primary" onClick={() => setDemo(false)}><Icon name="key" size={16} />输入访问密钥</button>}
+          <button className="jump-button" aria-label="快速跳转" aria-keyshortcuts="Control+k Meta+k" onClick={() => setJumpOpen(true)}>
+            <Icon name="search" size={15} /><span>快速跳转</span><kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
+          </button>
+          {route.page !== "tasks" && <button className="icon-button" title="刷新" aria-label="刷新" onClick={() => setRefresh(value => value + 1)}><Icon key={refresh} name="refresh" size={17} /></button>}
+          <button className="icon-button" title={themeLabel} aria-label={themeLabel} onClick={() => setTheme(theme === "light" ? "dark" : "light")}><Icon name={theme === "light" ? "moon" : "sun"} /></button>
+          {connected ? <button className="button session-button" title="退出会话" aria-label="退出会话" onClick={stopSession}><Icon name="log-out" size={16} /><span>退出会话</span></button>
+            : <button className="button session-button" title="输入访问密钥" aria-label="输入访问密钥" onClick={() => setDemo(false)}><Icon name="key" size={16} /><span>输入访问密钥</span></button>}
         </div>
       </header>
       <main className="main-content" id="main-content">
-        <div className="page-heading"><h1 ref={heading} tabIndex={-1}>{route.id ? current.detail : current.title}</h1>{api && <button type="button" className="button refresh-button" onClick={() => setRefresh((value) => value + 1)}><Icon name="refresh" size={16} />刷新</button>}</div>
-        {restoreError != null && <div className="restore-feedback">
-          <ErrorNotice error={restoreError} />
-          <div className="restore-actions">
-            <button type="button" className="button" onClick={retryRestore}><Icon name="refresh" size={16} />重试验证</button>
-            <button type="button" className="button ghost" onClick={stopSession}>清除已保存密钥</button>
-          </div>
-        </div>}
-        {restoring ? <p className="muted" role="status">正在验证已保存的访问密钥…</p>
-          : api && <View key={[route.page, route.id ?? ""].join(":")} api={api} refresh={refresh} selectedId={route.id} readOnly={!connected} />}
+        <View key={[route.page, route.id ?? ""].join(":")} api={api} refresh={refresh} selectedId={route.id} readOnly={!connected} />
       </main>
     </div>
-    {!api && !restoring && restoreError == null && <AccessKeyDialog onDemo={() => { setSessionExpired(false); setDemo(true); }} onConnected={startSession} sessionExpired={sessionExpired} />}
-  </>;
+    {jumpOpen && <QuickJump api={api} pages={destinations} close={() => setJumpOpen(false)} />}
+  </div>;
 }
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

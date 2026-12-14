@@ -1,8 +1,14 @@
-.volumes-page { display: grid; gap: 16px; min-width: 0; }
+.volumes-page { display: grid; gap: var(--gutter); min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .volumes-toolbar, .volumes-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
-.volumes-toolbar .field { width: min(100%, 340px); }
+.volumes-toolbar { justify-content: space-between; align-items: center; }
+.volumes-toolbar .field { display: flex; align-items: center; gap: 16px; width: min(100%, 400px); }
+.volumes-toolbar label, .volume-name { display: inline-flex; gap: 8px; align-items: center; }
+.volumes-toolbar label { flex: none; }
+.volumes-toolbar svg, .volume-name svg { color: var(--teal); flex: none; }
+.volume-name { max-width: 100%; }
 .volumes-toolbar .text-link { min-height: 36px; }
-.volumes-actions { align-items: center; }
+.volumes-actions { align-items: center; max-width: 100%; gap: 8px; }
+.volumes-actions .search-field { width: min(100%, 220px); }
 .volumes-message { margin: 0 16px 12px; }
 .volumes-message .error-notice { margin-bottom: 0; }
 .volumes-message > button { margin-top: 7px; }
@@ -16,3 +22,21 @@
 .volumes-dialog dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; }
 .volumes-dialog dt { color: var(--muted); }
 .volumes-dialog dd { margin: 0; overflow-wrap: anywhere; }
+
+.volumes-inventory { container-type: inline-size; }
+@media (max-width: 620px) {
+  .volumes-toolbar { gap: 10px; }
+  .volumes-actions { width: 100%; }
+  .volumes-actions .search-field { flex: 1 0 140px; }
+}
+@container (max-width: 620px) {
+  .volumes-table table, .volumes-table tbody { display: block; min-width: 0; }
+  .volumes-table thead { position: absolute; clip-path: inset(50%); height: 1px; width: 1px; overflow: hidden; }
+  .volumes-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 9px; padding: 15px; border-top: 1px solid var(--border); }
+  .volumes-table .data-table tr td { padding: 0; border: none; }
+  .volumes-table td:nth-child(n+3) { grid-column: 1/-1; font-size: 13px; }
+  .volumes-table td[data-label] { display: grid; grid-template-columns: 90px minmax(0, 1fr); }
+  .volumes-table td[data-label]::before { content: attr(data-label); color: var(--muted); }
+  .volumes-table td > small { grid-column: 2; }
+  .volumes-mounts summary { white-space: normal; }
+}

@@ -122,10 +122,13 @@ const tasks: Task[] = [
 
 function sample(host: Server, minutes: number, index: number): Metric {
   const usedDisk = (host.id === "edge" ? 39 : 63) * gib;
+  const phase = index + servers.indexOf(host) * 13;
+  const cpu = 28 + 9 * Math.sin(phase / 3) + 6 * Math.sin(phase * 1.8) + 35 * Math.max(0, Math.cos(phase / 2.7)) ** 8;
+  const memory = 0.57 + Math.sin(phase / 7) * 0.08 + Math.cos(phase / 3) * 0.035;
   return {
-    id: index, server_id: host.id, collected_at: at(minutes), cpu_percent: Math.round(21 + (Math.sin(index * 1.8) + 1) * 12 + (index % 5) * 2),
+    id: index, server_id: host.id, collected_at: at(minutes), cpu_percent: Math.round(cpu),
     load_1: 0.68, load_5: 0.57, load_15: 0.61,
-    mem_used_bytes: Math.round(host.memory_total_bytes * (0.43 + Math.sin(index / 3) * 0.04)), mem_total_bytes: host.memory_total_bytes,
+    mem_used_bytes: Math.round(host.memory_total_bytes * memory), mem_total_bytes: host.memory_total_bytes,
     disk_used_bytes: usedDisk, disk_total_bytes: 160 * gib, uptime_sec: 984002,
     disks: [{ device: "/dev/vda1", mount_point: "/", fs_type: "ext4", used_bytes: usedDisk, total_bytes: 160 * gib, avail_bytes: 160 * gib - usedDisk, used_percent: usedDisk / (160 * gib) * 100 }],
     net_rx_bytes_per_sec: 51_920 + index * 215, net_tx_bytes_per_sec: 19_407 + index * 240,
@@ -143,10 +146,23 @@ function find<T extends { id: string }>(data: T[], id: string): T {
 }
 
 const exampleVersion = demoTime - 60 * 60_000;
-const instances = workloads.filter(w => w.type === "binary").map(w => ({
-  ...w, template_name: "worker", latest_version: exampleVersion, synced_version: exampleVersion,
+const instances = workloads.filter(w => w !== preview).map(w => ({
+  ...w, template_name: w.slug, latest_version: exampleVersion, synced_version: exampleVersion,
   deployed_version: exampleVersion, remote_touched: true, uninstalled: false, start_block_reason: null,
-  spec_json: { executable: "bin/worker", working_dir: ".", args: [], restart_policy: "on-failure" }, env_json: {},
+  spec_json: w.type === "docker_compose" ? { compose_file: "compose.yaml" }
+    : w.type === "binary" ? { executable: "bin/worker", working_dir: ".", args: [], restart_policy: "on-failure" }
+    : { exec_start: "/bin/sh ./run.sh", working_dir: ".", ...(w.type === "systemd_timer" && {
+      persistent: true, schedule_type: "cron", schedule: "0 3 * * *",
+    }) },
+  compose_services: w.type === "docker_compose" ? [{ service: w.slug, containers: [
+    { name: w.slug + "-1", state: "running", health: "healthy", exit_code: null },
+  ] }] : null,
+  env_json: {},
+}));
+
+const templates = instances.map(w => ({
+  template_name: w.template_name, latest_version: exampleVersion, directory_missing: false,
+  deployment_relations_verified: true, has_updates: w.id === "web", locked: false, auto_scan: w.type === "docker_compose",
 }));
 
 function readFixture(path: string): Envelope<unknown> {
@@ -161,14 +177,14 @@ function readFixture(path: string): Envelope<unknown> {
       if (section === "metrics") {
         if (!host.last_seen_at) return action === "latest" ? { data: null } : list([]);
         const minutes = host.status === "offline" ? 28 : 1;
-        if (action === "latest") return { data: sample(host, minutes, 23) };
+        if (action === "latest") return { data: sample(host, minutes, 168) };
         const from = new Date(searchParams.get("from") ?? at(60)).getTime();
         const to = new Date(searchParams.get("to") ?? at(0)).getTime();
-        const history = Array.from({ length: 24 }, (_, index) => sample(host, minutes + (23 - index) * 2, index));
-        return list(history.filter((point) => {
-          const collected = Date.parse(point.collected_at);
-          return collected >= from && collected <= to;
-        }));
+        const step = Math.max(1, parseInt(searchParams.get("step") ?? "60", 10) / 60);
+        const count = Math.min(169, Math.ceil((to - from) / (step * 60_000)));
+        const history = Array.from({ length: count }, (_, index) =>
+          sample(host, minutes + (count - 1 - index) * step, 169 - count + index));
+        return list(history.filter(point => Date.parse(point.collected_at) >= from));
       }
       if (section === "mapping-targets" && !action) return list(mappingTargets.filter((target) => target.server_id === id));
       if (section === "docker-volumes") {
@@ -194,13 +210,15 @@ function readFixture(path: string): Envelope<unknown> {
       return list(instances.filter((item) => (!serverId || item.server_id === serverId) && (!type || item.type === type)));
     }
     case "project-templates": {
-      const template = { template_name: "worker", latest_version: exampleVersion, directory_missing: false,
-        deployment_relations_verified: true, has_updates: false, locked: false, auto_scan: false };
-      if (!id) return list([template]);
-      if (id !== template.template_name) throw new ApiError(404, "NOT_FOUND", "未找到演示模板。");
+      if (!id) return list(templates);
+      const template = templates.find(t => t.template_name === id);
+      if (!template) throw new ApiError(404, "NOT_FOUND", "未找到演示模板。");
       if (section !== "versions") return { data: template };
       if (!action) return list([{ version: exampleVersion, state: "complete" }]);
-      return { data: { entries: [{ path: "bin", type: "directory" }, { path: "bin/worker", type: "file" }] } };
+      const type = find(instances, id).type;
+      const entries = type === "binary" ? [{ path: "bin", type: "directory" }, { path: "bin/worker", type: "file" }]
+        : [{ path: type === "docker_compose" ? "compose.yaml" : "run.sh", type: "file" }];
+      return { data: { entries } };
     }
     case "artifacts": return id ? { data: find(artifacts, id) } : list(artifacts);
     case "tasks": {

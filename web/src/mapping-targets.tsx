@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { jsonBody } from "./api";
 import type { Api } from "./api";
 import { useQuery } from "./query";
 import { useResourceOperation } from "./resource-operation";
 import type { MappingTarget, Server } from "./types";
-import { Badge, Empty, ErrorNotice, formatDate, Icon, mappingDeleteResultLabels, mappingKindLabels } from "./ui";
+import { Badge, Empty, ErrorNotice, formatDate, Icon, mappingDeleteResultLabels, mappingKindLabels, useModal } from "./ui";
 import "./mapping-targets.css";
 
 type Candidate = { target: MappingTarget; action: "remote" | "record" };
@@ -107,21 +107,18 @@ function MappingReferences({ target }: { target: MappingTarget }) {
 function ConfirmDelete({ candidate: { target, action }, server, blocked, onConfirm, onCancel }: {
   candidate: Candidate; server: TargetServer; blocked: boolean; onConfirm: (path: string) => void; onCancel: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModal();
   const [confirmation, setConfirmation] = useState("");
   const remote = action === "remote";
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
   return <dialog ref={dialog} className="modal volumes-dialog" aria-labelledby="mapping-delete-title" onCancel={(event) => { event.preventDefault(); onCancel(); }}>
     <h2 id="mapping-delete-title">{remote ? "删除远端内容" : "删除本地历史记录"}</h2>
-    <dl><dt>服务器</dt><dd>{server.name} · {server.host}</dd><dt>目标{mappingKindLabels[target.kind]}</dt><dd><code>{target.target_path}</code></dd></dl>
-    {remote ? <>
-      <p>{target.kind === "directory" ? "将递归删除该目录当前的全部内容，包括同步后新增的文件和子目录。" : "将删除该路径的远端文件。"}删除成功后保留本地历史。</p>
-      <label className="field mapping-confirm">输入完整目标路径以确认<input className="mono" autoComplete="off" spellCheck={false} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
-    </> : <p>仅清理本地映射历史，远端内容保留。清理后无法再通过这条记录删除远端内容。</p>}
+    <div className="dialog-body">
+      <dl><dt>服务器</dt><dd>{server.name} · {server.host}</dd><dt>目标{mappingKindLabels[target.kind]}</dt><dd><code>{target.target_path}</code></dd></dl>
+      {remote ? <>
+        <p>{target.kind === "directory" ? "将递归删除该目录当前的全部内容，包括同步后新增的文件和子目录。" : "将删除该路径的远端文件。"}删除成功后保留本地历史。</p>
+        <label className="field mapping-confirm">输入完整目标路径以确认<input className="mono" autoComplete="off" spellCheck={false} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+      </> : <p>仅清理本地映射历史，远端内容保留。清理后无法再通过这条记录删除远端内容。</p>}
+    </div>
     <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={onCancel}>取消</button>
       <button type="button" className="button danger" disabled={blocked || (remote && confirmation !== target.target_path)} onClick={() => onConfirm(confirmation)}>{remote ? "确认删除远端内容" : "确认删除历史记录"}</button></div>
   </dialog>;

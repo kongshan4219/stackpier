@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
 import { ProjectEditor, kinds } from "./instance-editor";
@@ -6,7 +6,7 @@ import type { ProjectWorkload } from "./instance-editor";
 import { Dialog } from "./projects";
 import { useQuery } from "./query";
 import type { Task } from "./types";
-import { TimerShutdown, actionLabels, Badge, Empty, ErrorNotice, formatDate, Icon } from "./ui";
+import { TimerShutdown, actionLabels, Badge, Empty, ErrorNotice, FilterToggle, formatDate, Icon, SearchField } from "./ui";
 import "./instance-workloads.css";
 
 type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
@@ -67,29 +67,58 @@ export function WorkloadsPage(props: Props) {
 }
 
 function List({ api, refresh, readOnly }: Props) {
+  const [search, setSearch] = useState("");
+  const [kind, setKind] = useState("");
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [adding, add] = useState(false);
   const query = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<ProjectWorkload[]>("/workloads", { signal })).data, [api]), refresh);
-  return <section className="panel resources-panel instance-panel">
-    <header className="resources-toolbar"><h2>工作负载列表</h2>
+  const term = search.trim().toLowerCase();
+  const visible = query.data?.filter(item => (!pendingOnly || item.has_pending_changes) && (!kind || item.type === kind) && (!term ||
+    [item.name, item.slug, item.template_name, item.server_id].some(field => field.toLowerCase().includes(term))));
+  return <section className="collection instance-panel">
+    <header className="page-heading">
+      <div><h2>工作负载列表</h2>{visible && <span className="count">{visible.length}</span>}</div>
       <button className="button primary" disabled={readOnly} onClick={() => add(true)}><Icon name="plus" />新建工作负载</button>
     </header>
+    <div className="list-filters">
+      <SearchField label="搜索工作负载" placeholder="名称、标识、模板或服务器 ID" value={search} onChange={setSearch} />
+      <select aria-label="筛选负载类型" value={kind} onChange={event => setKind(event.target.value)}>
+        <option value="">全部类型</option>
+        {Object.entries(kinds).map(([value, name]) => <option value={value} key={value}>{name}</option>)}
+      </select>
+      <FilterToggle label="仅待部署" active={pendingOnly} onChange={setPendingOnly} />
+      {(term || kind || pendingOnly) && <button className="button ghost" onClick={() => { setSearch(""); setKind(""); setPendingOnly(false); }}>重置筛选</button>}
+    </div>
     <ErrorNotice error={query.error} />
     {query.loading && !query.data && <p role="status">正在读取工作负载…</p>}
     {query.data?.length === 0 && <Empty title="暂无工作负载" description="从项目模板创建服务或定时任务，先保存草稿，再预览部署。" />}
-    {query.data?.map(item => <div className="project-row" key={item.id}>
-      <div className="project-name">
-        <a href={"#" + pathFor(item.id)} className="resources-link">{item.name}</a>
-        <small>{kinds[item.type]} · {item.slug} · {item.template_name}</small>
-        <a href={"#/servers/" + item.server_id} className="muted">{item.server_id}</a>
-      </div>
-      <Versions item={item} />
-      <div className="instance-status">
-        <Badge value={item.observed_state} label={label(item)} />
-        {item.start_block_reason ? <small className="project-warning">需重新部署</small>
-          : item.has_pending_changes && <small>配置待部署</small>}
-      </div>
-    </div>)}
+    {!!query.data?.length && !visible?.length && <Empty title="没有匹配的工作负载" />}
+    {!!visible?.length && <div className="panel table-scroll instance-table">
+      <table className="data-table" aria-label="工作负载列表">
+        <thead><tr>{["工作负载", "状态", "项目模板", "服务器", "已部署版本"].map(label =>
+          <th scope="col" key={label}>{label}</th>)}</tr></thead>
+        <tbody>{visible.map(item => <tr key={item.id}>
+          <td><div className="resource-name">
+            <span className="resource-icon"><Icon name={item.type === "systemd_timer" ? "clock" : item.type === "docker_compose" ? "box" : "square-terminal"} size={17} /></span>
+            <div className="project-name"><a href={"#" + pathFor(item.id)} className="resources-link">{item.name}</a>
+              <small>{kinds[item.type]} · {item.slug}</small></div>
+          </div></td>
+          <td><div className="instance-status">
+            <Badge value={item.observed_state} label={label(item)} />
+            {item.start_block_reason ? <small className="project-warning">需重新部署</small>
+              : item.has_pending_changes && <small className="project-warning">配置待部署</small>}
+          </div></td>
+          <td><a className="instance-location" aria-label={"查看模板 " + item.template_name} href={"#/project-templates/" + encodeURIComponent(item.template_name)}><Icon name="package" size={14} />{item.template_name}</a></td>
+          <td><a className="instance-location" aria-label={"查看服务器 " + item.server_id} href={"#/servers/" + encodeURIComponent(item.server_id)}><Icon name="server" size={14} />{item.server_id}</a></td>
+          <td><details className="row-versions">
+            <summary aria-label={item.name + " 版本信息，已部署 " + (item.deployed_version ?? "—")}>
+              <span>已部署版本</span><code>{item.deployed_version ?? "—"}</code><Icon name="chevron-down" size={14} />
+            </summary><Versions item={item} />
+          </details></td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
     {adding && <ProjectEditor api={api} close={() => add(false)} saved={item => {
       add(false); window.location.hash = pathFor(item.id);
     }} />}
@@ -118,6 +147,8 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   const query = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<ProjectWorkload>(path, { signal })).data, [api, path]), refresh + "/" + revision);
   const w = query.data;
+  const deployTrigger = useRef<HTMLButtonElement>(null);
+  const logsTrigger = useRef<HTMLButtonElement>(null);
   const [dialog, open] = useState("");
   const [plan, review] = useState<Preview>();
   const [logs, setLogs] = useState("");
@@ -183,43 +214,48 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   const timer = w?.type === "systemd_timer";
   const actionName = (name: string) => timer && name === "start" ? "启用计划" : timer && name === "stop" ? "停用计划" : actionLabels[name];
   const control = (name: string) => <button key={name} className="button" disabled={disabled || (name !== "stop" && !!w?.start_block_reason)}
-    onClick={() => action(name)}>{actionName(name)}</button>;
+    onClick={() => action(name)}><Icon name={name === "stop" ? "pause" : name === "restart" ? "refresh" : "play"} size={14} />{actionName(name)}</button>;
 
   return <section className="panel resources-panel instance-panel">
     <header className="resources-toolbar"><h2>{w?.name ?? "工作负载详情"}</h2>
-      <a className="button" href="#/workloads">返回列表</a></header>
+      <a className="button" href="#/workloads"><Icon name="arrow-left" size={16} />返回列表</a></header>
     <ErrorNotice error={error ?? query.error} />
     {w && <>
       <div className="instance-meta"><Badge value={w.observed_state} label={label(w)} />
         <span>{kinds[w.type]} · {w.slug}</span>
-        <a className="resources-link" href={"#/project-templates/" + encodeURIComponent(w.template_name)}>{w.template_name}</a>
-        <a className="resources-link" href={"#/servers/" + w.server_id}>{w.server_id}</a>
+        <a className="resources-link" href={"#/project-templates/" + encodeURIComponent(w.template_name)}><Icon name="package" size={15} />{w.template_name}</a>
+        <a className="resources-link" href={"#/servers/" + encodeURIComponent(w.server_id)}><Icon name="server" size={15} />{w.server_id}</a>
       </div>
       <Versions item={w} />
-      <div className="instance-summary">
-        <p>配置修订 {w.config_revision} · 已发布 {w.deployed_revision || "—"} {w.has_pending_changes && <Badge value="pending" label="配置待部署" />}</p>
-        {compose ? <p>Compose 文件 <code>{w.spec_json.compose_file}</code> · 操作应用于整个项目</p> : <p>{w.type === "binary" ? "程序" : "命令"} <code>{w.spec_json.executable ?? w.spec_json.exec_start}</code> · 工作目录 <code>{w.spec_json.working_dir}</code></p>}
-        {timer && <p>{w.spec_json.schedule_type === "cron" ? "Cron" : "OnCalendar"} <code>{w.spec_json.schedule}</code> · {w.spec_json.persistent ? "错过后补跑" : "不补跑"}</p>}
-        <p>部署后{timer ? w.desired_state === "enabled" ? "启用计划" : "停用计划" : w.desired_state === "running" ? "运行" : "停止"} · 最近观测 {formatDate(w.last_synced_at)}</p>
-        {w.description && <p>{w.description}</p>}
-        {validated && <p role="status">已按版本 {validated} 校验并保存。</p>}
-      </div>
+      <dl className="instance-summary">
+        <div><dt>配置修订</dt><dd>{w.config_revision} · 已发布 {w.deployed_revision || "—"} {w.has_pending_changes && <Badge value="pending" label="配置待部署" />}</dd></div>
+        <div><dt>部署后状态</dt><dd>{timer ? w.desired_state === "enabled" ? "启用计划" : "停用计划" : w.desired_state === "running" ? "运行" : "停止"}</dd></div>
+        <div><dt>最近观测</dt><dd>{formatDate(w.last_synced_at)}</dd></div>
+        {compose ? <div><dt>Compose 文件</dt><dd><code>{w.spec_json.compose_file}</code> · 操作应用于整个项目</dd></div> : <>
+          <div><dt>{w.type === "binary" ? "程序" : "命令"}</dt><dd><code>{w.spec_json.executable ?? w.spec_json.exec_start}</code></dd></div>
+          <div><dt>工作目录</dt><dd><code>{w.spec_json.working_dir}</code></dd></div>
+        </>}
+        {timer && <div><dt>{w.spec_json.schedule_type === "cron" ? "Cron" : "OnCalendar"}</dt>
+          <dd><code>{w.spec_json.schedule}</code> · {w.spec_json.persistent ? "错过后补跑" : "不补跑"}</dd></div>}
+        {w.description && <div className="description"><dt>备注</dt><dd>{w.description}</dd></div>}
+      </dl>
+      {validated && <p role="status">已按版本 {validated} 校验并保存。</p>}
       {compose && live && <ComposeServices item={w} />}
       {w.start_block_reason && <p className="project-warning" role="alert">
         {w.start_block_reason === "sync_incomplete" ? "同步未完成" : "无法核实已发布配置"}
         {w.sync_target_version && " · 目标版本 " + w.sync_target_version}，请重新部署后再{timer ? "启用计划或立即触发" : "启动或重启"}。
       </p>}
-      <div className="resources-actions">
-        <button className="button primary" disabled={disabled} onClick={() => void perform(async () => {
+      <div className="resources-actions instance-controls">
+        <button ref={deployTrigger} className="button primary" disabled={disabled} onClick={() => void perform(async () => {
           review((await api<Preview>(path + "/deploy-preview", { method: "POST" })).data); open("preview");
-        })}>预览部署</button>
-        <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => open("edit")}>编辑配置</button>
+        })}><Icon name="upload-cloud" size={16} />预览部署</button>
+        <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
         {live && <>
           {["start", "stop", timer ? "trigger" : "restart"].map(control)}
           <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => void perform(async () => {
             query.replace((await api<ProjectWorkload>(path + "/sync", { method: "POST" })).data);
           })}>刷新状态</button>
-          <button className="button" disabled={busy} onClick={() => readLogs("")}>查看日志</button>
+          <button ref={logsTrigger} className="button" disabled={busy} onClick={() => readLogs("")}><Icon name="terminal" size={16} />查看日志</button>
         </>}
         <button className="button danger" disabled={disabled} onClick={() => open(w.remote_touched ? "remove" : "delete")}>
           {w.remote_touched ? "卸载" : "删除草稿"}</button>
@@ -236,27 +272,32 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       {dialog === "edit" && <ProjectEditor item={w} api={api} close={close} saved={item => {
         query.replace(item); setValidated(item.validated_version); close();
       }} />}
-      {dialog === "preview" && plan && <Dialog title="部署预览" busy={busy} close={close}>
-        <Review plan={plan} compose={compose} />
+      {dialog === "preview" && plan && <Dialog sheet trigger={deployTrigger} title="部署预览" busy={busy} close={close}>
+        <div className="dialog-body"><Review plan={plan} compose={compose} /></div>
         <footer className="dialog-actions"><button className="button" disabled={busy} onClick={close}>取消</button>
           {plan.deploy_token && !plan.conflicts.length && <button className="button primary" disabled={busy}
             onClick={() => action("deploy", { deploy_token: plan.deploy_token })}>确认部署</button>}</footer>
       </Dialog>}
-      {dialog === "logs" && <Dialog title="服务日志" busy={busy} close={close}>
-        {compose && <label className="field">筛选服务<select disabled={busy} value={filter} onChange={event => readLogs(event.target.value)}>
-          <option value="">全部服务</option>{w.compose_services?.map(s => <option key={s.service}>{s.service}</option>)}
-        </select></label>}
-        <pre className="resources-output mono">{logs || "暂无日志"}</pre></Dialog>}
+      {dialog === "logs" && <Dialog sheet trigger={logsTrigger} title="服务日志" busy={busy} close={close}>
+        <div className="dialog-body">
+          {compose && <label className="field">筛选服务<select disabled={busy} value={filter} onChange={event => readLogs(event.target.value)}>
+            <option value="">全部服务</option>{w.compose_services?.map(s => <option key={s.service}>{s.service}</option>)}
+          </select></label>}
+          <pre className="resources-output mono">{logs || "暂无日志"}</pre>
+        </div>
+      </Dialog>}
       {dialog === "delete" && <Dialog title="删除草稿" busy={busy} close={close}>
-        <p>删除「{w.name}」的配置并释放项目模板引用。</p>
+        <div className="dialog-body"><p>删除「{w.name}」的配置并释放项目模板引用。</p></div>
         <footer className="dialog-actions"><button className="button" disabled={busy} onClick={close}>取消</button>
           <button className="button danger" disabled={busy} onClick={() => void perform(async () => {
             await api(path, { method: "DELETE" }); window.location.hash = "/workloads";
           })}>确认删除</button></footer></Dialog>}
       {dialog === "remove" && <Dialog title={"卸载 " + w.name} busy={busy} close={close}>
-        {compose && <p>两种卸载方式均保留 Docker 卷、外部挂载来源和镜像。</p>}
-        {!w.uninstalled && <p>保留运行数据卸载会移除服务和模板文件，保留独立运行数据、配置和模板关联，之后可重新部署。</p>}
-        <p className="project-warning">完全卸载会删除实例目录内的运行数据和工作负载记录，无法撤销。</p>
+        <div className="dialog-body">
+          {compose && <p>两种卸载方式均保留 Docker 卷、外部挂载来源和镜像。</p>}
+          {!w.uninstalled && <p>保留运行数据卸载会移除服务和模板文件，保留独立运行数据、配置和模板关联，之后可重新部署。</p>}
+          <p className="project-warning">完全卸载会删除实例目录内的运行数据和工作负载记录，无法撤销。</p>
+        </div>
         <footer className="dialog-actions">
           <button className="button" disabled={busy} onClick={close}>取消</button>
           {!w.uninstalled && <button className="button" disabled={busy} onClick={() => action("remove", { remove_mode: "keep_data" })}>保留运行数据卸载</button>}

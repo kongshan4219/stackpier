@@ -615,6 +615,22 @@ async def exercise(root, target, api, page, url, key):
             await page.get_by_role("combobox", name="定时规则").select_option("cron")
             await page.get_by_label("定时表达式").fill("0 8 * * 1-5")
             await page.get_by_label("错过后补跑").uncheck()
+            layout = await page.get_by_role("dialog", name="新建工作负载").evaluate("""dialog => {
+                const form = dialog.querySelector("form");
+                const rect = selector => dialog.querySelector(selector).getBoundingClientRect();
+                const frame = dialog.getBoundingClientRect();
+                const field = rect("select");
+                form.scrollTop = 0;
+                const title = rect("h2").top;
+                const save = rect("button[type=submit]").bottom;
+                form.scrollTop = form.scrollHeight;
+                return {
+                    scrolled: form.scrollTop > 0 && dialog.scrollTop === 0,
+                    pinned: title === rect("h2").top && save === rect("button[type=submit]").bottom,
+                    insetDelta: Math.abs((field.left - frame.left) - (frame.right - field.right)),
+                };
+            }""")
+            assert layout["scrolled"] and layout["pinned"] and layout["insetDelta"] <= 1, layout
         await button("保存草稿").click()
         await button("预览部署").click()
         await button("确认部署").click()

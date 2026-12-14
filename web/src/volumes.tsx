@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { ApiError } from "./api";
 import type { Api } from "./api";
 import { useQuery } from "./query";
 import { useResourceOperation } from "./resource-operation";
 import type { Server, Volume } from "./types";
-import { Badge, Empty, ErrorNotice, formatDate, Icon } from "./ui";
+import { Badge, Empty, ErrorNotice, formatDate, Icon, SearchField, useModal } from "./ui";
 import "./volumes.css";
 
 type VolumeServer = Pick<Server, "id" | "name" | "host" | "deletion">;
@@ -38,7 +38,7 @@ export function VolumesPage({ api, selectedId, refresh, readOnly }: {
     {servers.data?.length ? <>
       <div className="volumes-toolbar">
         <div className="field">
-          <label htmlFor="volume-server">服务器</label>
+          <label htmlFor="volume-server"><Icon name="server" size={17} />服务器</label>
           <select id="volume-server" value={selected?.id ?? ""} onChange={(event) => { location.hash = "#/volumes/" + encodeURIComponent(event.target.value); }}>
             {!selected && <option value="" disabled>请选择服务器</option>}
             {servers.data.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.host}</option>)}
@@ -82,6 +82,9 @@ function VolumeInventory({ api, server, refresh, readOnly, linked }: InventoryPr
   const inventory = useQuery(read, refresh);
   const busy = !!pending || inventory.loading || (inventory.data !== undefined && inventory.data.revision !== revision);
   const volumes = inventory.data?.items;
+  const [search, setSearch] = useState("");
+  const term = search.trim().toLowerCase();
+  const visible = volumes?.filter(volume => volume.name.toLowerCase().includes(term));
 
   async function operate(action: VolumeAction) {
     const { kind } = action;
@@ -122,8 +125,10 @@ function VolumeInventory({ api, server, refresh, readOnly, linked }: InventoryPr
 
   return <section className="panel volumes-inventory" aria-label="Docker 卷清单">
     <header className="panel-header">
-      <div><h2>Docker 卷清单</h2><p>StackPier 工作负载使用过的 Docker 卷</p></div>
+      <div><h2>Docker 卷清单 {visible && <span className="count">{visible.length}</span>}</h2><p>StackPier 工作负载使用过的 Docker 卷</p></div>
       <div className="volumes-actions">
+        {!!volumes?.length && <SearchField label="搜索 Docker 卷" placeholder="搜索卷名" value={search} onChange={setSearch} />}
+        {search && <button className="button ghost" onClick={() => setSearch("")}>重置筛选</button>}
         {linked && <a className="text-link" href={"#/volumes/" + encodeURIComponent(server.id)}>打开服务器存储<Icon name="arrow-right" size={15} /></a>}
         {!readOnly && <button type="button" className="button" disabled={busy} onClick={() => void operate({ kind: "refresh" })}><Icon name="refresh" size={15} />刷新卷清单</button>}
       </div>
@@ -133,22 +138,22 @@ function VolumeInventory({ api, server, refresh, readOnly, linked }: InventoryPr
     {operation.error != null && <div className="volumes-message"><ErrorNotice error={operation.error} /></div>}
     {inventory.error != null && <div className="volumes-message"><ErrorNotice error={inventory.error} /><button type="button" className="button" onClick={inventory.reload}>重新读取本地清单</button></div>}
     {inventory.loading && !volumes && <p role="status" className="volumes-message muted">正在读取卷清单…</p>}
-    {volumes && (volumes.length > 0 ? <div className="table-scroll volumes-table" tabIndex={0} role="region" aria-label="卷记录">
+    {visible && (visible.length > 0 ? <div className="table-scroll volumes-table" tabIndex={0} role="region" aria-label="卷记录">
       <table className="data-table">
         <thead><tr><th scope="col">卷名</th><th scope="col">状态</th><th scope="col">挂载</th><th scope="col">最近核实</th><th scope="col">最近删除回执</th>{!readOnly && <th scope="col">操作</th>}</tr></thead>
-        <tbody>{volumes.map((volume) => {
+        <tbody>{visible.map((volume) => {
           const state = Object.hasOwn(volumeStates, volume.state) ? volume.state as keyof typeof volumeStates : "unknown";
           return <tr key={volume.id}>
-            <td><strong className="mono">{volume.name}</strong><small>{volume.external ? "外部卷" : volume.managed ? "受管卷" : "已观察卷"}</small></td>
+            <td><strong className="mono volume-name"><Icon name="database" size={16} />{volume.name}</strong><small>{volume.external ? "外部卷" : volume.managed ? "受管卷" : "已观察卷"}</small></td>
             <td><Badge value={state} label={volumeStates[state]} /></td>
-            <td><VolumeMounts volume={volume} /></td>
-            <td>{formatDate(volume.last_checked_at)}</td>
-            <td>{volume.last_delete_result ? <><span>{receiptLabels[volume.last_delete_result] ?? volume.last_delete_result}</span><small>{formatDate(volume.last_delete_at)}</small></> : "—"}</td>
+            <td data-label="挂载"><VolumeMounts volume={volume} /></td>
+            <td data-label="最近核实">{formatDate(volume.last_checked_at)}</td>
+            <td data-label="最近删除回执">{volume.last_delete_result ? <><span>{receiptLabels[volume.last_delete_result] ?? volume.last_delete_result}</span><small>{formatDate(volume.last_delete_at)}</small></> : "—"}</td>
             {!readOnly && <td>{canDelete(volume) ? <button type="button" className="button danger" disabled={busy || !!inventory.error} aria-label={"删除卷 " + volume.name} onClick={() => setCandidate(volume)}>删除</button> : "—"}</td>}
           </tr>;
         })}</tbody>
       </table>
-    </div> : <Empty title="暂无 Docker 卷记录" description="已部署的 Compose 工作负载使用的卷会出现在这里。" />)}
+    </div> : volumes?.length ? <Empty title="没有匹配的卷" description="更换卷名或重置筛选。" /> : <Empty title="暂无 Docker 卷记录" description="已部署的 Compose 工作负载使用的卷会出现在这里。" />)}
     {candidate && <ConfirmVolumeDelete volume={candidate} server={server} blocked={busy || !!inventory.error} onCancel={() => setCandidate(undefined)} onConfirm={confirmDelete} />}
   </section>;
 }
@@ -173,20 +178,17 @@ function ConfirmVolumeDelete({ volume, server, blocked, onCancel, onConfirm }: {
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  const dialog = useModal();
   return <dialog className="modal volumes-dialog" ref={dialog} aria-labelledby="delete-volume-title" onCancel={(event) => { event.preventDefault(); onCancel(); }}>
     <h2 id="delete-volume-title">删除 Docker 卷</h2>
-    <dl>
-      <dt>服务器</dt><dd>{server.name} · {server.host}</dd>
-      <dt>卷名</dt><dd><code>{volume.name}</code></dd>
-      <dt>Docker Engine</dt><dd><code>{volume.engine_id} · {volume.endpoint}</code></dd>
-    </dl>
-    <p>后端会在删除前复查卷是否仍被引用。删除成功后，卷内数据无法恢复。</p>
+    <div className="dialog-body">
+      <dl>
+        <dt>服务器</dt><dd>{server.name} · {server.host}</dd>
+        <dt>卷名</dt><dd><code>{volume.name}</code></dd>
+        <dt>Docker Engine</dt><dd><code>{volume.engine_id} · {volume.endpoint}</code></dd>
+      </dl>
+      <p>后端会在删除前复查卷是否仍被引用。删除成功后，卷内数据无法恢复。</p>
+    </div>
     <div className="dialog-actions">
       <button type="button" className="button" autoFocus onClick={onCancel}>取消</button>
       <button type="button" className="button danger" disabled={blocked} onClick={onConfirm}>确认删除</button>

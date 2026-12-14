@@ -15,7 +15,32 @@ async def exercise(page, url, key, root):
     await page.get_by_placeholder("输入 master_key").fill(key)
     button = lambda name: page.get_by_role("button", name=name, exact=True)
     await button("验证密钥").click()
+    await button("快速跳转").click()
+    search = page.get_by_role("combobox", name="搜索页面和资源")
+    await search.fill("服务器")
+    await search.press("Enter")
+    await expect(page.get_by_role("dialog", name="快速跳转")).to_have_count(0)
+    await button("新建服务器").click()
+    drawer = page.get_by_role("dialog", name="新建服务器")
+    await drawer.get_by_label("认证方式").select_option("private_key")
+    await page.set_viewport_size({"width": 1120, "height": 560})
+    assert await drawer.evaluate("""async el => {
+        await Promise.all(el.getAnimations().map(animation => animation.finished));
+        const top = () => el.querySelector('h2').getBoundingClientRect().top;
+        const bottom = () => el.querySelector('button[type=submit]').getBoundingClientRect().bottom;
+        const content = el.querySelector('.sheet-content');
+        const before = [top(), bottom()];
+        content.scrollTop = content.scrollHeight;
+        return el.getBoundingClientRect().right === innerWidth && el.clientWidth < innerWidth &&
+            content.scrollTop > 0 && el.scrollTop === 0 && before[0] === top() && before[1] === bottom();
+    }""")
+    await page.keyboard.press("Escape")
+    await expect(button("新建服务器")).to_be_focused()
+    await page.set_viewport_size({"width": 1280, "height": 800})
     await page.locator('a[href="#/project-templates"]:visible').first.click()
+    await button("上传目录").click()
+    await page.keyboard.press("Escape")
+    await expect(button("上传目录")).to_be_focused()
     await button("上传目录").click()
     await page.evaluate("""async () => {
         const root = await navigator.storage.getDirectory();
@@ -111,6 +136,7 @@ async def exercise(page, url, key, root):
     await expect(page.get_by_role("combobox", name="工作目录")).to_have_count(0)
     assert await dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
     await button("取消").click()
+    await expect(button("新建工作负载")).to_be_focused()
 
 
 async def concurrent_scans(browser, url, key, root):
