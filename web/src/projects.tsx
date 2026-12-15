@@ -2,8 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import type { ReactNode, RefObject } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
-import type { Source } from "./code-editor";
-import { fileLanguage } from "./file-language";
+import type { EditorActions, Source } from "./code-editor";
+import { fileLanguage, maxEditableBytes, normalizeNewlines, utf8Size } from "./editor-file";
 import { collectDirectory, droppedFolder } from "./project-directory";
 import type { Directory } from "./project-directory";
 import { useQuery } from "./query";
@@ -141,7 +141,6 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
 
 const CodeEditor = lazy(() => import("./code-editor"));
 type ProjectFile = { path: string; content: string; edit_token: string };
-const normalizeNewlines = (content: string) => content.replace(/\r\n?/g, "\n");
 
 function FileEditor({ api, name, close }: { api: Api; name: string; close: () => void }) {
   const url = project(name);
@@ -150,6 +149,8 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
   const [search, setSearch] = useState("");
   const [path, setPath] = useState("");
   const [file, setFile] = useState<ProjectFile & { source: Source }>();
+  const editor = useRef<EditorActions>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<"reading" | "saving">();
   const [error, setError] = useState<unknown>();
@@ -160,8 +161,8 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
   // The editor uses LF internally. Keep the file's original newline convention on disk.
   const newline = file?.content.match(/\r\n?|\n/)?.[0] ?? "\n";
   const content = newline === "\n" ? draft : draft.replaceAll("\n", newline);
-  const size = new TextEncoder().encode(content).length;
-  const tooLarge = size > 256 * 1024;
+  const size = utf8Size(content);
+  const tooLarge = size > maxEditableBytes;
   const reason = error instanceof ApiError ? error.details?.reason : undefined;
   const canSave = dirty && !tooLarge && !busy && reason !== "file_changed";
   const changeDraft = useCallback((value: string) => { setDraft(value); setSaved(false); }, []);
@@ -171,6 +172,32 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
   function finish() {
     if (allowDiscard()) close();
   }
+
+  function toggleFullscreen() {
+    setFullscreen(value => !value);
+    editor.current?.focus();
+  }
+
+  useEffect(() => {
+    // A disabled dialog button can leave focus on the body. Capture before CodeMirror and native Esc.
+    function shortcut(event: KeyboardEvent) {
+      if (!editor.current || event.isComposing) return;
+      const key = event.key.toLowerCase();
+      if (key === "escape") {
+        if (!editor.current.closeSearch()) {
+          if (!fullscreen) return;
+          setFullscreen(false);
+          editor.current.focus();
+        }
+      } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (key === "f" || key === "h")) {
+        editor.current.openSearch(key === "h");
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, [fullscreen]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -212,7 +239,7 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
   }
 
   return <Dialog title="编辑文件" sheet busy={busy === "saving"} close={finish}>
-    <div className="sheet-content file-editor">
+    <div className={fullscreen ? "sheet-content file-editor is-fullscreen" : "sheet-content file-editor"}>
       <div className="file-browser">
         <strong>{name}</strong>
         <SearchField label="搜索文件" placeholder="搜索文件路径" value={search} onChange={setSearch} />
@@ -234,16 +261,28 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
       }}>
         {!path && <Empty title="选择文件开始编辑" description="支持不超过 256 KiB 的 UTF-8 文本文件。" />}
         {path && <div className="file-toolbar">
-          <strong className="mono">{path}</strong>
-          <button className="button ghost" disabled={!!busy} onClick={() => void read(path)}>
-            <Icon name="refresh" size={14} />重新读取
-          </button>
+          <strong className="mono">{fullscreen ? name + "/" + path : path}</strong>
+          <div className="file-tools">
+            {file && <>
+              <button className="icon-button" aria-label="查找" title="查找 (Ctrl+F)" aria-keyshortcuts="Control+f"
+                onClick={() => editor.current?.openSearch(false)}><Icon name="search" size={16} /></button>
+              <button className="icon-button" aria-label="替换" title="替换 (Ctrl+H)" aria-keyshortcuts="Control+h"
+                onClick={() => editor.current?.openSearch(true)}><Icon name="replace" size={16} /></button>
+            </>}
+            <button className="button ghost" disabled={!!busy} onClick={() => void read(path)}>
+              <Icon name="refresh" size={14} />重新读取
+            </button>
+            {file && <button className="icon-button" aria-label={fullscreen ? "退出全屏" : "全屏编辑"}
+              title={fullscreen ? "退出全屏 (Esc)" : "全屏编辑"} onClick={toggleFullscreen}>
+              <Icon name={fullscreen ? "minimize" : "maximize"} size={16} />
+            </button>}
+          </div>
         </div>}
         {busy === "reading" && <p role="status">正在读取文件…</p>}
         <ErrorNotice error={typeof reason === "string" && messages[reason] ? new Error(label(reason)) : error} />
         {file && <>
           <Suspense fallback={<p role="status">正在加载编辑器…</p>}>
-            <CodeEditor source={file.source} readOnly={!!busy} onChange={changeDraft} />
+            <CodeEditor ref={editor} source={file.source} readOnly={!!busy} onChange={changeDraft} />
           </Suspense>
           {tooLarge && <p role="alert" className="project-warning">文件超过 256 KiB，请缩减内容后保存。</p>}
           <div className="file-status">

@@ -128,6 +128,80 @@ it("脚本高亮和行号随输入和文件切换更新，未识别的文件仍�
   expect(screen.getByText("3", { selector: ".cm-lineNumbers .cm-gutterElement" })).toBeTruthy();
 });
 
+it("全屏中按 Ctrl+F 查找、Ctrl+H 替换，分层退出后保留草稿和撤销记录", async () => {
+  const file = { path: "start.sh", content: "echo a.b\necho axb\necho a.b a.b\n", edit_token: "token" };
+  const saves = vi.fn();
+  render(<ProjectsPage api={mockApi((path, options) => {
+    if (path === "/project-templates") return [{ template_name: "demo" }];
+    if (path.endsWith("/files")) return [file.path];
+    if (options.method === "PUT") saves(options.body);
+    return file;
+  })} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑文件 demo" }));
+  fireEvent.click(await screen.findByRole("button", { name: file.path }));
+  const editor = await screen.findByLabelText("文件内容");
+  const view = EditorView.findFromDOM(editor)!;
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  click("全屏编辑");
+  expect(fireEvent.keyDown(editor, { key: "f", ctrlKey: true })).toBe(false);
+  const find = screen.getByLabelText("查找内容");
+  expect(document.activeElement).toBe(find);
+  expect(screen.queryByLabelText("替换为")).toBeNull();
+  fireEvent.change(find, { target: { value: "missing" } });
+  expect(screen.getByText("无匹配")).toBeTruthy();
+  fireEvent.change(find, { target: { value: "a.b" } });
+  expect(view.state.selection.main.from).toBe(5);
+  fireEvent.keyDown(find, { key: "Enter" });
+  expect(view.state.selection.main.from).toBe(23);
+  fireEvent.keyDown(find, { key: "Enter", shiftKey: true });
+  expect(view.state.selection.main.from).toBe(5);
+  expect(fireEvent.keyDown(find, { key: "h", ctrlKey: true })).toBe(false);
+  const replace = screen.getByLabelText("替换为");
+  expect(document.activeElement).toBe(replace);
+  fireEvent.change(replace, { target: { value: "\\n" } });
+  click("替换当前");
+  expect(view.state.doc.toString()).toBe("echo \\n\necho axb\necho a.b a.b\n");
+  fireEvent.change(replace, { target: { value: "" } });
+  click("全部替换");
+  expect(view.state.doc.toString()).toBe("echo \\n\necho axb\necho  \n");
+  expect(fireEvent.keyDown(replace, { key: "Escape" })).toBe(false);
+  expect(screen.queryByLabelText("查找内容")).toBeNull();
+  expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
+  expect(fireEvent.keyDown(editor, { key: "Escape" })).toBe(false);
+  expect(screen.getByRole("button", { name: "全屏编辑" })).toBeTruthy();
+  expect(screen.getByText("未保存")).toBeTruthy();
+  fireEvent.keyDown(editor, { key: "z", ctrlKey: true });
+  expect(view.state.doc.toString()).toBe("echo \\n\necho axb\necho a.b a.b\n");
+  expect(saves).not.toHaveBeenCalled();
+});
+
+it("从选区查找，可忽略大小写，阻止批量插入超过文件上限的 UTF-8 内容", async () => {
+  render(<ProjectsPage api={mockApi(path => {
+    if (path === "/project-templates") return [{ template_name: "demo" }];
+    if (path.endsWith("/files")) return ["notes.txt"];
+    return { path: "notes.txt", content: "Port port PORT", edit_token: "token" };
+  })} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑文件 demo" }));
+  fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
+  const view = EditorView.findFromDOM(await screen.findByLabelText("文件内容"))!;
+  act(() => view.dispatch({ selection: { anchor: 0, head: 4 } }));
+  fireEvent.click(screen.getByRole("button", { name: "查找" }));
+  expect(screen.getByDisplayValue("Port")).toBeTruthy();
+  expect(screen.getByText("1 处")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "区分大小写" }));
+  expect(screen.getByText("3 处")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "替换" }));
+  const replace = screen.getByLabelText("替换为");
+  const all = screen.getByRole("button", { name: "全部替换" });
+  fireEvent.change(replace, { target: { value: "端口".repeat(15000) } });
+  expect(all.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("256 KiB");
+  expect(view.state.doc.toString()).toBe("Port port PORT");
+  fireEvent.change(replace, { target: { value: "端口" } });
+  fireEvent.click(all);
+  expect(view.state.doc.toString()).toBe("端口 端口 端口");
+});
+
 it("从工作目录选择文件，保留换行、刷新保存凭据，允许清空内容", async () => {
   const file = { path: "配置/a #.env", content: "a\r\nb\r\n", edit_token: "first" };
   const saves: unknown[] = [];

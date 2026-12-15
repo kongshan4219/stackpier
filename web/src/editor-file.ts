@@ -1,3 +1,7 @@
+export const maxEditableBytes = 256 * 1024;
+export const utf8Size = (text: string) => new TextEncoder().encode(text).byteLength;
+export const normalizeNewlines = (content: string) => content.replace(/\r\n?/g, "\n");
+
 // Prefer the file name. Launchers with no standard extension may use a shebang.
 export function fileLanguage(path: string, content: string) {
   const name = path.split("/").pop()!.toLowerCase();

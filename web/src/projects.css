@@ -21,7 +21,7 @@
 .projects .resources-actions input[type=checkbox]:checked { background: var(--accent); }
 .projects .resources-actions input[type=checkbox]:checked::before { transform: translateX(14px); }
 .projects .resources-actions input[type=checkbox]:disabled { cursor: not-allowed; opacity: .6; }
-.projects .icon-button:hover { color: var(--red); }
+.project-row .resources-actions .icon-button:hover { color: var(--red); }
 .project-versions button:hover { background: var(--soft); }
 .project-name small, .project-versions small { color: var(--muted); font-size: 12px; }
 .projects input[type=checkbox], .project-dialog input[type=checkbox] { accent-color: var(--accent); vertical-align: middle; }
@@ -39,7 +39,10 @@
 .project-manifest > div { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding: 10px 0; }
 .project-manifest code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .project-dialog.sheet:has(> .file-editor) { width: min(100vw, 1000px); }
+.project-dialog.sheet:has(> .file-editor.is-fullscreen) { width: 100vw; border: none; }
 .file-editor { display: grid; grid-template-columns: minmax(200px, 26%) minmax(0, 1fr); gap: 20px; }
+.file-editor.is-fullscreen { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.file-editor.is-fullscreen .file-browser { display: none; }
 .file-browser, .file-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 12px; }
 .file-content > :not(.code-editor) { flex-shrink: 0; }
 .file-browser { border-right: 1px solid var(--border); padding-right: 16px; }
@@ -53,7 +56,10 @@
 .file-paths button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .file-content .empty-state { margin-block: auto; }
 .file-toolbar, .file-status { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.file-toolbar .button { flex: none; font-size: 13px; }
+.file-toolbar { flex-wrap: wrap; gap: 4px; }
+.file-toolbar strong { min-width: 0; }
+.file-tools { display: flex; align-items: center; margin-left: auto; gap: 2px; }
+.file-tools .button { padding-inline: 8px; }
 .code-editor {
   --syntax-keyword: #7838a3; --syntax-number: #a14311;
   flex: 1; min-height: 200px; min-width: 0; overflow: hidden; background: var(--canvas);
@@ -71,6 +77,16 @@
 .code-editor .cm-editor .cm-lineNumbers .cm-gutterElement { padding-inline: 10px; min-width: 3.4em; }
 .code-editor .cm-editor .cm-activeLine { background: color-mix(in srgb, var(--accent-soft) 48%, transparent); }
 .code-editor .cm-editor .cm-activeLineGutter { color: var(--accent-text); background: var(--accent-soft); }
+.code-editor .cm-editor .cm-panels { color: var(--ink); background: var(--soft); border-color: var(--border); }
+.code-editor .cm-editor .cm-searchMatch { background: color-mix(in srgb, var(--syntax-number) 22%, transparent); }
+.code-editor .cm-editor .cm-searchMatch-selected { background: var(--accent-soft); outline: 1px solid var(--accent-text); }
+.code-editor:has(.editor-search) { min-height: 256px; }
+.editor-search { display: grid; gap: 6px; padding: 8px; max-width: 680px; font-size: 13px; }
+.editor-search > div { display: flex; align-items: center; gap: 4px; }
+.editor-search textarea { flex: 1; resize: none; line-height: 20px; white-space: pre; }
+.editor-search [role=status] { color: var(--muted); padding-inline: 4px; font-variant-numeric: tabular-nums; }
+.editor-search [aria-pressed=true] { color: var(--accent-text); background: var(--accent-soft); }
+.editor-search [role=alert] { color: var(--red); }
 .code-editor :is(.tok-keyword, .tok-operator, .tok-macroName) { color: var(--syntax-keyword); }
 .code-editor :is(.tok-string, .tok-string2, .tok-url) { color: var(--green); }
 .code-editor :is(.tok-literal, .tok-number, .tok-bool, .tok-atom) { color: var(--syntax-number); }
@@ -86,6 +102,10 @@
   .file-editor { grid-template-columns: minmax(0, 1fr); grid-template-rows: max-content minmax(310px, 1fr); gap: 14px; }
   .file-browser { padding: 0; border-right: none; gap: 8px; }
   .file-paths { max-height: 16dvh; }
+  .editor-search { padding: 6px; }
+  .editor-search > div { gap: 2px; }
+  .editor-search .button { padding-inline: 7px; }
+  .editor-search .icon-button { min-width: 30px; padding: 4px; }
   .file-editor + footer .muted { flex-basis: 100%; }
   .projects .list-filters .search-field { flex: 1; min-width: 145px; }
   .project-versions { grid-template-columns: 100%; }

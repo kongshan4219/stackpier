@@ -4,8 +4,8 @@ import {
   ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Clock3,
   Cloud, CodeXml, Copy, Cpu, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff,
   FileArchive, FileText, HardDrive, KeyRound, Layers3, LayoutDashboard, Link2, ListTodo,
-  LoaderCircle, LockKeyhole, LogIn, LogOut, MemoryStick, Menu, Monitor, Moon, Network, Package, PanelLeft,
-  Pause, Pencil, Play, PlugZap, Plus, Radio, RefreshCw, Search, Server, ShieldCheck,
+  LoaderCircle, LockKeyhole, LogIn, LogOut, Maximize, MemoryStick, Menu, Minimize, Monitor, Moon, Network, Package, PanelLeft,
+  Pause, Pencil, Play, PlugZap, Plus, Radio, RefreshCw, Replace, Search, Server, ShieldCheck,
   SquareTerminal, Sun, Terminal, Trash2, Upload, UploadCloud, Wifi, WifiOff, X, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -25,7 +25,8 @@ const icons: Record<string, LucideIcon> = {
   "file-text": FileText, "hard-drive": HardDrive, key: KeyRound, layers: Layers3, link: Link2,
   loader: LoaderCircle, lock: LockKeyhole, "log-in": LogIn, "log-out": LogOut, memory: MemoryStick,
   panel: PanelLeft, menu: Menu, monitor: Monitor, moon: Moon, network: Network, package: Package, pause: Pause, pencil: Pencil,
-  play: Play, plug: PlugZap, plus: Plus, radio: Radio, refresh: RefreshCw, search: Search,
+  maximize: Maximize, minimize: Minimize, play: Play, plug: PlugZap, plus: Plus, radio: Radio,
+  refresh: RefreshCw, replace: Replace, search: Search,
   server: Server, shield: ShieldCheck, sun: Sun, terminal: Terminal, "square-terminal": SquareTerminal,
   tasks: ListTodo, trash: Trash2, upload: Upload, "upload-cloud": UploadCloud,
   wifi: Wifi, "wifi-off": WifiOff, x: X, zap: Zap,
