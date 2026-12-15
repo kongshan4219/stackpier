@@ -8,6 +8,8 @@
 
 在模板列表点击「编辑文件」，搜索并选择工作目录中的已有文件。支持不超过 256 KiB 的 UTF-8 文本，包括未登记的文件和 `.env`。点击「保存文件」或在编辑框内按 `Ctrl+S` / `⌘S` 保存。文件已变化时，先复制需要保留的修改，再点击「重新读取」。保存后仍需「立即扫描」登记新版本，再按需部署工作负载。
 
+编辑器显示行号并标出光标所在行。打开文件时按文件名识别 Shell、Python、PowerShell、JavaScript、TypeScript、Go、Java 等语言，以及 Dockerfile、YAML、JSON 等配置文件。没有匹配的文件名时，会尝试读取首行的解释器声明，例如 `#!/usr/bin/env python3`。底部显示识别结果，未识别的文件按纯文本编辑，仍显示行号。语法高亮在浏览器内完成，不执行脚本。
+
 在模板列表点击「重命名」可同步修改管理机目录名。模板 ID、版本和工作负载绑定保持不变。所有已部署或保留数据的实例须在线，旧实例会先迁移身份文件。中断后检查连接并重试改名。请勿手动移动模板目录。
 
 在 `web/` 下可用 `uv run --with playwright --with asyncssh python -B test/browser-projects.py` 验证打包版目录流程。默认使用 Playwright Chromium，可将环境变量 `STACKPIER_BROWSER` 设为 `chrome` 使用已安装的 Chrome。测试在临时目录构建后端并绑定回环地址，用浏览器私有目录替代系统文件对话框。

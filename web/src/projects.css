@@ -41,7 +41,7 @@
 .project-dialog.sheet:has(> .file-editor) { width: min(100vw, 1000px); }
 .file-editor { display: grid; grid-template-columns: minmax(200px, 26%) minmax(0, 1fr); gap: 20px; }
 .file-browser, .file-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 12px; }
-.file-content > :not(textarea) { flex-shrink: 0; }
+.file-content > :not(.code-editor) { flex-shrink: 0; }
 .file-browser { border-right: 1px solid var(--border); padding-right: 16px; }
 .file-paths { overflow: auto; min-height: 80px; }
 .file-paths button {
@@ -54,9 +54,31 @@
 .file-content .empty-state { margin-block: auto; }
 .file-toolbar, .file-status { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .file-toolbar .button { flex: none; font-size: 13px; }
-.file-editor textarea.mono {
-  flex: 1; min-height: 200px; padding: 14px; tab-size: 4; font-size: 14px; font-weight: 400;
-  line-height: 1.65; resize: none; background: var(--canvas); white-space: pre; overflow: auto;
+.code-editor {
+  --syntax-keyword: #7838a3; --syntax-number: #a14311;
+  flex: 1; min-height: 200px; min-width: 0; overflow: hidden; background: var(--canvas);
+  border: 1px solid var(--control); border-radius: var(--control-radius);
+}
+:root[data-theme="dark"] .code-editor { --syntax-keyword: #d3a6ff; --syntax-number: #ffb47c; }
+.code-editor:focus-within { border-color: var(--accent-text); outline: 3px solid color-mix(in srgb, var(--accent-text) 14%, transparent); }
+.code-editor .cm-editor { height: 100%; outline: none; }
+.code-editor .cm-editor .cm-scroller {
+  overflow: auto; font: 14px/1.65 "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+.code-editor .cm-editor .cm-content { padding-block: 10px; caret-color: var(--ink); }
+.code-editor .cm-editor .cm-line { padding-inline: 12px; }
+.code-editor .cm-editor .cm-gutters { background: var(--soft); color: var(--muted); border-color: var(--border); }
+.code-editor .cm-editor .cm-lineNumbers .cm-gutterElement { padding-inline: 10px; min-width: 3.4em; }
+.code-editor .cm-editor .cm-activeLine { background: color-mix(in srgb, var(--accent-soft) 48%, transparent); }
+.code-editor .cm-editor .cm-activeLineGutter { color: var(--accent-text); background: var(--accent-soft); }
+.code-editor :is(.tok-keyword, .tok-operator, .tok-macroName) { color: var(--syntax-keyword); }
+.code-editor :is(.tok-string, .tok-string2, .tok-url) { color: var(--green); }
+.code-editor :is(.tok-literal, .tok-number, .tok-bool, .tok-atom) { color: var(--syntax-number); }
+.code-editor :is(.tok-builtin, .tok-definition, .tok-propertyName, .tok-variableName2, .tok-typeName, .tok-className) { color: var(--blue); }
+.code-editor :is(.tok-meta, .tok-comment) { color: var(--muted); }
+.code-editor .tok-invalid { color: var(--red); }
+@media (forced-colors: active) {
+  .code-editor:focus-within { outline: 2px solid Highlight; }
 }
 .file-status, .file-editor + footer .muted { font-size: 13px; color: var(--muted); }
 .file-editor + footer .muted { margin-right: auto; }

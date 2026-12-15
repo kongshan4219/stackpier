@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProjectsPage } from "../../src/projects";
 import { ApiError } from "../../src/api";
@@ -84,6 +85,49 @@ it("keeps history cleanup available while a template lock stops scans", async ()
   expect(screen.getByRole("button", { name: "编辑文件 demo" }).hasAttribute("disabled")).toBe(true);
 });
 
+function replaceCode(editor: HTMLElement, insert: string) {
+  const view = EditorView.findFromDOM(editor)!;
+  act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
+}
+
+it("脚本高亮和行号随输入和文件切换更新，未识别的文件仍可编辑", async () => {
+  const files = new Map([
+    ["scripts/Deploy.SH", "if true; then\n  echo 'ok'\nfi\n"],
+    ["demo.py", "def hello():\n    return 42"],
+    ["start", "#!/usr/bin/env python3\nimport os"],
+    ["notes.unknown", "<b>def</b>\n\nplain"],
+  ]);
+  render(<ProjectsPage api={mockApi(path => {
+    if (path === "/project-templates") return [{ template_name: "test" }];
+    if (path.endsWith("/files")) return [...files.keys()];
+    const name = new URL(path, "http://localhost").searchParams.get("path")!;
+    return { path: name, content: files.get(name), edit_token: "token" };
+  })} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑文件 test" }));
+  async function open(name: string) {
+    fireEvent.click(await screen.findByRole("button", { name }));
+    return screen.findByRole("textbox", { name: "文件内容" });
+  }
+  const shell = await open("scripts/Deploy.SH");
+  expect(shell.querySelector(".tok-keyword")?.textContent).toBe("if");
+  expect(shell.querySelector(".tok-builtin")?.textContent).toBe("echo");
+  expect(shell.querySelector(".tok-string")?.textContent).toBe("'ok'");
+  expect(screen.getByText("4", { selector: ".cm-lineNumbers .cm-gutterElement" })).toBeTruthy();
+  const python = await open("demo.py");
+  expect(python.querySelector(".tok-keyword")?.textContent).toBe("def");
+  expect(python.querySelector(".tok-number")?.textContent).toBe("42");
+  replaceCode(python, "# comment\nprint(1)\n\n\n");
+  expect(python.querySelector(".tok-comment")?.textContent).toBe("# comment");
+  expect(python.querySelector(".tok-builtin")?.textContent).toBe("print");
+  expect(screen.getByText("5", { selector: ".cm-lineNumbers .cm-gutterElement" })).toBeTruthy();
+  vi.stubGlobal("confirm", () => true);
+  expect((await open("start")).querySelector(".tok-keyword")?.textContent).toBe("import");
+  const plain = await open("notes.unknown");
+  expect(plain.querySelector("b, .tok-keyword")).toBeNull();
+  expect(plain.textContent).toContain("<b>def</b>");
+  expect(screen.getByText("3", { selector: ".cm-lineNumbers .cm-gutterElement" })).toBeTruthy();
+});
+
 it("从工作目录选择文件，保留换行、刷新保存凭据，允许清空内容", async () => {
   const file = { path: "配置/a #.env", content: "a\r\nb\r\n", edit_token: "first" };
   const saves: unknown[] = [];
@@ -103,10 +147,10 @@ it("从工作目录选择文件，保留换行、刷新保存凭据，允许清�
   const editor = await screen.findByLabelText("文件内容");
   const save = screen.getByRole("button", { name: "保存文件" });
   expect(save.hasAttribute("disabled")).toBe(true);
-  fireEvent.change(editor, { target: { value: "one\ntwo\n" } });
+  replaceCode(editor, "one\ntwo\n");
   fireEvent.keyDown(editor, { key: "s", ctrlKey: true });
   await screen.findByText(/已保存/);
-  fireEvent.change(editor, { target: { value: "" } });
+  replaceCode(editor, "");
   fireEvent.click(save);
   await waitFor(() => expect(saves).toEqual([
     { ...file, content: "one\r\ntwo\r\n" }, { ...file, content: "", edit_token: "next" },
@@ -125,17 +169,17 @@ it("保存冲突保留草稿，切换、关闭和重新读取前确认放弃修�
   })} refresh={0} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑文件 test" }));
   fireEvent.click(await screen.findByRole("button", { name: "a" }));
-  const editor = await screen.findByLabelText("文件内容") as HTMLTextAreaElement;
-  fireEvent.change(editor, { target: { value: "draft" } });
+  const editor = await screen.findByLabelText("文件内容");
+  replaceCode(editor, "draft");
   fireEvent.click(screen.getByRole("button", { name: "保存文件" }));
   expect((await screen.findByRole("alert")).textContent).toContain("重新读取");
   fireEvent.click(screen.getByRole("button", { name: "b" }));
   fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-  expect(editor.value).toBe("draft");
+  expect(editor.textContent).toBe("draft");
   expect(reads).toBe(1);
   confirm.mockReturnValue(true);
   fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
-  await screen.findByDisplayValue("new");
+  await screen.findByText("new", { selector: ".cm-line" });
   expect(confirm).toHaveBeenCalledTimes(3);
 });
 

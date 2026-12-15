@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
+import type { Source } from "./code-editor";
+import { fileLanguage } from "./file-language";
 import { collectDirectory, droppedFolder } from "./project-directory";
 import type { Directory } from "./project-directory";
 import { useQuery } from "./query";
@@ -137,8 +139,9 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
   </Dialog>;
 }
 
+const CodeEditor = lazy(() => import("./code-editor"));
 type ProjectFile = { path: string; content: string; edit_token: string };
-const asTextarea = (content: string) => content.replace(/\r\n?/g, "\n");
+const normalizeNewlines = (content: string) => content.replace(/\r\n?/g, "\n");
 
 function FileEditor({ api, name, close }: { api: Api; name: string; close: () => void }) {
   const url = project(name);
@@ -146,21 +149,22 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
     (await api<string[]>(url + "/files", { signal })).data, [api, url]), 0);
   const [search, setSearch] = useState("");
   const [path, setPath] = useState("");
-  const [file, setFile] = useState<ProjectFile>();
+  const [file, setFile] = useState<ProjectFile & { source: Source }>();
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<"reading" | "saving">();
   const [error, setError] = useState<unknown>();
   const [saved, setSaved] = useState(false);
   const term = search.trim().toLowerCase();
   const visible = files.data?.filter(entry => entry.toLowerCase().includes(term));
-  const dirty = !!file && draft !== asTextarea(file.content);
-  // Textareas use LF internally. Keep the file's original newline convention on disk.
+  const dirty = !!file && draft !== normalizeNewlines(file.content);
+  // The editor uses LF internally. Keep the file's original newline convention on disk.
   const newline = file?.content.match(/\r\n?|\n/)?.[0] ?? "\n";
   const content = newline === "\n" ? draft : draft.replaceAll("\n", newline);
   const size = new TextEncoder().encode(content).length;
   const tooLarge = size > 256 * 1024;
   const reason = error instanceof ApiError ? error.details?.reason : undefined;
   const canSave = dirty && !tooLarge && !busy && reason !== "file_changed";
+  const changeDraft = useCallback((value: string) => { setDraft(value); setSaved(false); }, []);
   const allowDiscard = useCallback(() =>
     !dirty || window.confirm("放弃「" + path + "」尚未保存的修改？"), [dirty, path]);
 
@@ -188,7 +192,9 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
     if (path !== next) { setFile(undefined); setDraft(""); setPath(next); }
     try {
       const { data } = await api<ProjectFile>(url + "/file?path=" + encodeURIComponent(next));
-      setFile(data); setDraft(asTextarea(data.content));
+      const initialValue = normalizeNewlines(data.content);
+      setFile({ ...data, source: { initialValue, language: fileLanguage(next, initialValue) } });
+      setDraft(initialValue);
     } catch (cause) { setError(cause); }
     finally { setBusy(undefined); }
   }
@@ -200,7 +206,7 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
       const { data } = await api<ProjectFile>(url + "/file", {
         method: "PUT", ...jsonBody({ path, content, edit_token: file.edit_token }),
       });
-      setFile(data); setDraft(asTextarea(data.content)); setSaved(true);
+      setFile({ ...data, source: file.source }); setDraft(normalizeNewlines(data.content)); setSaved(true);
     } catch (cause) { setError(cause); }
     finally { setBusy(undefined); }
   }
@@ -221,7 +227,11 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
           {!visible.length && <p className="muted">{term ? "没有匹配的文件" : "工作目录中没有文件"}</p>}
         </div>}
       </div>
-      <div className="file-content">
+      <div className="file-content" onKeyDown={event => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault(); void save();
+        }
+      }}>
         {!path && <Empty title="选择文件开始编辑" description="支持不超过 256 KiB 的 UTF-8 文本文件。" />}
         {path && <div className="file-toolbar">
           <strong className="mono">{path}</strong>
@@ -232,17 +242,13 @@ function FileEditor({ api, name, close }: { api: Api; name: string; close: () =>
         {busy === "reading" && <p role="status">正在读取文件…</p>}
         <ErrorNotice error={typeof reason === "string" && messages[reason] ? new Error(label(reason)) : error} />
         {file && <>
-          <textarea className="mono" aria-label="文件内容" autoCapitalize="none" autoComplete="off" spellCheck={false}
-            value={draft} readOnly={!!busy} wrap="off" onChange={event => { setDraft(event.target.value); setSaved(false); }}
-            onKeyDown={event => {
-              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-                event.preventDefault(); void save();
-              }
-            }} />
+          <Suspense fallback={<p role="status">正在加载编辑器…</p>}>
+            <CodeEditor source={file.source} readOnly={!!busy} onChange={changeDraft} />
+          </Suspense>
           {tooLarge && <p role="alert" className="project-warning">文件超过 256 KiB，请缩减内容后保存。</p>}
           <div className="file-status">
             <span role="status">{dirty ? "未保存" : saved ? "已保存到工作目录" : "UTF-8"}</span>
-            <span>{formatSize(size)} · {newline === "\r\n" ? "CRLF" : newline === "\r" ? "CR" : "LF"}</span>
+            <span>{file.source.language} · {formatSize(size)} · {newline === "\r\n" ? "CRLF" : newline === "\r" ? "CR" : "LF"}</span>
           </div>
         </>}
       </div>

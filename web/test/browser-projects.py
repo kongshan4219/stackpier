@@ -15,35 +15,63 @@ async def edit_files(page, template):
     config = template / path
     config.write_bytes(b"old\r\n" * 100)
     (template / "binary").write_bytes(b"\x00")
+    shell = template / "start.sh"
+    shell.write_bytes(b'#!/bin/bash\n# launch\nif true; then\n  echo "ready"\nfi\n')
+    python = template / "app.py"
+    python.write_text('def hello(name):\n    return "hello " + name\n', encoding="utf-8")
     trigger = page.get_by_role("button", name="编辑文件 订单服务")
     drawer = page.get_by_role("dialog", name="编辑文件")
     button = lambda name: drawer.get_by_role("button", name=name, exact=True)
     text = drawer.get_by_label("文件内容")
+    lines = text.locator(".cm-line")
+    numbers = drawer.locator(".cm-lineNumbers")
+    scroller = drawer.locator(".cm-scroller")
+
+    async def replace_yaml(version):
+        await text.press("Control+a")
+        await page.keyboard.insert_text(f"version: {version}")
+        await text.press("Enter")
+        await expect(lines).to_have_text([f"version: {version}", ""])
+
     if await page.get_by_role("button", name="切换深色主题").count():
         await page.get_by_role("button", name="切换深色主题").click()
     await trigger.click()
+    await button("start.sh").click()
+    await expect(text.locator(".tok-keyword").first).to_have_text("if")
+    await expect(text.locator(".tok-comment")).to_have_text("# launch")
+    await expect(numbers.get_by_text("6", exact=True)).to_be_visible()
+    assert await text.evaluate("""el => {
+        const color = selector => getComputedStyle(el.querySelector(selector)).color;
+        return new Set(['.tok-keyword', '.tok-builtin', '.tok-string', '.tok-comment'].map(color)).size === 4;
+    }""")
+    await text.press("Control+End")
+    await page.keyboard.insert_text("echo 'done'")
+    await text.press("Enter")
+    await expect(numbers.get_by_text("7", exact=True)).to_be_visible()
+    await text.press("Control+s")
+    await expect(drawer.get_by_text("已保存到工作目录")).to_be_visible()
+    assert shell.read_bytes() == b'#!/bin/bash\n# launch\nif true; then\n  echo "ready"\nfi\necho \'done\'\n'
     await button("binary").click()
     await expect(drawer.get_by_role("alert")).to_contain_text("UTF-8")
     await drawer.get_by_role("searchbox").fill("中文配置")
     await expect(button(".env")).to_have_count(0)
     await button(path).click()
-    await expect(text).to_have_value("old\n" * 100)
-    assert await text.evaluate("""el => {
-        const old = el.clientHeight;
-        el.scrollTop = el.scrollHeight;
-        const ok = el.scrollTop > 0 && el.clientHeight === old;
-        el.scrollTop = 0;
-        return ok;
+    await expect(lines.first).to_have_text("old")
+    await text.press("Control+End")
+    await expect(numbers.get_by_text("101", exact=True)).to_be_in_viewport()
+    assert await scroller.evaluate("""el => {
+        const top = selector => el.querySelector(selector).getBoundingClientRect().top;
+        return el.scrollTop > 0 && Math.abs(top('.cm-activeLineGutter') - top('.cm-activeLine')) < 2;
     }""")
-    await text.fill("version: 2\n")
+    await replace_yaml(2)
     await text.press("Control+s")
     await expect(drawer.get_by_text("已保存到工作目录")).to_be_visible()
     assert config.read_bytes() == b"version: 2\r\n"
-    await text.fill("version: 3\n")
+    await replace_yaml(3)
     config.write_bytes(b"version: 4\r\n")
     await button("保存文件").click()
     await expect(drawer.get_by_role("alert")).to_contain_text("文件已变化")
-    await expect(text).to_have_value("version: 3\n")
+    await expect(lines).to_have_text(["version: 3", ""])
     assert config.read_bytes() == b"version: 4\r\n"
     for width, height in [(390, 844), (640, 400)]:
         await page.set_viewport_size({"width": width, "height": height})
@@ -56,23 +84,31 @@ async def edit_files(page, template):
         """)
     page.once("dialog", lambda dialog: dialog.dismiss())
     await page.keyboard.press("Escape")
-    await expect(text).to_have_value("version: 3\n")
+    await expect(lines).to_have_text(["version: 3", ""])
     # In-app navigation changes only the hash, so beforeunload does not run.
     page.once("dialog", lambda dialog: dialog.dismiss())
     await page.evaluate("location.hash = '#/overview'")
     await expect(page).to_have_url(page.url.split('#')[0] + "#/project-templates")
-    await expect(text).to_have_value("version: 3\n")
+    await expect(lines).to_have_text(["version: 3", ""])
     page.once("dialog", lambda dialog: dialog.accept())
     await button("重新读取").click()
-    await expect(text).to_have_value("version: 4\n")
+    await expect(lines).to_have_text(["version: 4", ""])
     await page.set_viewport_size({"width": 1280, "height": 800})
     await button("完成").click()
     await expect(trigger).to_be_focused()
     await page.get_by_role("button", name="切换浅色主题").click()
     await trigger.click()
+    await button("app.py").click()
+    await expect(text.locator(".tok-keyword")).to_have_text(["def", "return"])
+    await text.press("Control+End")
+    await page.keyboard.insert_text("# comment")
+    await expect(text.locator(".tok-comment")).to_have_text("# comment")
+    await text.press("Control+z")
+    await expect(button("保存文件")).to_be_disabled()
     await button(".env").click()
-    await expect(text).to_have_value("fixture")
-    await text.fill("")
+    await expect(lines).to_have_text(["fixture"])
+    await text.press("Control+a")
+    await text.press("Backspace")
     await button("保存文件").click()
     await expect(drawer.get_by_text("已保存到工作目录")).to_be_visible()
     assert (template / ".env").read_bytes() == b""
