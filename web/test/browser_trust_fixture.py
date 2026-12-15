@@ -18,6 +18,14 @@ import asyncssh
 WEB = Path(__file__).resolve().parents[1]
 BACKEND = WEB.parent
 LOOPBACK = '127.0.0.1'
+# Chromium kRestrictedPorts, https://chromium.googlesource.com/chromium/src/+/main/net/base/port_util.cc
+RESTRICTED_PORTS = frozenset({
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+    101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+    389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+    636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566,
+    6665, 6666, 6667, 6668, 6669, 6697, 10080,
+})
 
 
 def template_dir(root, name="demo"):
@@ -82,6 +90,18 @@ async def backend(root, key, *, binary=None, graceful=False, timeouts=None, conc
         assert timeouts.keys() <= {'probe_timeout_sec', 'deploy_timeout_sec', 'compose_wait_timeout_sec'}
         config.update(timeouts)
     (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+    for _ in range(5):
+        async with _listening_backend(root, binary, graceful, crash) as port:
+            if port in RESTRICTED_PORTS:
+                print(f'浏览器禁止访问端口 {port}，回收本轮后端。', flush=True)
+                continue
+            yield f'http://{LOOPBACK}:{port}'
+            return
+    raise RuntimeError('连续 5 次分配到浏览器禁用的回环端口。')
+
+
+@asynccontextmanager
+async def _listening_backend(root, binary, graceful, crash):
     # Use the address reported by this child after bind(0). Never probe a candidate port.
     with (root / 'backend.log').open('wb') as log:
         group = subprocess.CREATE_NEW_PROCESS_GROUP if graceful and os.name == 'nt' else 0
@@ -92,10 +112,14 @@ async def backend(root, key, *, binary=None, graceful=False, timeouts=None, conc
             for _ in range(900 if graceful else 200):
                 if process.poll() is not None:
                     raise RuntimeError(f'本轮后端启动失败，退出码 {process.returncode}')
-                match = re.search(rb'msg="http server listening" addr=127\.0\.0\.1:(\d+)\b',
+                # A partially written port is not a usable address.
+                match = re.search(rb'(?<!\S)msg="http server listening" addr=127\.0\.0\.1:(\d{1,5})\r?\n',
                                   (root / 'backend.log').read_bytes())
                 if match:
-                    yield f'http://{LOOPBACK}:{int(match[1])}'
+                    port = int(match[1])
+                    if not 0 < port <= 65535:
+                        raise RuntimeError('本轮后端报告了无效的监听端口。')
+                    yield port
                     return
                 await asyncio.sleep(0.05)
             raise RuntimeError('本轮后端未报告回环监听地址。')

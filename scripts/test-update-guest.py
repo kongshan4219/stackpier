@@ -114,9 +114,13 @@ subjectAltName=DNS:github.com,DNS:api.github.com
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-def request(path=url, status=200, post=False, auth=True, method="GET", version=None):
+class MigrationPending(Exception):
+    pass
+
+
+def request(path=url, status=200, post=False, auth=True, method="GET", version=None, timeout=15):
     cfg = json.loads((root / 'config.json').read_text())
-    client = http.client.HTTPConnection(cfg['listen_addr'], timeout=15)
+    client = http.client.HTTPConnection(cfg['listen_addr'], timeout=timeout)
     headers = {'Authorization': 'Bearer ' + cfg['master_key']} if auth else {}
     if post or version:
         method = "POST"
@@ -125,10 +129,28 @@ def request(path=url, status=200, post=False, auth=True, method="GET", version=N
         client.request(method, path, json.dumps({'version': version or GitHub.tag}) if method == 'POST' else None, headers)
         response = client.getresponse()
         body = response.read()
+        if (method == "GET" and path == url and status == 200 and response.status == 503
+                and body == "项目模板正在迁移，请稍后重试\n".encode()):
+            raise MigrationPending()
         assert response.status == status, (path, response.status, status, body[:300])
         return json.loads(body)['data'] if status < 300 and path != '/' else body
     finally:
         client.close()
+
+
+def settled_update(op):
+    # The restored service observes marker removal on the next 100 ms tick.
+    assert op['status'] in ('succeeded', 'rolled_back', 'failed'), op
+    deadline = time.monotonic() + 2
+    while True:
+        assert not (root / '.pending-upgrade').exists()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Project template migration did not finish after update')
+        try:
+            return request(timeout=remaining)
+        except MigrationPending:
+            time.sleep(min(.1, remaining))
 
 
 def exercise(target, expected, version, template='template'):
@@ -166,8 +188,7 @@ def exercise(target, expected, version, template='template'):
     assert (root / 'data/marker').read_text() == 'old'
     assert (root / 'data/artifacts/.fixture').read_text() == template
     assert (root / 'config.json').read_bytes() == config
-    assert not (root / '.pending-upgrade').exists()
-    local = request()
+    local = settled_update(op)
     assert local['current_version'] == version and local['operation']['status'] == expected, local
     assert local['self_update'] and local['enabled']
     assert b'StackPier' in request('/')
@@ -218,7 +239,7 @@ def exercise_backups():
             break
         time.sleep(.5)
     assert op['status'] == 'succeeded', op
-    assert request()['current_version'] == 'v0.7.1'
+    assert settled_update(op)['current_version'] == 'v0.7.1'
     assert (root/'stackpier').read_bytes() == (work/asset).read_bytes()
     assert marker.read_text() == 'old' and template.read_text() == 'keep this template'
     assert (root/'config.json').read_bytes() == config
