@@ -77,5 +77,6 @@
 
 单次任务的设计稿与实现计划不替代正式主题文档；存放位置与清理时机见[规范维护](documentation.md#文档分层与过程稿)。
 
+- [M7 备份管理设计评审稿](drafts/designs/m7-backup-management.md) 涵盖管理机编排、集中保存、恢复到新实例和旧备份任务分批接替。
 - [项目模板与工作负载部署方案](drafts/designs/artifact-deployment-requirements.md) 汇总 M6 开发顺序、四种表单和验收样例。
 - 早期讨论示例可参阅[设计记录](drafts/designs/artifact-deployment.md)和 [HTML 阅读版](drafts/designs/artifact-deployment-discussion.html)。
