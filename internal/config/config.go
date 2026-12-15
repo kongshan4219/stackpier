@@ -44,19 +44,23 @@ const (
 
 // Config holds the validated runtime configuration loaded from config.json.
 type Config struct {
-	ListenAddr                string `json:"listen_addr"`
-	DataDir                   string `json:"data_dir"`
-	DBPath                    string `json:"db_path"`
-	ArtifactDir               string `json:"artifact_dir,omitempty"`
-	MasterKey                 string `json:"master_key"`
-	MaxArtifactSizeBytes      int64  `json:"max_artifact_size_bytes"`
-	MonitorDefaultIntervalSec int    `json:"monitor_default_interval_sec"`
-	MonitorRetentionDays      int    `json:"monitor_retention_days"`
-	DeployTimeoutSec          int    `json:"deploy_timeout_sec"`
-	ComposeWaitTimeoutSec     int    `json:"compose_wait_timeout_sec"`
-	ProbeTimeoutSec           int    `json:"probe_timeout_sec"`
-	TaskMaxConcurrency        int    `json:"task_max_concurrency"`
-	TaskOutputMaxBytes        int    `json:"task_output_max_bytes"`
+	ListenAddr                string              `json:"listen_addr"`
+	DataDir                   string              `json:"data_dir"`
+	DBPath                    string              `json:"db_path"`
+	ArtifactDir               string              `json:"artifact_dir,omitempty"`
+	MasterKey                 string              `json:"master_key"`
+	MaxArtifactSizeBytes      int64               `json:"max_artifact_size_bytes"`
+	MonitorDefaultIntervalSec int                 `json:"monitor_default_interval_sec"`
+	MonitorRetentionDays      int                 `json:"monitor_retention_days"`
+	DeployTimeoutSec          int                 `json:"deploy_timeout_sec"`
+	ComposeWaitTimeoutSec     int                 `json:"compose_wait_timeout_sec"`
+	ProbeTimeoutSec           int                 `json:"probe_timeout_sec"`
+	TaskMaxConcurrency        int                 `json:"task_max_concurrency"`
+	TaskOutputMaxBytes        int                 `json:"task_output_max_bytes"`
+	WorkloadBackupDir         string              `json:"workload_backup_dir"`
+	BackupDestinations        []BackupDestination `json:"backup_destinations"`
+	BackupWebhooks            []BackupWebhook     `json:"backup_webhooks"`
+	BackupLimits              BackupLimits        `json:"backup_limits"`
 }
 
 type optionalField[T any] struct {
@@ -69,23 +73,29 @@ func (o *optionalField[T]) UnmarshalJSON(data []byte) error {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return errors.New("must not be null")
 	}
-	return json.Unmarshal(data, &o.Value)
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	return d.Decode(&o.Value)
 }
 
 type rawConfig struct {
-	ListenAddr                optionalField[string] `json:"listen_addr"`
-	DataDir                   optionalField[string] `json:"data_dir"`
-	DBPath                    optionalField[string] `json:"db_path"`
-	ArtifactDir               optionalField[string] `json:"artifact_dir,omitempty"`
-	MasterKey                 optionalField[string] `json:"master_key"`
-	MaxArtifactSizeBytes      optionalField[int64]  `json:"max_artifact_size_bytes"`
-	MonitorDefaultIntervalSec optionalField[int]    `json:"monitor_default_interval_sec"`
-	MonitorRetentionDays      optionalField[int]    `json:"monitor_retention_days"`
-	DeployTimeoutSec          optionalField[int]    `json:"deploy_timeout_sec"`
-	ComposeWaitTimeoutSec     optionalField[int]    `json:"compose_wait_timeout_sec"`
-	ProbeTimeoutSec           optionalField[int]    `json:"probe_timeout_sec"`
-	TaskMaxConcurrency        optionalField[int]    `json:"task_max_concurrency"`
-	TaskOutputMaxBytes        optionalField[int]    `json:"task_output_max_bytes"`
+	ListenAddr                optionalField[string]              `json:"listen_addr"`
+	DataDir                   optionalField[string]              `json:"data_dir"`
+	DBPath                    optionalField[string]              `json:"db_path"`
+	ArtifactDir               optionalField[string]              `json:"artifact_dir,omitempty"`
+	MasterKey                 optionalField[string]              `json:"master_key"`
+	MaxArtifactSizeBytes      optionalField[int64]               `json:"max_artifact_size_bytes"`
+	MonitorDefaultIntervalSec optionalField[int]                 `json:"monitor_default_interval_sec"`
+	MonitorRetentionDays      optionalField[int]                 `json:"monitor_retention_days"`
+	DeployTimeoutSec          optionalField[int]                 `json:"deploy_timeout_sec"`
+	ComposeWaitTimeoutSec     optionalField[int]                 `json:"compose_wait_timeout_sec"`
+	ProbeTimeoutSec           optionalField[int]                 `json:"probe_timeout_sec"`
+	TaskMaxConcurrency        optionalField[int]                 `json:"task_max_concurrency"`
+	TaskOutputMaxBytes        optionalField[int]                 `json:"task_output_max_bytes"`
+	WorkloadBackupDir         optionalField[string]              `json:"workload_backup_dir"`
+	BackupDestinations        optionalField[[]BackupDestination] `json:"backup_destinations"`
+	BackupWebhooks            optionalField[[]BackupWebhook]     `json:"backup_webhooks"`
+	BackupLimits              optionalField[BackupLimits]        `json:"backup_limits"`
 }
 
 // DefaultPath returns the fixed config.json path alongside the running executable.
@@ -166,6 +176,10 @@ func createDefaultConfig(path string) error {
 	}
 
 	defaultCfg := Config{
+		WorkloadBackupDir:         defaultBackupDir(filepath.Dir(path)),
+		BackupDestinations:        []BackupDestination{},
+		BackupWebhooks:            []BackupWebhook{},
+		BackupLimits:              DefaultBackupLimits(),
 		ListenAddr:                DefaultListenAddr,
 		DataDir:                   DefaultDataDir,
 		DBPath:                    DefaultDBPath,
@@ -308,7 +322,7 @@ func validateAndResolve(raw *rawConfig, configDir string) (Config, error) {
 		cfg.ArtifactDir = resolvePath(configDir, v)
 	}
 	for _, protected := range []string{cfg.DataDir, cfg.DBPath, cfg.DBPath + "-wal", cfg.DBPath + "-journal", cfg.DBPath + "-shm", cfg.DBPath + ".lock", filepath.Join(configDir, DefaultFileName),
-		filepath.Join(cfg.DataDir, ".stackpier-restored"), filepath.Join(cfg.DataDir, ".stackpier.lock"), filepath.Join(cfg.DataDir, ".env-history.key")} {
+		filepath.Join(cfg.DataDir, ".stackpier-restored"), filepath.Join(cfg.DataDir, ".stackpier.lock"), filepath.Join(cfg.DataDir, ".env-history.key"), filepath.Join(cfg.DataDir, BackupUsageFile)} {
 		if rel, err := filepath.Rel(cfg.ArtifactDir, protected); err == nil && (rel == "." || filepath.IsLocal(rel)) {
 			return Config{}, errors.New("artifact_dir must not contain configuration or storage")
 		}
@@ -379,6 +393,9 @@ func validateAndResolve(raw *rawConfig, configDir string) (Config, error) {
 		cfg.TaskOutputMaxBytes = raw.TaskOutputMaxBytes.Value
 	}
 
+	if err := cfg.validateBackups(raw, configDir); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 

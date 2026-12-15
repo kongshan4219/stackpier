@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/backup"
 )
 
 func RegisterProjectRoutes(mux *http.ServeMux, p *artifact.Projects) {
@@ -128,12 +129,40 @@ func RegisterProjectRoutes(mux *http.ServeMux, p *artifact.Projects) {
 		WriteData(w, 202, map[string]string{"operation_id": id})
 	}
 	mux.HandleFunc("POST "+base+"/scan", scan)
-	mux.HandleFunc("POST "+base+"/{name}/cleanup", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+base+"/{name}/cleanup-preview", func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength != 0 || r.URL.RawQuery != "" {
 			WriteError(w, invalidParameter("cleanup"))
 			return
 		}
-		id, err := p.Cleanup(r.Context(), r.PathValue("name"))
+		view, err := p.PreviewCleanup(r.Context(), r.PathValue("name"))
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		data := backup.Preview("template_cleanup", view, nil, nil)
+		data["backup_impact"] = view.Impact
+		data["requires_confirmation"] = view.Confirm
+		WriteData(w, 200, data)
+	})
+	mux.HandleFunc("POST "+base+"/{name}/cleanup", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			WriteError(w, invalidParameter("cleanup"))
+			return
+		}
+		var confirm func(artifact.CleanupPreview) error
+		if r.ContentLength != 0 {
+			var in struct {
+				Token string `json:"confirm_token"`
+			}
+			if err := DecodeJSON(w, r, &in); err != nil {
+				WriteError(w, err)
+				return
+			}
+			confirm = func(view artifact.CleanupPreview) error {
+				return backup.Confirm("template_cleanup", view, in.Token)
+			}
+		}
+		id, err := p.ConfirmCleanup(r.Context(), r.PathValue("name"), confirm)
 		if err != nil {
 			WriteError(w, err)
 			return

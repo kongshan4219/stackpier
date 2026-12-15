@@ -306,6 +306,14 @@ func TestSnapshotVsTemplateRename(t *testing.T) {
 }
 
 func TestCrossVersionInstallDefersDirectoryMove(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restore_%t", restored), func(t *testing.T) {
+			checkDeferredMigration(t, restored)
+		})
+	}
+}
+
+func checkDeferredMigration(t *testing.T, restored bool) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	cfg, _, err := config.LoadOrCreate(configPath)
@@ -317,6 +325,14 @@ func TestCrossVersionInstallDefersDirectoryMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := filepath.Join(dir, ".pending-upgrade")
+	if restored {
+		if err = os.MkdirAll(cfg.DataDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(cfg.DataDir, ".stackpier-restored"), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err = os.WriteFile(pending, []byte("backup-v0.5.0-01234567\nboot\nupdater\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

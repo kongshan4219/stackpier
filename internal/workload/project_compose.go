@@ -136,6 +136,7 @@ func (o *Operations) composePlan(ctx context.Context, w Workload, v artifact.Ver
 			dst, _ := m["target"].(string)
 			bind, _ := m["bind"].(map[string]any)
 			b := driver.ProjectBind{Service: name, Source: src, Target: dst, External: path.IsAbs(src), Create: bind["create_host_path"] == true}
+			b.ReadOnly = m["read_only"] == true
 			if b.External {
 				b.Source = path.Clean(src)
 				b.Create = false

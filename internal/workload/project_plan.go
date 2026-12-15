@@ -12,9 +12,11 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
@@ -27,6 +29,9 @@ type projectChange struct {
 	Message string `json:"message,omitempty"`
 }
 type DeploymentPreview struct {
+	BackupImpact     *deploymentBackupImpact   `json:"backup_impact,omitempty"`
+	Restore          *restorePreview           `json:"restore,omitempty"`
+	ExpiresAt        *time.Time                `json:"expires_at,omitempty"`
 	Template         string                    `json:"template_name"`
 	Deployed         *int64                    `json:"deployed_version"`
 	Synced           *int64                    `json:"synced_version"`
@@ -67,6 +72,9 @@ func version(v *int64) int64 {
 }
 func identity(w Workload) driver.ProjectIdentity {
 	id := driver.ProjectIdentity{Server: w.ServerID, ID: w.ID, Slug: w.Slug, Type: w.Type}
+	if b := w.InitialBackup; b != nil {
+		id.RestoreID, id.RestoreBackupID = b.ID, b.BackupID
+	}
 	if w.TemplateIdentity == "legacy" || w.TemplateIdentity == "migrating" {
 		id.Template = w.LegacyTemplateName
 	} else {
@@ -319,6 +327,9 @@ func matchesFiles(entries []artifact.Entry, actual map[string]artifact.Entry) bo
 
 func (o *Operations) plan(ctx context.Context, w Workload, ref driver.WorkloadRef, target int64) (*syncPlan, driver.Site, error) {
 	p := newPlan(w)
+	if w.restoreTarget() != 0 {
+		target = w.restoreTarget()
+	}
 	from := version(w.Synced)
 	if from == 0 && w.Runtime.StepTarget != nil {
 		from = *w.Runtime.StepTarget
@@ -359,19 +370,34 @@ func (o *Operations) plan(ctx context.Context, w Workload, ref driver.WorkloadRe
 		return p, site, err
 	}
 	p.simulate(w, site, chain)
-	if p.Compose != nil {
-		if err = p.composeScope(site.Compose); err != nil {
-			return p, site, err
-		}
+	if err = o.workloads.restorePreview(ctx, w, p, site); err != nil {
+		return p, site, err
 	}
-	return p, site, nil
+	return p, site, p.destinationScope(ref, site.Compose)
+}
+
+func (p *syncPlan) destinationScope(ref driver.WorkloadRef, site *driver.ComposeSite) error {
+	if p.Preview.Restore != nil {
+		// composeScope already signs the probed Engine. The local binding is
+		// populated only after admission on a project's first deployment.
+		p.Scope["0/restore/destination"] = objectHash([]any{destination(ref), ref.Target.HostKeyFingerprint, ref.Target.Username, ref.Target.UseSudo})
+	}
+	if p.Compose != nil {
+		return p.composeScope(site)
+	}
+	return nil
 }
 
 func (o *Operations) preview(ctx context.Context, w Workload, ref driver.WorkloadRef) (*syncPlan, error) {
 	ctx, cancel := queryContext(ctx, o.cfg.ProbeTimeoutSec)
 	defer cancel()
 	r := projectRun{o: o, w: w, ref: ref}
-	err := r.recoverRetained(ctx)
+	var err error
+	if w.restoreAbandoned() {
+		err = projectConflict("source_unverified")
+	} else {
+		err = r.recoverRetained(ctx)
+	}
 	var p *syncPlan
 	if err == nil {
 		p, _, err = o.plan(ctx, r.w, ref, 0)
@@ -380,7 +406,7 @@ func (o *Operations) preview(ctx context.Context, w Workload, ref driver.Workloa
 	}
 	if err != nil {
 		var ae *apperr.AppError
-		if !errors.As(err, &ae) || ae.Status != 409 && ae.Status != 400 || ae.Code == apperr.CodeSSHHostKeyMismatch {
+		if !errors.As(err, &ae) || ae.Status != 409 && ae.Status != 400 && !(w.restoreTarget() > 0 && (ae.Status == 422 || ae.Status == 503)) || ae.Code == apperr.CodeSSHHostKeyMismatch {
 			return nil, err
 		}
 		p.Preview.Conflicts = append(p.Preview.Conflicts, siteError(err))
@@ -397,10 +423,17 @@ func (o *Operations) preview(ctx context.Context, w Workload, ref driver.Workloa
 		}
 	}
 	if len(p.Preview.Conflicts) == 0 {
-		mac := hmac.New(sha256.New, o.deploymentKey[:])
 		hash := objectHash([]any{w.ID, w.ServerID, ref.Target.Host, ref.Target.Port, ref.ManagedRoot, w.Slug, p.Preview, p.Scope, p.Versions})
-		fmt.Fprintf(mac, "%s/%s", w.ID, hash)
-		p.Preview.Token = hash + "." + hex.EncodeToString(mac.Sum(nil))
+		if p.Preview.Restore != nil {
+			view := backup.Preview("restore_deploy", w.ID+"/"+hash, nil, nil)
+			deadline := view["expires_at"].(time.Time)
+			p.Preview.ExpiresAt = &deadline
+			p.Preview.Token = hash + "." + view["confirm_token"].(string)
+		} else {
+			mac := hmac.New(sha256.New, o.deploymentKey[:])
+			fmt.Fprintf(mac, "%s/%s", w.ID, hash)
+			p.Preview.Token = hash + "." + hex.EncodeToString(mac.Sum(nil))
+		}
 	}
 	return p, nil
 }
@@ -421,6 +454,14 @@ func (o *Operations) PreviewProject(ctx context.Context, id string) (DeploymentP
 	p, err := o.preview(ctx, w, ref)
 	if err != nil {
 		return DeploymentPreview{}, err
+	}
+	// Backup approval is advisory here. Do not bind the deployment token to
+	// changes another administrator makes to a plan during this preview.
+	if len(p.Preview.Conflicts) == 0 {
+		p.Preview.BackupImpact, err = o.deploymentImpact(ctx, w, ref, p.Preview.Target)
+		if err != nil {
+			return DeploymentPreview{}, err
+		}
 	}
 	return p.Preview, nil
 }

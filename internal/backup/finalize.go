@@ -1,0 +1,137 @@
+package backup
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func (c *Controller) finish(ctx context.Context, id string) error {
+	b, err := c.Batch(ctx, id)
+	if err != nil {
+		return err
+	}
+	if terminal(b.Status) {
+		return nil
+	}
+	ids := map[string]string{}
+	for _, i := range b.Items {
+		if i.Status == "succeeded" {
+			ids[i.MemberID] = i.BackupID
+		}
+	}
+	all := len(ids) == len(b.Items)
+	b.Archives = []ArchiveResult{}
+	b.Cleanup = "skipped"
+	if !b.Cancelled {
+		for _, rule := range b.Snapshot.Rules {
+			result := ArchiveResult{RuleID: rule.ID, Status: "skipped", Copies: []CopyResult{}}
+			members := map[string]string{}
+			for _, key := range rule.MemberIDs {
+				if ids[key] != "" {
+					members[key] = ids[key]
+				}
+			}
+			if len(members) != len(rule.MemberIDs) {
+				result.Reason = "missing_member"
+				all = false
+			} else {
+				obj, e := c.lib.Archive(ctx, b.PlanID, b.ID, rule, members)
+				if e != nil {
+					result.Status = "failed"
+					result.Reason = libraryReason(e)
+					all = false
+				} else {
+					result.Status = "succeeded"
+					result.ObjectID = obj.ID
+					for _, dest := range rule.DestinationIDs {
+						copyResult := CopyResult{ID: dest, Status: "succeeded"}
+						replica, e := c.copyWithRetry(ctx, b, obj.ID, dest)
+						if e != nil {
+							copyResult.Status = "failed"
+							copyResult.Reason = libraryReason(e)
+							all = false
+						} else {
+							copyResult.ObjectID = replica.ID
+						}
+						result.Copies = append(result.Copies, copyResult)
+					}
+				}
+			}
+			b.Archives = append(b.Archives, result)
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err = c.db.QueryRowContext(ctx, "SELECT cancelled FROM backup_batches WHERE id=?", id).Scan(&b.Cancelled); err != nil {
+		return err
+	}
+	switch {
+	case b.Cancelled:
+		b.Status = "cancelled"
+	case all:
+		b.Status = "succeeded"
+	case len(ids) > 0:
+		b.Status = "partial"
+	default:
+		b.Status = "failed"
+	}
+	if b.Status == "succeeded" && b.PlanID != "" && b.Origin == "" {
+		// Never let an old snapshot silently expand the current cleanup scope.
+		latest, err := loadPlan(ctx, c.db, b.PlanID)
+		if err == nil && latest.Revision == b.Revision {
+			zone, retention, rules, err := LoadRetention(ctx, c.db, b.PlanID)
+			if err == nil && planHash(rules) == planHash(b.Snapshot.Rules) {
+				err = c.lib.CleanupBatch(ctx, b, zone, retention, rules)
+				b.Cleanup = "succeeded"
+			}
+			if err != nil {
+				b.Cleanup = "failed"
+			}
+		}
+	}
+	stamp := at(c.now())
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE backup_batches SET status=?,summary_json=?,finished_at=? WHERE id=? AND cancelled=? AND status='running'`, b.Status, jsonText(b.Results), stamp, id, b.Cancelled)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	event := uuid.NewString()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM backup_refs WHERE holder_kind='retry' AND holder_id=?", id); err != nil {
+		return err
+	}
+	body := jsonText(map[string]any{"event_id": event, "time": stamp, "plan_id": b.PlanID, "batch_id": b.ID, "counts": b.Counts, "stage": b.Status, "cleanup": b.Cleanup})
+	for _, dest := range b.Snapshot.WebhookIDs {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO backup_notifications(event_id,destination_id,body,status) VALUES(?,?,?,'pending')", event, dest, body); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (c *Controller) copyWithRetry(ctx context.Context, b Batch, object, dest string) (*Object, error) {
+	for n := 0; ; n++ {
+		o, err := c.lib.Copy(ctx, object, dest)
+		if err == nil || n >= b.Snapshot.Retry.MaxRetries {
+			return o, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(b.Snapshot.Retry.Interval) * time.Second):
+		}
+		var cancelled bool
+		if e := c.db.QueryRowContext(ctx, "SELECT cancelled FROM backup_batches WHERE id=?", b.ID).Scan(&cancelled); e != nil || cancelled {
+			return nil, err
+		}
+	}
+}

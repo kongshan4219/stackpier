@@ -30,15 +30,15 @@ export function droppedFolder(entry: FileSystemDirectoryEntry): Directory {
 const reserved = new Set([".history", ".stackpier-scan", ".stackpier-lock", "version.json", ".pruned"]);
 type Entry = { path: string; type: "directory" | "file"; file_index?: number };
 
-export async function collectDirectory(folder: Directory, limit: number) {
-  if (reserved.has(folder.name)) throw new Error("目录包含平台保留内容，已取消整次上传 · " + folder.name);
+export async function collectDirectory(folder: Directory, limit: number, purpose: "project" | "backup" = "project") {
+  if (purpose === "project" && reserved.has(folder.name)) throw new Error("目录包含平台保留内容，已取消整次上传 · " + folder.name);
   const entries: Entry[] = [];
   const files: File[] = [];
   let size = 0;
   async function visit(dir: Directory, prefix: string) {
     for await (const item of dir.values()) {
       const path = prefix + item.name;
-      if (reserved.has(item.name)) throw new Error("目录包含平台保留内容，已取消整次上传 · " + path);
+      if (purpose === "project" && reserved.has(item.name)) throw new Error("目录包含平台保留内容，已取消整次上传 · " + path);
       if (!item.name || item.name === "." || item.name === ".." || /[\\/:]/.test(item.name)) {
         throw new Error("无效的目录条目 · " + path);
       }

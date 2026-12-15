@@ -10,6 +10,7 @@ import { useQuery } from "./query";
 import { useTemplateOperation, type OperationProgress } from "./template-operation";
 import { Empty, ErrorNotice, FilterToggle, formatDate, formatSize, Icon, SearchField, useModal } from "./ui";
 import "./projects.css";
+import { BackupConsequences, DefinitionDialog, type BackupImpact } from "./backup-workload";
 
 type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
 export type Project = {
@@ -18,8 +19,10 @@ export type Project = {
   directory_missing: boolean; has_updates: boolean; problem?: string; deployment_relations_verified: boolean;
 };
 type Blocker = { reason: string; message: string };
+type CleanupCheck = { backup_impact: BackupImpact; requires_confirmation: boolean; confirm_token?: string; blockers?: Blocker[] };
 type UploadCheck = { blockers: Blocker[]; upload_token?: string; requires_overwrite_confirmation: boolean };
 type DeleteCheck = {
+  backup_impact?: BackupImpact;
   template_id?: string;
   blockers: Blocker[]; template_name: string; delete_token?: string; storage_path: string;
   version_count: number | null; size_bytes: number | null; has_unregistered_changes: boolean | null;
@@ -365,6 +368,7 @@ function DeleteDialog({ api, check, close, removed, trigger }: {
       <p>{check.directory_missing ? "目录已缺失，仅删除管理机上的索引记录。" : check.version_count === null ? "无法核实目录内容，暂时无法删除。" :
         "将删除管理机上的工作目录和全部 " + check.version_count + " 个历史版本，共 " + formatSize(check.size_bytes) + "。此操作无法撤销。"}</p>
       {check.has_unregistered_changes && <p className="project-warning">包含尚未登记的内容。</p>}
+      <BackupConsequences impact={check.backup_impact} />
       {check.workloads.map(w => <div key={w.id}>{w.name} · {w.server_id} · {w.observed_state}</div>)}
       {check.blockers.map(b => <p role="alert" key={b.reason}>{b.message}</p>)}
       <ErrorNotice error={error} />
@@ -377,7 +381,8 @@ function DeleteDialog({ api, check, close, removed, trigger }: {
   </Dialog>;
 }
 
-function Versions({ api, name, refresh }: { api: Api; name: string; refresh: number }) {
+function Versions({ api, name, refresh, readOnly }: Props & { name: string }) {
+  const [definition, show] = useState(false);
   const path = project(name) + "/versions";
   const displayName = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<Project[]>(base, { signal })).data.find(item => item.template_id === name)?.template_name,
@@ -390,6 +395,8 @@ function Versions({ api, name, refresh }: { api: Api; name: string; refresh: num
   return <section className="panel resources-panel">
     <div className="panel-header"><h2>{displayName.data ?? (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name) ? "版本历史" : name)}</h2><a className="button" href={"#" + base}><Icon name="arrow-left" size={16} />返回列表</a></div>
     <ErrorNotice error={versions.error ?? manifest.error} />
+    {version && <div className="resources-actions"><button type="button" className="button" onClick={() => show(true)}>备份定义</button></div>}
+    {definition && version && <DefinitionDialog api={api} refresh={refresh} version={version} selectedId={name} close={() => show(false)} readOnly={readOnly} />}
     {versions.data?.length === 0 && <Empty title="尚未登记版本" description="在模板列表点击「立即扫描」登记首版。" />}
     {!!versions.data?.length && <div className="project-versions">
       <div>{versions.data.map(v => <button type="button" key={v.version} aria-pressed={v.version === version} onClick={() => choose(v.version)}>
@@ -433,7 +440,7 @@ function ProgressItem({ progress, active, error, retry, dismiss }: OperationProg
 
 export function ProjectsPage(props: Props) {
   return props.selectedId
-    ? <Versions api={props.api} name={props.selectedId} refresh={props.refresh} />
+    ? <Versions {...props} name={props.selectedId} />
     : <ProjectList {...props} />;
 }
 
@@ -445,6 +452,8 @@ function ProjectList({ api, refresh, readOnly }: Props) {
   const [renaming, setRenaming] = useState<Project>();
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [prompt, setPrompt] = useState<DeleteCheck>();
+  const [cleanup, setCleanup] = useState<{ name: string; check: CleanupCheck }>();
+  const cleanupTrigger = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState<unknown>();
@@ -459,9 +468,18 @@ function ProjectList({ api, refresh, readOnly }: Props) {
     try { await action(); } catch (cause) { setError(cause); }
     finally { setBusy(false); }
   }
-  function scan(name?: string, action = "scan") {
+  function scan(name?: string, action = "scan", token?: string) {
     void run(async () => {
-      const { data } = await api<{ operation_id: string }>((name ? project(name) : base) + "/" + action, { method: "POST" });
+      const url = (name ? project(name) : base) + "/" + action;
+      if (action === "cleanup" && name && !token) {
+        const { data: check } = await api<CleanupCheck>(url + "-preview", { method: "POST" });
+        if (check.requires_confirmation || check.blockers?.length) {
+          setCleanup({ name, check });
+          return;
+        }
+      }
+      setCleanup(undefined);
+      const { data } = await api<{ operation_id: string }>(url, { method: "POST", ...(token && jsonBody({ confirm_token: token })) });
       operation.track(data.operation_id);
     });
   }
@@ -526,7 +544,7 @@ function ProjectList({ api, refresh, readOnly }: Props) {
                 onClick={() => scan(ref)}>立即扫描</button>
               <button className="button" disabled={disabled || !item.latest_version || item.directory_missing}
                 title="核实全部目标机后，清理早于最早在用版本且没有任务依赖的快照正文，保留全部清单"
-                onClick={() => scan(ref, "cleanup")}>清理历史版本</button>
+                onClick={event => { cleanupTrigger.current = event.currentTarget; scan(ref, "cleanup"); }}>清理历史版本</button>
               <button className="icon-button" aria-label={"删除模板 " + name} disabled={busy}
                 onClick={event => {
                   deleteTrigger.current = event.currentTarget;
@@ -552,5 +570,17 @@ function ProjectList({ api, refresh, readOnly }: Props) {
       }} />}
     {prompt && <DeleteDialog trigger={deleteTrigger} api={api} check={prompt} close={() => { setPrompt(undefined); reload(); }}
       removed={() => { setPrompt(undefined); setMessage("项目模板已删除。"); reload(); }} />}
+    {cleanup && <Dialog title="清理历史版本" close={() => setCleanup(undefined)} busy={busy} trigger={cleanupTrigger}>
+      <div className="dialog-body">
+        <p>清理历史快照正文后，部分业务备份可能需要另选兼容版本恢复。原有备份文件仍保留。</p>
+        <BackupConsequences impact={cleanup.check.backup_impact} />
+        {cleanup.check.blockers?.map(b => <p role="alert" key={b.reason}>{b.message || "存在尚未释放的备份引用。"}</p>)}
+      </div>
+      <footer className="dialog-actions">
+        <button className="button" disabled={busy} onClick={() => setCleanup(undefined)}>取消</button>
+        <button className="button danger" disabled={disabled || !cleanup.check.confirm_token || !!cleanup.check.blockers?.length}
+          onClick={() => scan(cleanup.name, "cleanup", cleanup.check.confirm_token)}>确认清理</button>
+      </footer>
+    </Dialog>}
   </div>;
 }

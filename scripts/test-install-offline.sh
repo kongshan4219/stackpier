@@ -69,6 +69,16 @@ for version in v1.2.30 v1.2.30-pre; do
     assert_downloads "$version" "$scratch/install.sh"
 done
 assert_downloads v2.0.0 "$scratch/install.sh" --version v2.0.0
+mkdir -p "$scratch/root/data"
+echo v0.7.0 > "$scratch/root/VERSION"
+assert_downloads v0.6.1 "$installer" --version v0.6.1
+echo 22ff81da-db82-4f96-90fd-4dca48803aff > "$scratch/root/data/.stackpier-backup-used"
+if bash "$installer" --version v0.6.1 >"$scratch/output" 2>"$scratch/error" ||
+    ! grep -q 'M7' "$scratch/error" || grep -q 'https://' "$scratch/output"; then
+    echo 'Installer accepted a manual rollback after first backup use' >&2
+    exit 1
+fi
+assert_downloads v0.7.1 "$installer" --version v0.7.1
 for fault in corrupt duplicate missing legacy; do
     if FAULT=$fault bash "$scratch/install.sh" >"$scratch/output" 2>"$scratch/error"; then
         echo "Installer accepted $fault release" >&2

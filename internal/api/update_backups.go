@@ -15,16 +15,18 @@ const backupsPath = updatePath + "/backups"
 
 var backupID = regexp.MustCompile("^[a-f0-9]{32}$")
 var backupsUnavailable = apperr.New(503, apperr.CodeUpdateUnavailable, "本机备份服务不可用，请管理员检查更新服务或重新运行当前版本的安装脚本。", nil)
+var backupRollbackConflict = apperr.New(409, apperr.CodeConflict, "已使用业务备份，不能手动回滚到不支持业务备份的版本。", map[string]string{"reason": updater.BackupGenerationUnsupported})
 
 type systemBackup struct {
-	ID           string    `json:"id"`
-	Version      string    `json:"version"`
-	CreatedAt    time.Time `json:"created_at"`
-	Size         int64     `json:"size_bytes"`
-	HasTemplates bool      `json:"has_templates"`
-	CanDelete    bool      `json:"can_delete"`
-	CanRestore   bool      `json:"can_restore"`
-	Reason       string    `json:"reason"`
+	ID           string               `json:"id"`
+	Version      string               `json:"version"`
+	CreatedAt    time.Time            `json:"created_at"`
+	Size         int64                `json:"size_bytes"`
+	HasTemplates bool                 `json:"has_templates"`
+	CanDelete    bool                 `json:"can_delete"`
+	CanRestore   bool                 `json:"can_restore"`
+	Reason       string               `json:"reason"`
+	BackupImpact updater.BackupImpact `json:"backup_impact"`
 }
 
 type backupRequest struct {
@@ -71,8 +73,12 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, invalidParameter("version"))
 			return
 		}
-		if !updater.CompatibleRestore(input.Version) {
-			WriteError(w, apperr.New(409, apperr.CodeConflict, updater.RollbackRestriction, nil))
+		if reason := updater.InspectBackupImpact(u.root).Restriction(input.Version); reason != "" {
+			if reason == updater.BackupGenerationUnsupported {
+				WriteError(w, backupRollbackConflict)
+			} else {
+				WriteError(w, apperr.New(409, apperr.CodeConflict, reason, nil))
+			}
 			return
 		}
 		req.Action, req.Version = "restore", input.Version
@@ -102,6 +108,8 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch reply.Error {
+	case updater.BackupGenerationUnsupported:
+		WriteError(w, backupRollbackConflict)
 	case "not_found":
 		WriteError(w, apperr.New(404, apperr.CodeNotFound, "备份不存在或已变化，请刷新列表。", nil))
 	case "conflict":
@@ -110,11 +118,13 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 		op := reply.Operation
 		switch {
 		case req.Action == "list" && reply.Backups != nil:
+			impact := updater.InspectBackupImpact(u.root)
 			for j := range reply.Backups {
 				b := &reply.Backups[j]
-				if !updater.CompatibleRestore(b.Version) {
+				b.BackupImpact = impact
+				if reason := impact.Restriction(b.Version); reason != "" {
 					b.CanRestore = false
-					b.Reason = updater.RollbackRestriction
+					b.Reason = reason
 				}
 			}
 			WriteData(w, 200, reply.Backups)

@@ -108,6 +108,7 @@ it("keeps form scans and cleanup separate until the progress is visible", async 
   const api = mockApi((path, options) => {
     if (path === "/servers" || path.endsWith("/versions")) return [];
     if (path === "/project-templates") return [{ template_name: "old", latest_version: 3 }, { template_name: "demo", latest_version: null }];
+    if (path.endsWith("/cleanup-preview")) return { requires_confirmation: false };
     if (options.method === "POST") return { operation_id: path.endsWith("/cleanup") ? "cleanup" : "editor" };
     reads.push(path);
     if (path.endsWith("/cleanup")) return { kind: "cleanup", status: "interrupted", template_name: "old",

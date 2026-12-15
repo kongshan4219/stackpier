@@ -345,6 +345,11 @@ func (d *Deletions) finish(ctx context.Context, id, op, result string) error {
 	defer tx.Rollback()
 	// The final cascade removes tasks (including detached history), monitoring,
 	// volume inventory and all progress rows for this registration only.
+	if result == "records_only" {
+		if err = abandonBackups(ctx, tx, id, op); err != nil {
+			return err
+		}
+	}
 	for _, query := range []string{
 		"DELETE FROM task_version_refs WHERE task_id IN (SELECT id FROM tasks WHERE server_id=?)",
 		"DELETE FROM recovery_version_refs WHERE workload_id IN (SELECT id FROM workloads WHERE server_id=?)",

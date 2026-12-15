@@ -9,6 +9,7 @@ type Preview = {
   workloads: { workload_id: string; name: string; slug: string; template_name: string; requires_uninstall: boolean; uninstalled: boolean; observed_state: string; deployed_version: number | null }[];
   template_names: string[]; active_tasks: string[]; blockers: { reason: string; message: string }[];
   data_to_delete: string[]; retained_resources: string[];
+  backup_impact?: { retained_backups: number; plan_ids: string[]; claims: { operation_id: string; workload_id: string; reason: string }[] };
 };
 
 const observations: Record<string, string> = {
@@ -64,6 +65,9 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
   const [preview, review] = useState<Preview>();
   const [name, setName] = useState("");
   const [destroyed, declare] = useState(false);
+  const [abandon, setAbandon] = useState(false);
+  const claims = preview?.backup_impact?.claims ?? [];
+  const unresolved = claims.length > 0 && (!destroyed || !abandon);
   const [pending, wait] = useState(false);
   const [attempt, retry] = useState(0);
   const [paused, pause] = useState(false);
@@ -130,11 +134,12 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
     wait(true); fail(undefined); inform("");
     try {
       if (!submit) {
-        setName(""); declare(false);
+        setName(""); declare(false); setAbandon(false);
         review((await api<Preview>(path + "/delete-preview", { method: "POST" })).data);
-      } else if (preview?.delete_token && name === preview.name) {
+      } else if (preview?.delete_token && name === preview.name && !unresolved) {
         const { data } = await api<{ operation_id: string }>(path, {
-          method: "DELETE", ...jsonBody({ confirm_server_name: name, delete_token: preview.delete_token, confirm_original_server_destroyed: destroyed }),
+          method: "DELETE", ...jsonBody({ confirm_server_name: name, delete_token: preview.delete_token, confirm_original_server_destroyed: destroyed,
+            ...(claims.length > 0 && { confirm_abandon_backups: true }) }),
         });
         saved(key, data.operation_id);
         show(undefined); setDeleting(true); track(data.operation_id); review(undefined);
@@ -167,14 +172,18 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
         <p>将清除{preview.data_to_delete.join("、")}。此操作无法撤销。</p>
         <p>保留{preview.retained_resources.join("、")}。关联模板为{preview.template_names.join("、") || "无"}。</p>
         {preview.active_tasks.map(task => <p key={task}>活跃任务 {task}</p>)}
+        {preview.backup_impact && <p>保留 {preview.backup_impact.retained_backups} 份历史备份。影响计划 {preview.backup_impact.plan_ids?.join("、") || "无"}。</p>}
+        {claims.map(c => <p className="project-warning" key={c.operation_id}>请先核实实例 {c.workload_id} 的备份操作 {c.operation_id}。</p>)}
         {preview.blockers.map(b => <p role="alert" key={b.reason}>{b.message}</p>)}
         <label className="field">输入完整服务器名称以确认<input autoComplete="off" disabled={pending} value={name} onChange={e => setName(e.target.value)} /></label>
-        <label className="servers-checkbox"><input type="checkbox" disabled={pending} checked={destroyed} onChange={e => declare(e.target.checked)} />原服务器已销毁，无法执行卸载</label>
+        <label className="servers-checkbox"><input type="checkbox" disabled={pending} checked={destroyed} onChange={e => { declare(e.target.checked); setAbandon(false); }} />原服务器已销毁，无法执行卸载</label>
+        {destroyed && claims.length > 0 && <label className="servers-checkbox"><input type="checkbox" disabled={pending}
+          checked={abandon} onChange={e => setAbandon(e.target.checked)} />确认放弃尚未取回或结果未知的备份，释放其占用</label>}
         <p>{destroyed ? "仅清除管理机记录，不连接原地址，不执行远端卸载。" : "先检查所有实例，再逐个完全卸载。遇到失败立即停止。"}</p>
       </div>
       <div className="dialog-actions">
         <button className="button" disabled={pending} onClick={() => review(undefined)}>取消</button>
-        <button className="button danger" disabled={pending || !preview.delete_token || !!preview.blockers.length || name !== preview.name}
+        <button className="button danger" disabled={pending || !preview.delete_token || !!preview.blockers.length || name !== preview.name || unresolved}
           onClick={() => void confirm(true)}>确认彻底删除</button>
       </div>
     </Dialog>}

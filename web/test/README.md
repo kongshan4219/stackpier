@@ -2,6 +2,22 @@
 
 前端、后端和跨端测试的命令与适用范围见[统一测试指南](../../docs/testing.md)。本页是双机浏览器验收手册，开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
 
+## 备份管理回环检查
+
+从 `web/` 执行下列命令。需本地已安装前端依赖、Go、Node.js、uv 缓存的 Playwright 和 AsyncSSH，以及 Playwright 匹配的 Chromium。使用本机 Chrome 时可设置 `STACKPIER_BROWSER=chrome`。可将 `STACKPIER_TEST_BINARY` 设为带控制台的本机候选程序绝对路径，脚本复制到临时目录后运行。未指定时使用当前工作区构建。
+
+```bash
+uv run --offline --with playwright --with asyncssh python -B test/browser-backups.py
+```
+
+脚本启动临时管理端、独立业务备份库和两个回环 SSH/SFTP 目标。浏览器操作真实接口，目标夹具模拟部署和导出协议，两个同名实例提供不同的合成内容。定时检查等待下一个自然分钟。Webhook 的测试地址由临时配置拒绝，不向外部服务发信。
+
+- 核对模板定义审核、计划确认和明文提醒。按计划时区和 UTC 核对触发时刻，从定时记录进入批次和任务。
+- 丢弃手动执行与创建导入会话的回执，检查按原键查询和页面刷新。让一名成员失败、一个副本目的地短时离线，核对部分成功、告警、单独重试以及通知重发次数。
+- 从完整灾备包在另一台目标创建草稿，核对清理历史版本的影响范围及独立模板的默认授权。导入 SQL，检查保护阻止删除、文件校验、小文件下载字节、恢复草稿、清除绑定、删除及窄屏布局。
+
+授权 Linux 机器上的实际导出、恢复和应用验证见[统一测试指南](../../docs/testing.md)。
+
 ## M6 回环中断恢复
 
 从 `web/` 运行 `uv run --offline --with playwright --with asyncssh python -B test/loopback-recovery.py`。脚本在临时目录构建带控制台的管理端，使用两个回环 SSH/SFTP 目标和独立 SQLite。它在一个任务尚在执行时结束临时管理端，重新启动后核对两实例的版本引用，再逐步中断计划、文件、清单和发布记录的写入。另验同版修复、异常记录、身份变更和保留数据卸载。脚本模拟 systemd 和远端主机权限，不连接虚拟机。

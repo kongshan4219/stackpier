@@ -25,7 +25,7 @@ const taskStatuses = [
   ["failed", "失败"],
 ] as const;
 
-function useResource<T>(api: Api, path: string, refresh: number, shouldPoll?: (data: T) => boolean) {
+export function useResource<T>(api: Api, path: string, refresh: number, shouldPoll?: (data: T) => boolean) {
   const [request, setRequest] = useState<RequestState<T>>();
   const [attempt, setAttempt] = useState(0);
   const activeRequest = useRef<{ api: Api; path: string } | undefined>(undefined);
@@ -81,7 +81,7 @@ function resourcePath(resource: "tasks", id: string) {
   return `/${resource}/${encodeURIComponent(id)}`;
 }
 
-function ResourceTable({ label, columns, children }: { label: string; columns: string[]; children: ReactNode }) {
+export function ResourceTable({ label, columns, children }: { label: string; columns: string[]; children: ReactNode }) {
   return (
     <div className="panel table-scroll resources-table" role="region" aria-label={label} tabIndex={0}>
       <table className="data-table" aria-label={label}>
@@ -226,6 +226,10 @@ function TaskDetail({ api, id, refresh }: { api: Api; id: string; refresh: numbe
               <dd>{task.error_message}</dd>
             </div>}
             <DetailField label="任务 ID"><code className="mono">{task.id}</code></DetailField>
+            {task.backup_batch_id && <DetailField label="备份批次">
+              <a href={"#/backups/batches:" + encodeURIComponent(task.backup_batch_id)}>{task.backup_batch_id}</a>
+            </DetailField>}
+            {task.backup_item_id && <DetailField label="备份项"><code className="mono">{task.backup_item_id}</code></DetailField>}
             <DetailField label="服务器 ID"><code className="mono">{task.server_id}</code></DetailField>
             <DetailField label="目标工作负载">{target?.name || target?.slug || "—"}</DetailField>
             <DetailField label="工作负载 ID"><code className="mono">{task.workload_id ?? "—"}</code></DetailField>

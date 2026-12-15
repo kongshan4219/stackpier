@@ -164,6 +164,8 @@ interface TaskPayload {
 }
 
 export interface Task {
+  backup_batch_id?: string;
+  backup_item_id?: string;
   template_name?: string;
   target_version?: number;
   error_details?: { service?: string; timer_shutdown?: "disabled" | "unconfirmed"; stage?: string; reason?: string; version?: number; path?: string };

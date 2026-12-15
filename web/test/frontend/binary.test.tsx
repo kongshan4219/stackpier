@@ -24,7 +24,8 @@ it("opens the read-only demo using a registered binary template", async () => {
 it("shows all intermediate risks and sends only the confirmed token", async () => {
   const send = vi.fn();
   render(<WorkloadsPage refresh={0} selectedId="w" api={mockApi((path, init) => {
-    if (path === "/workloads/w/deploy-preview") return plan;
+    if (path === "/workloads/w/deploy-preview") return { ...plan, backup_impact: { affected_plans: 1,
+      plans: [{ plan_id: "affected", name: "每日复制", method_id: "full", enabled: true, reason: "missing_credentials" }] } };
     if (path === "/workloads/w/actions/deploy") {
       send(JSON.parse(String(init.body)));
       return { task_id: "t" };
@@ -34,6 +35,8 @@ it("shows all intermediate risks and sends only the confirmed token", async () =
   })} />);
   fireEvent.click(await screen.findByRole("button", { name: "预览部署" }));
   await screen.findByText(/bin\/tmp/);
+  expect(screen.getByRole("link", { name: "每日复制" }).getAttribute("href")).toBe("#/backups/plans:affected");
+  screen.getByText(/需补齐环境变量/);
   expect(send).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole("button", { name: "确认部署" }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ deploy_token: "unique" }));

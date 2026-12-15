@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	spconfig "github.com/kongshan4219/stackpier/internal/config"
 )
 
 func (i installation) mark(dir, scope string) error {
@@ -42,7 +44,7 @@ func (i installation) snapshot(dir, scope string, templates bool) error {
 	}
 	for _, name := range platform {
 		if name == "data" {
-			if err := copyData(i.path(name), dir+"/data", cfg.protected, false); err != nil {
+			if err := copyData(i.path(name), dir+"/data", append(cfg.protected, i.path("data", spconfig.BackupUsageFile)), false); err != nil {
 				return err
 			}
 		} else if err := copyPath(i.path(name), dir+"/"+name); err != nil {
@@ -112,7 +114,7 @@ func (i installation) replace(src, name string) error {
 }
 
 func (i installation) restoreData(dir string, protected []string) error {
-	if err := copyData(dir+"/data", i.path("data"), protected, true); err != nil {
+	if err := copyData(dir+"/data", i.path("data"), append(protected, i.path("data", spconfig.BackupUsageFile)), true); err != nil {
 		return err
 	}
 	return writeFile(i.path("data", ".stackpier-restored"), []byte(filepath.Base(dir)+"\n"), 0600, 0)
@@ -280,6 +282,11 @@ func (i installation) upgrade(version, scope string, op *operation, apply func()
 	}
 	if err := systemctl("stop", unit); err != nil {
 		return err
+	}
+	// Check again after stopping all writers. Automatic recovery below
+	// deliberately bypasses manual restore admission.
+	if op != nil && op.Kind == "restore" && InspectBackupImpact(string(i)).Restriction(version) != "" {
+		return errors.Join(conflict, systemctl("start", unit))
 	}
 	includeTemplates := op != nil || !CompatibleRestore(current) && CompatibleRestore(version)
 	if err := i.snapshot(dir, scope, includeTemplates); err != nil {

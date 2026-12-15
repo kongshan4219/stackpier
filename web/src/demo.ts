@@ -233,6 +233,13 @@ function readFixture(path: string): Envelope<unknown> {
         : [{ path: type === "docker_compose" ? "compose.yaml" : "run.sh", type: "file" }];
       return { data: { entries } };
     }
+    case "backup-batches":
+    case "workload-backups":
+    case "backup-plans": return list([]);
+    case "backup-storage": return { data: {
+      primary: { id: "demo", path: "/var/lib/stackpier/workload-backups", kind: "primary", status: "ready", free_bytes: 10737418240, min_free_bytes: 1073741824 },
+      destinations: [], webhook_ids: [],
+    } };
     case "artifacts": return id ? { data: find(artifacts, id) } : list(artifacts);
     case "tasks": {
       if (id) return { data: find(tasks, id) };

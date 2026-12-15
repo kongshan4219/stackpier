@@ -20,6 +20,28 @@ func (p *Projects) SetHistoryCheck(check func(context.Context, string) (int64, s
 }
 
 func (p *Projects) Cleanup(ctx context.Context, name string) (string, error) {
+	return p.ConfirmCleanup(ctx, name, nil)
+}
+
+type CleanupPreview struct {
+	ID      string       `json:"template_id"`
+	Impact  BackupImpact `json:"backup_impact"`
+	Confirm bool         `json:"requires_confirmation"`
+	Scope   string       `json:"scope_digest"`
+}
+
+func (p *Projects) PreviewCleanup(ctx context.Context, name string) (CleanupPreview, error) {
+	item, known, err := p.project(ctx, name)
+	if err != nil {
+		return CleanupPreview{}, err
+	}
+	if !known {
+		return CleanupPreview{}, missingProject()
+	}
+	return cleanupPreview(ctx, p.db, item.ID)
+}
+
+func (p *Projects) ConfirmCleanup(ctx context.Context, name string, confirm func(CleanupPreview) error) (string, error) {
 	release, err := p.acquire(name)
 	if err != nil {
 		return "", err
@@ -27,6 +49,17 @@ func (p *Projects) Cleanup(ctx context.Context, name string) (string, error) {
 	item, known, err := p.project(ctx, name)
 	if err == nil && !known {
 		err = missingProject()
+	}
+	var view CleanupPreview
+	if err == nil {
+		view, err = cleanupPreview(ctx, p.db, item.ID)
+	}
+	if err == nil {
+		if confirm != nil {
+			err = confirm(view)
+		} else if view.Confirm {
+			err = stale()
+		}
 	}
 	if err != nil {
 		release()
@@ -40,7 +73,7 @@ func (p *Projects) Cleanup(ctx context.Context, name string) (string, error) {
 	id := op.ID
 	p.wg.Go(func() {
 		defer release()
-		p.runCleanup(p.ctx, &op)
+		p.runCleanup(p.ctx, &op, view.Scope)
 	})
 	return id, nil
 }
@@ -51,16 +84,23 @@ type scopeReader interface {
 
 // Ignore observation timestamps. A deployment, server change or removal during
 // the SSH round trip invalidates the proof. Task refs are checked at reservation.
-func cleanupScope(ctx context.Context, q scopeReader, name string) (string, error) {
-	var scope string
-	err := q.QueryRowContext(ctx, `SELECT json_group_array(json_array(w.id,s.id,s.host,s.port,s.managed_root,s.host_key_fingerprint,
+func cleanupPreview(ctx context.Context, q scopeReader, name string) (CleanupPreview, error) {
+	impact, err := templateBackupImpact(ctx, q, name)
+	if err != nil {
+		return CleanupPreview{}, err
+	}
+	var scope, versions string
+	err = q.QueryRowContext(ctx, `SELECT (SELECT json_group_array(json_array(version,manifest_sha256) ORDER BY version) FROM template_versions WHERE template_id=?1),
+ json_group_array(json_array(w.id,s.id,s.host,s.port,s.managed_root,s.host_key_fingerprint,
  w.remote_touched,w.deployed_version,w.synced_version,w.compose_engine_id,w.runtime_json,
  EXISTS(SELECT 1 FROM server_deletions d WHERE d.server_id=s.id AND d.status='running')) ORDER BY w.id)
- FROM workloads w JOIN servers s ON w.server_id=s.id WHERE w.template_id=?`, name).Scan(&scope)
-	return checksum([]byte(scope)), err
+ FROM workloads w JOIN servers s ON w.server_id=s.id WHERE w.template_id=?1`, name).Scan(&versions, &scope)
+	return CleanupPreview{ID: name, Impact: impact, Confirm: impact.Records > 0 || impact.Restores > 0 || impact.Active > 0 || impact.Plans > 0, Scope: fingerprint([]any{name, scope, versions, impact})}, err
 }
 
 const unreferenced = ` AND NOT EXISTS(SELECT 1 FROM task_version_refs r WHERE r.template_id=template_versions.template_id AND r.version=template_versions.version)
+ AND NOT EXISTS(SELECT 1 FROM backup_refs r WHERE r.template_id=template_versions.template_id AND r.version=template_versions.version)
+ AND NOT EXISTS(SELECT 1 FROM backup_restores r WHERE r.template_id=template_versions.template_id AND r.target_version<=template_versions.version AND r.phase NOT IN ('consumed','abandoned'))
  AND NOT EXISTS(SELECT 1 FROM recovery_version_refs r WHERE r.template_id=template_versions.template_id AND r.version=template_versions.version)`
 
 func (p *Projects) planCleanup(ctx context.Context, op *Scan, h history, scope string, before int64) error {
@@ -69,11 +109,11 @@ func (p *Projects) planCleanup(ctx context.Context, op *Scan, h history, scope s
 		return err
 	}
 	defer tx.Rollback()
-	current, err := cleanupScope(ctx, tx, op.TemplateID)
+	current, err := cleanupPreview(ctx, tx, op.TemplateID)
 	if err != nil {
 		return err
 	}
-	if current != scope {
+	if current.Scope != scope {
 		return conflict("scope_changed")
 	}
 	var ok bool
@@ -112,7 +152,7 @@ func (p *Projects) planCleanup(ctx context.Context, op *Scan, h history, scope s
 	return nil
 }
 
-func (p *Projects) runCleanup(ctx context.Context, op *Scan) {
+func (p *Projects) runCleanup(ctx context.Context, op *Scan, scope string) {
 	finish := func(status, reason string) {
 		op.Status = status
 		op.Reason = reason
@@ -127,11 +167,6 @@ func (p *Projects) runCleanup(ctx context.Context, op *Scan) {
 	item, _, err := p.project(ctx, op.TemplateID)
 	if err != nil || item.Missing || !item.Verified || p.boundary == nil {
 		finish("deferred", "relations_unverified")
-		return
-	}
-	scope, err := cleanupScope(ctx, p.db, op.TemplateID)
-	if err != nil {
-		finish("failed", "storage_error")
 		return
 	}
 	before, reason := p.boundary(ctx, op.TemplateID)
@@ -221,11 +256,11 @@ func (p *Projects) prune(ctx context.Context, op *Scan, it *scanItem, v VersionI
 		return err
 	}
 	defer tx.Rollback()
-	now, err := cleanupScope(ctx, tx, name)
+	now, err := cleanupPreview(ctx, tx, name)
 	if err != nil {
 		return err
 	}
-	if now != scope {
+	if now.Scope != scope {
 		return conflict("scope_changed")
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE template_versions SET state='incomplete' WHERE template_id=? AND version=? AND manifest_sha256=? AND state IN ('planned','incomplete')`+unreferenced, name, v.Number, v.Digest)

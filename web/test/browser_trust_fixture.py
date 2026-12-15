@@ -60,11 +60,20 @@ def build(root):
 
 @asynccontextmanager
 async def backend(root, key, *, binary=None, graceful=False, timeouts=None, concurrency=None, crash=False,
-                  max_artifact_size=None):
+                  max_artifact_size=None, backup_destination=False, denied_webhook=False):
     binary = binary or build(root)
     # The executable resolves both config.json and its relative storage paths here.
-    config = {'listen_addr': LOOPBACK + ':0', 'data_dir': './data',
+    store = root / 'workload-backups'
+    store.mkdir(mode=0o700, exist_ok=True)
+    config = {'listen_addr': LOOPBACK + ':0', 'data_dir': './data', 'workload_backup_dir': str(store.resolve()),
               'db_path': './data/trust.db', 'master_key': key}
+    if backup_destination:
+        destination = root / 'copies'
+        destination.mkdir(mode=0o700, exist_ok=True)
+        config['backup_destinations'] = [dict(id='second', kind='directory', path=str(destination.resolve()), min_free_bytes=1048576)]
+    if denied_webhook:
+        # Literal loopback IP outside the allowlist. Delivery fails before dialing.
+        config['backup_webhooks'] = [dict(id='blocked', url='https://127.0.0.1/', allowed_cidrs=['192.0.2.0/24'])]
     if concurrency is not None:
         config['task_max_concurrency'] = concurrency
     if max_artifact_size is not None:

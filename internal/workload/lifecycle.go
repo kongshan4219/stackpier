@@ -147,6 +147,9 @@ func (r *projectRun) inspectRemoval(ctx context.Context, allowAbsent bool) (driv
 // The server gate is held by the caller for both passes. No task is submitted
 // while deleting a server. Each destructive pass repeats the ownership proof.
 func (o *Operations) RemoveForServer(ctx context.Context, id string, precheck bool, previousScope string) error {
+	if err := checkBackupClaim(ctx, o.workloads.db, id); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	w, err := o.workloads.Get(ctx, id)

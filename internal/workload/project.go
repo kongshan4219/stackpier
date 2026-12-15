@@ -18,7 +18,8 @@ import (
 )
 
 type ProjectStatus struct {
-	ServerDeleting     bool `json:"server_deleting"`
+	InitialBackup      *InitialBackup `json:"initial_backup,omitempty"`
+	ServerDeleting     bool           `json:"server_deleting"`
 	detail             bool
 	TemplateName       string       `json:"template_name"`
 	TemplateID         string       `json:"template_id"`
@@ -143,6 +144,9 @@ func (w Workload) marshalProject() ([]byte, error) {
 	if w.Validated != nil {
 		result["validated_version"] = w.Validated
 	}
+	if w.InitialBackup != nil {
+		result["initial_backup"] = w.InitialBackup
+	}
 	return json.Marshal(result)
 }
 
@@ -180,6 +184,14 @@ func decodeProject(w *Workload, fields map[string]json.RawMessage, create bool) 
 	old := w.TemplateID
 	allowed := map[string]any{"template_name": &w.TemplateName, "name": &w.Name, "description": &w.Description, "desired_state": &w.DesiredState, "spec_json": &w.Spec, "env_json": &w.Env}
 	allowed["template_id"] = &w.TemplateID
+	allowed["initial_backup"] = &w.InitialBackup
+	var clear bool
+	if !create {
+		allowed["clear_initial_backup"] = &clear
+	}
+	if fields["initial_backup"] != nil {
+		w.InitialBackup = nil
+	}
 	if create {
 		allowed["server_id"] = &w.ServerID
 		allowed["type"] = &w.Type
@@ -193,6 +205,17 @@ func decodeProject(w *Workload, fields map[string]json.RawMessage, create bool) 
 		dst, ok := allowed[k]
 		if !ok || json.Unmarshal(raw, &check) != nil || !noNull(check) || json.Unmarshal(raw, dst) != nil {
 			return validationError(k, "invalid_value", "字段无效或不受支持")
+		}
+	}
+	if fields["clear_initial_backup"] != nil && (!clear || fields["initial_backup"] != nil) {
+		return validationError("clear_initial_backup", "invalid_value", "请明确解除绑定或重新选择")
+	}
+	if clear || fields["initial_backup"] != nil {
+		if w.Touched != 0 || w.Runtime.Intent != "" || w.DeployedRevision > 0 || !clear && w.InitialBackup != nil && w.InitialBackup.Phase != "" {
+			return projectConflict("restore_consumed")
+		}
+		if clear {
+			w.InitialBackup = nil
 		}
 	}
 	if w.Type != TypeBinary && w.Type != TypeSystemdService && w.Type != TypeSystemdTimer && w.Type != TypeDockerCompose {
@@ -220,6 +243,9 @@ func decodeProject(w *Workload, fields map[string]json.RawMessage, create bool) 
 	if old != w.TemplateID && !create {
 		if w.Touched != 0 || w.Runtime.Intent != "" {
 			return projectConflict("template_bound")
+		}
+		if w.InitialBackup != nil && fields["initial_backup"] == nil {
+			return projectConflict("restore_bound")
 		}
 		if fields["env_json"] == nil {
 			w.Env = nil
@@ -326,6 +352,9 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 		fields["template_id"], _ = json.Marshal(actual)
 		fields["template_name"], _ = json.Marshal(label)
 	}
+	if err = s.applyDisasterConfig(ctx, &fields); err != nil {
+		return Workload{}, err
+	}
 	if err = decodeProject(&w, fields, create); err != nil {
 		return Workload{}, err
 	}
@@ -361,13 +390,22 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 			return Workload{}, projectConflict("template_changed")
 		}
 	}
-	versions, err := s.templates.Chain(ctx, w.TemplateID, 0, 0)
+	versions, err := s.templates.Chain(ctx, w.TemplateID, w.restoreTarget(), 0)
 	if err != nil {
 		return Workload{}, err
 	}
 	v := versions[0]
+	binding, err := s.planDraftBinding(ctx, w, versions, fields["initial_backup"] != nil || fields["clear_initial_backup"] != nil)
+	if err != nil {
+		return Workload{}, err
+	}
 	if err = validateProgram(w, v); err != nil {
 		return Workload{}, err
+	}
+	if binding.changed && s.backupMark != nil {
+		if err = s.backupMark(); err != nil {
+			return Workload{}, err
+		}
 	}
 	env, _ := json.Marshal(w.Env)
 	now := clock.FormatRFC3339(clock.Now())
@@ -383,7 +421,10 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 			return Workload{}, slugConflictError()
 		}
 	} else {
-		if oldID != w.TemplateID {
+		if err = checkBackupClaim(ctx, tx, w.ID); err != nil {
+			return Workload{}, err
+		}
+		if oldID != w.TemplateID || binding.changed || w.restoreTarget() > 0 {
 			active, e := s.getActiveTaskCheck()(ctx, tx, w.ID)
 			if e != nil {
 				return Workload{}, e
@@ -403,6 +444,9 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 		}
 	}
 	if err != nil {
+		return Workload{}, err
+	}
+	if err = binding.save(ctx, tx, w, now); err != nil {
 		return Workload{}, err
 	}
 	saved, _, err := s.GetByIDTx(ctx, tx, w.ID)
@@ -440,6 +484,9 @@ func (s *Service) DeleteDraft(ctx context.Context, id string) error {
 	}
 	if w.Touched != 0 || w.Runtime.Intent != "" || w.Deployed != nil {
 		return apperr.New(409, apperr.CodeWorkloadRemoteActive, "已写入目标机或结果待核实，请使用卸载", nil)
+	}
+	if err = checkBackupClaim(ctx, tx, id); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM workloads WHERE id=?", id); err != nil {
 		return err

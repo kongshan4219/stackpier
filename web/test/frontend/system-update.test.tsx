@@ -214,6 +214,16 @@ const snapshot = {
   created_at: "2026-12-01T08:00:00Z", has_templates: true, can_delete: true, can_restore: true, reason: "",
 };
 
+it("M7 已使用时说明旧快照的回滚限制，仍可独立删除", async () => {
+  const api = mockApi(path => path.endsWith("/latest") ? release : path.endsWith("/backups") ?
+    [{ ...snapshot, version: "v0.6.1", can_restore: false, reason: "backup_generation_unsupported" }] : status);
+  render(<SystemUpdatePage api={api} refresh={0} />);
+  await click("查看备份");
+  await screen.findByText(/已使用业务备份/);
+  expect(screen.getByRole("button", { name: "回滚" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(false);
+});
+
 it("备份管理显示保护原因，仅在确认后删除指定快照并刷新", async () => {
   const deleted: string[] = [];
   const api = mockApi((path, options) => {

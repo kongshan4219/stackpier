@@ -10,6 +10,7 @@ import { trackScrollbars } from "./scrollbars";
 import { Overview } from "./overview";
 import { ProjectsPage } from "./projects";
 import { SystemUpdatePage } from "./system-update";
+import { BackupsPage } from "./backups";
 import { TasksPage } from "./resources";
 import { WorkloadsPage } from "./instance-workloads";
 import { ServersPage } from "./servers";
@@ -28,6 +29,7 @@ const pages = {
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
   "project-templates": { title: "项目模板", detail: "版本历史", icon: "package" },
   volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
+  backups: { title: "备份管理", detail: "备份管理", icon: "file-archive" },
   "system-update": { title: "系统更新", detail: "系统更新", icon: "arrow-down-to-line" },
   tasks: { title: "任务记录", detail: "任务详情", icon: "clipboard-list" },
 } as const;
@@ -39,7 +41,7 @@ type Theme = "light" | "dark";
 
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
-  { label: "资源与任务", pages: ["project-templates", "volumes", "tasks"] },
+  { label: "资源与任务", pages: ["project-templates", "volumes", "backups", "tasks"] },
   { label: "系统", pages: ["system-update"] },
 ];
 
@@ -273,7 +275,7 @@ function App() {
     setRestoreError(undefined);
   }
 
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, tasks: TasksPage, "system-update": SystemUpdatePage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, tasks: TasksPage, "system-update": SystemUpdatePage };
   const View = views[route.page];
 
   if (!api) return <main className="access-screen">
@@ -301,7 +303,7 @@ function App() {
           <button className="icon-button menu-toggle" aria-label="打开导航" onClick={() => sidebar.current?.showModal()}><Icon name="menu" size={21} /></button>
           <button className="icon-button sidebar-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon name="panel" size={19} /></button>
           <span className="crumb-group">{navigation.find(group => group.pages.includes(route.page))?.label}</span>
-          {route.id && route.page !== "volumes" && <a href={"#/" + route.page}>{current.title}</a>}
+          {route.id && route.page !== "volumes" && route.page !== "backups" && <a href={"#/" + route.page}>{current.title}</a>}
           <h1 ref={heading} tabIndex={-1}>{route.id ? current.detail : current.title}</h1>
         </div>
         <div className="top-actions">

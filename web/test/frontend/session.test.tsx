@@ -32,6 +32,40 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+it("从备份管理查看挂载状态，仅在核对范围并确认后发起操作", async () => {
+  history.replaceState(null, "", "/#/backups/storage");
+  localStorage.setItem(saved, "session-key");
+  const requests: string[] = [];
+  await loadApp(async (path, options) => {
+    if (path === "/api/v1/auth/verify") return Response.json({ data: { valid: true } });
+    if (path === "/api/v1/backup-storage") return Response.json({ data: {
+      primary: { id: "primary", path: "/private", status: "ready", free_bytes: 2147483648, min_free_bytes: 1073741824, applied_sequence: 4 },
+      destinations: [{ id: "copy", kind: "mount", status: "unavailable", reason: "mount_changed" }], limits: {},
+    } });
+    if (path === "/api/v1/backup-storage/reconcile-preview") {
+      expect(new Headers(options?.headers).has("Idempotency-Key")).toBe(false);
+      return Response.json({ data: { confirm_token: "token", blockers: [], warnings: [], scope: { store_id: "primary" } } });
+    }
+    if (path === "/api/v1/backup-storage/reconcile") {
+      expect(new Headers(options?.headers).get("Idempotency-Key")).toMatch(/^[a-f0-9-]{36}$/);
+      expect(JSON.parse(String(options?.body))).toEqual({ confirm_token: "token" });
+      requests.push(String(path));
+      return Response.json({ data: { operation_id: "op" } });
+    }
+    if (path === "/api/v1/backup-operations/op") return Response.json({ data: { operation_id: "op", kind: "reconcile", status: "succeeded" } });
+    return Response.json({ data: [] });
+  });
+  expect(await screen.findByRole("link", { name: "备份管理" })).toBeTruthy();
+  expect(await screen.findByText("/private")).toBeTruthy();
+  expect(await screen.findByText(/挂载身份已变化/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "核对索引" }));
+  const confirm = await screen.findByRole("button", { name: "确认核对" });
+  expect(requests).toHaveLength(0);
+  fireEvent.click(confirm);
+  await screen.findByText("成功");
+  expect(requests).toHaveLength(1);
+});
+
 it("恢复已保存的密钥，退出会话后关闭在途请求并清除密钥", async () => {
   localStorage.setItem(saved, "session-key");
   const fetch = vi.fn<typeof globalThis.fetch>(async (path, options) => {

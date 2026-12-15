@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	spconfig "github.com/kongshan4219/stackpier/internal/config"
 )
 
 var tag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-pre)?$`)
@@ -31,7 +33,7 @@ func Dispatch(args []string) (bool, error) {
 	}
 	mode := args[1]
 	switch mode {
-	case "--stackpier-install-v1", "--serve-update", "--apply-update", "--probe-updater", "--run-update":
+	case "--stackpier-install-v1", "--serve-update", "--apply-update", "--prepare-backup-storage", "--probe-updater", "--run-update":
 	default:
 		if base == runner {
 			return true, conflict
@@ -63,6 +65,12 @@ func Dispatch(args []string) (bool, error) {
 	if mode == "--apply-update" && installed {
 		return true, i.apply(stage, version)
 	}
+	if mode == "--prepare-backup-storage" && installed {
+		if err := i.checkApply(stage, version); err != nil {
+			return true, err
+		}
+		return true, i.prepareUpgradeStorage()
+	}
 	if mode == "--stackpier-install-v1" && filepath.Dir(stage) == "/opt" && strings.HasPrefix(filepath.Base(stage), ".stackpier-install-") &&
 		(installed || exe == filepath.Join(stage, binaryName)) {
 		return true, i.install(stage, version)
@@ -83,6 +91,13 @@ func runInstaller(cmd *exec.Cmd) error {
 }
 
 func (i installation) apply(stage, version string) error {
+	if err := i.checkApply(stage, version); err != nil {
+		return err
+	}
+	return i.switchFiles(stage, true)
+}
+
+func (i installation) checkApply(stage, version string) error {
 	if filepath.Dir(stage) != string(i) || !strings.HasPrefix(filepath.Base(stage), ".download-") ||
 		!private(stage) || !trusted(i.path(pending), false) || !trusted(i.path(statusFile), false) {
 		return conflict
@@ -93,7 +108,40 @@ func (i installation) apply(stage, version string) error {
 		!Newer(textFile(i.path("VERSION")), version) || !backupName.MatchString(name) || op.Backup != i.path("backups", name) {
 		return conflict
 	}
-	return i.switchFiles(stage, true)
+	return nil
+}
+
+func (i installation) prepareUpgradeStorage() error {
+	uid, gid, err := account()
+	if err != nil {
+		return err
+	}
+	return i.prepareBackupStorage(int(uid), int(gid))
+}
+
+// Provision the fixed default only during first installation or transition
+// to M7. Never recreate a lost volume, follow a symlink or chown an old tree.
+func (i installation) prepareBackupStorage(uid, gid int) error {
+	path := i.path("workload-backups")
+	if exists(path) || exists(i.path("data", spconfig.BackupUsageFile)) || supportsBackups(textFile(i.path("VERSION"))) {
+		return nil
+	}
+	if exists(i.path("config.json")) {
+		cfg, err := i.config(i.path("config.json"))
+		if err != nil {
+			return err
+		}
+		if cfg.BackupDir != "" && filepath.Clean(cfg.BackupDir) != path {
+			return nil
+		}
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		return err
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }
 
 func (i installation) switchFiles(stage string, replace bool) error {
@@ -193,6 +241,9 @@ func (i installation) firstInstall(stage, version string) error {
 		return conflict
 	}
 	if err = os.Chown(data, int(uid), int(gid)); err != nil {
+		return err
+	}
+	if err = i.prepareBackupStorage(int(uid), int(gid)); err != nil {
 		return err
 	}
 	generated := !exists(i.path("config.json"))
@@ -318,6 +369,14 @@ func (i installation) install(stage, version string) error {
 		}
 		if CompatibleRestore(textFile(i.path("VERSION"))) && !CompatibleRestore(version) {
 			return errors.New(RollbackRestriction)
+		}
+		if reason := InspectBackupImpact(string(i)).Restriction(version); reason != "" && supportsBackups(textFile(i.path("VERSION"))) {
+			return errors.New(reason)
+		}
+		if supportsBackups(version) {
+			if err = i.prepareUpgradeStorage(); err != nil {
+				return err
+			}
 		}
 		if textFile(i.path("VERSION")) == version {
 			if err = i.start(); err != nil {

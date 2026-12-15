@@ -62,6 +62,11 @@ const states: Record<string, [label: string, tone: string]> = {
   configured_only: ["仅配置", "neutral"], synced: ["已同步", "green"],
   confirmed: ["已确认", "green"], not_started: ["未开始", "neutral"],
   deleted: ["已删除", "neutral"], conflict: ["冲突拒绝", "amber"],
+  ready: ["就绪", "green"], unavailable: ["不可用", "red"], available: ["可用", "green"],
+  quarantined: ["已隔离", "amber"], deleting: ["删除中", "amber"], staging: ["暂存中", "blue"],
+  needs_review: ["待核实", "amber"], queued: ["排队中", "amber"], waiting: ["等待中", "neutral"],
+  cancelled: ["已取消", "neutral"], partial: ["部分成功", "amber"], skipped: ["已跳过", "neutral"],
+  uploading: ["上传中", "blue"], sent: ["已发送", "green"], passed: ["已通过", "green"], unverified: ["未验证", "neutral"],
 };
 
 export function Badge({ value, label }: { value: string; label?: string }) {
@@ -111,6 +116,22 @@ const errorLabels: Record<string, string> = {
 };
 
 const mappingErrors: Record<string, string> = {
+  backup_generation_unsupported: "已使用业务备份，不能手动回滚到不支持业务备份的版本。",
+  backup_in_use: "其他操作正在使用这份备份。请等待操作完成后再试。",
+  backup_protected: "这份备份已受保护，请先核对保护范围。",
+  insufficient_space: "可用空间不足，请检查暂存空间和保留容量。",
+  mount_changed: "挂载身份已变化，请先核实设备和挂载点。",
+  store_unavailable: "备份库不可用，请检查目录、权限和挂载状态。",
+  reconciliation_required: "请先在存储设置核对备份索引。",
+  revision_changed: "配置已更新，请刷新后重试。",
+  method_changed: "备份方法已变化，请重新核对执行权限。",
+  request_mismatch: "请求与原受理内容不一致，请核对操作记录。",
+  restore_consumed: "本次恢复已完成，不能重复导入。",
+  result_unknown: "结果尚未核实，请先查询原操作。",
+  source_unverified: "无法核实实际发布配置，请检查来源实例。",
+  snapshot_missing: "目标版本快照缺失，请选择兼容版本。",
+  unsafe_target: "恢复目标不安全，请检查目标目录和文件归属。",
+  format_mismatch: "备份格式与恢复定义不匹配。",
   namespace_residuals_exist: "此服务器上的工作负载标识已有路径占用或历史映射残留。请核对下列路径和服务器存储中的映射目标。确认数据归属后，由管理员处理残留，使工作目录路径不存在。空目录和符号链接（含断链）也算占用。",
   mapping_target_occupied: "目标路径仍被容器或卷使用。",
   mapping_target_in_use: "当前工作负载配置仍引用此路径。",
@@ -169,6 +190,7 @@ export function TimerShutdown({ result }: { result: string }) {
 }
 
 export const actionLabels: Record<string, string> = {
+  backup: "备份",
   deploy: "部署", start: "启动", stop: "停止", restart: "重启", remove: "卸载", trigger: "立即触发",
 };
 

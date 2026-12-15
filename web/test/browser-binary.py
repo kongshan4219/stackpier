@@ -44,6 +44,8 @@ class Target(Host):
         spec = importlib.util.spec_from_file_location('remote_project', BACKEND / 'internal/workload/driver/project_remote.py')
         self.runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.runtime)
+        extension = BACKEND / 'internal/workload/driver/project_restore.py'
+        exec(compile(extension.read_bytes(), str(extension), 'exec'), vars(self.runtime))
         save = self.runtime.atomic
 
         def write(path, *args, **kwargs):

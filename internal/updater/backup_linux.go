@@ -27,6 +27,7 @@ type config struct {
 	Data      string `json:"data_dir"`
 	DB        string `json:"db_path"`
 	Artifacts string `json:"artifact_dir"`
+	BackupDir string `json:"workload_backup_dir,omitempty"`
 	addr, db  string
 	protected []string
 }
@@ -207,7 +208,7 @@ func verifyDigest(dir string, required bool) error {
 }
 
 func (i installation) compatible(dir, version string, verify bool) bool {
-	if !CompatibleRestore(version) || exists(dir+"/incomplete") {
+	if InspectBackupImpact(string(i)).Restriction(version) != "" || exists(dir+"/incomplete") {
 		return false
 	}
 	for _, name := range platform {
@@ -255,7 +256,8 @@ func (i installation) compatible(dir, version string, verify bool) bool {
 	defer db.Close()
 	var gen string
 	var schema int
-	if db.QueryRow("SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &schema) != nil || gen != "M6" || schema != 5 {
+	if db.QueryRow("SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &schema) != nil ||
+		gen != "M6" || supportsBackups(version) && schema != 6 || !supportsBackups(version) && schema != 5 {
 		return false
 	}
 	if !verify {
@@ -268,14 +270,15 @@ func (i installation) compatible(dir, version string, verify bool) bool {
 var backupName = regexp.MustCompile(`^backup-(v[0-9]+\.[0-9]+\.[0-9]+(-pre)?)-[a-z0-9_]{8}$`)
 
 type backup struct {
-	ID        string    `json:"id"`
-	Version   string    `json:"version"`
-	Created   time.Time `json:"created_at"`
-	Size      int64     `json:"size_bytes"`
-	Templates bool      `json:"has_templates"`
-	Delete    bool      `json:"can_delete"`
-	Restore   bool      `json:"can_restore"`
-	Reason    string    `json:"reason"`
+	ID        string       `json:"id"`
+	Version   string       `json:"version"`
+	Created   time.Time    `json:"created_at"`
+	Size      int64        `json:"size_bytes"`
+	Templates bool         `json:"has_templates"`
+	Delete    bool         `json:"can_delete"`
+	Restore   bool         `json:"can_restore"`
+	Reason    string       `json:"reason"`
+	Impact    BackupImpact `json:"backup_impact"`
 	path      string
 }
 
@@ -306,6 +309,7 @@ func (i installation) backups(blocked bool, only string) ([]backup, error) {
 	if err != nil {
 		return nil, err
 	}
+	impact := InspectBackupImpact(string(i))
 next:
 	for _, d := range dirs {
 		match := backupName.FindStringSubmatch(d.Name())
@@ -341,10 +345,11 @@ next:
 			}
 			continue
 		}
-		if blocked {
+		item.Impact = impact
+		if reason := impact.Restriction(item.Version); reason != "" {
+			item.Reason = reason
+		} else if blocked {
 			item.Reason = "更新或恢复未完成，备份已保护"
-		} else if !CompatibleRestore(item.Version) {
-			item.Reason = RollbackRestriction
 		} else if !i.compatible(path, item.Version, false) {
 			item.Reason = "备份不完整或与当前安装不兼容"
 		}

@@ -175,7 +175,7 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 	if s == nil || s.db == nil {
 		return Task{}, errors.New("task service db is not configured")
 	}
-	if !IsValidAction(req.Action) {
+	if !IsValidAction(req.Action) || req.Action == ActionBackup && !s.projects {
 		return Task{}, validationError("action", "invalid_value", fmt.Sprintf("unsupported task action %q", req.Action))
 	}
 
@@ -242,6 +242,17 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 		}
 	}
 
+	if s.projects {
+		var owner string
+		err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT operation_id FROM backup_claims WHERE workload_id=?),
+		(SELECT id FROM server_deletions WHERE server_id=? AND status='running'),'')`, workloadID, serverID).Scan(&owner)
+		if err != nil {
+			return Task{}, err
+		}
+		if owner != "" && (req.Action != ActionBackup || req.ResumeAttemptID != owner) {
+			return Task{}, workloadBusyError(workloadID, owner)
+		}
+	}
 	normalizedPayload, err := normalizeObjectJSON(payload, "payload")
 	if err != nil {
 		return Task{}, err

@@ -41,6 +41,10 @@
 | `compose_wait_timeout_sec` | `int` | 否 | M6 为 `120` | `>= 1`。仅用于期望运行的 Compose 部署，单位为秒。管理机全局配置，不提供工作负载级覆盖。详见[远端运行时 §3.6](remote-runtime-spec.md#36-m6-目录成品运行时) |
 | `task_max_concurrency` | `int` | 否 | `4` | `>= 1` |
 | `task_output_max_bytes` | `int` | 否 | `524288`（512 KiB） | `>= 4096` |
+| `workload_backup_dir` | `string` | 否 | `"/opt/stackpier-server/workload-backups"` | 独立的绝对路径，目录约束见 [§5.4](#54-m7-业务备份) |
+| `backup_destinations` | `array` | 否 | `[]` | 预配置副本目的地，见 §5.4 |
+| `backup_webhooks` | `array` | 否 | `[]` | 预配置 HTTPS 通知目的地，见 §5.4 |
+| `backup_limits` | `object` | 否 | 见 §5.4 | 只覆盖显式指定的上限，省略项使用默认值 |
 
 - 用户显式将数值字段写为 `0` 或负数时，必须按非法值报错拒绝启动，不得静默回退为默认值。
 - 配置文件摘要打日志时，`master_key` 必须替换为 `[REDACTED]`。
@@ -72,7 +76,7 @@ M0–M5 的迁移脚本与连接标记仅适用于原有数据库。M6 使用独
 
 ## 3. 数据表 Schema
 
-服务器、工作负载、成品、任务、Docker 卷清单记录及映射目标的 `id` 由后端生成 UUID v4，存为 `TEXT`。`metric_samples.id` 与 `docker_volume_delete_results.id` 为整数，迁移版本使用完整 SQL 文件名，关联与历史表的复合键见各表说明。时间戳统一存为上海时区（`Asia/Shanghai`）的 RFC 3339 字符串 `TEXT`，例如 `2026-11-30T13:30:00+08:00`；卷观测时间的精度见 §3.5.2。所有表名与列名必须为英文 `snake_case`。
+服务器、工作负载、成品、任务、Docker 卷清单记录及映射目标的 `id` 由后端生成 UUID v4，存为 `TEXT`。`metric_samples.id` 与 `docker_volume_delete_results.id` 为整数，迁移版本使用完整 SQL 文件名，关联与历史表的复合键见各表说明。时间戳存为 RFC 3339 字符串 `TEXT`。M7 业务备份表采用 UTC，见 [§5.4](#54-m7-业务备份)。其他表采用上海时区（`Asia/Shanghai`），例如 `2026-11-30T13:30:00+08:00`。卷观测时间的精度见 §3.5.2。所有表名与列名必须为英文 `snake_case`。
 
 ### 3.1 `system_settings`（里程碑 `M0`）
 
@@ -228,7 +232,7 @@ M0–M5 的迁移脚本与连接标记仅适用于原有数据库。M6 使用独
 | `id` | `TEXT PRIMARY KEY` | 任务唯一标识 |
 | `server_id` | `TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE` | 关联服务器 |
 | `workload_id` | `TEXT REFERENCES workloads(id) ON DELETE SET NULL` | 关联工作负载（可空；`remove` 成功删除工作负载后置为 `NULL`，任务记录与 `payload_json` 中的 `workload_slug`/`workload_name` 快照保留可查） |
-| `action` | `TEXT NOT NULL CHECK(action IN ('deploy','start','stop','restart','remove','trigger'))` | 异步动作类型 |
+| `action` | `TEXT NOT NULL CHECK(action IN ('deploy','start','stop','restart','remove','trigger','backup'))` | 结构版本 6 增加内部备份动作，见 [§5.4](#54-m7-业务备份) |
 | `status` | `TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed'))` | 见 §4.3 |
 | `payload_json` | `TEXT NOT NULL DEFAULT '{}'` | 动作快照及兼容参数（`remove` 可省略 `purge_volumes` 或传 `false`，不再受理 `true`） |
 | `output` | `TEXT NOT NULL DEFAULT ''` | 远端命令输出日志（受最大长度上限截断保护） |
@@ -514,16 +518,18 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 
 ### 5.4 M7 业务备份
 
-**设计已确认，尚未实施。** 对应[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)和[HTTP §4.9](api-protocol-spec.md#49-m7-备份管理接口)。以下结构仅供 M7 使用。`format_generation` 继续使用 `M6`，结构版本为 `schema_version=6`。业务库格式另用 `format_version=1`。
+对应[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)和[HTTP §4.9](api-protocol-spec.md#49-m7-备份管理接口)。`stackpier_metadata` 继续使用 `format_generation='M6'`，结构版本为 `schema_version=6`。业务库格式独立使用 `format_version=1`。
 
 #### 配置与启动
 
 | 新配置 | 缺省与校验 |
 | --- | --- |
 | `workload_backup_dir` | 默认 `/opt/stackpier-server/workload-backups/`。隔离实例须显式指向各自临时根。绝对路径，不允许与其他受管目录、库、数据库文件、升级快照、缓存和凭据文件所在的私有目录交叠。 |
-| `backup_destinations` | 默认空数组。每项含固定 `id`、`kind`（`directory`、`mount`、`sync`）、`path`、`min_free_bytes`、挂载身份约束。挂载盘必须核实预期设备和挂载点。ID 不可通过改路径转移历史副本。 |
-| `backup_webhooks` | 默认空数组。每项含 `id`、`url`、允许的目的地址范围及可选 `credential_file`。仅返回 ID 和可用状态。 |
-| `backup_limits` | 默认并发取回 2、同一目的地同时写入 1、保留空闲 1 GiB、单项 4 GiB、10 万条、导出超时 3600 秒、连续无进度 120 秒。均为正整数，支持提高，计划或方法只能收紧。大卷计划须按实测显式调高。 |
+| `backup_destinations` | 默认空数组。每项含固定 `id`、`kind`（`directory`、`mount`、`sync`）、绝对路径 `path`、正整数 `min_free_bytes`。`mount` 必须指定 `expected_device` 和包含 `path` 的绝对挂载点 `mount_point`。其他类型如指定这组约束，也在绑定前核对。ID 不可通过改路径转移历史副本。 |
+| `backup_webhooks` | 默认空数组。每项含 `id`、HTTPS `url`、非空 CIDR 列表 `allowed_cidrs` 及可选凭据绝对路径 `credential_file`。URL 禁止用户信息和片段。存储接口仅返回 `webhook_ids`。 |
+| `backup_limits` | 正整数上限，默认 `fetch_concurrency=2`、`destination_concurrency=1`、`min_free_bytes=1073741824`、`max_item_bytes=4294967296`、`max_entries=100000`、`export_timeout_sec=3600`、`no_progress_timeout_sec=120`。计划或方法只能收紧。大卷计划须按实测显式调高。 |
+
+两类目的地的 `id` 在各自列表内唯一，由 1–64 个 ASCII 字母、数字、下划线或连字符组成。嵌套配置拒绝未知字段和显式 `null`。
 
 沿用严格 JSON 校验。安装器只创建缺失的默认目录，服务账号拥有目录，目录 `0700`，文件 `0600`，不递归改属主。自定义库及副本根由管理员准备。启用前保存库 UUID 与受信任路径、设备及挂载身份。库根有独占锁。已绑定目录丢失、变盘、只读、格式过新或锁冲突时，业务备份进入受限状态，禁止在底层空目录自动建新库。管理、监控和不涉及该库的操作保持可用。更换库须先停调度、复制并核对原库 UUID 和清单，再显式确认新位置。
 
@@ -531,54 +537,62 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 
 沿用 §5.3 写入前只读识别和精确结构核对。已有支持的库按顺序升至 5，再到 6。新库使用同一最终结构。旧版不得直接打开 6。扩展 `tasks.action` 的枚举增加 `backup`，保留原四种任务状态、主键、模板名称快照和活动实例唯一索引。按 [SQLite 表结构变更流程](https://sqlite.org/lang_altertable.html#making_other_kinds_of_table_schema_changes)在独占连接事务内重建受影响表，保留原行和索引，重建引用 `tasks` 的视图、触发器及相关约束，特别核对 `task_executions`、`task_version_refs` 和 Docker 卷部署来源。若需临时关闭外键检查，在事务外只对迁移连接操作，结束时恢复。提交前检查结构、行数、`foreign_key_check`、完整性及触发器，最后推进版本。任一失败回滚，禁止按空库重建。首次升级不生成启用计划。
 
-下表列关键列及约束。ID 均为服务端生成的 UUID 文本，修订、计数、字节数为整数，时刻为 UTC RFC3339 文本，摘要为 SHA-256 小写十六进制。结构化配置为带版本的 JSON 文本。布尔值仅 0、1。业务历史表仅保存来源 ID 与可展示快照，不以外键级联到服务器、工作负载、模板或任务。批次与备份的历史引用不可因删除计划而失效。
+下表列结构版本 6 的关键列及约束。具体结构见 [任务表迁移](../../internal/store/backup_tasks.sql)、[业务库与操作](../../internal/store/backup_library.sql)、[实例、模板与恢复](../../internal/store/backup_workload.sql)和[计划与执行](../../internal/store/backup_plan.sql)。资源 ID 用 UUID 文本，方法、格式、预配置目的地等标识沿用定义或配置值。修订、计数、字节数为整数，布尔值仅 0、1。时刻使用 UTC RFC 3339 文本，摘要为 SHA-256 小写十六进制，结构化快照使用 JSON 文本。业务历史不以外键级联到服务器、工作负载、模板或任务。删除计划不抹除批次和备份历史。
 
 | 表 | 关键列与约束 |
 | --- | --- |
-| `backup_stores` | `id` 主键，角色、规范根、挂载身份、格式版本、已核对日志序号、状态。每个根只能有一个有效绑定。 |
-| `backup_plans` | `id` 主键，名称、`revision`、启停、时区、Cron、补跑、重试、保留规则、通知 ID、调度游标、下次触发、删除时间。更新比较修订。 |
-| `backup_members`、`backup_rules` | 分别以计划与成员 ID、计划与规则 ID 为联合主键。成员存组序号、组模式、组内位置、来源 UUID、方法、前置集合、审批摘要、失败处理和保留覆盖。同计划来源唯一。规则存成员集、压缩、目的地 ID 与保留。版本快照由批次持有。 |
-| `backup_publications` | 工作负载 ID 主键，记录部署版、发布修订、任务 ID、回执摘要以及当次发布的入口和环境输入。只为启用备份定义的实例保存最近一次成功发布的配置，与当前可编辑配置分开。按平台运行配置的访问权限保管，删除实例时清除。仅向备份程序传入授权子集，不从历史脱敏值还原。 |
-| `backup_template_settings` | 模板 ID 主键，启用修订、首次确认的版本与文件摘要。随模板删除清除。定义内容、依赖和兼容声明只从所选快照读取，单独启用不执行任何方法。 |
-| `backup_triggers` | 计划 ID 与 `scheduled_at` 唯一，保存 `accepted`、`missed`、`skipped_overlap` 或 `disabled`、缺口区间及可空批次 ID。游标、触发和批次在同一事务内推进。 |
-| `backup_batches` | `id` 主键，计划及修订可空，`scheduled/manual/catch_up/retry`、原批次 ID、冻结快照、状态、取消请求、起止时刻。部分唯一索引限制同计划一个活动批次。 |
-| `backup_items`、`backup_attempts` | 项以 `id` 为主键，同批成员唯一。来源、执行顺序、依赖、批准摘要、结果、原因和采集窗口固定。尝试以 `id` 为远端操作号，项与尝试序号唯一，任务 ID 非空时唯一，保存阶段、进度、回执摘要、下一重试时间。 |
-| `backup_claims` | 工作负载 ID 唯一，关联操作号、服务器、占用原因与最后证据。活动导出对服务器 ID 加条件唯一约束。与任务受理同时写入，阻止绕过队列的整机删除和实例变更。任务中断不级联清除。 |
-| `workload_backups` | `id` 主键，尝试 ID 非空时唯一。来源种类、可空来源 ID、模板 ID、版本、修订、方法、格式、数据时间及可信度、保存时间、清单摘要、状态、保护标志、最近验证时间。按来源及保存时间、计划及来源、模板及格式建索引。 |
-| `backup_objects`、`backup_object_members` | 对象记录原件、归档或副本 ID、规则、存储 ID、受管相对路径、摘要、长度、验证与删除状态。对象与备份 ID 联合主键记录包内位置。存储 ID 与路径唯一，副本记录父对象。 |
-| `backup_refs`、`backup_restores` | 引用按持有者、备份、对象或模板版本去重。恢复记录含新实例、来源、所选版、预览绑定、目标、阶段、写入凭证、消费时刻、验证结果与时间。每实例最多一条初始恢复。活动引用限制删除，历史结果不级联删除。 |
-| `backup_requests`、`backup_import_entries` | 请求键与动作、范围及请求摘要绑定，写入受理类型、资源 ID、受理时间，资源删除后仍保留去重事实。导入会话使用操作 ID，文件按会话与序号唯一，保存受控相对路径、声明长度、已核摘要、接收状态与到期时间。 |
-| `backup_operations`、`backup_events` | 导入、校验、归档、复制、重建索引、删除与清理操作，含请求 ID、请求摘要、阶段、目标、字节进度和受控原因。事件以操作 ID 和序号唯一，保留审批、下载、保护、验证、删除和人工处置审计。相同请求 ID 不得解析为另一种请求。 |
-| `backup_notifications` | 事件 ID 与目的 ID 唯一，载荷白名单、次数、下次发送、状态及最近错误类别。与本地结果同事务登记。重复发送使用同一事件 ID。 |
+| `backup_stores` | `id` 主键。`role` 为 `primary/directory/mount/sync`。`destination_id` 与 `root` 各自唯一，主库目的地 ID 为空串。保存 `device`、`mount_point`、`format_version`、`applied_sequence`、`applied_digest` 和 `status`。 |
+| `backup_plans` | `id` 主键。更新比较 `revision`。`name`、`enabled`、`cursor`、`next_at`、`created_at`、`deleted_at` 独立存储。`plan_json` 保存计划快照，含时区、Cron、补跑、重试、保留、通知、顺序分组和规则。 |
+| `backup_members`、`backup_rules` | 分别以 `(plan_id,member_id)`、`(plan_id,rule_id)` 为主键。`(plan_id,workload_id)` 唯一。`member_json` 保存来源、方法、内容模式、前置集合、审批摘要、失败处理和保留覆盖。`rule_json` 保存成员集、压缩、目的地和保留。 |
+| `backup_publications` | `workload_id` 主键，随实例删除。仅为已启用备份定义的实例保存最近一次成功发布的 `version`、`revision`、`task_id`、`release_digest`、`spec_json`、`env_json` 和 `desired_state`。与可编辑配置分开保管，按平台运行配置授权。 |
+| `backup_template_settings`、`backup_recovered_templates` | 均以 `template_id` 为主键，随模板删除。前者保存首次启用的 `revision`、`version`、`declaration_digest`、`enabled_at`。后者绑定新建模板与完整灾备包的 `backup_id`、`manifest_digest`，没有自动启用权限。 |
+| `backup_triggers` | `(plan_id,scheduled_at)` 主键，`status` 记录触发结果。`from_at` 标明缺口起点，`batch_id` 可空。游标、触发和批次在同一事务内推进。 |
+| `backup_batches` | `id` 主键。`plan_id` 可空，`plan_revision` 非空。保存 `trigger`（`scheduled/manual/catch_up/retry`）、`scheduled_at`、`origin_id`、冻结的 `snapshot_json`、`status`、`cancelled`、`summary_json` 及创建、开始、完成时刻。`queued/running/needs_review` 按计划设部分唯一索引。 |
+| `backup_items` | `id` 主键，`(batch_id,member_id)` 唯一。保存 `workload_id`、`server_id`、`source_json`、`status`、`reason`、`blocked_by` 和可空 `backup_id`。 |
+| `backup_attempts` | `id` 主键兼远端操作号，`(item_id,seq)` 唯一，`task_id` 非空时唯一。保存 `run_json`、`stage`、`bytes_done`、可空 `bytes_total`、`reason`、`retry_at`、`reconcile_count` 及创建、更新时间。 |
+| `backup_claims` | `workload_id` 主键，`operation_id` 唯一。保存 `server_id`、`reason`、`evidence` 和 `exporting`。`exporting=1` 时 `server_id` 唯一。占用阻止绕过队列的整机删除和实例变更，任务中断不级联清除。 |
+| `backup_abandonments` | `operation_id` 主键，`workload_id`、`server_id` 非空。管理员确认机器已销毁后，仅删除管理记录的事务把放弃的操作登记到此表。后台核对三个 ID 后补写 `server_destroyed` 独立日志，在提交日志游标的同一事务中删除匹配行。 |
+| `workload_backups` | `id` 主键，`attempt_id` 非空时唯一。`source_kind` 为 `workload/import`，`content_mode` 为 `data/disaster`。保存来源、计划、批次、模板与版本、部署修订 `deployed_revision`、记录修订 `revision`、方法、`format`、`format_version`、`data_at`、`source_verified`、`saved_at`、`manifest_digest`、`size_bytes`、`status`、`protected`、`verified_at`、`metadata_json`。按来源及保存时间、计划及来源、模板及格式建索引。 |
+| `backup_objects`、`backup_object_members` | 对象 `id` 主键，`kind` 为 `original/archive/copy`。`(store_id,relative_path)` 唯一，`parent_id` 引用原归档。另存 `rule_id`、`digest`、`size_bytes`、`status`、`verified_at`、`created_at`。成员关系以 `(object_id,backup_id)` 为主键，`position` 为原件的 `.` 或归档内的备份 ID。 |
+| `backup_refs` | `(holder_kind,holder_id,backup_id,object_id,template_id,version)` 为主键，未用的引用列取空串或 0。读取、验证、下载、归档、复制、重试证据和恢复绑定期间限制删除。 |
+| `backup_restores` | `id` 主键，`workload_id` 唯一。冻结 `backup_id`、`template_id`、`target_version`、`restore_profile_id`、`profile_json`、`manifest_digest`、`binding_digest`。另存 `revision`、`phase`、`task_id`、`receipt_json`、`consumed_at`、`awaiting_start`、`verification`、`checks_json`、`verified_at`、`cleaned_at`、`created_at`。删除实例时触发器释放其恢复引用，删除未执行的 `bound` 绑定并将未消费的其他阶段改为 `abandoned`，保留消费与验证记录。 |
+| `backup_requests` | `request_key` 主键。`action` 和 `digest` 绑定请求及范围，`created_at` 记录接收时间，`status` 记录 HTTP 状态（0 表示尚无结果），`result_json` 保存可查证结果。资源删除后保留去重事实。 |
+| `backup_operations` | `id` 主键。`kind` 区分导入、校验、索引核对、删除、清理、复制重试、通知重试和模板恢复。保存 `status`、`stage`、`target_id`、`request_id`、`request_digest`、`bytes_done`、`bytes_total`、`reason`、`result_id`、`created_at`、`updated_at`、`expires_at`、`metadata_json`。 |
+| `backup_import_entries` | `(operation_id,entry_index)` 主键，`(operation_id,relative_path)` 唯一。保存 `entry_type`（`file/directory`）、`size_bytes`、`declared_sha256`、实收 `sha256` 和 `received`。会话沿用操作 ID，创建或上传成功后有效期为 24 小时。 |
+| `backup_events` | `(operation_id,sequence)` 主键，保存 `backup_id`、`kind`、`reason`、`created_at`。按备份和时刻索引发布、下载、保护、验证、删除等审计。 |
+| `backup_notifications` | `(event_id,destination_id)` 主键。保存白名单载荷 `body`、`status`、`tries`、`next_at` 和 `reason`。与本地结果同事务登记，重发使用相同事件 ID。 |
 
 #### 状态与事务边界
 
 - 批次 `queued → running → succeeded / partial / failed / cancelled`。存在结果不明项优先展示 `needs_review`，仍占用计划，核实后重算。全部必要项、归档和副本成功才成功。至少一份有效但缺必需结果为部分成功。无有效结果且有失败则失败。取消保留已完成结果。通知失败只追加告警。
-- 项 `waiting → queued → running → succeeded / failed / skipped / cancelled`。不明进入 `needs_review`。单次尝试依次记录 `prepared → dispatched → sealed → receiving → verified → published → indexed → acknowledged`。`indexed` 已可用，远端清理滞后单独可见。安全重试留新尝试或在原清单下追加传输事件，不改既有任务终态。
-- 本地操作 `queued → running → succeeded / failed / cancelled / needs_review`。导入提交前为 `uploading`。未决项仅经定向核实继续或按已确认的失败证据结束。Webhook 单独记录 `pending/sent/failed`。
+- 项 `waiting → queued → running → succeeded / failed / skipped / cancelled`。不明进入 `needs_review`。正常尝试的 `stage` 从 `prepared` 依次进入 `dispatched`、`sealed`、`receiving`、`indexed`、`acknowledged`，明确失败记为 `failed`。文件核验、发布和索引提交发生在 `receiving` 与 `indexed` 之间，发布意图及完成另记独立日志。`indexed` 已可用，远端清理滞后单独可见。安全重试留新尝试或在原清单下继续传输，不改既有任务终态。
+- 本地操作 `queued → running → succeeded / failed / cancelled / needs_review`。导入提交前为 `uploading`，支持按文件续传。启动独占业务库后，日志可证实的导入补记 `succeeded`。其余遗留排队和运行中操作标记 `needs_review`，原因 `result_unknown`。保留最后阶段与进度，不自动重发。Webhook 单独记录 `pending/sent/failed`。
 - 备份 `staging → available → deleting → deleted`。校验异常或来源冲突进入 `quarantined`，重新核实前禁止恢复和自动清理。文件已验、发布完成、业务验证为三种独立证据。导入缺来源时间保存为空，不用上传时间冒充。
 - 恢复 `bound → preparing → write_intent → written → publish_intent → consumed`。结果不明为 `needs_review`。发布成功与消费标记同一管理机事务提交。停止状态也消费，另记 `awaiting_start`。应用验证 `unverified/passed/failed` 独立记录。取消绑定仅在未产生远端副作用时允许。
-- 每个破坏性操作先在写事务内抢占并复核活动引用。批次创建、单项与任务受理、文件索引与结果提交、恢复草稿和版本引用、终态与通知分别原子提交。长时间 I/O 不跨数据库写事务。下载和恢复持有只读引用，重启时只有核实旧进程已退出且无待决写入才释放。
+- 每个破坏性操作先在写事务内抢占并复核活动引用。清理还要复核计划修订，自动清理另核对原批次仍处于运行中且未取消。批次创建、单项与任务受理、文件索引与结果提交、恢复草稿和版本引用、终态与通知分别原子提交。长时间 I/O 不跨数据库写事务。下载和恢复持有只读引用，重启时只有核实旧进程已退出且无待决写入才释放。
 
 #### 文件发布、索引与回滚
 
-库根独立于 `data_dir` 与系统更新 `backups/`。根标识 `store.json` 记录格式、UUID、能力边界和校验信息。按以下相对目录存放，文件名不取自显示名称。
+库根独立于 `data_dir` 与系统更新 `backups/`。主库和每个目的地均有独占锁 `.lock`。根标识 `store.json` 记录 `id`、`role`、`destination_id`、`format_version`、`device`、`mount_point` 和 `identity`。Linux 使用设备号和根目录 inode 绑定身份，从 `/proc/self/mountinfo` 核对设备来源与挂载点。运行中重新核对根身份和标识文件摘要，清理不得跨越嵌套挂载。按以下相对目录存放，受管目录名不取自显示名称。
 
 | 相对位置 | 内容 |
 | --- | --- |
-| `.staging/<operation_id>/` | 同文件系统私有暂存区，未完成内容不列为可用。 |
-| `plans/<plan_id>/<batch_id>/<workload_id>/<backup_id>/` | `manifest.json` 与 `payload/`。无计划的单项使用 `manual/<batch_id>/<backup_id>/`，导入使用 `imports/<backup_id>/`。 |
-| `archives/<plan_id>/<batch_id>/<rule_id>/<object_id>/` | 归档清单和 `tar` 或 `tar.gz`。每成员以自身 ID 为唯一顶层。副本目的地按库 UUID 和对象 ID 隔离。 |
-| `journal/<sequence>-<operation_id>.json` | 递增、前序摘要关联的操作记录。保存意图、发布、应用保护、恢复消费、发出远端操作、确认与删除完成等事实。只含重建所需的非敏感身份与摘要。 |
+| `.staging/<operation_id>/` | 同文件系统私有暂存区。导出以尝试 ID 为操作号。导入、归档、复制和按成员提取各自隔离。未完成内容不列为可用。 |
+| `.staging/deleting-<operation_id>/` | 持久删除意图对应的隔离区。删除中断后按同一意图、对象和目录继续核对。 |
+| `plans/<plan_id>/<batch_id>/<workload_id>/<backup_id>/` | 原件含 `manifest.json`、`payload/`，完整灾备包另含 `deployment/`。无计划的单项使用 `manual/<batch_id>/<backup_id>/`，导入使用 `imports/<backup_id>/`。 |
+| `archives/<plan_id>/<batch_id>/<rule_id>/<object_id>/` | `manifest.json` 和 `payload.tar` 或 `payload.tar.gz`。归档内每个成员以 `<backup_id>/` 为顶层，含原件清单和相应内容。 |
+| `<primary_store_id>/<copy_object_id>/` | 副本根相对路径。原样存放归档清单和归档文件，副本有独立对象 ID。 |
+| `journal/<sequence>-<operation_id>.json` | 主库独立日志。序号为左侧补零的 20 位十进制数字。每条含 `store_id`、`sequence`、`previous`、`operation_id`、`stage` 和 `created_at`，按阶段追加非敏感身份、位置、记录与校验信息。 |
 
-清单含格式版本、库及备份 ID、来源与时间、模板和配置引用、方法及数据格式版本、采集区间、外部依赖、内容模式、逐项相对路径、类型、长度、权限和摘要。按路径字节序稳定排列，对实际写出的 UTF-8 清单字节取摘要，存到独立日志与索引。
+原件清单含 `format_version`、`store_id`、`record`、`entries` 和可选 `deployment`。`record` 保存来源、备份 ID、模板与配置引用、方法、业务格式及版本、采集区间、外部依赖、内容模式等。两个条目列表分别按相对路径字节序排列，保存 `path`、`type`、`size`、可选 `mode` 和文件 `sha256`。归档清单含 `format_version`、`compression`（`none/gzip`）、`members`、`size`、`sha256`。每个成员以 `backup_id` 和 `manifest_digest` 绑定原件。对实际写出的 UTF-8 清单字节取摘要，存到独立日志与索引。
 
-常规备份只记录模板版本和配置引用及对应的业务载荷。完整灾备包另含同一发布版本的模板快照、Compose 定义（适用时）、环境变量和运行配置，按原值保存。部署内容与业务数据分目录存放，恢复时分别校验，禁止把部署配置写入应用初始化目录。缺少必要文件或无法确认版本一致时，不得标记为完整灾备包。清单只记身份、类别与校验信息，不附配置正文。
+常规备份只记录模板版本和配置引用及对应的业务载荷。完整灾备包在 `deployment/template/` 保存同一发布版本的模板快照和适用的 Compose 定义，在 `deployment/config.json` 按原值保存环境变量和运行配置。恢复时分别校验部署内容与业务数据，禁止把部署配置写入应用初始化目录。缺少必要文件或无法确认版本一致时，不得标记为完整灾备包。清单不附配置正文。
 
 1. 核对根身份并预留空间。把清单与载荷写完、同步文件和目录，逐项复算，记持久意图。仅在同一文件系统内以禁止覆盖的原子改名发布，落稳父目录后写完成日志，再提交索引。跨设备复制在目标根重新暂存、校验和发布。
-2. 独立日志先于远端不可逆操作、保护变更和删除。日志写入串行化并落盘。数据库维护已应用序号。首次业务写入前（不含安装自检）在更新服务可核验的独立位置登记库 UUID 与启用标记。安装快照和平台回滚不得覆盖、降级或清除该标记。库缺失也不能当成从未使用。
+2. 独立日志先于远端不可逆操作、保护变更和删除。日志写入串行化并落盘。数据库维护已应用序号和摘要。首次业务写入前（不含安装自检）在 `<data_dir>/.stackpier-backup-used` 原子登记主库 UUID，文件权限 `0600`，内容为 36 字节 UUID 文本。安装快照和平台回滚不得覆盖、降级或清除该标记。库缺失也不能当成从未使用。
 3. 启动检查日志连续性、UUID、数据库进度和未决意图。只有发布完成且可复核才补索引。目录已改名但日志未完成时按原意图和摘要核验，再补完成事件。仅有清单的孤立文件先隔离。缺口、重复 ID 异摘要、存储被替换或数据库超前时冻结受影响操作。校验摘要用于检测损坏，不能单凭清单重新授予信任或执行权限。
-4. 回滚导致数据库落后时重放本地事实，保留删除标记和手动保护。未决远端操作先恢复占用，不能重发。离线恢复索引只重建备份和文件关系，不能重建可执行计划、SSH 信任或原实例。人工核实后才能恢复自动调度和清理。回滚准入见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。
+4. 单条日志落后可能源于追加落盘后进程中断。落后多条或库已标记 `needs_review` 时，先禁用现存计划、撤销成员审批、取消活动批次的后续派发，并将待发送通知记为 `failed/platform_restored`。重放本地事实，保留删除标记和手动保护。未决远端操作恢复占用，不能重发。恢复消费日志不能单独证明发布已成功。核对索引只重建备份和文件关系，不能重建计划、SSH 信任或原实例。核对完成后，旧计划仍须重新预览并批准启用。回滚准入见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。
+5. 导出 `dispatched` 与恢复 `write_intent/publish_intent` 表示可能已有远端副作用。只给仍未核实的操作补占用。`acknowledged`、`resolved` 和 `server_destroyed` 只解除身份匹配的占用。已销毁服务器的本地有效备份照常保管，未取回的导出记为失败。未消费的恢复记为 `abandoned`，释放恢复引用并阻止旧绑定再次部署。
 
 #### 归档与保留
 

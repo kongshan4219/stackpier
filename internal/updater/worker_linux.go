@@ -67,7 +67,7 @@ var conflict = errors.New("本机安装状态不允许该操作")
 
 func (i installation) perform(version, source string, send func(any)) error {
 	current := textFile(i.path("VERSION"))
-	if i.blocked() || source != "" && !CompatibleRestore(version) || source == "" && !Newer(current, version) {
+	if i.blocked() || source != "" && InspectBackupImpact(string(i)).Restriction(version) != "" || source == "" && !Newer(current, version) {
 		return conflict
 	}
 	op := &operation{Version: version, Previous: current, PID: os.Getpid(), Kind: "update"}
@@ -210,7 +210,14 @@ func (i installation) request(line string, send func(any)) error {
 		send(reply{"deleted": id})
 		return nil
 	}
-	if action != "restore" || len(req) != 3 || version != item.Version || !i.compatible(item.path, version, true) {
+	if action != "restore" || len(req) != 3 || version != item.Version {
+		return conflict
+	}
+	if InspectBackupImpact(string(i)).Restriction(version) == BackupGenerationUnsupported {
+		send(reply{"error": BackupGenerationUnsupported})
+		return nil
+	}
+	if !i.compatible(item.path, version, true) {
 		return conflict
 	}
 	return i.perform(version, item.path, send)

@@ -272,6 +272,11 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Consume the 405 response before the next request. Otherwise the client
+	// may open a speculative connection which has no request to drain.
+	if _, err = io.Copy(io.Discard, resp.Body); err != nil {
+		t.Fatal(err)
+	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(resp.Header.Get("Allow"), http.MethodGet) {
 		t.Fatalf("POST /api/v1/health = %d, Allow = %q", resp.StatusCode, resp.Header.Get("Allow"))

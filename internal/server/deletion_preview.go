@@ -17,6 +17,7 @@ type DeleteConfirmation struct {
 	Name      string `json:"confirm_server_name"`
 	Token     string `json:"delete_token"`
 	Destroyed *bool  `json:"confirm_original_server_destroyed"`
+	Abandon   bool   `json:"confirm_abandon_backups,omitempty"`
 }
 type deletionWorkload struct {
 	ID       string `json:"workload_id"`
@@ -32,6 +33,7 @@ type deletionWorkload struct {
 	Removed  bool   `json:"uninstalled"`
 }
 type DeletePreview struct {
+	Backups   serverBackupImpact  `json:"backup_impact"`
 	ID        string              `json:"server_id"`
 	Name      string              `json:"name"`
 	Host      string              `json:"host"`
@@ -188,6 +190,15 @@ func (d *Deletions) preview(ctx context.Context, tx *sql.Tx, id string) (DeleteP
 	if len(p.Active) > 0 {
 		p.Blockers = append(p.Blockers, map[string]string{"reason": "active_tasks", "message": "请等待所有排队及执行中的任务结束"})
 	}
+	impact, proof, err := serverBackups(ctx, tx, id)
+	if err != nil {
+		return p, err
+	}
+	p.Backups = impact
+	proofs = append(proofs, proof)
+	if impact.Retained > 0 {
+		p.Retained = append(p.Retained, "管理机业务备份、归档及历史记录")
+	}
 	if len(p.Blockers) == 0 {
 		raw, err := json.Marshal([]any{p, endpoint, history, proofs})
 		if err != nil {
@@ -217,6 +228,9 @@ func (d *Deletions) confirm(ctx context.Context, tx *sql.Tx, id string, in Delet
 	}
 	if p.Name != in.Name {
 		return p, validationError("confirm_server_name", "name_mismatch", "请输入完整服务器名称")
+	}
+	if len(p.Backups.Claims) > 0 && (!*in.Destroyed || !in.Abandon) {
+		return p, apperr.New(409, apperr.CodeConflict, "存在未取回或未核实的备份，仅在原服务器已销毁且明确确认放弃后可清理记录", map[string]string{"reason": "backup_in_use"})
 	}
 	return p, nil
 }

@@ -59,6 +59,30 @@ uv run --script test/browser-trust.py --monitor-offline
 
 按[验收规范 §4.4](acceptance/acceptance-spec.md#两台目标机的交叉验证)验证 M6 两台独立目标机之间的版本保护与操作隔离时，使用[开发机临时管理端和双目标机脚本](../web/test/README.md#m6-双目标机验收)。复查[第五阶段验证记录](acceptance/m6-lifecycle-verification.md)了解环境、场景及未测范围。
 
+### M7 备份管理
+
+先做常规两端测试、`go test -race ./...` 和带控制台的 `go test -tags webui ./...`。测试库和副本目录均单独建立。需要大文件及挂载证据时另跑以下命令。挂载用例仅限授权的 Linux 测试机，在系统盘有足够空间的全新临时目录中执行。命名空间建立失败时终止该组测试。
+
+```bash
+go test ./internal/backup -count=1
+STACKPIER_TEST_LARGE_STREAM=1 go test ./internal/backup -count=1 -timeout 5m -v -run '^TestLibraryLargeStream$'
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o bin/backup.test ./internal/backup
+# 将 backup.test 放入测试机的空临时目录后，在该目录中运行
+unshare --mount --propagation private -- env STACKPIER_TEST_PRIVATE_MOUNTS=1 STACKPIER_TEST_LARGE_STREAM=1 TMPDIR="$PWD" ./backup.test -test.v -test.timeout=300s -test.run '^(TestLinuxLibraryMounts|TestLibraryLargeStreamManySmallFiles)$'
+```
+
+在隔离 Linux 环境的 `internal/workload/driver` 运行 `python3 -B backup_remote_test.py` 和 `python3 -B project_restore_test.py`，分别核对远端导出与首次恢复协议。用独立的打包版程序按下列步骤复验控制台、双目标和本轮隔离环境。控制台验收使用[回环 SSH 夹具](../web/test/README.md#备份管理回环检查)。双机脚本要求已授权的 .211 与 .213、已核对的 SSH 主机指纹、本机凭据文件、Docker Compose、Linux amd64、Go 及两台机上的合成演练镜像。
+
+```bash
+cd web
+# STACKPIER_TEST_BINARY 设为本机已嵌入控制台的候选文件绝对路径
+export STACKPIER_BROWSER=chrome
+uv run --offline --with playwright --with asyncssh python -B test/browser-backups.py
+uv run --offline --with playwright --with asyncssh python -B test/live-backup.py --authorized-vms
+```
+
+双机脚本在本机临时目录启动管理机，在目标机使用随机的 `/opt/spm7<标识>`，仅在 .213 建立短期提权测试账号。用 `mysql:8.4.4`、`vaultwarden/server:1.34.3`、`b3log/siyuan:v3.1.28` 和 .213 的 `busybox:1.37.0`。按需通过 `M7_ONLY=mysql|vaultwarden|siyuan|resume` 单跑一项。测试管理端重启只针对本轮子进程，断线仅切断脚本自己的回环代理。核对管理机文件、SQLite、目标机运行状态与远端执行次数。成功和失败均应回收本轮容器、工作目录、短期密钥、账号和提权规则。完整判据见[验收规范 §4.6](acceptance/acceptance-spec.md#46-m7-备份管理)。
+
 ## 打包与安装验证
 
 在仓库根目录按改动选择离线回归。在 Git Bash 或 Linux Bash 中准备 GNU Make、Git 和 Go。发布回归脚本用临时 Git 仓库和模拟的 `gh` 校验版本与附件，安装器测试在本地校验版本参数和下载选择。

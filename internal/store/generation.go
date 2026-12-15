@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 )
@@ -53,7 +54,20 @@ UPDATE stackpier_metadata SET schema_version=4 WHERE id=1;
 //go:embed template_uuid.sql
 var templateUUIDSchema string
 
-var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema, templateUUIDSchema}
+//go:embed backup_tasks.sql
+var backupTaskSchema string
+
+//go:embed backup_library.sql
+var backupLibrarySchema string
+
+//go:embed backup_workload.sql
+var backupWorkloadSchema string
+
+//go:embed backup_plan.sql
+var backupPlanSchema string
+
+var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema, templateUUIDSchema,
+	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n")}
 
 // A pre-v0.6 rename may have stopped while changing a legacy remote
 // identity. Only the original version can finish that operation safely.
@@ -179,27 +193,51 @@ func inspectDatabase(ctx context.Context, path string) (bool, error) {
 	if err = db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil || result != "ok" {
 		return false, errors.New("SQLite 完整性检查失败")
 	}
+	return false, checkSchema(ctx, db, version)
+}
+
+type schemaReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// The reference uses only embedded DDL and can be shared by new installations,
+// startup checks and the final in-transaction migration check.
+var latestDefinitions = sync.OnceValues(func() (map[string]string, error) {
+	return referenceDefinitions(context.Background(), len(m6Schemas))
+})
+
+func referenceDefinitions(ctx context.Context, version int) (map[string]string, error) {
 	reference, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer reference.Close()
 	schema := strings.Join(m6Schemas[:version], "")
 	if _, err = reference.ExecContext(ctx, schema); err != nil {
-		return false, err
+		return nil, err
 	}
-	want, err := schemaDefinitions(ctx, reference)
+	return schemaDefinitions(ctx, reference)
+}
+
+func checkSchema(ctx context.Context, db schemaReader, version int) error {
+	var want map[string]string
+	var err error
+	if version == len(m6Schemas) {
+		want, err = latestDefinitions()
+	} else {
+		want, err = referenceDefinitions(ctx, version)
+	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	got, err := schemaDefinitions(ctx, db)
 	if err != nil || !maps.Equal(want, got) {
-		return false, errors.New("M6 数据库结构不完整或不匹配")
+		return errors.New("M6 数据库结构不完整或不匹配")
 	}
-	return false, nil
+	return nil
 }
 
-func schemaDefinitions(ctx context.Context, db *sql.DB) (map[string]string, error) {
+func schemaDefinitions(ctx context.Context, db schemaReader) (map[string]string, error) {
 	rows, err := db.QueryContext(ctx, "SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
 	if err != nil {
 		return nil, err
@@ -214,6 +252,70 @@ func schemaDefinitions(ctx context.Context, db *sql.DB) (map[string]string, erro
 		defs[name] = def
 	}
 	return defs, rows.Err()
+}
+
+// Rebuilding tasks with FK enforcement would cascade deletes into child
+// tables. Only this private connection may run with foreign_keys disabled.
+func migrateGeneration(ctx context.Context, db *sql.DB, version int) (err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+		return err
+	}
+	defer func() {
+		_, restore := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys=ON")
+		err = errors.Join(err, restore)
+	}()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if version > 0 && version <= 4 {
+		if err = checkTemplateMigration(ctx, tx, version); err != nil {
+			return err
+		}
+	}
+	if version < 5 {
+		if _, err = tx.ExecContext(ctx, strings.Join(m6Schemas[version:5], "")); err != nil {
+			return err
+		}
+	}
+	counts := func() ([4]int64, error) {
+		var c [4]int64
+		err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM tasks), (SELECT count(*) FROM task_executions),
+ (SELECT count(*) FROM task_version_refs), (SELECT count(*) FROM compose_volume_deploy_sources)`).Scan(&c[0], &c[1], &c[2], &c[3])
+		return c, err
+	}
+	before, err := counts()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, m6Schemas[5]); err != nil {
+		return err
+	}
+	after, err := counts()
+	if err != nil || before != after {
+		return errors.New("升级后任务、执行输入、版本引用或卷归属记录不匹配")
+	}
+	if err = checkSchema(ctx, tx, 6); err != nil {
+		return err
+	}
+	var check string
+	if err = tx.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&check); err != nil || check != "ok" {
+		return errors.New("升级后 SQLite 完整性检查失败")
+	}
+	var invalid bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&invalid); err != nil || invalid {
+		return errors.New("升级后外键检查失败")
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE stackpier_metadata SET schema_version=6 WHERE id=1"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func copyDatabaseFile(src, dst string) error {

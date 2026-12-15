@@ -213,6 +213,20 @@ func (u *SystemUpdates) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+backupsPath+"/{id}/restore", u.manageBackups)
 }
 
+// EnterBackup shares the same gate as authenticated HTTP mutations. A
+// candidate also waits for the installer's independent activation marker.
+func (u *SystemUpdates) EnterBackup() (func(), bool) {
+	if !u.gate.TryRLock() {
+		return nil, false
+	}
+	_, err := os.Lstat(filepath.Join(u.root, ".pending-upgrade"))
+	if !os.IsNotExist(err) || u.operation().active() {
+		u.gate.RUnlock()
+		return nil, false
+	}
+	return u.gate.RUnlock, true
+}
+
 // Serialize admission with other mutations. Once acknowledged, the on-disk
 // record continues this guard across process boundaries.
 func (u *SystemUpdates) guard(next http.Handler) http.Handler {
@@ -286,12 +300,17 @@ func (u *SystemUpdates) checkIdle(ctx context.Context) error {
 	var busy bool
 	err := u.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE status IN ('pending','running'))
   OR EXISTS(SELECT 1 FROM template_operations WHERE status IN ('pending','running'))
-  OR EXISTS(SELECT 1 FROM server_deletions WHERE status='running')`).Scan(&busy)
+  OR EXISTS(SELECT 1 FROM server_deletions WHERE status='running')
+  OR EXISTS(SELECT 1 FROM backup_operations WHERE status IN ('queued','running'))
+  OR EXISTS(SELECT 1 FROM backup_batches WHERE status IN ('queued','running'))
+  OR EXISTS(SELECT 1 FROM backup_claims)
+  OR EXISTS(SELECT 1 FROM backup_abandonments)
+  OR EXISTS(SELECT 1 FROM backup_restores WHERE phase IN ('preparing','write_intent','written','publish_intent','needs_review'))`).Scan(&busy)
 	if err != nil {
 		return err
 	}
 	if busy {
-		return apperr.New(409, apperr.CodeConflict, "请先等待部署、模板操作和服务器删除完成。", nil)
+		return apperr.New(409, apperr.CodeConflict, "请先等待部署、模板操作、备份和服务器删除完成。", nil)
 	}
 	return nil
 }

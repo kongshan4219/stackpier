@@ -28,18 +28,49 @@ type reference struct {
 	State  string `json:"observed_state"`
 }
 type DeletePreview struct {
-	ID        string `json:"template_id,omitempty"`
-	content   string
-	indexed   bool
-	Name      string      `json:"template_name"`
-	Path      string      `json:"storage_path"`
-	Missing   bool        `json:"directory_missing"`
-	Count     *int        `json:"version_count"`
-	Size      *int64      `json:"size_bytes"`
-	Changed   *bool       `json:"has_unregistered_changes"`
-	Workloads []reference `json:"workloads"`
-	Blockers  []Blocker   `json:"blockers"`
-	Token     string      `json:"delete_token,omitempty"`
+	BackupImpact BackupImpact `json:"backup_impact"`
+	ID           string       `json:"template_id,omitempty"`
+	content      string
+	indexed      bool
+	Name         string      `json:"template_name"`
+	Path         string      `json:"storage_path"`
+	Missing      bool        `json:"directory_missing"`
+	Count        *int        `json:"version_count"`
+	Size         *int64      `json:"size_bytes"`
+	Changed      *bool       `json:"has_unregistered_changes"`
+	Workloads    []reference `json:"workloads"`
+	Blockers     []Blocker   `json:"blockers"`
+	Token        string      `json:"delete_token,omitempty"`
+}
+
+type BackupImpact struct {
+	Records      int    `json:"retained_records"`
+	Dependencies int    `json:"original_version_dependencies"`
+	Plans        int    `json:"affected_plans"`
+	Active       int    `json:"active_claims"`
+	Restores     int    `json:"pending_restores"`
+	Unretrieved  int    `json:"unretrieved"`
+	Scope        string `json:"scope_digest"`
+}
+
+// The count alone cannot distinguish two different records during confirmation.
+func templateBackupImpact(ctx context.Context, q scopeReader, id string) (BackupImpact, error) {
+	var b BackupImpact
+	var scope string
+	err := q.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM workload_backups WHERE template_id=?1 AND status<>'deleted'),
+ (SELECT count(*) FROM workload_backups WHERE template_id=?1 AND status<>'deleted' AND content_mode='data'),
+ (SELECT count(DISTINCT m.plan_id) FROM backup_members m JOIN workloads w ON w.id=m.workload_id JOIN backup_plans p ON p.id=m.plan_id WHERE w.template_id=?1 AND p.deleted_at IS NULL),
+ (SELECT count(*) FROM backup_claims c JOIN workloads w ON w.id=c.workload_id WHERE w.template_id=?1),
+ (SELECT count(*) FROM backup_restores WHERE template_id=?1 AND phase NOT IN ('consumed','abandoned')),
+ (SELECT count(*) FROM backup_claims c JOIN workloads w ON w.id=c.workload_id WHERE w.template_id=?1 AND c.exporting=1),
+ json_array(
+ (SELECT json_group_array(json_array(id,version,manifest_digest,revision,status) ORDER BY id) FROM workload_backups WHERE template_id=?1 AND status<>'deleted'),
+ (SELECT json_group_array(json_array(id,target_version,phase,revision) ORDER BY id) FROM backup_restores WHERE template_id=?1 AND phase NOT IN ('consumed','abandoned')),
+ (SELECT json_group_array(json_array(p.id,p.revision) ORDER BY p.id) FROM backup_plans p WHERE p.deleted_at IS NULL AND p.id IN (SELECT m.plan_id FROM backup_members m JOIN workloads w ON w.id=m.workload_id WHERE w.template_id=?1)),
+ (SELECT json_group_array(json_array(c.operation_id,c.reason) ORDER BY c.operation_id) FROM backup_claims c JOIN workloads w ON w.id=c.workload_id WHERE w.template_id=?1))`, id).Scan(&b.Records, &b.Dependencies, &b.Plans, &b.Active, &b.Restores, &b.Unretrieved, &scope)
+	b.Scope = checksum([]byte(scope))
+	return b, err
 }
 
 func (p *Projects) sign(action, name, hash string) string {
@@ -116,6 +147,10 @@ func (p *Projects) previewDelete(ctx context.Context, name string) (DeletePrevie
 		return result, err
 	}
 	result.indexed = item.indexed
+	result.BackupImpact, err = templateBackupImpact(ctx, p.db, item.ID)
+	if err != nil {
+		return result, err
+	}
 	if !item.Missing && state.Work.ID != "" {
 		count, size, changed := len(state.History.Versions), state.Work.Bytes+state.History.Bytes, state.changed()
 		result.Count = &count

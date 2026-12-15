@@ -11,8 +11,61 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/store"
 )
+
+func TestSystemRestoreProtectsBackupGeneration(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "data")
+	db, err := store.Open(t.Context(), filepath.Join(dir, "stackpier.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for name, content := range map[string]string{"VERSION": "v0.7.1", "config.json": `{"master_key":"test"}`} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := NewSystemUpdates(db, root)
+	u.ready = func() bool { return true }
+	legacy := strings.Repeat("a", 32)
+	submitted := 0
+	u.backups = func(ctx context.Context, req backupRequest) (backupReply, error) {
+		if req.Action == "list" {
+			return backupReply{Backups: []systemBackup{{ID: legacy, Version: "v0.6.1", CanRestore: true, CanDelete: true}, {ID: strings.Repeat("b", 32), Version: "v0.7.0", CanRestore: true}}}, nil
+		}
+		submitted++
+		return backupReply{Operation: &updateOperation{Kind: "restore", Version: req.Version, Status: "backing_up"}}, nil
+	}
+	h := NewRouter("test", nil, nil, u)
+	request := func(method, path, body string, status int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer test")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("HTTP %d: %s", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	restore := backupsPath + "/" + legacy + "/restore"
+	const body = `{"version":"v0.6.1"}`
+	request("POST", restore, body, 202)
+	if err := (config.Config{DataDir: dir}).MarkBackupUsed("0bfeb99b-cba0-4bc2-bf1d-5c7f0080dc56"); err != nil {
+		t.Fatal(err)
+	}
+	list := request("GET", backupsPath, "", 200)
+	if !strings.Contains(list, `"reason":"backup_generation_unsupported"`) || !strings.Contains(list, `"backup_impact":`) ||
+		!strings.Contains(list, `"can_delete":true,"can_restore":false`) || !strings.Contains(list, `"can_restore":true`) {
+		t.Fatalf("unsafe or overly broad rollback restriction: %s", list)
+	}
+	if conflict := request("POST", restore, body, 409); !strings.Contains(conflict, "backup_generation_unsupported") || submitted != 1 {
+		t.Fatalf("legacy restore reached updater: %d %s", submitted, conflict)
+	}
+}
 
 type releaseTransport func(*http.Request) (*http.Response, error)
 

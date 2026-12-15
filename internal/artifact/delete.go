@@ -107,6 +107,13 @@ func (p *Projects) deleteProject(ctx context.Context, result DeletePreview) (err
 	if active || indexed != result.indexed {
 		return stale()
 	}
+	impact, err := templateBackupImpact(ctx, tx, result.ID)
+	if err != nil {
+		return err
+	}
+	if result.BackupImpact != impact {
+		return stale()
+	}
 	if indexed {
 		res, e := tx.ExecContext(ctx, "DELETE FROM project_templates WHERE template_id=? AND deployment_relations_verified=1", result.ID)
 		if e != nil {

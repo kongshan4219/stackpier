@@ -2,23 +2,30 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 )
 
 func TestM6TemplateDatabaseUpgrade(t *testing.T) {
-	for _, schema := range []string{baseline, baseline + projectRuntimeSchema, baseline + projectRuntimeSchema + lifecycleSchema} {
-		checkM6Upgrade(t, schema)
+	for v := 1; v <= 4; v++ {
+		t.Run(fmt.Sprintf("schema_%d_wal", v), func(t *testing.T) {
+			checkM6Upgrade(t, v)
+		})
 	}
 }
-func checkM6Upgrade(t *testing.T, schema string) {
+func checkM6Upgrade(t *testing.T, version int) {
 	path := filepath.Join(t.TempDir(), "previous.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close() // Keep the committed frames in the WAL until Open has migrated them.
+	schema := "PRAGMA journal_mode=WAL;" + strings.Join(m6Schemas[:min(version, 3)], "")
 	if _, err = db.Exec(schema + `INSERT INTO project_templates(template_name) VALUES('existing'),('second');
 INSERT INTO servers(id,name,host,username,auth_type,ssh_secret,created_at,updated_at) VALUES('s','s','host','u','password','test','','');
 INSERT INTO workloads(id,server_id,template_name,slug,name,type,spec_json,desired_state,created_at,updated_at,remote_touched)
@@ -26,7 +33,7 @@ INSERT INTO workloads(id,server_id,template_name,slug,name,type,spec_json,desire
 		t.Fatal(err)
 	}
 	var original string
-	if schema == baseline+projectRuntimeSchema+lifecycleSchema {
+	if version == 4 {
 		if _, err = db.Exec(templateIdentitySchema + `
 INSERT INTO template_versions VALUES('existing',1,NULL,'hash1','complete'),('existing',2,1,'hash2','complete');
 UPDATE workloads SET deployed_version=1,synced_version=2 WHERE id='live';
@@ -41,8 +48,12 @@ INSERT INTO recovery_version_refs VALUES('live','existing',1);`); err != nil {
 		}
 	}
 	pinned := original != ""
-	if err = db.Close(); err != nil {
-		t.Fatal(err)
+	var generation int
+	if err := db.QueryRow("SELECT schema_version FROM stackpier_metadata").Scan(&generation); err != nil || generation != version {
+		t.Fatalf("schema %d fixture: %d %v", version, generation, err)
+	}
+	if st, err := os.Stat(path + "-wal"); err != nil || st.Size() == 0 {
+		t.Fatalf("missing WAL: %v", err)
 	}
 	for range 2 {
 		upgraded, err := Open(t.Context(), path)
@@ -52,7 +63,7 @@ INSERT INTO recovery_version_refs VALUES('live','existing',1);`); err != nil {
 		var id, other, live, draft string
 		err = upgraded.QueryRow(`SELECT a.template_id,b.template_id,l.template_identity,d.template_identity
  FROM project_templates a,project_templates b,workloads l,workloads d,stackpier_metadata
- WHERE a.template_name='existing' AND b.template_name='second' AND l.id='live' AND d.id='draft' AND schema_version=5 AND l.template_id=a.template_id AND d.template_id=a.template_id AND l.legacy_template_name='existing'`).Scan(&id, &other, &live, &draft)
+ WHERE a.template_name='existing' AND b.template_name='second' AND l.id='live' AND d.id='draft' AND schema_version=6 AND l.template_id=a.template_id AND d.template_id=a.template_id AND l.legacy_template_name='existing'`).Scan(&id, &other, &live, &draft)
 		if pinned {
 			var valid bool
 			if err := upgraded.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)

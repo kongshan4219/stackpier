@@ -79,19 +79,16 @@ func (h *publicationHost) Exec(ctx context.Context, target remote.Target, cmd st
 			}
 		}
 		local := strings.NewReplacer("/opt/stackpier/workloads/web", h.posixRoot+"/web", "/tmp/stackpier-stage-", h.posixRoot+"/stackpier-stage-").Replace(cmd)
-		c := exec.CommandContext(ctx, h.sh, "-c", local)
+		// Git for Windows' bin/sh launcher prepends its own utilities to the
+		// inherited PATH. Select our fixture commands after the shell starts.
+		c := exec.CommandContext(ctx, h.sh, "-c", "export PATH=\"$PWD/bin:$PATH\"\n"+local)
 		c.Dir = h.root
-		c.Env = append(os.Environ(), "PATH="+h.binPath())
 		if out, err := c.CombinedOutput(); err != nil {
 			h.t.Logf("fixture file command: %s: %v", out, err)
 			return remote.CommandResult{ExitCode: 1}, nil
 		}
 	}
 	return h.m4FakeRemote.Exec(ctx, target, cmd)
-}
-
-func (h *publicationHost) binPath() string {
-	return filepath.Join(h.root, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
 func TestUpdatePublicationCompletion(t *testing.T) {

@@ -36,6 +36,9 @@ type DraftDirectoryCheck func(ctx context.Context, workloadType string, ref driv
 
 // Service manages workload configuration persistence, validation, and artifact references.
 type Service struct {
+	backupMark     func() error
+	backupCheck    func(context.Context, string) error
+	disasterInput  func(context.Context, string) (json.RawMessage, map[string]string, error)
 	projects       bool
 	templates      *artifact.Projects
 	db             *sql.DB
@@ -99,6 +102,7 @@ func (s *Service) selectColumns() string {
 		'latest_version',(SELECT latest_version FROM project_templates WHERE template_id=w.template_id),
 		'template_id',w.template_id,'legacy_template_name',w.legacy_template_name,
 		'template_identity',w.template_identity,
+		'initial_backup',json((SELECT json_object('backup_id',r.backup_id,'target_version',r.target_version,'restore_profile_id',r.restore_profile_id,'phase',r.phase,'id',r.id) FROM backup_restores r WHERE r.workload_id=w.id)),
 		'touched',w.remote_touched,'runtime',json(w.runtime_json),
         'server_deleting',json(CASE WHEN EXISTS(SELECT 1 FROM server_deletions d WHERE d.server_id=w.server_id AND d.status='running') THEN 'true' ELSE 'false' END))`, 1)
 	}

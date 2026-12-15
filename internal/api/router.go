@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"log/slog"
 	"net/http"
 
@@ -18,6 +19,11 @@ type healthPayload struct {
 // NewRouter builds the M0 HTTP router with health, auth verification, optional
 // extension routes registered via register, and global Bearer Token middleware.
 func NewRouter(masterKey string, logger *slog.Logger, register func(mux *http.ServeMux), updates ...*SystemUpdates) http.Handler {
+	return NewManagementRouter(nil, masterKey, logger, register, updates...)
+}
+
+// NewManagementRouter adds durable request lookup and admission for M7.
+func NewManagementRouter(db *sql.DB, masterKey string, logger *slog.Logger, register func(mux *http.ServeMux), updates ...*SystemUpdates) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", healthHandler)
 	mux.HandleFunc("GET /api/v1/auth/verify", auth.VerifyHandler)
@@ -25,6 +31,10 @@ func NewRouter(masterKey string, logger *slog.Logger, register func(mux *http.Se
 		register(mux)
 	}
 	handler := wrapMuxWithJSONNotFound(mux)
+	if db != nil {
+		mux.HandleFunc("GET /api/v1/backup-requests/{key}", func(w http.ResponseWriter, r *http.Request) { readBackupRequest(w, r, db, r.PathValue("key")) })
+		handler = backupGuard(db, handler)
+	}
 	if len(updates) > 0 {
 		updates[0].register(mux)
 		handler = updates[0].guard(handler)

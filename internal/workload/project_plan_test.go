@@ -1,12 +1,36 @@
 package workload
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
 	"github.com/kongshan4219/stackpier/internal/artifact"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
+
+func TestRestoreScopeTracksProbedEngineAcrossFirstBinding(t *testing.T) {
+	ref := driver.WorkloadRef{ComposeEngine: &driver.ComposeEngine{}}
+	site := &driver.ComposeSite{Engine: driver.ComposeEngine{ID: "prod", Endpoint: "unix:///run/docker.sock"}}
+	scope := func() map[string]string {
+		p := newPlan(Workload{})
+		p.Preview.Restore = &restorePreview{}
+		p.Compose = &driver.ComposePlan{}
+		if err := p.destinationScope(ref, site); err != nil {
+			t.Fatal(err)
+		}
+		return p.Scope
+	}
+	preview := scope()
+	*ref.ComposeEngine = site.Engine
+	if !maps.Equal(preview, scope()) {
+		t.Fatal("first Engine binding invalidated the restore preview")
+	}
+	site.Engine.ID = "different"
+	if maps.Equal(preview, scope()) {
+		t.Fatal("Engine replacement did not invalidate the restore preview")
+	}
+}
 
 func TestUnconfirmedEstablishmentDoesNotReplayOnEmptyHost(t *testing.T) {
 	w := Workload{ID: "w", ProjectStatus: ProjectStatus{Touched: 1, Runtime: runtimeState{Intent: "attempt"}}}

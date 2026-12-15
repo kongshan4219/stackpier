@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -168,6 +169,7 @@ func TestLoadOrCreate_CreatesDefaultConfigWhenMissing(t *testing.T) {
 		"probe_timeout_sec",
 		"task_max_concurrency",
 		"task_output_max_bytes",
+		"workload_backup_dir", "backup_destinations", "backup_webhooks", "backup_limits",
 	}
 	if len(diskMap) != len(wantKeys) {
 		t.Fatalf("generated config.json has %d keys, want %d: %v", len(diskMap), len(wantKeys), diskMap)
@@ -237,7 +239,7 @@ func TestLoadOrCreate_CreatesDefaultConfigWhenMissing(t *testing.T) {
 	if created2 {
 		t.Fatalf("second call created = true, want false")
 	}
-	if cfg2 != cfg {
+	if !reflect.DeepEqual(cfg2, cfg) {
 		t.Fatalf("second LoadOrCreate returned %+v, want %+v", cfg2, cfg)
 	}
 

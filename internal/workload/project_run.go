@@ -35,6 +35,8 @@ func (o *Operations) projectDriver(kind string) projectDriver {
 
 // A run owns one workload's deployment state, never its editable configuration.
 type projectRun struct {
+	restore       *driver.RestoreCommand
+	receipt       *driver.RestoreReceipt
 	o             *Operations
 	w             Workload
 	job           *task.Execution
@@ -57,6 +59,9 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 	w, err := o.workloads.Get(ctx, e.WorkloadID)
 	if err != nil {
 		return result, err
+	}
+	if w.restoreAbandoned() {
+		return result, projectConflict("source_unverified")
 	}
 	ref, secrets, _, err := o.reference(ctx, w)
 	if err != nil {
@@ -83,13 +88,14 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 		}
 		r.w.Spec, _ = json.Marshal(r.input.Program)
 		r.w.Env = r.input.Env
-		if w.Type == TypeDockerCompose && r.input.Desired == "running" {
-			r.wait = o.cfg.ComposeWaitTimeoutSec
-			if r.wait <= 0 {
-				r.wait = config.DefaultComposeWaitTimeoutSec
-			}
-			r.outer = ctx
+	}
+	startingRestore := w.InitialBackup != nil && (e.Task.Action == "start" || e.Task.Action == "restart")
+	if w.Type == TypeDockerCompose && (e.Task.Action == "deploy" && r.input.Desired == "running" || startingRestore) {
+		r.wait = o.cfg.ComposeWaitTimeoutSec
+		if r.wait <= 0 {
+			r.wait = config.DefaultComposeWaitTimeoutSec
 		}
+		r.outer = ctx
 	}
 	exec, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
@@ -125,6 +131,11 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 	}
 	result.OnCompleteTx = func(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
+			if e.Task.Action == "deploy" && w.InitialBackup != nil {
+				if e2 := flagRestoreReview(ctx, tx, e.Task.ID); e2 != nil {
+					return e2
+				}
+			}
 			issue := siteError(err)
 			details := map[string]any{"stage": r.stage, "reason": issue.Reason}
 			if issue.Reason == "compose_up" && r.wait > 0 {
@@ -161,6 +172,16 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 		}
 		if e2 := r.persist(ctx, tx); e2 != nil {
 			return e2
+		}
+		if err == nil {
+			if e2 := r.completeRestore(ctx, tx); e2 != nil {
+				return e2
+			}
+		}
+		if err == nil && e.Task.Action == "deploy" {
+			if e2 := recordPublication(ctx, tx, r.w, r.input.Desired); e2 != nil {
+				return e2
+			}
 		}
 		if err == nil && r.sample != nil {
 			return r.sample.publishProject(ctx, tx, e.Task.ID)
@@ -510,6 +531,13 @@ func (r *projectRun) deploy(ctx context.Context) error {
 			return err
 		}
 	}
+	if w.restoreTarget() != 0 {
+		r.stage = "restore"
+		site, err = r.restoreData(ctx, site, p.Preview.Restore, stage, hashes)
+		if err != nil {
+			return err
+		}
+	}
 	if r.wait > 0 {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -613,7 +641,12 @@ func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver
 			}
 		}()
 	}
-	out, err := r.command(ctx, driver.ProjectCommand{Op: "publish", Expected: &site, Unit: units.Service, Timer: units.Timer, Env: env, Desired: r.input.Desired, Release: release})
+	if r.restore != nil {
+		if err := r.restoreProgress(ctx, "publish_intent", nil); err != nil {
+			return err
+		}
+	}
+	out, err := r.command(ctx, driver.ProjectCommand{Op: "publish", Expected: &site, Unit: units.Service, Timer: units.Timer, Env: env, Desired: r.input.Desired, Release: release, Restore: r.restore})
 	if w.Type == TypeSystemdTimer {
 		r.timerShutdown = out.TimerShutdown
 		if r.timerShutdown == "" {
@@ -666,6 +699,12 @@ func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver
 		}
 		r.sample = sample
 	}
+	if r.restore != nil {
+		if err := r.o.library.Journal(ctx, r.restore.ID, "consumed", w.ID, w.ServerID); err != nil {
+			return err
+		}
+	}
+	r.receipt = out.Restore
 	*w = published
 	return nil
 }
@@ -674,7 +713,7 @@ func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver
 // acknowledgement. A running unit by itself does not prove publication.
 func confirmPublication(w *Workload, s driver.Site) bool {
 	a := w.Runtime
-	if a.PublishTask == "" || s.Release == nil || s.Release.Task != a.PublishTask || !a.knownRelease(s) ||
+	if a.PublishTask == "" || s.Release == nil || s.Release.Task != a.PublishTask || !a.knownRelease(s) || !restoreConsumed(*w, s) ||
 		s.Plan != nil || s.Manifest == nil || !a.knownManifest(s) || s.Manifest.Version != s.Release.Version || s.Release.Version != version(w.Synced) ||
 		!verifiedState(*w, s) || s.UnitSHA != a.PendingUnitSHA || s.TimerSHA != a.PendingTimerSHA || s.EnvSHA != a.PendingEnvSHA ||
 		!matchesFiles(s.Manifest.Entries, entriesByPath(s.Entries)) {
@@ -694,6 +733,11 @@ func confirmPublication(w *Workload, s driver.Site) bool {
 // A later observation may repair progress, never the already terminal task.
 // A newer probe or task invalidates the observation before any reference is released.
 func (o *Operations) acceptReceipt(ctx context.Context, w Workload, ref driver.WorkloadRef, site driver.Site, generation int64) (Workload, error) {
+	if w.restoreTarget() != 0 {
+		if err := o.library.Journal(ctx, w.InitialBackup.ID, "consumed", w.ID, w.ServerID); err != nil {
+			return Workload{}, err
+		}
+	}
 	var sample *projectVolumeSample
 	if w.Type == TypeDockerCompose {
 		sample = composePublicationSample(w.ID, ref, site)
@@ -720,6 +764,14 @@ func (o *Operations) acceptReceipt(ctx context.Context, w Workload, ref driver.W
 	if err != nil {
 		return Workload{}, err
 	} else if n == 1 {
+		if err := consumeRestore(ctx, tx, w, site.Restore); err != nil {
+			return Workload{}, err
+		}
+		if w.ConfigRevision == w.DeployedRevision {
+			if err := recordPublication(ctx, tx, w, w.DesiredState); err != nil {
+				return Workload{}, err
+			}
+		}
 		if sample != nil {
 			if err := sample.publishProject(ctx, tx, w.Runtime.ReleaseTask); err != nil {
 				return Workload{}, err
@@ -852,9 +904,11 @@ func (r *projectRun) control(ctx context.Context) error {
 		r.markUninstalled()
 		return nil
 	} else if w.Type == TypeDockerCompose {
+		r.receipt = out.Restore
 		r.observe(out)
 		return nil
 	} else if w.Type == TypeSystemdTimer {
+		r.receipt = out.Restore
 		r.observe(out)
 		if action == "start" && (out.Unit != "enabled" || !out.Enabled) || action == "stop" && (out.Unit != "disabled" || out.Enabled) ||
 			action == "trigger" && (out.Unit != site.Unit || out.Enabled != site.Enabled) {
@@ -864,6 +918,7 @@ func (r *projectRun) control(ctx context.Context) error {
 	} else if action == "stop" && out.Unit != "stopped" || action != "stop" && out.Unit != "running" {
 		return projectConflict("control_failed")
 	}
+	r.receipt = out.Restore
 	r.observe(out)
 	return nil
 }

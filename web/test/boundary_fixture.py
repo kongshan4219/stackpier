@@ -34,9 +34,10 @@ class Lab:
     def folder(self):
         return template_dir(self.root)
 
-    async def start(self, *, crash=False):
+    async def start(self, *, crash=False, backup_destination=False, denied_webhook=False):
         self.url = await self.session.enter_async_context(
-            backend(self.root, self.key, binary=self.manager, graceful=not crash, crash=crash))
+            backend(self.root, self.key, binary=self.manager, graceful=not crash, crash=crash,
+                    backup_destination=backup_destination, denied_webhook=denied_webhook))
         self.api = await self.pw.request.new_context(
             base_url=self.url + "/api/v1/", extra_http_headers={"Authorization": "Bearer " + self.key})
         self.session.push_async_callback(self.api.dispose)
@@ -120,7 +121,7 @@ class Lab:
         return await self.poll("tasks/" + task["task_id"], status)
 
 
-async def run_cases(*cases):
+async def run_cases(*cases, backup_destination=False, denied_webhook=False):
     requested = os.getenv("M6_CASE")
     if requested and requested not in {case.__name__ for case in cases}:
         raise ValueError("Unknown case " + requested)
@@ -136,6 +137,6 @@ async def run_cases(*cases):
                 async with AsyncExitStack() as stack:
                     lab = Lab(root, shutil.copy2(binary, root), pw, browser, stack)
                     stack.push_async_callback(lab.session.aclose)
-                    await lab.start()
+                    await lab.start(backup_destination=backup_destination, denied_webhook=denied_webhook)
                     await case(lab)
             await browser.close()

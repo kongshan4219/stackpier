@@ -15,6 +15,7 @@ import (
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/server"
@@ -25,14 +26,16 @@ import (
 
 // Operations owns task admission, remote execution and observed state updates.
 type Operations struct {
-	deploymentKey [32]byte
-	workloads     *Service
-	tasks         *task.Service
-	servers       *server.Repository
-	systemd       *driver.SystemdDriver
-	compose       *driver.DockerComposeDriver
-	cfg           config.Config
-	history       cipher.AEAD
+	library        *backup.Library
+	restoreActions sync.Map
+	deploymentKey  [32]byte
+	workloads      *Service
+	tasks          *task.Service
+	servers        *server.Repository
+	systemd        *driver.SystemdDriver
+	compose        *driver.DockerComposeDriver
+	cfg            config.Config
+	history        cipher.AEAD
 	// sourceRoot resolves relative data_mappings local sources; empty means the executable directory.
 	sourceRoot string
 }
@@ -185,6 +188,20 @@ func (o *Operations) Enqueue(ctx context.Context, id, action string, purge *bool
 func (o *Operations) Recover(ctx context.Context) error {
 	_, err := o.tasks.RecoverInterrupted(ctx, func(ctx context.Context, tx *sql.Tx, items []task.Task) error {
 		for _, item := range items {
+			if o.workloads.projects && item.Action == "deploy" {
+				if err := flagRestoreReview(ctx, tx, item.ID); err != nil {
+					return err
+				}
+			}
+			if item.Action == task.ActionBackup {
+				var id, stage string
+				if err := tx.QueryRowContext(ctx, "SELECT id,stage FROM backup_attempts WHERE task_id=?", item.ID).Scan(&id, &stage); err != nil {
+					return err
+				}
+				if err := completeAttempt(ctx, tx, id, stage, "interrupted"); err != nil {
+					return err
+				}
+			}
 			if item.WorkloadID != nil {
 				if _, err := tx.ExecContext(ctx, `UPDATE workloads SET observed_state='unknown' WHERE id=? AND observed_state IN ('deploying','removing')`, *item.WorkloadID); err != nil {
 					return err
@@ -241,6 +258,9 @@ func (o *Operations) reference(ctx context.Context, w Workload) (driver.Workload
 
 func (o *Operations) Run(ctx context.Context, e *task.Execution) (task.ExecutionResult, error) {
 	if o.workloads.projects {
+		if e.Task.Action == task.ActionBackup {
+			return o.runBackup(ctx, e)
+		}
 		return o.runProject(ctx, e)
 	}
 	var snap executionSnapshot

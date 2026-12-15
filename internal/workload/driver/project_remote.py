@@ -320,7 +320,7 @@ def removal_inventory(root, site, full):
     state, project = root / 'state', root / 'project'
     if any(p.name not in ('state', 'project', '.env') for p in root.iterdir()):
         raise Refused('unknown_instance_content')
-    if any(p.name not in ('identity.json', 'version.json', 'sync-plan.json', 'release.json') for p in state.iterdir()):
+    if any(p.name not in ('identity.json', 'version.json', 'sync-plan.json', 'release.json', 'restore.json') for p in state.iterdir()):
         raise Refused('unknown_state')
     owned = {e['path'].split('/')[0] for e in (site['manifest'] or {}).get('entries', [])}
     owned.update(e['path'].split('/')[0] for e in (site['plan'] or {}).get('operations', []))
@@ -347,6 +347,8 @@ def remove_files(root, site, full):
     sync_dir(project)
     if full:
         project.rmdir()
+        if kind(state / 'restore.json'):
+            (state / 'restore.json').unlink()
         (state / 'identity.json').unlink()
         state.rmdir()
         root.rmdir()
@@ -492,7 +494,7 @@ def check_stage(stage, owner, discard):
     stage.rmdir()
 
 
-def perform(q, root, unit):
+def project_action(q, root, unit):
     action, ident = q['Op'], q['Identity']
     if action in ('check_stage', 'discard_stage'):
         check_stage(Path(q['Stage']), q['StageOwner'], action == 'discard_stage')

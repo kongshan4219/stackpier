@@ -42,6 +42,33 @@ it("requires a fresh exact name and explicit destroyed declaration on each previ
   expect(calls).toEqual([{ confirm_server_name: "edge", delete_token: "token", confirm_original_server_destroyed: true }]);
 });
 
+it("requires separate confirmation before abandoning an unretrieved backup on a destroyed host", async () => {
+  const writes: unknown[] = [];
+  const api = mockApi((path, options) => {
+    if (path.endsWith("/delete-preview")) return { ...preview, backup_impact: {
+      retained_backups: 2, plan_ids: ["plan"], claims: [{ workload_id: "db", operation_id: "attempt", reason: "result_unknown" }],
+    } };
+    if (options.method === "DELETE") { writes.push(JSON.parse(String(options.body))); return { operation_id: "op" }; }
+    return { status: "succeeded", result: "records_only" };
+  });
+  render(<DeletionPanel {...props} api={api} />);
+  fireEvent.click(screen.getByRole("button", { name: "彻底删除" }));
+  fireEvent.change(await screen.findByRole("textbox"), { target: { value: "edge" } });
+  const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "确认彻底删除" });
+  expect(confirm.disabled).toBe(true);
+  const destroyed = screen.getByRole("checkbox", { name: /原服务器已销毁/ });
+  fireEvent.click(destroyed);
+  expect(confirm.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /放弃/ }));
+  fireEvent.click(destroyed);
+  fireEvent.click(destroyed);
+  expect(confirm.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /放弃/ }));
+  fireEvent.click(confirm);
+  await screen.findByText("仅清除了管理机记录，未执行远端卸载。");
+  expect(writes).toEqual([expect.objectContaining({ confirm_abandon_backups: true, confirm_original_server_destroyed: true })]);
+});
+
 it("disables both deletion paths when the server is busy", async () => {
   const calls: string[] = [];
   const api = mockApi(path => {
@@ -98,6 +125,7 @@ it("reopens interrupted cleanup at the original progress without resubmitting", 
   const requests: string[] = [];
   const api = mockApi((path, options) => {
     if (path === "/project-templates") return [{ template_name: "demo", latest_version: 4, deployment_relations_verified: true }];
+    if (path.endsWith("/cleanup-preview")) { requests.push(path); return { requires_confirmation: false }; }
     if (options.method === "POST") { requests.push(path); return { operation_id: "cleanup" }; }
     if (path !== "/template-operations/cleanup") throw Error("unexpected request");
     return { kind: "cleanup", template_name: "demo", cleanup_before_version: 4, status: "interrupted", total: 3, processed: 1,
@@ -111,7 +139,24 @@ it("reopens interrupted cleanup at the original progress without resubmitting", 
   await waitFor(() => expect(screen.getByText(/2 · 清理未完成/)).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "关闭此结果" }));
   expect(screen.queryByText(/2 · 清理未完成/)).toBeNull();
-  expect(requests).toEqual(["/project-templates/demo/cleanup"]);
+  expect(requests).toEqual(["/project-templates/demo/cleanup-preview", "/project-templates/demo/cleanup"]);
+});
+
+it("模板历史清理需显示原版本依赖并按当前预览确认", async () => {
+  const requests: object[] = [];
+  const api = mockApi((path, options) => {
+    if (path === "/project-templates") return [{ template_name: "demo", latest_version: 4, deployment_relations_verified: true }];
+    if (path.endsWith("/cleanup-preview")) return { requires_confirmation: true, confirm_token: "scope", backup_impact: { original_version_dependencies: 2 } };
+    if (path.endsWith("/cleanup")) { requests.push(JSON.parse(String(options.body))); return { operation_id: "id" }; }
+    return { kind: "cleanup", template_name: "demo", status: "completed", total: 0, processed: 0, items: [] };
+  });
+  render(<ProjectsPage api={api} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "清理历史版本" }));
+  await screen.findByText(/2 份备份依赖原模板版本/);
+  expect(requests).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "确认清理" }));
+  await screen.findByText(/清理完成/);
+  expect(requests).toEqual([{ confirm_token: "scope" }]);
 });
 
 it("clears only the selected cleanup result while recovering a previous operation", async () => {

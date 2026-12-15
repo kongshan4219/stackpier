@@ -31,7 +31,7 @@ export function jsonBody(body: object): RequestInit {
 export function makeApi(token?: string, onUnauthorized?: () => void, sessionSignal?: AbortSignal): Api {
   return async <T>(path: string, options: RequestInit = {}): Promise<Envelope<T>> => {
     const headers = new Headers(options.headers);
-    headers.set("Accept", "application/json");
+    if (!headers.has("Accept")) headers.set("Accept", "application/json");
     if (token) headers.set("Authorization", "Bearer " + token);
     const signal = sessionSignal && options.signal
       ? AbortSignal.any([sessionSignal, options.signal])
@@ -55,6 +55,10 @@ export function makeApi(token?: string, onUnauthorized?: () => void, sessionSign
       throw new ApiError(response.status, "UNEXPECTED_REDIRECT", "API 请求被重定向，请检查站点配置并核对操作结果。");
     }
     if (response.status === 401) onUnauthorized?.();
+    if (headers.get("Accept") === "application/octet-stream" && response.ok &&
+        response.headers.get("Content-Disposition")?.startsWith("attachment") && response.body) {
+      return { data: response as T };
+    }
     const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
     const payload: unknown = mediaType === "application/json" || mediaType?.endsWith("+json")
       ? await response.json().catch(() => undefined)

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
@@ -49,6 +50,9 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 	if w.TemplateIdentity == "migrating" {
 		return none, projectConflict("template_busy")
 	}
+	if w.restoreAbandoned() {
+		return none, projectConflict("source_unverified")
+	}
 	release, err := o.servers.Observe(ctx, w.ServerID)
 	if err != nil {
 		return none, err
@@ -59,21 +63,37 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 		return none, err
 	}
 	input := projectInput{Revision: w.ConfigRevision, Destination: destination(ref)}
+	if w.restoreTarget() > 0 && action != "deploy" && action != "stop" && !(action == "remove" && fields["remove_mode"] == "full") && action != "backup" {
+		return none, projectConflict("result_unknown")
+	}
 	var plan *syncPlan
 	switch action {
 	case "deploy":
 		token := fields["deploy_token"]
 		hash, signature, ok := strings.Cut(token, ".")
-		mac := hmac.New(sha256.New, o.deploymentKey[:])
-		fmt.Fprintf(mac, "%s/%s", id, hash)
-		if len(fields) != 1 || !ok || len(hash) != 64 || !hmac.Equal([]byte(signature), []byte(hex.EncodeToString(mac.Sum(nil)))) {
+		if len(fields) != 1 || !ok || len(hash) != 64 {
 			return none, validationError("deploy_token", "invalid_token", "请先预览部署")
+		}
+		restore := strings.Contains(signature, ".")
+		if restore {
+			if err = backup.Confirm("restore_deploy", id+"/"+hash, signature); err != nil {
+				return none, stalePreview()
+			}
+		} else {
+			mac := hmac.New(sha256.New, o.deploymentKey[:])
+			fmt.Fprintf(mac, "%s/%s", id, hash)
+			if !hmac.Equal([]byte(signature), []byte(hex.EncodeToString(mac.Sum(nil)))) {
+				return none, validationError("deploy_token", "invalid_token", "请先预览部署")
+			}
+		}
+		if restore != (w.restoreTarget() > 0) {
+			return none, stalePreview()
 		}
 		plan, err = o.preview(ctx, w, ref)
 		if err != nil {
 			return none, err
 		}
-		if plan.Preview.Token != token {
+		if current, _, _ := strings.Cut(plan.Preview.Token, "."); current != hash {
 			return none, stalePreview()
 		}
 		input.Env = w.Env
@@ -87,7 +107,7 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 		// and pin its chain in BindTx without serializing sibling deployments.
 	case "remove":
 		input.Mode = fields["remove_mode"]
-		if len(fields) != 1 || input.Mode != "keep_data" && input.Mode != "full" {
+		if len(fields) != 1 && !(input.Mode == "full" && len(fields) == 2 && fields["confirm_token"] != "") || input.Mode != "keep_data" && input.Mode != "full" {
 			return none, validationError("remove_mode", "required", "请明确选择卸载方式")
 		}
 		if w.Touched == 0 && w.Runtime.Intent == "" {
@@ -131,6 +151,20 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 			if live.TemplateIdentity == "migrating" {
 				return projectConflict("template_busy")
 			}
+			if action == "remove" && input.Mode == "full" {
+				p, e := removePreview(ctx, tx, live)
+				if e != nil {
+					return e
+				}
+				if p["requires_confirmation"] == true || fields["confirm_token"] != "" {
+					if fields["confirm_token"] == "" {
+						return stalePreview()
+					}
+					if e = backup.Confirm("remove", p["scope"], fields["confirm_token"]); e != nil {
+						return e
+					}
+				}
+			}
 			if live.ConfigRevision != w.ConfigRevision || live.TemplateName != w.TemplateName || live.TemplateID != w.TemplateID || live.TemplateIdentity != w.TemplateIdentity || live.Touched != w.Touched || live.Runtime.blockReason() != w.Runtime.blockReason() || objectHash(live.Runtime) != objectHash(w.Runtime) {
 				return stalePreview()
 			}
@@ -146,7 +180,7 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 				return err
 			}
 			if plan != nil {
-				if version(live.Latest) != input.Target {
+				if live.restoreTarget() == 0 && version(live.Latest) != input.Target || live.restoreTarget() > 0 && (live.restoreTarget() != input.Target || objectHash(live.InitialBackup) != objectHash(w.InitialBackup)) {
 					return stalePreview()
 				}
 				for _, v := range plan.Versions {

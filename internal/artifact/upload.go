@@ -49,6 +49,13 @@ func (p *Projects) Upload(ctx context.Context, reader *multipart.Reader) (Projec
 		return Project{}, err
 	}
 	defer release()
+	return p.receiveUpload(ctx, manifest, func(stage string, files map[string]string) error {
+		return p.receive(ctx, reader, manifest, stage, files)
+	})
+}
+
+func (p *Projects) receiveUpload(ctx context.Context, manifest uploadManifest, receive func(string, map[string]string) error) (Project, error) {
+	name := manifest.Name
 	preview, initial, err := p.uploadPreview(ctx, name)
 	if err != nil {
 		return Project{}, err
@@ -88,7 +95,7 @@ func (p *Projects) Upload(ctx context.Context, reader *multipart.Reader) (Projec
 			p.block(name)
 		}
 	}()
-	if err = p.receive(ctx, reader, manifest, stage, files); err != nil {
+	if err = receive(stage, files); err != nil {
 		return Project{}, err
 	}
 	if initial.Work.ID == "" && manifest.Auto {

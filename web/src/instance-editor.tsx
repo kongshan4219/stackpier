@@ -8,6 +8,7 @@ import type { Manifest, Project } from "./projects";
 import { useQuery } from "./query";
 import { useTemplateOperation } from "./template-operation";
 import { ErrorNotice, Icon } from "./ui";
+import { DraftPicker, type InitialBackup, type RestoreSelection } from "./backup-restore";
 
 export const kinds = { binary: "二进制服务", systemd_service: "systemd 常驻服务", systemd_timer: "定时任务", docker_compose: "Docker Compose" };
 type Kind = keyof typeof kinds;
@@ -17,6 +18,7 @@ type Program = {
   schedule_type?: "cron" | "on_calendar"; schedule?: string; persistent?: boolean;
 };
 export type ProjectWorkload = {
+  initial_backup?: InitialBackup & { id: string; phase: string };
   template_id?: string;
   server_deleting?: boolean;
   id: string; type: Kind; name: string; server_id: string; slug: string; description: string; desired_state: string;
@@ -39,18 +41,22 @@ function defaults(kind: Kind): Program {
 const policies = ["on-failure", "always", "no", "on-success", "on-abnormal", "on-watchdog", "on-abort"];
 const templateURL = (name: string) => "/project-templates/" + encodeURIComponent(name);
 
-type Props = { api: Api; item?: ProjectWorkload; close: () => void; saved: (item: ProjectWorkload) => void };
+type Props = { api: Api; item?: ProjectWorkload; initialSelection?: RestoreSelection; close: () => void; saved: (item: ProjectWorkload) => void };
 
-export function ProjectEditor({ api, item, close, saved }: Props) {
+export function ProjectEditor({ api, item, initialSelection, close, saved }: Props) {
   const formId = useId();
-  const [kind, setKind] = useState<Kind>(item?.type ?? "binary");
+  const [kind, setKind] = useState<Kind>(item?.type ?? initialSelection?.type ?? "binary");
+  const [picker, showPicker] = useState(false);
+  const [binding, bind] = useState<RestoreSelection | null | undefined>(initialSelection);
+  const initial = binding === undefined ? item?.initial_backup : binding?.initial_backup;
+  const disaster = binding?.disaster;
   const timer = kind === "systemd_timer";
   const binary = kind === "binary";
   const compose = kind === "docker_compose";
   const [program, setProgram] = useState(item?.spec_json ?? defaults(kind));
   const args = program.args ?? [];
   const [env, setEnv] = useState(Object.entries(item?.env_json ?? {}));
-  const [name, setName] = useState(item?.template_id ?? item?.template_name ?? "");
+  const [name, setName] = useState(item?.template_id ?? item?.template_name ?? initialSelection?.template_id ?? "");
   const [pendingName, setPendingName] = useState<string>();
   const [search, setSearch] = useState("");
   const [updated, setUpdated] = useState<ProjectWorkload>();
@@ -71,7 +77,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
   }, !item?.remote_touched);
   const waiting = !!scanning && operation.active && !operation.error;
   const selected = projects.data?.find(t => (t.template_id ?? t.template_name) === name);
-  const latest = selected?.latest_version;
+  const latest = item?.initial_backup?.phase === "consumed" ? selected?.latest_version : initial?.target_version ?? selected?.latest_version;
   const manifest = useQuery(useCallback(async (signal: AbortSignal) => latest
     ? { name, latest, ...(await api<Manifest>(templateURL(name) + "/versions/" + latest, { signal })).data }
     : undefined, [api, name, latest]), 0);
@@ -82,11 +88,12 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
     .sort((a, b) => Number(recommended(b)) - Number(recommended(a)));
   const dirs = [".", ...entries.filter(e => e.type === "directory").map(e => e.path)];
   const pathsValid = compose ? files.includes(program.compose_file ?? "") : dirs.includes(program.working_dir ?? "") && (!binary || files.includes(program.executable ?? ""));
-  const valid = ready && pathsValid && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim());
+  const valid = ready && (disaster || pathsValid && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim()));
   const visible = (path: string) => path.toLowerCase().includes(search.toLowerCase());
   const selectFile = (path: string) => setProgram(compose ? { compose_file: path } : { ...program, executable: path });
   const selectDirectory = (path: string) => setProgram({ ...program, working_dir: path });
   function reset(value: string) {
+    bind(null);
     setName(value); setProgram(defaults(kind)); setEnv([]); setError(undefined); setPendingName(undefined); setSearch("");
   }
   function choose(value: string) {
@@ -110,8 +117,13 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
     event.preventDefault();
     if (!valid || busy || waiting || pendingName !== undefined) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
-    if (new Set(env.map(([key]) => key)).size !== env.length) return setError(new Error("环境变量名不能重复。"));
-    const changes: Record<string, unknown> = { ...fields, ...(selected?.template_id ? { template_id: selected.template_id } : { template_name: name }), spec_json: program, env_json: Object.fromEntries(env) };
+    if (!disaster && new Set(env.map(([key]) => key)).size !== env.length) return setError(new Error("环境变量名不能重复。"));
+    const changes: Record<string, unknown> = {
+      ...fields, ...(selected?.template_id ? { template_id: selected.template_id } : { template_name: name }),
+      ...(disaster ? { config_source: "disaster" } : { spec_json: program, env_json: Object.fromEntries(env) }),
+      ...(binding && { initial_backup: binding.initial_backup }),
+      ...(binding === null && item?.initial_backup && { clear_initial_backup: true }),
+    };
     if (item) {
       for (const key of Object.keys(changes) as (keyof ProjectWorkload)[]) {
         // Changing templates requires a fresh spec and clears omitted variables.
@@ -143,7 +155,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
       <fieldset disabled={busy || waiting}>
         <label className="field wide">工作负载类型<select disabled={!!item} value={kind} onChange={event => {
           const next = event.target.value as Kind;
-          setKind(next); setProgram(defaults(next)); setError(undefined); setSearch("");
+          bind(null); setKind(next); setProgram(defaults(next)); setError(undefined); setSearch("");
         }}>
           {Object.entries(kinds).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
         </select></label>
@@ -166,7 +178,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
           </option>)}
         </select></label>
         {pendingName !== undefined && <div className="project-progress wide">
-          <p>更换模板会重置程序配置，并清空所有环境变量。</p>
+          <p>更换模板会重置程序配置，并清空所有环境变量。{initial && "同时解除初始数据绑定。"}</p>
           <div className="resources-actions">
             <button type="button" className="button" onClick={() => setPendingName(undefined)}>取消更换</button>
             <button type="button" className="button" onClick={() => reset(pendingName)}>确认更换</button>
@@ -177,7 +189,17 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
           <button key={t.template_name} type="button" className="button wide" disabled={operation.active || pendingName !== undefined}
             onClick={() => void scan(t.template_id ?? t.template_name)}>立即扫描 · {t.template_name}</button>)}
         <TemplateProgress operation={operation} />
+        {!item?.remote_touched && selected?.template_id && <div className="project-progress wide">
+          <strong>初始数据</strong>
+          <p>{initial ? "备份 " + initial.backup_id + " · 恢复到版本 " + initial.target_version + " · " + initial.restore_profile_id : "不导入备份"}</p>
+          {disaster && <p className="project-warning">将使用完整灾备包内的运行配置和环境变量，请确认目标环境可用。</p>}
+          <div className="resources-actions">
+            <button type="button" className="button" onClick={() => showPicker(true)}>{initial ? "更换备份" : "选择备份"}</button>
+            {initial && <button type="button" className="button" onClick={() => bind(null)}>清除绑定</button>}
+          </div>
+        </div>}
         {projects.data?.length === 0 && <a href="#/project-templates" className="resources-link wide">先上传项目模板</a>}
+        {!disaster && <>
         {entries.length > 0 && <>
           <label className="field wide">搜索相对路径<input type="search" value={search} onChange={e => setSearch(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
@@ -236,8 +258,11 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
           <button type="button" className="icon-button" aria-label="删除变量" onClick={() => setEnv(env.filter((_, j) => j !== i))}><Icon name="x" /></button>
         </div>)}
         <button type="button" className="button wide" onClick={() => setEnv([...env, ["", ""]])}><Icon name="plus" size={15} />添加环境变量</button>
+        </>}
       </fieldset>
     </form>
+    {picker && <DraftPicker api={api} template={name} kind={kind} close={() => showPicker(false)}
+      select={value => { bind(value); showPicker(false); }} />}
     <footer className="instance-footer">
       {notice ? <ErrorNotice error={notice} /> : <p className="muted">保存时核对项目路径，部署后配置生效。</p>}
       <div className="dialog-actions">

@@ -8,6 +8,7 @@ import sqlite3
 
 from playwright.async_api import expect
 from boundary_fixture import fixture, run_cases, templates
+from browser_trust_fixture import template_dir
 
 
 def count_tasks(lab):
@@ -53,7 +54,14 @@ async def publication(lab):
         proof = json.loads(release.read_bytes())
         assert proof["task_id"] == job["id"] and proof["workload_id"] == app.path.split("/")[1]
         assert proof["version"] == job["target_version"] and proof["config_revision"] == job["config_revision"]
+        # A concurrent refresh may acquire a newer sync_generation before
+        # our receipt commits. Observe its result without replaying deploy.
         detail = await lab.call(app.path + "/sync")
+        for _ in range(50):
+            if detail["deployed_version"] == proof["version"] and detail["deployed_revision"] == proof["config_revision"]:
+                break
+            await asyncio.sleep(.1)
+            detail = await lab.get(app.path)
         assert detail["deployed_version"] == proof["version"] and detail["deployed_revision"] == proof["config_revision"]
         assert app.calls.count("publish") == 1 and not detail["start_block_reason"]
         assert (await lab.get("tasks/" + job["id"]))["status"] == "failed"
@@ -135,9 +143,9 @@ async def publication(lab):
 async def editor(lab):
     host = await lab.host("alpha")
     await lab.scan("entry", "missing")
-    (lab.folder.parent / "missing").rename(lab.root / "moved")
+    template_dir(lab.root, "missing").rename(lab.root / "moved")
     await lab.scan("entry", "locked")
-    locked = lab.folder.parent / "locked"
+    locked = template_dir(lab.root, "locked")
     (locked / ".stackpier-lock").touch()
     (locked / "outside").write_text("pending")
     fresh = lab.folder.parent / "fresh"
@@ -155,17 +163,18 @@ async def editor(lab):
     await button("新建工作负载").click()
     selector = combo("项目模板")
     for name in ("missing", "fresh"):
-        await expect(selector.locator(f'option[value="{name}"]')).to_be_disabled()
+        await expect(selector.locator("option").filter(has_text=name)).to_be_disabled()
     await expect(button("立即扫描 · locked")).to_have_count(0)
     for name in ("locked", "demo"):
-        await selector.select_option(value=name)
+        await selector.select_option(value=template_dir(lab.root, name).name)
         if name == "demo":
             await button("确认更换").click()
         await expect(combo("程序文件").locator("option")).to_have_text(["选择文件", "app"])
     await button("立即扫描 · fresh").click()
-    await expect(selector.locator('option[value="fresh"]')).to_be_enabled()
+    await expect(selector.locator("option").filter(has_text="fresh")).to_be_enabled()
+    fresh = template_dir(lab.root, "fresh")
     await button("确认更换").click()
-    await expect(selector).to_have_value("fresh")
+    await expect(selector).to_have_value(fresh.name)
     await expect(combo("程序文件").locator("option")).to_have_text(["选择文件", "app"])
     await button("取消").click()
     print("260,262: disabled unregistered and missing options, registered paths only and in-form scan")
@@ -321,14 +330,13 @@ async def compose(lab):
     (folder / "backend").mkdir()
     (folder / "backend/Custom").write_bytes(b"FROM scratch")
     (folder / "ops/.env").write_bytes(b"TAG=default")
-    file = folder / "ops/stack"
     source = dict(context="../backend", dockerfile="Custom")
     bind = dict(type="bind", source="../data/cache", target="/cache", bind=dict(create_host_path=True))
     model = dict(services=dict(api=dict(image="local:$TAG", build=source, restart="always", volumes=[bind]),
                                 migrate=dict(build=source), db=dict(image="db")))
 
     async def scan():
-        file.write_text(json.dumps(model))
+        (lab.folder / "ops/stack").write_text(json.dumps(model))
         assert (await lab.operation())["counts"]["registered"] == 1
         return (await lab.get("project-templates/demo/versions"))[0]["version"]
 
@@ -385,7 +393,7 @@ async def compose(lab):
         assert failed["error_details"]["reason"] == reason, failed["error_details"]
         assert not target.fault and receipt.read_bytes() == before and target.containers
         assert all(c["State"]["Status"] == "created" for c in target.containers.values())
-        assert (target.dir / "project/ops/stack").read_bytes() == file.read_bytes()
+        assert (target.dir / "project/ops/stack").read_bytes() == (lab.folder / "ops/stack").read_bytes()
         assert "down" not in [event for event, args in target.events]
         await lab.action(target)
     print("326: stopped mode up failure, restart policy, image and volume post-checks preserved prior receipt")

@@ -15,6 +15,7 @@ const (
 	ActionRestart = "restart"
 	ActionRemove  = "remove"
 	ActionTrigger = "trigger"
+	ActionBackup  = "backup"
 )
 
 // Task lifecycle statuses locked by docs/spec/data-model-spec.md §4.3.
@@ -58,7 +59,7 @@ const RedactedPlaceholder = "[REDACTED]"
 // IsValidAction reports whether action is a valid task action enum value.
 func IsValidAction(action string) bool {
 	switch action {
-	case ActionDeploy, ActionStart, ActionStop, ActionRestart, ActionRemove, ActionTrigger:
+	case ActionDeploy, ActionStart, ActionStop, ActionRestart, ActionRemove, ActionTrigger, ActionBackup:
 		return true
 	default:
 		return false
@@ -80,6 +81,8 @@ func IsValidStatus(status string) bool {
 // config_revision, artifact_id, purge_volumes) and must never hold sensitive
 // environment values or SSH credentials.
 type Task struct {
+	BackupBatchID    string          `json:"backup_batch_id,omitempty"`
+	BackupItemID     string          `json:"backup_item_id,omitempty"`
 	TemplateID       string          `json:"template_id,omitempty"`
 	TemplateName     string          `json:"template_name,omitempty"`
 	TargetVersion    *int64          `json:"target_version,omitempty"`
@@ -104,6 +107,15 @@ type Task struct {
 
 // MarshalJSON preserves the original payload alias alongside the protocol spelling.
 func (t Task) MarshalJSON() ([]byte, error) {
+	if t.Action == ActionBackup {
+		var ids struct {
+			Batch string `json:"backup_batch_id"`
+			Item  string `json:"backup_item_id"`
+		}
+		if json.Unmarshal(t.Payload, &ids) == nil {
+			t.BackupBatchID, t.BackupItemID = ids.Batch, ids.Item
+		}
+	}
 	type legacy Task
 	return json.Marshal(struct {
 		legacy
@@ -135,6 +147,8 @@ type PreparedExecution struct {
 // (callers must execute all DB queries through the provided tx, not *sql.DB, because
 // SQLite uses a single serialized write connection).
 type EnqueueRequest struct {
+	// Only a directed reconciliation of this exact attempt may reuse its claim.
+	ResumeAttemptID string
 	// BindTx persists M6 version dependencies with the generated task id.
 	BindTx     func(context.Context, *sql.Tx, string) error
 	ServerID   string

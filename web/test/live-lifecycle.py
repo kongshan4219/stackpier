@@ -35,6 +35,7 @@ class Relay:
         self.host = host
         self.online = True
         self.clients = set()
+        self.interrupt = None
 
     async def connect(self, reader, writer):
         if not self.online:
@@ -46,6 +47,9 @@ class Relay:
         async def copy(src, dst):
             try:
                 while data := await src.read(65536):
+                    if self.interrupt and self.interrupt(src is reader, len(data)):
+                        self.disconnect()
+                        return
                     dst.write(data)
                     await dst.drain()
             except ConnectionError:
@@ -66,7 +70,7 @@ class Relay:
 @asynccontextmanager
 async def sudo_login(c, run):
     """Short-lived SSH account on the authorized test guest only."""
-    assert re.fullmatch("spm6[0-9a-f]{10}", run)
+    assert re.fullmatch("spm[67][0-9a-f]{10}", run)
     home, rule = "/run/" + run, "/etc/sudoers.d/" + run
     addr = ipaddress.ip_address(c.get_extra_info("sockname")[0])
     key = asyncssh.generate_private_key("ssh-ed25519")
@@ -80,9 +84,11 @@ async def sudo_login(c, run):
         # Root owns the login files. Restrict the one key to this development host.
         await c.run(f"mkdir {home}/.ssh && cat > {home}/.ssh/authorized_keys",
                     input=f'restrict,from="{addr}" ' + key.export_public_key().decode(), check=True)
+        suffixes = ("sudo", "vault", "note", "sync", "resume") if run.startswith("spm7") else ("sudo",)
+        paths = ", ".join(f"/usr/bin/sh -c * /opt/{run}/workloads/{run}{suffix}" for suffix in suffixes)
         await c.run(f"""set -e
 expiry=$(date -u -d '+10 minutes' +%Y%m%d%H%M%SZ)
-echo "{run} ALL=(root) NOTAFTER=$expiry NOPASSWD: /usr/bin/true, /usr/bin/sh -c * /opt/{run}/workloads/{run}sudo, /usr/bin/python3 -I -c *" > {home}/policy
+echo "{run} ALL=(root) NOTAFTER=$expiry NOPASSWD: /usr/bin/true, {paths}, /usr/bin/python3 -I -c *" > {home}/policy
 chmod 440 {home}/policy
 visudo -cf {home}/policy
 set -C

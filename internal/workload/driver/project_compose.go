@@ -25,6 +25,7 @@ type ComposePlan struct {
 }
 type ProjectBuild struct{ Context, Dockerfile string }
 type ProjectBind struct {
+	ReadOnly                  bool
 	Service, Target, Source   string
 	External, Managed, Create bool
 }

@@ -172,10 +172,15 @@ func TestSnapshotScope(t *testing.T) {
 	put(t, i.path("config.json"), "{}")
 	put(t, i.path("VERSION"), "v0.3.3")
 	put(t, i.path("data", "marker"), "old")
+	put(t, i.path("data", ".stackpier-backup-used"), "live-store")
+	put(t, i.path("workload-backups", "payload"), "business")
 	put(t, i.path("data", "artifacts", "file"), "template")
 	dir := i.path("backups", "backup-v0.3.3-abcdef12")
 	put(t, dir+"/incomplete", "")
 	must(t, i.snapshot(dir, "updater", true))
+	if exists(dir+"/data/.stackpier-backup-used") || exists(dir+"/workload-backups") {
+		t.Fatal("private backup data copied into platform snapshot")
+	}
 	must(t, verifyDigest(dir, true))
 	list, err := i.backups(true, "")
 	must(t, err)
@@ -187,6 +192,9 @@ func TestSnapshotScope(t *testing.T) {
 	put(t, i.path("config.json"), `{"master_key":"current"}`)
 	put(t, i.path(runner), "current")
 	must(t, i.manual(dir))
+	if textFile(i.path("data", ".stackpier-backup-used")) != "live-store" || textFile(i.path("workload-backups", "payload")) != "business" {
+		t.Fatal("rollback erased business data or downgraded marker")
+	}
 	if textFile(i.path("data", "marker")) != "old" || textFile(i.path("data", "artifacts", "file")) != "new template" ||
 		textFile(i.path(runner)) != "current" || !strings.Contains(textFile(i.path("config.json")), "current") ||
 		!exists(i.path("data", ".stackpier-restored")) {
@@ -201,5 +209,40 @@ func TestSnapshotScope(t *testing.T) {
 	}
 	if i.recover() == nil || !i.blocked() {
 		t.Fatal("ignored missing updater")
+	}
+}
+
+func TestDefaultBackupDirectory(t *testing.T) {
+	i := installation(t.TempDir())
+	uid, gid := os.Geteuid(), os.Getegid()
+	path := i.path("workload-backups")
+	put(t, i.path("config.json"), `{"workload_backup_dir":"/mnt/private"}`)
+	must(t, i.prepareBackupStorage(uid, gid))
+	if exists(path) {
+		t.Fatal("created unrelated default for custom path")
+	}
+	put(t, i.path("config.json"), "{}")
+	must(t, i.prepareBackupStorage(uid, gid))
+	info, err := os.Stat(path)
+	must(t, err)
+	if !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal(info.Mode())
+	}
+	must(t, os.Chmod(path, 0750))
+	put(t, path+"/existing", "unowned")
+	must(t, i.prepareBackupStorage(uid, gid))
+	info, err = os.Stat(path)
+	must(t, err)
+	if info.Mode().Perm() != 0750 || textFile(path+"/existing") != "unowned" {
+		t.Fatal("changed existing directory")
+	}
+	must(t, os.Rename(path, path+"-missing"))
+	put(t, i.path("data", ".stackpier-backup-used"), "existing")
+	must(t, i.prepareBackupStorage(uid, gid))
+	if exists(path) {
+		t.Fatal("initialized missing bound store")
+	}
+	if err = i.perform("v0.6.1", i.path("backups", "old"), func(any) { t.Fatal("acknowledged old snapshot") }); err == nil {
+		t.Fatal("unsafe downgrade")
 	}
 }

@@ -16,13 +16,18 @@ import (
 //go:embed project_remote.py
 var projectScript string
 
+//go:embed project_restore.py
+var projectRestoreScript string
+
 type ProjectIdentity struct {
-	Server     string `json:"server_id"`
-	ID         string `json:"workload_id"`
-	Slug       string `json:"slug"`
-	Type       string `json:"type"`
-	Template   string `json:"template_name,omitempty"`
-	TemplateID string `json:"template_id,omitempty"`
+	RestoreID       string `json:"-"`
+	RestoreBackupID string `json:"-"`
+	Server          string `json:"server_id"`
+	ID              string `json:"workload_id"`
+	Slug            string `json:"slug"`
+	Type            string `json:"type"`
+	Template        string `json:"template_name,omitempty"`
+	TemplateID      string `json:"template_id,omitempty"`
 }
 type StepOperation struct {
 	Action string `json:"action"`
@@ -54,6 +59,7 @@ type Release struct {
 	Images   map[string]string `json:"service_image_ids,omitempty"`
 }
 type Site struct {
+	Restore       *RestoreReceipt  `json:"restore,omitempty"`
 	Compose       *ComposeSite     `json:"compose,omitempty"`
 	Service       string           `json:"service,omitempty"`
 	Exists        bool             `json:"exists"`
@@ -73,7 +79,11 @@ type Site struct {
 	Logs          string           `json:"logs"`
 }
 type ProjectCommand struct {
-	Compose *ComposeCommand
+	RestoreID       string
+	RestoreBackupID string
+	Restore         *RestoreCommand
+	ExpectedRestore *RestoreReceipt
+	Compose         *ComposeCommand
 
 	Op            string
 	Dir           string
@@ -108,6 +118,7 @@ func (d *remoteDriver) Project(ctx context.Context, ref WorkloadRef, c ProjectCo
 		return result, validationError("identity", "mismatch", "实例身份不匹配")
 	}
 	c.Dir = ns.WorkloadDir
+	c.RestoreID, c.RestoreBackupID = c.Identity.RestoreID, c.Identity.RestoreBackupID
 	if c.Stage != "" && !isSafeStageDir(c.Stage) {
 		return result, validationError("stage", "invalid_path", "暂存路径无效")
 	}
@@ -116,7 +127,7 @@ func (d *remoteDriver) Project(ctx context.Context, ref WorkloadRef, c ProjectCo
 		return result, errors.New("remote command channel unavailable")
 	}
 	// No inputs or credentials in argv. Duplex never replays a started command.
-	script := projectScript
+	script := projectRestoreScript + "\n" + projectScript
 	if c.Identity.Type == "docker_compose" {
 		if ref.ComposeEngine == nil || c.Compose == nil {
 			return result, dockerUnavailableError("engine_unverified", "无法核实 Docker Engine 绑定")
@@ -222,4 +233,34 @@ func (d *remoteDriver) PutProject(ctx context.Context, ref WorkloadRef, stage, s
 		return errors.New("invalid transfer path")
 	}
 	return d.uploadFile(ctx, ref.Target, path.Join(stage, sha), src)
+}
+
+type RestoreBinding struct {
+	ID             string `json:"id"`
+	BackupID       string `json:"backup_id"`
+	Version        int64  `json:"version"`
+	Revision       int    `json:"revision"`
+	Task           string `json:"task_id"`
+	ManifestDigest string `json:"manifest_digest"`
+	Target         string `json:"target"`
+	FormatID       string `json:"format_id"`
+	Mode           string `json:"mode"`
+}
+type RestoreCommand struct {
+	RestoreBinding
+	Owner       string          `json:"owner"`
+	Permissions uint32          `json:"permissions"`
+	Entries     json.RawMessage `json:"entries"`
+}
+type RestoreReceipt struct {
+	RestoreBinding
+	Identity      ProjectIdentity `json:"identity"`
+	Phase         string          `json:"phase"`
+	DirectoryID   []uint64        `json:"directory_id,omitempty"`
+	SQLID         []uint64        `json:"sql_id,omitempty"`
+	SQLSHA        string          `json:"sql_sha,omitempty"`
+	DataID        []uint64        `json:"data_id,omitempty"`
+	AwaitingStart bool            `json:"awaiting_start"`
+	StartIntent   bool            `json:"start_intent,omitempty"`
+	Cleaned       bool            `json:"cleaned,omitempty"`
 }

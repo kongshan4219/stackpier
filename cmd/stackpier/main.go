@@ -15,6 +15,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/kongshan4219/stackpier/internal/api"
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/monitor"
 	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
@@ -150,6 +151,16 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	restored := filepath.Join(cfg.DataDir, ".stackpier-restored")
 	verifyRestore := false
 	if _, statErr := os.Lstat(restored); statErr == nil {
+		if err = backup.PauseRestoredPlans(ctx, db); err != nil {
+			return fmt.Errorf("pause restored backup plans: %w", err)
+		}
+		if id, e := cfg.BackupStoreID(); e != nil {
+			return fmt.Errorf("read backup store marker: %w", e)
+		} else if id != "" {
+			if _, err = db.ExecContext(ctx, "UPDATE backup_stores SET status='needs_review' WHERE id=?", id); err != nil {
+				return fmt.Errorf("pause restored backup store: %w", err)
+			}
+		}
 		if _, err = db.ExecContext(ctx, "UPDATE project_templates SET deployment_relations_verified=0"); err != nil {
 			return fmt.Errorf("invalidate restored template relations: %w", err)
 		}
@@ -193,6 +204,16 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	)
 
 	workloads := systemd.New(db, cfg, serverRepo, sshClient, logger)
+	library, libraryErr := backup.OpenLibrary(ctx, db, cfg)
+	if libraryErr != nil {
+		logger.Warn("业务备份库不可用，请在备份管理中核对存储")
+	}
+	owned = append(owned, runResource{"backup library", library.Close})
+	library.SetTemplates(workloads.Projects)
+	workloads.Operations.SetBackupLibrary(library)
+	backups := backup.NewController(db, library, cfg, workloads.Operations)
+	updates := api.NewSystemUpdates(db, filepath.Dir(opts.configPath))
+	backups.EnterBackup = updates.EnterBackup
 	if verifyRestore {
 		workloads.Projects.SetRestoreCheck(workloads.Operations.VerifyRestoredInstance)
 	}
@@ -205,7 +226,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	if markerErr != nil && !os.IsNotExist(markerErr) {
 		return markerErr
 	}
-	staging := markerErr == nil && !verifyRestore
+	staging := markerErr == nil
 	ready := make(chan struct{})
 	if staging {
 		workloads.Projects.DeferMigration()
@@ -221,11 +242,14 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		return workloads.Tasks.Stop(stopCtx)
 	}
 	defer stopTasks()
-	handler := api.NewRouter(cfg.MasterKey, logger, func(mux *http.ServeMux) {
+	handler := api.NewManagementRouter(db, cfg.MasterKey, logger, func(mux *http.ServeMux) {
 		api.RegisterServerRoutes(mux, serverSvc)
 		api.RegisterMetricsRoutes(mux, monitorSvc)
 		api.RegisterSystemdRoutes(mux, workloads)
-	}, api.NewSystemUpdates(db, filepath.Dir(opts.configPath)))
+		api.RegisterBackupLibraryRoutes(mux, library)
+		api.RegisterBackupWorkloadRoutes(mux, workloads, library)
+		api.RegisterBackupPlanRoutes(mux, backups)
+	}, updates)
 
 	listenAddr := cfg.ListenAddr
 	if opts.listenAddrOverride != "" {
@@ -242,6 +266,15 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	boundAddr := ln.Addr().String()
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	backupDone := make(chan struct{})
+	go func() {
+		defer close(backupDone)
+		select {
+		case <-ready:
+			backups.Run(bgCtx)
+		case <-bgCtx.Done():
+		}
+	}()
 	refreshDone := make(chan struct{})
 	go func() {
 		defer close(refreshDone)
@@ -261,6 +294,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		bgCancel()
 		<-monitorDone
 		<-refreshDone
+		<-backupDone
 	}
 	go func() {
 		defer close(monitorDone)

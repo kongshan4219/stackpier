@@ -81,6 +81,13 @@ release_version=''
         return 1
     fi
     # A pending transaction must still be able to resume automatic recovery.
+    if [[ ( -e $root/data/.stackpier-backup-used || -L $root/data/.stackpier-backup-used ) &&
+          ( $version =~ ^v0+[.]0*[0-6][.] || $version == v0.7.0-pre ) ]] &&
+       ! [[ -f $root/.pending-upgrade && ! -L $root/.pending-upgrade &&
+           $(head -n 1 "$root/.pending-upgrade") == "backup-$version-"???????? ]]; then
+        echo '已使用 M7 业务备份，禁止手动回滚至不兼容的旧版本。' >&2
+        return 1
+    fi
     if [[ -f $root/VERSION && ! -L $root/VERSION ]]; then
         local installed
         installed=$(<"$root/VERSION")
@@ -101,6 +108,9 @@ release_version=''
         [[ $(stat -c %u:%a .) == 0:700 && -f "$root/.pending-upgrade" ]]
         write_units
         "$root/stackpier-update" --apply-update "$version"
+        # The parent may still be the M6 updater. The new, installed worker
+        # knows whether the default business directory may be provisioned.
+        "$root/stackpier-update" --prepare-backup-storage "$version"
         return
     fi
 

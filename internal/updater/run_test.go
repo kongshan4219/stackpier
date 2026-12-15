@@ -181,3 +181,30 @@ func TestCompatibleRestore(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupImpactIndependentOfMountedStorage(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "config.json")
+	if err := os.WriteFile(path, []byte(`{"master_key":"test"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if InspectBackupImpact(root).Restriction("v0.6.0") != "" {
+		t.Fatal("blocked unused legacy config")
+	}
+	if err := os.WriteFile(path, []byte(`{"master_key":"test","backup_limits":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if InspectBackupImpact(root).Restriction("v0.6.0") == "" {
+		t.Fatal("old config decoder cannot accept M7 settings")
+	}
+	if err := os.Mkdir(filepath.Join(root, "data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", ".stackpier-backup-used"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	impact := InspectBackupImpact(root)
+	if impact.Restriction("v0.6.99") != BackupGenerationUnsupported || impact.Restriction("v0.7.0") != "" || !impact.RequiresReconciliation {
+		t.Fatalf("unsafe restore: %+v", impact)
+	}
+}
