@@ -17,6 +17,7 @@
 | 查阅统一领域词汇与中英文命名 | [术语表](glossary.md) |
 | 确认产品范围、场景、需求 ID 与里程碑 | [产品设计](product/product-design.md) |
 | 查阅 M6 项目模板与工作负载部署 | [产品范围](product/product-design.md#47-m6-目录成品部署)、[架构方案](architecture/architecture-design.md#91-m6-部署方案)、[HTTP](spec/api-protocol-spec.md#47-m6-接口协议)、[存储](spec/data-model-spec.md#53-m6-项目与版本)、[运行时](spec/remote-runtime-spec.md#36-m6-目录成品运行时)、[验收](acceptance/acceptance-spec.md#44-m6-验收标准) |
+| 查阅 M7 备份管理 | [已确认的产品范围](product/product-design.md#49-m7-备份管理)，涵盖备份计划、保留与加密、归档和新实例恢复。 |
 | 确认模块边界、状态所有权、执行/存储/并发机制与架构决定 | [系统架构设计](architecture/architecture-design.md) |
 | 查阅 HTTP 端点与错误码 / 配置与 SQLite Schema / 远端落盘格式 | [API 协议规范](spec/api-protocol-spec.md)、[数据模型规范](spec/data-model-spec.md)、[远端运行时规范](spec/remote-runtime-spec.md) |
 | 设计测试、核对发布门槛或执行里程碑验收 | [验收与测试规范](acceptance/acceptance-spec.md) |
@@ -69,7 +70,7 @@
 | --- | --- | --- |
 | `WF-01`–`WF-04` | 核心端到端工作流 | [产品设计 §3](product/product-design.md#3-核心闭环与端到端使用场景) |
 | `SYS` `SRV` `MON` `ART` `WKL` `TSK` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
-| `M0`–`M6` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
+| `M0`–`M7` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
 | `D01`–`D17` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
 | `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 
@@ -77,6 +78,6 @@
 
 单次任务的设计稿与实现计划不替代正式主题文档；存放位置与清理时机见[规范维护](documentation.md#文档分层与过程稿)。
 
-- [M7 备份管理设计评审稿](drafts/designs/m7-backup-management.md) 涵盖管理机编排、集中保存、恢复到新实例和旧备份任务分批接替。
+- [M7 备份管理设计稿](drafts/designs/m7-backup-management.md) 保留现有服务盘点、`svrctl` 接替方案、工程设计和验收场景，产品决定见[产品设计 §4.9](product/product-design.md#49-m7-备份管理)。
 - [项目模板与工作负载部署方案](drafts/designs/artifact-deployment-requirements.md) 汇总 M6 开发顺序、四种表单和验收样例。
 - 早期讨论示例可参阅[设计记录](drafts/designs/artifact-deployment.md)和 [HTML 阅读版](drafts/designs/artifact-deployment-discussion.html)。
