@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/kongshan4219/stackpier/internal/remote"
@@ -31,13 +32,22 @@ func TestCandidateSourceIdentityBeforeOpen(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			cmd := exec.Command(sh, "-c", "pwd -P")
-			cmd.Dir = dir
-			b, err := cmd.Output()
-			if err != nil {
-				t.Fatal(err)
+			volume := filepath.VolumeName(dir)
+			drive := len(volume) == 2 && volume[1] == ':' && filepath.IsAbs(dir)
+			var root string
+			if drive {
+				// MSYS pwd -P may shorten the Windows temp directory to /tmp.
+				// That mount belongs to a shell session, so use the drive path.
+				root = "/" + strings.ToLower(volume[:1]) + filepath.ToSlash(dir[2:]) + "/pub"
+			} else {
+				cmd := exec.Command(sh, "-c", "pwd -P")
+				cmd.Dir = dir
+				b, err := cmd.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				root = strings.TrimSpace(string(b)) + "/pub"
 			}
-			root := strings.TrimSpace(string(b)) + "/pub"
 			local := func(p string) string { return filepath.ToSlash(filepath.Join(dir, p)) }
 			for _, p := range []string{"pub/private space", "stage"} {
 				if err := os.MkdirAll(local(p), 0700); err != nil {
@@ -52,6 +62,7 @@ func TestCandidateSourceIdentityBeforeOpen(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var err error
 			switch tc.link {
 			case "hard":
 				err = os.Link(local("pub/compose.yaml"), f)
@@ -79,6 +90,7 @@ func TestCandidateSourceIdentityBeforeOpen(t *testing.T) {
 			if err := os.WriteFile(local("stage/candidate-path.mountinfo"), []byte(mi), 0600); err != nil {
 				t.Fatal(err)
 			}
+			sourceStatus := "unknown"
 			d := NewDockerComposeDriver(&stubPreflightExec{fn: func(s string) (remote.CommandResult, error) {
 				if strings.Contains(s, sentinel) {
 					t.Fatal("interpolated filename in remote argv")
@@ -87,6 +99,10 @@ func TestCandidateSourceIdentityBeforeOpen(t *testing.T) {
 				s = strings.ReplaceAll(s, `exec 3< "$p"`, `echo opened > "$dest.open"; exec 3< "$p"`)
 				c := exec.Command(sh, "-c", s)
 				out, err := c.Output()
+				switch status := strings.TrimSpace(string(out)); status {
+				case "MISSING", "COPIED", "LIVE":
+					sourceStatus = status
+				}
 				var x *exec.ExitError
 				if errors.As(err, &x) {
 					return remote.CommandResult{ExitCode: x.ExitCode()}, nil
@@ -115,7 +131,12 @@ func TestCandidateSourceIdentityBeforeOpen(t *testing.T) {
 			} else {
 				b, e := os.ReadFile(got)
 				if e != nil || string(b) != "allowed bytes" || openErr != nil {
-					t.Fatal("ordinary file not snapshotted")
+					// Do not print local paths, script output or file contents.
+					var readCode, markerCode syscall.Errno
+					errors.As(e, &readCode)
+					errors.As(openErr, &markerCode)
+					t.Fatalf("ordinary file not snapshotted: status=%s bytes=%d read-errno=%d marker-errno=%d pwd-control=%t",
+						sourceStatus, len(b), readCode, markerCode, strings.ContainsAny(root, "\n\r\x1b"))
 				}
 			}
 		})

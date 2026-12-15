@@ -563,7 +563,7 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 
 ### 4.6 M7 备份管理
 
-**验收标准已确认，尚未执行。** 需求见[产品 §5](../product/product-design.md#5-需求清单)，设计见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。服务接替示例见[迁移核对表](m7-svrctl-transition.md)。所有测试数据和凭据使用合成样本。禁止用生产备份演练破坏性场景。
+实测结果与适用范围见 [M7 备份管理验收记录](m7-final-verification.md)。需求见[产品 §5](../product/product-design.md#5-需求清单)，设计见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。服务接替示例见[迁移核对表](m7-svrctl-transition.md)。所有测试数据和凭据使用合成样本。禁止用生产备份演练破坏性场景。
 
 | 验收 ID | 需求 ID | 可判定的通过条件 |
 | --- | --- | --- |
