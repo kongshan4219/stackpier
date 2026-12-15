@@ -19,16 +19,17 @@ type scanItem struct {
 	Path    string `json:"path,omitempty"`
 }
 type Scan struct {
-	ID        string         `json:"operation_id"`
-	Kind      string         `json:"kind"`
-	Status    string         `json:"status"`
-	Template  string         `json:"template_name,omitempty"`
-	Before    *int64         `json:"cleanup_before_version"`
-	Total     *int           `json:"total"`
-	Processed int            `json:"processed"`
-	Counts    map[string]int `json:"counts"`
-	Items     []scanItem     `json:"items"`
-	Reason    string         `json:"reason,omitempty"`
+	ID         string         `json:"operation_id"`
+	Kind       string         `json:"kind"`
+	Status     string         `json:"status"`
+	TemplateID string         `json:"template_id,omitempty"`
+	Template   string         `json:"template_name,omitempty"`
+	Before     *int64         `json:"cleanup_before_version"`
+	Total      *int           `json:"total"`
+	Processed  int            `json:"processed"`
+	Counts     map[string]int `json:"counts"`
+	Items      []scanItem     `json:"items"`
+	Reason     string         `json:"reason,omitempty"`
 }
 type recorder interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -141,6 +142,12 @@ func (p *Projects) runScan(ctx context.Context, op *Scan) error {
 	op.Status = "running"
 	for i := range op.Items {
 		item := &op.Items[i]
+		ref := item.Name
+		if isID(ref) {
+			if project, known, e := p.project(ctx, ref); e == nil && known {
+				item.Name = project.Name
+			}
+		}
 		item.Result = "running"
 		if err := op.save(ctx, p.db); err != nil {
 			return err
@@ -166,7 +173,14 @@ func (p *Projects) runScan(ctx context.Context, op *Scan) error {
 				}
 				defer unlock()
 			}
-			return p.register(ctx, item.Name, op.ID, func(tx *sql.Tx, result string) error { return record(tx, result, "") })
+			return p.register(ctx, ref, op.ID, func(tx *sql.Tx, result string) error {
+				if op.Kind == "scan" {
+					if err := tx.QueryRowContext(ctx, "SELECT template_id FROM project_templates WHERE "+selector(ref), ref).Scan(&op.TemplateID); err != nil {
+						return err
+					}
+				}
+				return record(tx, result, "")
+			})
 		}()
 		if err != nil {
 			if item.Result != "running" {

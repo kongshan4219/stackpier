@@ -68,7 +68,7 @@ func version(v *int64) int64 {
 func identity(w Workload) driver.ProjectIdentity {
 	id := driver.ProjectIdentity{Server: w.ServerID, ID: w.ID, Slug: w.Slug, Type: w.Type}
 	if w.TemplateIdentity == "legacy" || w.TemplateIdentity == "migrating" {
-		id.Template = w.TemplateName
+		id.Template = w.LegacyTemplateName
 	} else {
 		id.TemplateID = w.TemplateID
 	}
@@ -323,7 +323,7 @@ func (o *Operations) plan(ctx context.Context, w Workload, ref driver.WorkloadRe
 	if from == 0 && w.Runtime.StepTarget != nil {
 		from = *w.Runtime.StepTarget
 	}
-	chain, err := o.workloads.templates.Chain(ctx, w.TemplateName, from, target)
+	chain, err := o.workloads.templates.Chain(ctx, w.TemplateID, from, target)
 	if err != nil {
 		return p, driver.Site{}, err
 	}

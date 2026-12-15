@@ -97,7 +97,7 @@ func TestM6StartupStorageMatrix(t *testing.T) {
 						var gen string
 						var version int
 						check(db.QueryRow("SELECT format_generation,schema_version FROM stackpier_metadata").Scan(&gen, &version))
-						if gen != "M6" || version != 4 {
+						if gen != "M6" || version != 5 {
 							t.Fatal(gen, version)
 						}
 						if i == 0 {
@@ -221,12 +221,14 @@ func TestM6FreshDatabasePreservesExistingProjects(t *testing.T) {
 						if result := c.scan(name); result != "registered" {
 							t.Fatal(result)
 						}
+						root = c.request("POST", "project-templates/"+name+"/delete-preview", nil, 200)["data"].(map[string]any)["storage_path"].(string)
 					}
 				}
 			})
 			check(os.WriteFile(filepath.Join(cfg.ArtifactDir, "legacy.bin"), []byte("preserve"), 0600))
 			check(os.Mkdir(filepath.Join(cfg.ArtifactDir, "unregistered"), 0700))
 			check(os.WriteFile(filepath.Join(cfg.ArtifactDir, "unregistered", "app"), []byte("not scanned"), 0644))
+			withManager(func(c projectClient) {}) // Include the imported but unregistered directory under its UUID.
 			before := storageInventory(t, cfg.ArtifactDir)
 			raw["db_path"] = "./new/empty.db"
 			cfg = configure()

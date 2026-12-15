@@ -67,7 +67,7 @@ var conflict = errors.New("本机安装状态不允许该操作")
 
 func (i installation) perform(version, source string, send func(any)) error {
 	current := textFile(i.path("VERSION"))
-	if i.blocked() || source == "" && !Newer(current, version) {
+	if i.blocked() || source != "" && !CompatibleRestore(version) || source == "" && !Newer(current, version) {
 		return conflict
 	}
 	op := &operation{Version: version, Previous: current, PID: os.Getpid(), Kind: "update"}

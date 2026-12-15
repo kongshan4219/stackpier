@@ -11,7 +11,7 @@ import (
 // set. Inspection sends the server, workload, slug, type and template identity.
 func (o *Operations) VerifyRestoredInstance(ctx context.Context, name, id string) bool {
 	w, err := o.workloads.Get(ctx, id)
-	if err != nil || w.TemplateName != name || w.ServerDeleting || w.Runtime.blockReason() != "" ||
+	if err != nil || w.TemplateID != name || w.ServerDeleting || w.Runtime.blockReason() != "" ||
 		w.Runtime.Intent != "" || w.Runtime.FullRemoval != nil || w.Runtime.KeepRemoval != nil || w.Runtime.PublishTask != "" || w.Runtime.StepTask != "" {
 		return false
 	}
@@ -51,7 +51,7 @@ func (o *Operations) HistoryBoundary(ctx context.Context, name string) (int64, s
 	}
 	var earliest int64
 	for _, w := range list {
-		if w.TemplateName != name || w.Runtime.Removed || w.Touched == 0 && w.Runtime.Intent == "" && w.Deployed == nil {
+		if w.TemplateID != name || w.Runtime.Removed || w.Touched == 0 && w.Runtime.Intent == "" && w.Deployed == nil {
 			continue
 		}
 		if w.Deployed == nil || w.Synced == nil {
@@ -153,7 +153,7 @@ func (o *Operations) RemoveForServer(ctx context.Context, id string, precheck bo
 	if err != nil {
 		return err
 	}
-	if w.TemplateIdentity == "migrating" || o.workloads.templates.Renaming(w.TemplateName) {
+	if w.TemplateIdentity == "migrating" {
 		return projectConflict("template_busy")
 	}
 	ref, _, _, err := o.reference(ctx, w)

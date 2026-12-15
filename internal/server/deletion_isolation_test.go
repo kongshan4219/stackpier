@@ -82,17 +82,17 @@ func TestServerDeletionIsolatesCredentialsHistoryAndVolumeOwnership(t *testing.T
 			db := s.repo.db
 			_, err := db.Exec(`UPDATE servers SET ssh_secret='credential-'||id,ssh_passphrase='pass-'||id,host_key_fingerprint='host-'||id;
  INSERT INTO project_templates(template_name,template_id) VALUES('only-a','9f13ef79-e235-4d2f-9137-3eb9bb1a0e76');
- INSERT INTO template_versions(template_name,version,manifest_sha256,state)
- SELECT template_name,1,'digest-'||template_name,'complete' FROM project_templates;
- UPDATE workloads SET template_name='only-a' WHERE id='2';
- INSERT INTO workloads(id,server_id,template_name,slug,name,type,spec_json,desired_state,created_at,updated_at,remote_touched)
- VALUES('b-app','b','demo','app1','secondary','binary','{}','running','','',1);
+ INSERT INTO template_versions(template_id,version,manifest_sha256,state)
+ SELECT template_id,1,'digest-'||template_name,'complete' FROM project_templates;
+ UPDATE workloads SET template_id='9f13ef79-e235-4d2f-9137-3eb9bb1a0e76' WHERE id='2';
+ INSERT INTO workloads(id,server_id,template_id,slug,name,type,spec_json,desired_state,created_at,updated_at,remote_touched)
+ VALUES('b-app','b','c6572176-649e-498a-887f-59eaaef6ef5d','app1','secondary','binary','{}','running','','',1);
  UPDATE workloads SET config_revision=2,env_json=json_object('TOKEN','new-'||server_id),runtime_json=json_object('SyncTask','attempt-'||server_id),deployed_version=1,synced_version=1 WHERE slug='app1';
  INSERT INTO workload_env_history SELECT server_id,slug,id,1,cast('old-'||id AS BLOB) FROM workloads WHERE slug='app1';
  INSERT INTO workload_env_history SELECT server_id,slug,id,2,cast('new-'||id AS BLOB) FROM workloads WHERE slug='app1';
- INSERT INTO recovery_version_refs SELECT id,template_name,1 FROM workloads WHERE slug='app1';
- INSERT INTO tasks(id,server_id,workload_id,template_name,action,status,output,created_at)
- SELECT 'attempt-'||server_id,server_id,id,template_name,'deploy','failed','output-'||id,'' FROM workloads WHERE slug='app1';
+ INSERT INTO recovery_version_refs SELECT id,template_id,1 FROM workloads WHERE slug='app1';
+ INSERT INTO tasks(id,server_id,workload_id,template_id,action,status,output,created_at)
+ SELECT 'attempt-'||server_id,server_id,id,template_id,'deploy','failed','output-'||id,'' FROM workloads WHERE slug='app1';
  INSERT INTO task_executions SELECT id,workload_id,json_object('value','input-'||id),'' FROM tasks WHERE workload_id IS NOT NULL;
  INSERT INTO metric_samples(server_id,collected_at,cpu_percent,load_1,load_5,load_15,mem_used_bytes,mem_total_bytes,disk_used_bytes,disk_total_bytes,uptime_sec)
  SELECT id,'time-'||id,11,1,2,3,4,5,6,7,8 FROM servers;

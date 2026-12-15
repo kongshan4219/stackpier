@@ -50,7 +50,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
   const [program, setProgram] = useState(item?.spec_json ?? defaults(kind));
   const args = program.args ?? [];
   const [env, setEnv] = useState(Object.entries(item?.env_json ?? {}));
-  const [name, setName] = useState(item?.template_name ?? "");
+  const [name, setName] = useState(item?.template_id ?? item?.template_name ?? "");
   const [pendingName, setPendingName] = useState<string>();
   const [search, setSearch] = useState("");
   const [updated, setUpdated] = useState<ProjectWorkload>();
@@ -64,20 +64,20 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
   const operation = useTemplateOperation(api, "editor", result => {
     projects.reload();
     // Reopening a different form may recover the progress, never its selection.
-    if (scanning && result.status === "completed" && result.items.some(i => i.template_name === scanning && i.result === "registered")) {
-      choose(scanning);
+    if (scanning && result.status === "completed" && result.items.some(i => i.result === "registered")) {
+      choose(result.template_id ?? scanning);
     }
     setScanning("");
   }, !item?.remote_touched);
   const waiting = !!scanning && operation.active && !operation.error;
-  const selected = projects.data?.find(t => t.template_name === name);
+  const selected = projects.data?.find(t => (t.template_id ?? t.template_name) === name);
   const latest = selected?.latest_version;
   const manifest = useQuery(useCallback(async (signal: AbortSignal) => latest
     ? { name, latest, ...(await api<Manifest>(templateURL(name) + "/versions/" + latest, { signal })).data }
     : undefined, [api, name, latest]), 0);
   const ready = manifest.data?.name === name && manifest.data.latest === latest && !selected?.directory_missing;
   const entries = ready ? manifest.data?.entries ?? [] : [];
-  const recommended = (path: string) => compose ? /(^|\/)(docker-)?compose\.ya?ml$/i.test(path) : ["app", "main", "server", name].includes(path.split("/").at(-1) ?? "");
+  const recommended = (path: string) => compose ? /(^|\/)(docker-)?compose\.ya?ml$/i.test(path) : ["app", "main", "server", selected?.template_name].includes(path.split("/").at(-1) ?? "");
   const files = entries.filter(e => e.type === "file").map(e => e.path)
     .sort((a, b) => Number(recommended(b)) - Number(recommended(a)));
   const dirs = [".", ...entries.filter(e => e.type === "directory").map(e => e.path)];
@@ -111,16 +111,15 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
     if (!valid || busy || waiting || pendingName !== undefined) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (new Set(env.map(([key]) => key)).size !== env.length) return setError(new Error("环境变量名不能重复。"));
-    const changes: Record<string, unknown> = { ...fields, template_name: name, spec_json: program, env_json: Object.fromEntries(env) };
+    const changes: Record<string, unknown> = { ...fields, ...(selected?.template_id ? { template_id: selected.template_id } : { template_name: name }), spec_json: program, env_json: Object.fromEntries(env) };
     if (item) {
       for (const key of Object.keys(changes) as (keyof ProjectWorkload)[]) {
         // Changing templates requires a fresh spec and clears omitted variables.
-        if (name !== item.template_name && (key === "spec_json" || key === "env_json")) continue;
+        if (name !== (item.template_id ?? item.template_name) && (key === "spec_json" || key === "env_json")) continue;
         if (JSON.stringify(changes[key]) === JSON.stringify(item[key])) delete changes[key];
       }
       if (!Object.keys(changes).length) return close();
     } else changes.type = kind;
-    if (changes.template_name && selected?.template_id) changes.template_id = selected.template_id;
     setBusy(true); setError(undefined);
     try {
       const { data } = await api<ProjectWorkload>(item ? "/workloads/" + encodeURIComponent(item.id) : "/workloads", {
@@ -162,7 +161,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
         <h3 className="wide form-section">模板与运行配置</h3>
         <label className="field wide">项目模板<select required value={name} disabled={item?.remote_touched} onChange={e => choose(e.target.value)}>
           <option value="">选择已登记的模板</option>
-          {projects.data?.map(t => <option key={t.template_name} value={t.template_name} disabled={!t.latest_version || t.directory_missing}>
+          {projects.data?.map(t => <option key={t.template_id ?? t.template_name} value={t.template_id ?? t.template_name} disabled={!t.latest_version || t.directory_missing}>
             {t.template_name} · {t.directory_missing ? "目录缺失" : t.latest_version ?? "待扫描"}{t.locked ? "（已锁定）" : ""}
           </option>)}
         </select></label>
@@ -176,7 +175,7 @@ export function ProjectEditor({ api, item, close, saved }: Props) {
         {selected?.has_updates && <small className="wide muted">工作目录有未登记修改，本次使用已登记版。</small>}
         {!item?.remote_touched && projects.data?.filter(t => !t.latest_version && !t.locked && !t.directory_missing).map(t =>
           <button key={t.template_name} type="button" className="button wide" disabled={operation.active || pendingName !== undefined}
-            onClick={() => void scan(t.template_name)}>立即扫描 · {t.template_name}</button>)}
+            onClick={() => void scan(t.template_id ?? t.template_name)}>立即扫描 · {t.template_name}</button>)}
         <TemplateProgress operation={operation} />
         {projects.data?.length === 0 && <a href="#/project-templates" className="resources-link wide">先上传项目模板</a>}
         {entries.length > 0 && <>

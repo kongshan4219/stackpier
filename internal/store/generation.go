@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 //go:embed m6.sql
@@ -48,7 +50,44 @@ UPDATE workloads SET template_identity='legacy' WHERE remote_touched<>0 OR deplo
 UPDATE stackpier_metadata SET schema_version=4 WHERE id=1;
 `
 
-var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema}
+//go:embed template_uuid.sql
+var templateUUIDSchema string
+
+var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema, templateUUIDSchema}
+
+// A pre-v0.6 rename may have stopped while changing a legacy remote
+// identity. Only the original version can finish that operation safely.
+func checkTemplateMigration(ctx context.Context, tx *sql.Tx, version int) error {
+	query := "SELECT '',template_name FROM project_templates"
+	if version == 4 {
+		query = "SELECT template_id,template_name FROM project_templates"
+		var pending bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workloads WHERE template_identity='migrating')").Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			return errors.New("存在未完成的模板身份迁移，请先用原版本完成重命名后再升级")
+		}
+	}
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err = rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		if u, e := uuid.Parse(id); version == 4 && (e != nil || u.String() != id) {
+			return fmt.Errorf("模板 %q 的 UUID 无效", name)
+		}
+		if u, e := uuid.Parse(name); e == nil && u.String() == name {
+			return fmt.Errorf("模板 %q 的名称与 UUID 路径冲突，请先用原版本改名", name)
+		}
+	}
+	return rows.Err()
+}
 
 // Open is called under the process's storage locks. Inspect a disposable
 // copy so SQLite can recover committed WAL frames without modifying the source.

@@ -207,7 +207,7 @@ func verifyDigest(dir string, required bool) error {
 }
 
 func (i installation) compatible(dir, version string, verify bool) bool {
-	if Newer(version, "v0.3.1") || exists(dir+"/incomplete") {
+	if !CompatibleRestore(version) || exists(dir+"/incomplete") {
 		return false
 	}
 	for _, name := range platform {
@@ -255,7 +255,7 @@ func (i installation) compatible(dir, version string, verify bool) bool {
 	defer db.Close()
 	var gen string
 	var schema int
-	if db.QueryRow("SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &schema) != nil || gen != "M6" || schema < 1 || schema > 4 {
+	if db.QueryRow("SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &schema) != nil || gen != "M6" || schema != 5 {
 		return false
 	}
 	if !verify {
@@ -343,6 +343,8 @@ next:
 		}
 		if blocked {
 			item.Reason = "更新或恢复未完成，备份已保护"
+		} else if !CompatibleRestore(item.Version) {
+			item.Reason = RollbackRestriction
 		} else if !i.compatible(path, item.Version, false) {
 			item.Reason = "备份不完整或与当前安装不兼容"
 		}

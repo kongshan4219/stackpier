@@ -33,7 +33,7 @@ def check_guest():
 
 
 class GitHub(http.server.BaseHTTPRequestHandler):
-    tag = 'v0.3.1'
+    tag = 'v0.6.1'
     bad_checksum = False
     fault = None
 
@@ -69,9 +69,9 @@ fi''')
             if self.fault == 'socket':
                 script = script.replace('ListenStream=/opt/stackpier-server/update.sock\n', '')
             script = script.encode()
-            if self.tag == 'v0.3.2':
+            if self.tag == 'v0.6.2':
                 body += b'\nupdate fixture\n'
-            if self.tag == 'v0.3.3':
+            if self.tag == 'v0.6.3':
                 body = (b'#!/bin/sh\nif [ "$1" = "--probe-updater" ] && [ "$(id -u)" != 0 ]; then\n'
                         b'  echo stackpier-update/1; exit 0\nfi\necho changed > data/marker\nexit 1\n')
             if self.path.endswith('SHA256SUMS'):
@@ -175,24 +175,24 @@ def exercise(target, expected, version, template='template'):
 def exercise_backups():
     endpoint = url + '/backups'
     request(endpoint, auth=False, status=401)
-    old = next((root/'backups').glob('backup-v0.3.1-*'))
+    old = next((root/'backups').glob('backup-v0.6.1-*'))
     digest = old/'platform.sha256'
     digest.write_text('0'*64)
-    damaged = next(b for b in request(endpoint) if b['version'] == 'v0.3.1')
-    request(endpoint + '/' + damaged['id'] + '/restore', version='v0.3.1', status=409)
-    digest.unlink()  # Existing 0.3.1/0.3.2 installations have no manifest.
-    source = next(b for b in request(endpoint) if b['version'] == 'v0.3.1')
+    damaged = next(b for b in request(endpoint) if b['version'] == 'v0.6.1')
+    request(endpoint + '/' + damaged['id'] + '/restore', version='v0.6.1', status=409)
+    digest.unlink()  # Exercise compatibility with a snapshot without a manifest.
+    source = next(b for b in request(endpoint) if b['version'] == 'v0.6.1')
     assert damaged['id'] != source['id']
     request(endpoint + '/' + damaged['id'], method='DELETE', status=404)
     assert source['can_delete'] and source['can_restore'] and source['has_templates'] and source['size_bytes'] > 0
     action = endpoint + '/' + source['id']
     target = action + '/restore'
     request(action, method='DELETE', auth=False, status=401)
-    request(target, version='v0.3.1', auth=False, status=401)
-    request(target, version='v0.3.2', status=409)
+    request(target, version='v0.6.1', auth=False, status=401)
+    request(target, version='v0.6.2', status=409)
     request(endpoint + '/bad', method='DELETE', status=400)
     request(endpoint + '/' + '0'*32, method='DELETE', status=404)
-    alias = root/'backups/backup-v0.3.1-abcdefgh'
+    alias = root/'backups/backup-v0.6.1-abcdefgh'
     alias.symlink_to(old)
     assert len(request(endpoint)) == 2
     alias.unlink()
@@ -200,7 +200,7 @@ def exercise_backups():
     pending.write_text(old.name + '\n' + Path('/proc/sys/kernel/random/boot_id').read_text())
     try:
         request(action, method='DELETE', status=409)
-        request(target, version='v0.3.1', status=409)
+        request(target, version='v0.6.1', status=409)
     finally:
         pending.unlink()
     marker = root/'data/marker'
@@ -208,15 +208,15 @@ def exercise_backups():
     marker.write_text('new')
     template.write_text('keep this template')
     config = (root/'config.json').read_bytes()
-    op = request(target, version='v0.3.1', status=202)
-    assert op['kind'] == 'restore' and op['version'] == 'v0.3.1'
+    op = request(target, version='v0.6.1', status=202)
+    assert op['kind'] == 'restore' and op['version'] == 'v0.6.1'
     for _ in range(150):
         op = json.loads((root/'update-status.json').read_bytes())
         if op['status'] in ('succeeded','failed','rolled_back','recovery_required'):
             break
         time.sleep(.5)
     assert op['status'] == 'succeeded', op
-    assert request()['current_version'] == 'v0.3.1'
+    assert request()['current_version'] == 'v0.6.1'
     assert (root/'stackpier').read_bytes() == (work/asset).read_bytes()
     assert marker.read_text() == 'old' and template.read_text() == 'keep this template'
     assert (root/'config.json').read_bytes() == config
@@ -268,31 +268,31 @@ if __name__ == '__main__':
     for name in ('marker', 'artifacts/.fixture'):
         os.chown(root / 'data' / name, (root / 'data').stat().st_uid, sock.st_gid)
     GitHub.bad_checksum = True
-    exercise('v0.3.2', 'failed', 'v0.3.1')
+    exercise('v0.6.2', 'failed', 'v0.6.1')
     GitHub.bad_checksum = False
-    exercise('v0.3.2', 'succeeded', 'v0.3.2')
-    check_units('v0.3.2')
+    exercise('v0.6.2', 'succeeded', 'v0.6.2')
+    check_units('v0.6.2')
     previous = installed_files()
     saved = (root / 'stackpier').read_bytes()
     assert saved.endswith(b'update fixture\n')
-    exercise('v0.3.3', 'rolled_back', 'v0.3.2')
+    exercise('v0.6.3', 'rolled_back', 'v0.6.2')
     assert (root / 'stackpier').read_bytes() == saved
     assert installed_files() == previous
-    check_units('v0.3.2')
+    check_units('v0.6.2')
     exercise_backups()
-    check_units('v0.3.2')  # Manual restore preserves the current updater and units.
+    check_units('v0.6.2')  # Manual restore preserves the current updater and units.
     assert (root / 'stackpier-update').read_bytes() == previous['stackpier-update']
     assert not (root / 'stackpier-update').samefile(root / 'stackpier')
-    for version in ('v0.3.4', 'v0.3.5'):
+    for version in ('v0.6.4', 'v0.6.5'):
         exercise(version, 'succeeded', version, 'keep this template')
         check_units(version)
     previous = installed_files()
     for fault in ('partial', 'script', 'worker', 'socket', 'service'):
         GitHub.fault = fault
         print('Injecting fault:', fault)
-        exercise('v0.3.6', 'rolled_back', 'v0.3.5', 'keep this template')
+        exercise('v0.6.6', 'rolled_back', 'v0.6.5', 'keep this template')
         assert installed_files() == previous
-        check_units('v0.3.5')
+        check_units('v0.6.5')
         assert request(url + '/backups')[0]['can_restore']
     # A rejected platform snapshot must restart the old service without
     # executing the installer or claiming an incomplete backup is usable.
@@ -300,7 +300,7 @@ if __name__ == '__main__':
     invalid = root / 'data/bad-snapshot-link'
     invalid.symlink_to('marker')
     try:
-        exercise('v0.3.6', 'failed', 'v0.3.5', 'keep this template')
+        exercise('v0.6.6', 'failed', 'v0.6.5', 'keep this template')
         assert installed_files() == previous
         assert not request(url + '/backups')[0]['can_restore']
     finally:

@@ -28,6 +28,7 @@ type reference struct {
 	State  string `json:"observed_state"`
 }
 type DeletePreview struct {
+	ID        string `json:"template_id,omitempty"`
 	content   string
 	indexed   bool
 	Name      string      `json:"template_name"`
@@ -89,6 +90,9 @@ func (p *Projects) preview(ctx context.Context, name string, deleting bool) (pro
 	return state, item, blocks, nil
 }
 func (p *Projects) uploadPreview(ctx context.Context, name string) (UploadPreview, projectState, error) {
+	if isID(name) {
+		return UploadPreview{}, projectState{}, invalid("invalid_name", name)
+	}
 	state, item, blocks, err := p.preview(ctx, name, false)
 	result := UploadPreview{Blockers: blocks, Confirm: state.changed()}
 	if err == nil && len(blocks) == 0 {
@@ -107,7 +111,7 @@ func (p *Projects) PreviewUpload(ctx context.Context, name string) (UploadPrevie
 }
 func (p *Projects) previewDelete(ctx context.Context, name string) (DeletePreview, error) {
 	state, item, blocks, err := p.preview(ctx, name, true)
-	result := DeletePreview{content: fingerprint(state), Name: name, Path: p.dir(name), Missing: item.Missing, Blockers: blocks, Workloads: []reference{}}
+	result := DeletePreview{content: fingerprint(state), Name: item.Name, ID: item.ID, Path: p.dir(name), Missing: item.Missing, Blockers: blocks, Workloads: []reference{}}
 	if err != nil {
 		return result, err
 	}
@@ -118,7 +122,7 @@ func (p *Projects) previewDelete(ctx context.Context, name string) (DeletePrevie
 		result.Size = &size
 		result.Changed = &changed
 	}
-	rows, err := p.db.QueryContext(ctx, "SELECT id,server_id,name,observed_state FROM workloads WHERE template_name=? ORDER BY id", name)
+	rows, err := p.db.QueryContext(ctx, "SELECT id,server_id,name,observed_state FROM workloads WHERE template_id=? ORDER BY id", item.ID)
 	if err != nil {
 		return result, err
 	}
@@ -138,8 +142,8 @@ func (p *Projects) previewDelete(ctx context.Context, name string) (DeletePrevie
 		result.Blockers = append(result.Blockers, Blocker{"template_in_use", "仍有工作负载引用此模板，请先核对关联实例。"})
 	}
 	var active bool
-	err = p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE template_name=? AND status IN ('running','pending'))
- OR EXISTS(SELECT 1 FROM task_version_refs WHERE template_name=?) OR EXISTS(SELECT 1 FROM recovery_version_refs WHERE template_name=?)`, name, name, name).Scan(&active)
+	err = p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE template_id=? AND status IN ('running','pending'))
+ OR EXISTS(SELECT 1 FROM task_version_refs WHERE template_id=?) OR EXISTS(SELECT 1 FROM recovery_version_refs WHERE template_id=?)`, item.ID, item.ID, item.ID).Scan(&active)
 	if err != nil {
 		return result, err
 	}
@@ -160,9 +164,7 @@ func (p *Projects) PreviewDelete(ctx context.Context, name string) (DeletePrevie
 	return p.previewDelete(ctx, name)
 }
 func (p *Projects) DeleteTemplate(ctx context.Context, name, confirm, token string) error {
-	if name != confirm {
-		return invalid("name_mismatch", "confirm_template_name")
-	}
+
 	release, err := p.acquire(name)
 	if err != nil {
 		return err
@@ -171,6 +173,9 @@ func (p *Projects) DeleteTemplate(ctx context.Context, name, confirm, token stri
 	result, err := p.previewDelete(ctx, name)
 	if err != nil {
 		return err
+	}
+	if result.Name != confirm {
+		return invalid("name_mismatch", "confirm_template_name")
 	}
 	if err = p.verify("delete", name, token, result.Token); err != nil {
 		return err

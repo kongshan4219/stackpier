@@ -3,7 +3,7 @@ import { ApiError } from "./api";
 import type { Api } from "./api";
 
 export type TemplateOperation = {
-  kind: "scan_all" | "scan" | "cleanup"; template_name?: string; cleanup_before_version?: number | null;
+  kind: "scan_all" | "scan" | "cleanup"; template_id?: string; template_name?: string; cleanup_before_version?: number | null;
   status: string; total: number | null; processed: number; reason?: string;
   counts: Record<string, number>; items: { template_name?: string; version?: number; result: string; reason?: string; path?: string }[];
 };

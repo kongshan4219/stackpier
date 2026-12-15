@@ -14,7 +14,7 @@ func TestRestoredSiteRequiresOriginalPublication(t *testing.T) {
 		Manifest: &driver.RemoteVersion{ID: "A", Template: "demo", Version: v, Task: "sync", Entries: entries},
 		Release:  &driver.Release{ID: "A", Version: v, Task: "publish", Revision: 3}}
 	w := Workload{ID: "A", Type: TypeBinary, DeployedRevision: 3,
-		ProjectStatus: ProjectStatus{TemplateName: "demo", TemplateIdentity: "legacy", Deployed: &v, Synced: &v, Touched: 1,
+		ProjectStatus: ProjectStatus{TemplateName: "renamed", LegacyTemplateName: "demo", TemplateIdentity: "legacy", Deployed: &v, Synced: &v, Touched: 1,
 			Runtime: runtimeState{SyncTask: "sync", ManifestHash: objectHash(site.Manifest), ReleaseTask: "publish",
 				ReleaseHash: objectHash(site.Release), EnvSHA: "env", UnitSHA: "unit"}}}
 	if !restoredSiteMatches(w, site) {

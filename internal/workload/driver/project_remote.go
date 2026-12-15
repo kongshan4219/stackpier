@@ -78,7 +78,6 @@ type ProjectCommand struct {
 	Op            string
 	Dir           string
 	Identity      ProjectIdentity
-	NewTemplateID string `json:",omitempty"`
 	Stage         string
 	StageOwner    string
 	ExtraDeletes  []string

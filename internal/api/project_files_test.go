@@ -20,7 +20,7 @@ func editBody(path, content, token string) string {
 
 func TestProjectFileEditing(t *testing.T) {
 	b := binaryFixture(t)
-	dir := filepath.Join(b.root, "one")
+	dir := b.templatePath("one")
 	write := func(path, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0750); err != nil {
@@ -81,7 +81,7 @@ func TestProjectFileEditing(t *testing.T) {
 
 func TestProjectFileGuards(t *testing.T) {
 	b := binaryFixture(t)
-	dir := filepath.Join(b.root, "one")
+	dir := b.templatePath("one")
 	read := projectFiles + "?path=bin/server"
 	for _, method := range []string{"GET", "PUT"} {
 		w := httptest.NewRecorder()

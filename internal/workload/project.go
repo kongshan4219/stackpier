@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -17,17 +18,18 @@ import (
 )
 
 type ProjectStatus struct {
-	ServerDeleting   bool `json:"server_deleting"`
-	detail           bool
-	TemplateName     string       `json:"template_name"`
-	TemplateID       string       `json:"template_id"`
-	TemplateIdentity string       `json:"template_identity"`
-	Latest           *int64       `json:"latest_version"`
-	Deployed         *int64       `json:"deployed_version"`
-	Synced           *int64       `json:"synced_version"`
-	Touched          int          `json:"touched"`
-	Runtime          runtimeState `json:"runtime"`
-	Validated        *int64       `json:"validated_version,omitempty"`
+	ServerDeleting     bool `json:"server_deleting"`
+	detail             bool
+	TemplateName       string       `json:"template_name"`
+	TemplateID         string       `json:"template_id"`
+	LegacyTemplateName string       `json:"legacy_template_name"`
+	TemplateIdentity   string       `json:"template_identity"`
+	Latest             *int64       `json:"latest_version"`
+	Deployed           *int64       `json:"deployed_version"`
+	Synced             *int64       `json:"synced_version"`
+	Touched            int          `json:"touched"`
+	Runtime            runtimeState `json:"runtime"`
+	Validated          *int64       `json:"validated_version,omitempty"`
 }
 
 // Task identities are separate: a step, the latest sync and the last
@@ -175,11 +177,9 @@ func decodeProject(w *Workload, fields map[string]json.RawMessage, create bool) 
 	if len(fields) == 0 {
 		return validationError("body", "required", "请填写工作负载配置")
 	}
-	old := w.TemplateName
+	old := w.TemplateID
 	allowed := map[string]any{"template_name": &w.TemplateName, "name": &w.Name, "description": &w.Description, "desired_state": &w.DesiredState, "spec_json": &w.Spec, "env_json": &w.Env}
-	if fields["template_name"] != nil {
-		allowed["template_id"] = &w.TemplateID
-	}
+	allowed["template_id"] = &w.TemplateID
 	if create {
 		allowed["server_id"] = &w.ServerID
 		allowed["type"] = &w.Type
@@ -217,7 +217,7 @@ func decodeProject(w *Workload, fields map[string]json.RawMessage, create bool) 
 	if err = validateDesiredState(w.Type, w.DesiredState); err != nil {
 		return err
 	}
-	if old != w.TemplateName && !create {
+	if old != w.TemplateID && !create {
 		if w.Touched != 0 || w.Runtime.Intent != "" {
 			return projectConflict("template_bound")
 		}
@@ -300,12 +300,34 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 			return Workload{}, err
 		}
 	}
-	oldName := w.TemplateName
+	oldID := w.TemplateID
+	// Resolve compatibility inputs once. A task or saved workload always pins an ID.
+	if create || fields["template_name"] != nil || fields["template_id"] != nil {
+		var id, name string
+		if raw, ok := fields["template_id"]; ok && (json.Unmarshal(raw, &id) != nil || id == "") {
+			return Workload{}, validationError("template_id", "invalid_value", "模板 ID 无效")
+		}
+		if raw, ok := fields["template_name"]; ok && (json.Unmarshal(raw, &name) != nil || name == "") {
+			return Workload{}, validationError("template_name", "invalid_value", "模板名称无效")
+		}
+		if id == "" && name == "" {
+			return Workload{}, validationError("template_id", "required", "请选择项目模板")
+		}
+		var actual, label string
+		err = s.db.QueryRowContext(ctx, `SELECT template_id,template_name FROM project_templates
+   WHERE (?='' OR template_id=?) AND (?='' OR template_name=?)`, id, id, name, name).Scan(&actual, &label)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Workload{}, projectConflict("template_changed")
+		}
+		if err != nil {
+			return Workload{}, err
+		}
+		fields = maps.Clone(fields)
+		fields["template_id"], _ = json.Marshal(actual)
+		fields["template_name"], _ = json.Marshal(label)
+	}
 	if err = decodeProject(&w, fields, create); err != nil {
 		return Workload{}, err
-	}
-	if fields["template_id"] != nil && w.TemplateID == "" {
-		return Workload{}, validationError("template_id", "invalid_value", "模板 ID 不能为空")
 	}
 	unlock, err := s.acquireServerOperation(ctx, w.ServerID)
 	if err != nil {
@@ -325,12 +347,12 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 			return Workload{}, err
 		}
 	}
-	release, err := s.templates.Reserve(w.TemplateName)
+	release, err := s.templates.Reserve(w.TemplateID)
 	if err != nil {
 		return Workload{}, err
 	}
 	defer release()
-	if fields["template_id"] != nil || !create && oldName == w.TemplateName {
+	if fields["template_name"] != nil {
 		var match bool
 		if err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM project_templates WHERE template_name=? AND template_id=?)", w.TemplateName, w.TemplateID).Scan(&match); err != nil {
 			return Workload{}, err
@@ -339,7 +361,7 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 			return Workload{}, projectConflict("template_changed")
 		}
 	}
-	versions, err := s.templates.Chain(ctx, w.TemplateName, 0, 0)
+	versions, err := s.templates.Chain(ctx, w.TemplateID, 0, 0)
 	if err != nil {
 		return Workload{}, err
 	}
@@ -355,13 +377,13 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 	}
 	defer tx.Rollback()
 	if create {
-		_, err = tx.ExecContext(ctx, `INSERT INTO workloads(id,server_id,template_name,slug,name,description,type,spec_json,env_json,desired_state,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, w.ID, w.ServerID, w.TemplateName, w.Slug, w.Name, w.Description, w.Type, string(w.Spec), string(env), w.DesiredState, now, now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO workloads(id,server_id,template_id,slug,name,description,type,spec_json,env_json,desired_state,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, w.ID, w.ServerID, w.TemplateID, w.Slug, w.Name, w.Description, w.Type, string(w.Spec), string(env), w.DesiredState, now, now)
 		if isUniqueConstraintError(err) {
 			return Workload{}, slugConflictError()
 		}
 	} else {
-		if oldName != w.TemplateName {
+		if oldID != w.TemplateID {
 			active, e := s.getActiveTaskCheck()(ctx, tx, w.ID)
 			if e != nil {
 				return Workload{}, e
@@ -371,9 +393,9 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 			}
 		}
 		var res sql.Result
-		res, err = tx.ExecContext(ctx, `UPDATE workloads SET name=?,description=?,template_name=?,desired_state=?,env_json=?,spec_json=?,config_revision=config_revision+1,updated_at=?
- WHERE id=? AND config_revision=? AND template_name=? AND (template_name=? OR (remote_touched=0 AND coalesce(json_extract(runtime_json,'$.Intent'),'')=''))`,
-			w.Name, w.Description, w.TemplateName, w.DesiredState, string(env), string(w.Spec), now, w.ID, w.ConfigRevision, oldName, w.TemplateName)
+		res, err = tx.ExecContext(ctx, `UPDATE workloads SET name=?,description=?,template_id=?,desired_state=?,env_json=?,spec_json=?,config_revision=config_revision+1,updated_at=?
+ WHERE id=? AND config_revision=? AND template_id=? AND (template_id=? OR (remote_touched=0 AND coalesce(json_extract(runtime_json,'$.Intent'),'')=''))`,
+			w.Name, w.Description, w.TemplateID, w.DesiredState, string(env), string(w.Spec), now, w.ID, w.ConfigRevision, oldID, w.TemplateID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n != 1 {
 				return Workload{}, projectConflict("configuration_changed")

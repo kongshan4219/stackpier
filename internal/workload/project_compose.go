@@ -45,7 +45,7 @@ func (o *Operations) composePlan(ctx context.Context, w Workload, v artifact.Ver
 		return apperr.New(409, apperr.CodeConflict, "请检查 Compose 文件、构建来源及挂载路径", map[string]any{"reason": reason, "path": rel})
 	}
 	read := func(rel string) ([]byte, error) {
-		src, err := o.workloads.templates.OpenSnapshot(w.TemplateName, v.Number, rel)
+		src, err := o.workloads.templates.OpenSnapshot(w.TemplateID, v.Number, rel)
 		if err != nil {
 			return nil, err
 		}

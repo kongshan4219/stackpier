@@ -72,7 +72,7 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 	if err = e.AddSecrets(secrets...); err != nil {
 		return result, err
 	}
-	if r.input.Destination != destination(ref) || w.TemplateName != e.Task.TemplateName {
+	if r.input.Destination != destination(ref) || w.TemplateID != e.Task.TemplateID {
 		return result, projectConflict("destination_changed")
 	}
 	seconds := 300
@@ -253,7 +253,7 @@ func (r *projectRun) prepareFiles(ctx context.Context, p *syncPlan, stage string
 			if op.SHA == "" || sent[op.SHA] {
 				continue
 			}
-			src, err := r.o.workloads.templates.OpenSnapshot(r.w.TemplateName, s.version.Number, op.Path)
+			src, err := r.o.workloads.templates.OpenSnapshot(r.w.TemplateID, s.version.Number, op.Path)
 			if err != nil {
 				return nil, err
 			}

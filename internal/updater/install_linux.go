@@ -316,6 +316,9 @@ func (i installation) install(stage, version string) error {
 		if err = os.Chmod(i.path("VERSION"), 0644); err != nil {
 			return err
 		}
+		if CompatibleRestore(textFile(i.path("VERSION"))) && !CompatibleRestore(version) {
+			return errors.New(RollbackRestriction)
+		}
 		if textFile(i.path("VERSION")) == version {
 			if err = i.start(); err != nil {
 				return err

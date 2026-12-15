@@ -99,8 +99,8 @@ func (p *Projects) deleteProject(ctx context.Context, result DeletePreview) (err
 		return stale()
 	}
 	var active, indexed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE template_name=? AND status IN ('pending','running')),
- EXISTS(SELECT 1 FROM project_templates WHERE template_name=?)`, result.Name, result.Name).Scan(&active, &indexed)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE template_id=? AND status IN ('pending','running')),
+ EXISTS(SELECT 1 FROM project_templates WHERE template_id=?)`, result.ID, result.ID).Scan(&active, &indexed)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func (p *Projects) deleteProject(ctx context.Context, result DeletePreview) (err
 		return stale()
 	}
 	if indexed {
-		res, e := tx.ExecContext(ctx, "DELETE FROM project_templates WHERE template_name=? AND deployment_relations_verified=1", result.Name)
+		res, e := tx.ExecContext(ctx, "DELETE FROM project_templates WHERE template_id=? AND deployment_relations_verified=1", result.ID)
 		if e != nil {
 			return conflict("template_in_use")
 		}

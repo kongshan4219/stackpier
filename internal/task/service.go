@@ -653,8 +653,8 @@ func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...Recover
 // Retain the dependencies of an interrupted write independently of task
 // lifetime. In particular a queued task that never ran creates no new hold.
 func finishProjectRefs(ctx context.Context, tx *sql.Tx, id string) error {
-	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO recovery_version_refs(workload_id,template_name,version)
- SELECT w.id,r.template_name,r.version FROM task_version_refs r JOIN tasks t ON t.id=r.task_id
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO recovery_version_refs(workload_id,template_id,version)
+ SELECT w.id,r.template_id,r.version FROM task_version_refs r JOIN tasks t ON t.id=r.task_id
  JOIN workloads w ON w.id=t.workload_id
  WHERE t.id=? AND (json_extract(w.runtime_json,'$.StepTask')=t.id OR json_extract(w.runtime_json,'$.Intent')=t.id OR json_extract(w.runtime_json,'$.PublishTask')=t.id
  OR (json_extract(w.runtime_json,'$.SyncTask')=t.id AND (json_extract(w.runtime_json,'$.Incomplete') OR json_extract(w.runtime_json,'$.Unverified'))))`, id)
@@ -671,9 +671,9 @@ type rowScanner interface {
 
 func (s *Service) columns() string {
 	if s.projects {
-		return taskSelectColumns + ",coalesce(template_name,''),target_version,config_revision,coalesce(error_details,'')"
+		return taskSelectColumns + ",coalesce(template_name,''),coalesce(template_id,''),target_version,config_revision,coalesce(error_details,'')"
 	}
-	return taskSelectColumns + ",'',NULL,NULL,''"
+	return taskSelectColumns + ",'','',NULL,NULL,''"
 }
 
 func scanTask(scanner rowScanner) (Task, error) {
@@ -698,7 +698,7 @@ func scanTask(scanner rowScanner) (Task, error) {
 		&t.SyncFailureStage,
 		&startedAt,
 		&finishedAt,
-		&t.CreatedAt, &t.TemplateName, &t.TargetVersion, &t.ConfigRevision, &details,
+		&t.CreatedAt, &t.TemplateName, &t.TemplateID, &t.TargetVersion, &t.ConfigRevision, &details,
 	)
 	if details != "" {
 		t.ErrorDetails = json.RawMessage(details)

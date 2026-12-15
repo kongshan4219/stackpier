@@ -13,7 +13,7 @@ import tempfile
 from unittest.mock import patch
 
 from playwright.async_api import async_playwright, expect
-from browser_trust_fixture import BACKEND, LOOPBACK, backend
+from browser_trust_fixture import BACKEND, LOOPBACK, backend, template_dir
 
 spec = importlib.util.spec_from_file_location('projects', Path(__file__).with_name('browser-binary.py'))
 projects = importlib.util.module_from_spec(spec)
@@ -281,6 +281,8 @@ async def exercise(root, target, api, page, url, key):
     file = template / 'ops/stack'
     file.write_text(json.dumps(model))
     await scan()
+    template = template_dir(root)
+    file = template / 'ops/stack'
     w = await call('workloads', dict(server_id=server['id'], slug='demo', name='Demo', type='docker_compose',
                    template_name='demo', desired_state='running', spec_json=dict(compose_file='ops/stack'),
                    env_json={'TAG': 'platform', 'PRIVATE': 'hidden-value'}), want=201)

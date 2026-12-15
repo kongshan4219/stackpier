@@ -192,7 +192,7 @@ func TestTemplateCommittedScanRestart(t *testing.T) {
 		if len(h.Versions) != 2 {
 			t.Fatal(h.Versions)
 		}
-		if _, err = os.Stat(filepath.Join(p.dir("later"), historyDir)); !os.IsNotExist(err) {
+		if later, _, e := p.project(ctx, "later"); e != nil || later.Latest != nil {
 			t.Fatal(err)
 		}
 	}
@@ -208,6 +208,8 @@ func TestTemplateVerifiedStageRestart(t *testing.T) {
 			p := projectFixture(t, filepath.Join(t.TempDir(), "templates"))
 			dir := p.dir("demo")
 			requireProjectOK(t, os.Mkdir(dir, 0755))
+			requireProjectOK(t, p.recoverIndex(ctx, "demo"))
+			dir = p.dir("demo")
 			app := filepath.Join(dir, "app")
 			requireProjectOK(t, os.WriteFile(app, []byte("v1"), 0644))
 			if !first {
@@ -357,7 +359,7 @@ func TestTemplateRestrictedIndexAndIndependentRepair(t *testing.T) {
 	dir := q.dir("normal")
 	requireProjectOK(t, os.Mkdir(dir, 0700))
 	for _, body := range []string{"one", "two"} {
-		requireProjectOK(t, os.WriteFile(filepath.Join(dir, "app"), []byte(body), 0600))
+		requireProjectOK(t, os.WriteFile(filepath.Join(q.dir("normal"), "app"), []byte(body), 0600))
 		if op := runTemplateScan(t, q, "normal"); op.Counts["registered"] != 1 {
 			t.Fatal(op)
 		}
@@ -366,7 +368,7 @@ func TestTemplateRestrictedIndexAndIndependentRepair(t *testing.T) {
 	requireProjectOK(t, err)
 	_, err = q.db.Exec("UPDATE project_templates SET latest_version=? WHERE template_name='normal'", h.Versions[0].Number)
 	requireProjectOK(t, err)
-	_, err = q.db.Exec("DELETE FROM template_versions WHERE template_name='normal' AND version=?", h.Versions[1].Number)
+	_, err = q.db.Exec("DELETE FROM template_versions WHERE template_id=(SELECT template_id FROM project_templates WHERE template_name='normal') AND version=?", h.Versions[1].Number)
 	requireProjectOK(t, err)
 	q = restartProjects(t, q)
 	item, _, err := q.project(ctx, "normal")
@@ -505,7 +507,7 @@ func TestTemplateReferenceAndPreview(t *testing.T) {
 		}
 	}
 	requireProjectOK(t, createMarker(filepath.Join(dir, lockFile)))
-	_, err := p.db.Exec("INSERT INTO tasks(id,server_id,workload_id,template_name,action,status,created_at) VALUES('t','A','A','demo','deploy','running','')")
+	_, err := p.db.Exec("INSERT INTO tasks(id,server_id,workload_id,template_id,action,status,created_at) VALUES('t','A','A',(SELECT template_id FROM project_templates WHERE template_name='demo'),'deploy','running','')")
 	requireProjectOK(t, err)
 	d, err := p.PreviewDelete(ctx, "demo")
 	requireProjectOK(t, err)

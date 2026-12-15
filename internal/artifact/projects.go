@@ -22,8 +22,7 @@ import (
 // Projects owns the manager's editable templates, immutable snapshots and
 // operation records. The storage lock also covers a separately mounted root.
 type Projects struct {
-	prepareRename func(context.Context, string, string) (func(), error)
-	renaming      map[string]bool
+	staging       bool
 	boundary      func(context.Context, string) (int64, string)
 	restoreCheck  func(context.Context, string, string) bool
 	relations     *relationBook
@@ -58,7 +57,7 @@ type Project struct {
 }
 
 func NewProjects(db *sql.DB, root string, max int64) *Projects {
-	p := &Projects{db: db, root: root, max: max, busy: map[string]bool{}, blocked: map[string]string{}, renaming: map[string]bool{}}
+	p := &Projects{db: db, root: root, max: max, busy: map[string]bool{}, blocked: map[string]string{}}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	rand.Read(p.key[:])
 	return p
@@ -111,9 +110,28 @@ func (p *Projects) Start(ctx context.Context) error {
 	if err = p.restoreSnapshots(); err != nil {
 		return err
 	}
+	if err = p.reconcileNames(ctx); err != nil {
+		return err
+	}
 	if err = p.interruptOperations(ctx); err != nil {
 		return err
 	}
+	return p.indexStorage(ctx)
+}
+
+// During installer health checks the old supervisor can still restore a
+// name-based database. It deliberately never restores the template store.
+func (p *Projects) DeferMigration() { p.staging = true }
+
+func (p *Projects) CompleteMigration(ctx context.Context) error {
+	if !p.staging {
+		return nil
+	}
+	p.staging = false
+	return p.indexStorage(ctx)
+}
+
+func (p *Projects) indexStorage(ctx context.Context) error {
 	names, err := p.names(ctx)
 	if err != nil {
 		return err
@@ -123,11 +141,17 @@ func (p *Projects) Start(ctx context.Context) error {
 			continue
 		}
 		if err := p.recoverIndex(ctx, name); err != nil {
-			if _, e := p.db.ExecContext(ctx, `INSERT INTO project_templates(template_name,template_id,problem,deployment_relations_verified)
- VALUES(?,?,'history_conflict',0) ON CONFLICT(template_name) DO UPDATE SET problem=excluded.problem`, name, uuid.NewString()); e != nil {
+			if p.staging {
+				return fmt.Errorf("模板 %q 无法迁移: %w", name, err)
+			}
+			if _, e := p.db.ExecContext(ctx, `INSERT INTO project_templates(template_name,template_id,problem,deployment_relations_verified,legacy_directory)
+ VALUES(?,?,'history_conflict',0,1) ON CONFLICT(template_name) DO UPDATE SET problem=excluded.problem`, name, uuid.NewString()); e != nil {
 				return e
 			}
 		}
+	}
+	if p.staging {
+		return nil
 	}
 	if err := p.openRelations(ctx); err != nil {
 		return err
@@ -149,8 +173,8 @@ func (p *Projects) Shutdown() error {
 	})
 	return p.closeErr
 }
-func (p *Projects) MaxBytes() int64        { return p.max }
-func (p *Projects) dir(name string) string { return filepath.Join(p.root, name) }
+func (p *Projects) MaxBytes() int64 { return p.max }
+
 func gateName(name string) string {
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(name)
@@ -161,17 +185,29 @@ func (p *Projects) acquire(name string) (func(), error) {
 	if err := validateName(name); err != nil {
 		return nil, err
 	}
-	k := gateName(name)
+	// A first import starts with just a directory name. Hold both keys
+	// once indexed, so UUID clients cannot enter while that import finishes.
+	id, label := name, name
+	err := p.db.QueryRow("SELECT template_id,template_name FROM project_templates WHERE "+selector(name), name).Scan(&id, &label)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	id, label = gateName(id), gateName(label)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.blocked[k] != "" {
+	if p.blocked[id] != "" || p.blocked[label] != "" {
 		return nil, conflict("recovery_required")
 	}
-	if p.busy[k] {
+	if p.busy[id] || p.busy[label] {
 		return nil, conflict("template_busy")
 	}
-	p.busy[k] = true
-	return func() { p.mu.Lock(); delete(p.busy, k); p.mu.Unlock() }, nil
+	p.busy[id], p.busy[label] = true, true
+	return func() {
+		p.mu.Lock()
+		delete(p.busy, id)
+		delete(p.busy, label)
+		p.mu.Unlock()
+	}, nil
 }
 func (p *Projects) block(name string) {
 	p.mu.Lock()
@@ -187,7 +223,9 @@ func (p *Projects) names(ctx context.Context) ([]string, error) {
 	set := map[string]bool{}
 	for _, entry := range entries {
 		if entry.IsDir() && validateName(entry.Name()) == nil {
-			set[entry.Name()] = true
+			if !isID(entry.Name()) {
+				set[entry.Name()] = true
+			}
 		}
 	}
 	rows, err := p.db.QueryContext(ctx, "SELECT template_name FROM project_templates")
@@ -223,11 +261,15 @@ func (p *Projects) project(ctx context.Context, name string) (Project, bool, err
 	if err := validateName(name); err != nil {
 		return item, false, err
 	}
-	err := p.db.QueryRowContext(ctx, "SELECT template_id,latest_version,has_updates,deployment_relations_verified,problem FROM project_templates WHERE template_name=?", name).Scan(&item.ID, &item.Latest, &item.Updates, &item.Verified, &item.Problem)
+	err := p.db.QueryRowContext(ctx, "SELECT template_id,template_name,latest_version,has_updates,deployment_relations_verified,problem FROM project_templates WHERE "+selector(name), name).Scan(&item.ID, &item.Name, &item.Latest, &item.Updates, &item.Verified, &item.Problem)
 	known := err == nil
 	item.indexed = known
 	if !known && !errors.Is(err, sql.ErrNoRows) {
 		return item, false, err
+	}
+	if isID(name) && !known {
+		item.Missing = true
+		return item, false, nil
 	}
 	dir := p.dir(name)
 	_, _, err = checkNode(dir, true, p.mount)
@@ -243,7 +285,7 @@ func (p *Projects) project(ctx context.Context, name string) (Project, bool, err
 		if err != nil {
 			return item, known, err
 		}
-		if !slices.ContainsFunc(entries, func(d os.DirEntry) bool { return d.Name() == name }) {
+		if !slices.ContainsFunc(entries, func(d os.DirEntry) bool { return d.Name() == filepath.Base(dir) }) {
 			return item, known, conflict("name_mismatch")
 		}
 	}
@@ -271,7 +313,7 @@ func (p *Projects) List(ctx context.Context) ([]Project, error) {
 			item.Problem = "unsafe_directory"
 		}
 		p.mu.Lock()
-		if p.blocked[gateName(name)] != "" {
+		if p.blocked[gateName(name)] != "" || p.blocked[gateName(item.ID)] != "" {
 			item.Problem = "recovery_required"
 		}
 		p.mu.Unlock()

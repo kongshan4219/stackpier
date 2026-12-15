@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, expect
-from browser_trust_fixture import backend, build
+from browser_trust_fixture import backend, build, template_dir
 
 BASE = "project-templates"
 RESERVED = (".history", ".stackpier-scan", ".stackpier-lock", ".pruned", "version.json")
@@ -35,7 +35,8 @@ def multipart(meta, parts, *, manifest_index=0):
 
 
 async def check_api(root, api):
-    folder = root / "data/artifacts/上传"
+    label = "上传"
+    folder = template_dir(root, label)
     entries = [dict(path=name, type="directory") for name in ("config", "子目录", "子目录/空")]
     files = {"config/app": b"one", "子目录/app": b"two", ".env": b"", ".dockerignore": b"skip"}
     entries += [dict(path=name, type="file", file_index=i) for i, name in enumerate(files)]
@@ -56,25 +57,30 @@ async def check_api(root, api):
             return result["error"]
         return result["data"]
 
-    meta = dict(template_name=folder.name, upload_token=await preview(folder.name), entries=entries)
+    meta = dict(template_name=label, upload_token=await preview(label), entries=entries)
     uploaded = await upload(meta, parts, 200)
-    assert inventory(folder) == {**files, "config": None, "子目录": None, "子目录/空": None}
+    folder = template_dir(root, label)
+    assert folder.name == uploaded["template_id"]
+    expected = inventory(folder)
+    assert expected.pop(".history") is None
+    expected.pop(".history/template.json")
+    assert expected == {**files, "config": None, "子目录": None, "子目录/空": None}
     assert not uploaded["auto_scan"] and not uploaded["latest_version"]
     path = BASE + "/" + folder.name
     scan = await api.post(path + "/scan")
     assert scan.status == 202
     op = await wait_operation(api, (await scan.json())["data"]["operation_id"])
-    assert op["items"] == [dict(template_name=folder.name, result="registered")]
+    assert op["items"] == [dict(template_name=label, result="registered")]
     item, = (await (await api.get(BASE)).json())["data"]
     version = str(item["latest_version"])
     disk = json.loads((folder / ".history" / version / "version.json").read_bytes())
     manifest = (await (await api.get(path + "/versions/" + version)).json())["data"]
-    assert manifest == disk and uploaded["template_name"] == item["template_name"] == disk["template_name"] == folder.name
+    assert manifest == disk and uploaded["template_name"] == item["template_name"] == disk["template_name"] == label
     assert all(e["mode"] == (0o644 if e["type"] == "file" else 0o755) for e in disk["entries"])
     (folder / ".stackpier-scan").touch()
     (folder / "local").write_bytes(b"preserve")
     before = inventory(folder)
-    meta.update(upload_token=await preview(folder.name))
+    meta.update(upload_token=await preview(label))
     await upload(meta, parts, 400)
     meta["confirm_overwrite"] = True
     for token in ("", "invalid", await preview("other")):
@@ -101,9 +107,9 @@ async def check_api(root, api):
     other.mkdir()
     (other / "app").write_bytes(b"fixture")
     wrong = (await (await api.post(BASE + "/other/delete-preview")).json())["data"]
-    for name, token in ((folder.name, ""), (folder.name, wrong["delete_token"]),
-                        (folder.name, meta["upload_token"]), ("Other", wrong["delete_token"])):
-        r = await api.delete(BASE + "/" + (other.name if name == "Other" else folder.name),
+    for name, token in ((label, ""), (label, wrong["delete_token"]),
+                        (label, meta["upload_token"]), ("Other", wrong["delete_token"])):
+        r = await api.delete(BASE + "/" + (other.name if name == "Other" else label),
                              data=dict(confirm_template_name=name, delete_token=token))
         assert r.status == 400 and inventory(folder) == before and (other / "app").exists()
     assert check["delete_token"]
@@ -157,7 +163,6 @@ async def check_web(root, api, page):
         yield {name:'app', kind:'file', getFile:async () => new File(['content'], 'app')}
       }})
     }""")
-    folder = root / "data/artifacts/demo"
 
     async def select():
         await button("上传目录").click()
@@ -183,6 +188,7 @@ async def check_web(root, api, page):
         await expect(page.get_by_role("dialog")).to_have_count(0)
 
     await replace(False)
+    folder = template_dir(root)
     await replace(True)
     checkbox = page.locator("article.project-row").filter(has_text="demo").get_by_role("checkbox")
     async with page.expect_response(lambda r: r.request.method == "PATCH" and r.status == 200):
@@ -255,7 +261,7 @@ async def check_scans(root, api, page, url, key):
 
     one = await reopen("立即扫描", "/d-same/scan", "d-same")
     assert one["counts"]["registered"] == 1
-    cleanup = await reopen("清理历史版本", "/d-same/cleanup", "d-same")
+    cleanup = await reopen("清理历史版本", "/" + template_dir(root, "d-same").name + "/cleanup", "d-same")
     assert cleanup["status"] == "deferred"
     preview = await api.post(BASE + "/upload-preview", data=dict(template_name="c-copy"))
     token = (await preview.json())["data"]["upload_token"]
@@ -296,12 +302,11 @@ async def check_scans(root, api, page, url, key):
                 unreadable.chmod(0o600)
     assert len({op["operation_id"] for op in (one, cleanup, all_items)}) == 3
     assert (await (await api.get("tasks")).json())["data"] == []
-    assert (base / "c-copy/app").read_bytes() == b"original"
+    assert (template_dir(root, "c-copy") / "app").read_bytes() == b"original"
     print("415, 416: all three original operation IDs recovered, 5/5 scan reasons and no workload tasks passed")
 
 
 async def limits(root, api, url, key, size):
-    folder = root / "data/artifacts/boundary"
 
     def send(meta, extra):
         # Stream the large part without allocating a GiB or buffering it in Playwright.
@@ -330,6 +335,7 @@ async def limits(root, api, url, key, size):
                     confirm_overwrite=True, entries=[dict(path=n, type="file", file_index=i) for i, n in enumerate("ab")])
         status = await asyncio.to_thread(send, meta, extra)
         assert status == (413 if extra else 200), status
+        folder = template_dir(root, "boundary")
         assert (folder / "a").stat().st_size == size - 1 and (folder / "b").read_bytes() == b"B"
         assert not list((root / "data").glob("*/upload-*"))
     (folder / "b").write_bytes(b"BB")

@@ -20,6 +20,16 @@ BACKEND = WEB.parent
 LOOPBACK = '127.0.0.1'
 
 
+def template_dir(root, name="demo"):
+    base = root / "data/artifacts"
+    for binding in base.glob("*/.history/template.json"):
+        data = json.loads(binding.read_bytes())
+        folder = binding.parent.parent
+        if data["template_name"] == name and data["template_id"] == folder.name:
+            return folder
+    return base / name
+
+
 def build(root):
     if candidate := os.getenv('STACKPIER_TEST_BINARY'):
         # A release check must never start the original executable alongside

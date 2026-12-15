@@ -154,11 +154,11 @@ func TestM6CleanupProtectsReferencesAndRechecksScope(t *testing.T) {
 	p, vs := cleanupFixture(t)
 	ctx := t.Context()
 	_, err := p.db.Exec(`INSERT INTO servers(id,name,host,username,auth_type,ssh_secret,created_at,updated_at) VALUES('a','a','a','root','password','test','','');
- INSERT INTO workloads(id,server_id,template_name,slug,name,type,spec_json,desired_state,created_at,updated_at) VALUES('w','a','demo','app','demo','binary','{}','running','','');
- INSERT INTO tasks(id,server_id,workload_id,template_name,status,action,created_at) VALUES('t','a','w','demo','pending','deploy','');
- INSERT INTO task_version_refs VALUES('t','demo',?)`, vs[1].Number)
+ INSERT INTO workloads(id,server_id,template_id,slug,name,type,spec_json,desired_state,created_at,updated_at) VALUES('w','a',(SELECT template_id FROM project_templates WHERE template_name='demo'),'app','demo','binary','{}','running','','');
+ INSERT INTO tasks(id,server_id,workload_id,template_id,status,action,created_at) VALUES('t','a','w',(SELECT template_id FROM project_templates WHERE template_name='demo'),'pending','deploy','');
+ INSERT INTO task_version_refs VALUES('t',(SELECT template_id FROM project_templates WHERE template_name='demo'),?)`, vs[1].Number)
 	requireProjectOK(t, err)
-	_, err = p.db.Exec(`INSERT INTO recovery_version_refs VALUES('w','demo',?)`, vs[2].Number)
+	_, err = p.db.Exec(`INSERT INTO recovery_version_refs VALUES('w',(SELECT template_id FROM project_templates WHERE template_name='demo'),?)`, vs[2].Number)
 	requireProjectOK(t, err)
 	check := p.boundary
 	p.SetHistoryCheck(func(ctx context.Context, name string) (int64, string) {

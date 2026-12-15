@@ -79,7 +79,11 @@ func (p *Projects) Upload(ctx context.Context, reader *multipart.Reader) (Projec
 	if err = op.save("receiving"); err != nil {
 		return Project{}, err
 	}
+	committed := false
 	defer func() {
+		if committed {
+			return
+		}
 		if e := p.recoverUpload(&op); e != nil {
 			p.block(name)
 		}
@@ -112,6 +116,10 @@ func (p *Projects) Upload(ctx context.Context, reader *multipart.Reader) (Projec
 	if err = p.replace(ctx, &op); err != nil {
 		return Project{}, err
 	}
+	if err = p.recoverUpload(&op); err != nil {
+		return Project{}, err
+	}
+	committed = true
 	if err = p.index(ctx, name, initial.History, nil); err != nil {
 		return Project{}, err
 	}

@@ -47,12 +47,12 @@ it("模板可单独查看有更新的目录，再清空组合筛选", async () =
   expect(screen.getByText("old")).toBeTruthy();
 });
 
-it("改名按原目录和 ID 提交，冲突时保留输入，成功后按新名称打开", async () => {
+it("改名按 UUID 提交，冲突时保留输入，成功后按新名称打开", async () => {
   const template = { template_name: "原 名", template_id: "fixed", deployment_relations_verified: true };
   const attempts: RequestInit[] = [];
   render(<ProjectsPage api={mockApi((path, options) => {
     if (path === "/project-templates") return [{ ...template }];
-    if (path !== "/project-templates/" + encodeURIComponent("原 名")) throw new Error(path);
+    if (path !== "/project-templates/fixed") throw new Error(path);
     attempts.push(options);
     if (attempts.length === 1) throw new Error("名称已被占用");
     template.template_name = "新名";
@@ -69,9 +69,9 @@ it("改名按原目录和 ID 提交，冲突时保留输入，成功后按新名
   fireEvent.change(input, { target: { value: "新名" } });
   fireEvent.click(save);
   const link = await screen.findByRole("link", { name: "新名" });
-  expect(link.getAttribute("href")).toBe("#/project-templates/" + encodeURIComponent("新名"));
+  expect(link.getAttribute("href")).toBe("#/project-templates/fixed");
   expect(attempts[1].method).toBe("PATCH");
-  expect(JSON.parse(String(attempts[1].body))).toEqual({ template_name: "新名", template_id: "fixed" });
+  expect(JSON.parse(String(attempts[1].body))).toEqual({ template_name: "新名" });
 });
 
 it("keeps history cleanup available while a template lock stops scans", async () => {

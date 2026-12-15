@@ -133,8 +133,9 @@ func TestM6ProjectLifecycle(t *testing.T) {
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatal("failed upload created a template")
 	}
-	upload("app", "v1", false, 200)
-	if _, err := os.Stat(filepath.Join(root, ".history")); !os.IsNotExist(err) {
+	uploaded := upload("app", "v1", false, 200)["data"].(map[string]any)
+	root = filepath.Join(dir, "projects", uploaded["template_id"].(string))
+	if uploaded["latest_version"] != nil {
 		t.Fatal("upload registered automatically")
 	}
 	if preview()["requires_overwrite_confirmation"] != true {

@@ -273,3 +273,11 @@ it("旧版更新服务不可管理备份，仍可检查正式版", async () => {
   await screen.findByText(/请管理员重新运行安装脚本/);
   await screen.findByText(release.notes);
 });
+
+it("跨版本升级前明确提示不可回滚", async () => {
+  const api = mockApi(path => path.endsWith("/latest") ? { ...release, version: "v0.6.0" } : { ...status, current_version: "v0.5.0" });
+  render(<SystemUpdatePage api={api} refresh={0} />);
+  await screen.findByText("v0.6.0");
+  await click("立即升级");
+  expect(screen.getByRole("dialog").textContent).toMatch(/跨版本升级.*不能回滚/);
+});

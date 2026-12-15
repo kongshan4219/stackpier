@@ -16,7 +16,7 @@ import tempfile
 import asyncssh
 from playwright.async_api import async_playwright, expect
 
-from browser_trust_fixture import backend, build, BACKEND, WEB
+from browser_trust_fixture import backend, build, BACKEND, WEB, template_dir
 from deletion_fixture import open_deletion, submit_deletion
 
 
@@ -153,7 +153,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
         return await poll("template-operations/" + op["operation_id"])
 
     async def register(name, version):
-        dest = root / "data/artifacts" / name
+        dest = template_dir(root, name)
         if not dest.exists():
             shutil.copytree(BACKEND / "test-artifacts" / name, dest)
             for script in dest.glob("*.sh"):
@@ -210,13 +210,12 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
     async def retained_pair():
         # Both servers have the same slug, but distinct data at the same path.
         name = "retained"
-        source = root / "data/artifacts" / name
+        source = template_dir(root, name)
         shutil.copytree(BACKEND / "test-artifacts/binary", source)
         script = source / "heartbeat.sh"
         script.write_bytes(script.read_bytes().replace(b"\r\n", b"\n"))
         instance = f"{folder}/workloads/{run}pair"
         data = instance + "/project/uploads/a.jpg"
-        history = source / ".history"
         versions, paths = [], []
 
         async def protected(expected):
@@ -239,6 +238,8 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
             if i == 4:
                 (source / "uploads").rmdir()
             versions.append(await register(name, i))
+            source = template_dir(root, name)
+            history = source / ".history"
             if i in (2, 4):
                 which = "A" if i == 2 else "B"
                 conn = ssh[len(paths)]
@@ -300,7 +301,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
                     a = path
                 else:
                     b = path
-        history = root / "data/artifacts/binary/.history"
+        history = template_dir(root, "binary") / ".history"
         manifests = [(history / str(v) / "version.json").read_bytes() for v in versions]
         relay.disconnect()
         api, url = await start(restore=True)
@@ -414,7 +415,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
             await action(path, "deploy")
             await ssh[1].run(f"grep -qx retained {check} && test -f {instance}/state/version.json", check=True)
             if name == "dockerfile":
-                dest = root / "data/artifacts/dockerfile/compose.yaml"
+                dest = template_dir(root, "dockerfile") / "compose.yaml"
                 direct = (BACKEND / "test-artifacts/docker-compose/compose.yaml").read_text().splitlines()[1:]
                 with dest.open("a") as f:
                     f.write("\n".join(direct) + "\n")
@@ -444,7 +445,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
         c = ssh[1]
         paths = []
         for name in ("neighbor", "waiting"):
-            template = root / "data/artifacts" / name
+            template = template_dir(root, name)
             template.mkdir()
             service = dict(image="busybox:1.37.0", pull_policy="never",
                            command=["/bin/sh", "-ec", f"echo {name}; exec sleep 900"])
@@ -773,7 +774,7 @@ test -x {instance}/project/heartbeat.sh""", check=True)
         await action(keep, "remove", {"remove_mode": "keep_data"})
         await draft("B", "binary", "draft")
         await register("docker-compose", 6)
-        compose = root / "data/artifacts/docker-compose/compose.yaml"
+        compose = template_dir(root, "docker-compose") / "compose.yaml"
         content = compose.read_text().replace("    volumes:\n", f"    volumes:\n      - data:/data\n      - {ext}:/outside:ro\n")
         compose.write_text(content + "\nvolumes:\n  data: {}\n")
         await register("docker-compose", 7)

@@ -84,10 +84,15 @@ func (p *Projects) historyFrom(ctx context.Context, name, dir string, from int64
 		for _, d := range dirs {
 			if d.Name() == bindingFile {
 				h.Binding, err = p.readBinding(base)
-				if err != nil || h.Binding == nil || h.Binding.Name != name {
+				if err != nil || h.Binding == nil || (h.Binding.Name != name && h.Binding.ID != name) {
 					return h, conflict("history_conflict")
 				}
 				h.templateID = h.Binding.ID
+				info, e := d.Info()
+				if e != nil {
+					return h, e
+				}
+				h.Bytes += info.Size()
 				continue
 			}
 			n, e := strconv.ParseInt(d.Name(), 10, 64)
@@ -101,7 +106,11 @@ func (p *Projects) historyFrom(ctx context.Context, name, dir string, from int64
 		return h, err
 	}
 
-	rows, err := p.db.QueryContext(ctx, "SELECT version,manifest_sha256,state FROM template_versions WHERE template_name=? ORDER BY version", name)
+	key, err := p.templateKey(ctx, name)
+	if err != nil {
+		return h, err
+	}
+	rows, err := p.db.QueryContext(ctx, "SELECT version,manifest_sha256,state FROM template_versions WHERE template_id=? ORDER BY version", key)
 	if err != nil {
 		return h, err
 	}
@@ -134,10 +143,13 @@ func (p *Projects) historyFrom(ctx context.Context, name, dir string, from int64
 	}
 	var latest sql.NullInt64
 	var indexedID string
-	if err = p.db.QueryRowContext(ctx, "SELECT max(latest_version),coalesce(max(template_id),'') FROM project_templates WHERE template_name=?", name).Scan(&latest, &indexedID); err != nil {
+	if err = p.db.QueryRowContext(ctx, "SELECT max(latest_version),coalesce(max(template_id),'') FROM project_templates WHERE template_id=?", key).Scan(&latest, &indexedID); err != nil {
 		return h, err
 	}
 	if indexedID != "" {
+		if filepath.Base(dir) == indexedID && (h.Binding == nil || h.Binding.Layout != 1) {
+			return h, conflict("history_conflict")
+		}
 		if h.templateID != "" && indexedID != h.templateID {
 			return h, conflict("history_conflict")
 		}
@@ -229,7 +241,7 @@ func (h *history) owns(name string, v Version) bool {
 		return false
 	}
 	h.templateID = v.TemplateID
-	return v.Name == name || h.Binding != nil && v.Number <= h.Binding.Through && validateName(v.Name) == nil
+	return v.Name == name || h.Binding != nil && (h.Binding.Name == v.Name || v.Number <= h.Binding.Through && validateName(v.Name) == nil)
 }
 
 func (p *Projects) recoverIndex(ctx context.Context, name string) error {
@@ -251,6 +263,13 @@ func (p *Projects) recoverIndex(ctx context.Context, name string) error {
 // Only a freshly created template with no preexisting history starts verified.
 // Rebuilding an index never clears a prior restriction on deployment relations.
 func (p *Projects) index(ctx context.Context, name string, h history, finish func(*sql.Tx) error) error {
+	id, label, err := p.ensureDirectory(ctx, name, h)
+	if err != nil {
+		return err
+	}
+	if p.staging {
+		return nil
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -260,23 +279,19 @@ func (p *Projects) index(ctx context.Context, name string, h history, finish fun
 	if v := h.latest(); v != nil {
 		latest = &v.Number
 	}
-	id := h.templateID
-	if id == "" {
-		id = uuid.NewString()
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO project_templates(template_name,template_id,latest_version,deployment_relations_verified)
- VALUES(?,?,?,?) ON CONFLICT(template_name) DO UPDATE SET latest_version=excluded.latest_version,directory_missing=0,problem=''`, name, id, latest, latest == nil); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO project_templates(template_id,template_name,latest_version,deployment_relations_verified)
+ VALUES(?,?,?,?) ON CONFLICT(template_id) DO UPDATE SET latest_version=excluded.latest_version,directory_missing=0,legacy_directory=0,problem=''`, id, label, latest, latest == nil); err != nil {
 		return err
 	}
 	for _, v := range h.Versions {
-		_, err = tx.ExecContext(ctx, `INSERT INTO template_versions(template_name,version,previous_version,manifest_sha256,state) VALUES(?,?,?,?,?)
- ON CONFLICT(template_name,version) DO UPDATE SET state=excluded.state`, name, v.Number, v.manifest.Previous, v.Digest, v.State)
+		_, err = tx.ExecContext(ctx, `INSERT INTO template_versions(template_id,version,previous_version,manifest_sha256,state) VALUES(?,?,?,?,?)
+ ON CONFLICT(template_id,version) DO UPDATE SET state=excluded.state`, id, v.Number, v.manifest.Previous, v.Digest, v.State)
 		if err != nil {
 			return err
 		}
 	}
 	if finish != nil {
-		if _, err = tx.ExecContext(ctx, "UPDATE project_templates SET has_updates=0 WHERE template_name=?", name); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE project_templates SET has_updates=0 WHERE template_id=?", id); err != nil {
 			return err
 		}
 		if err = finish(tx); err != nil {
@@ -338,6 +353,14 @@ func (p *Projects) register(ctx context.Context, name, operation string, finish 
 	if err = p.index(ctx, name, h, nil); err != nil {
 		return err
 	}
+	// Directory import may have introduced the binding and history directory.
+	if h.Binding == nil || h.Binding.Layout == 0 {
+		before, err = p.inspect(ctx, name)
+		if err != nil {
+			return err
+		}
+		h = before.History
+	}
 	if !before.changed() {
 		return p.index(ctx, name, h, func(tx *sql.Tx) error { return finish(tx, "unchanged") })
 	}
@@ -355,10 +378,10 @@ func (p *Projects) register(ctx context.Context, name, operation string, finish 
 	if fingerprint(copied) != fingerprint(before.Work) {
 		return conflict("content_changed")
 	}
-	if err = p.db.QueryRowContext(ctx, "SELECT template_id FROM project_templates WHERE template_name=?", name).Scan(&item.ID); err != nil {
+	if item, _, err = p.project(ctx, name); err != nil {
 		return err
 	}
-	version := Version{TemplateID: item.ID, Name: name, Number: time.Now().UnixMilli(), Entries: copied.Entries}
+	version := Version{TemplateID: item.ID, Name: item.Name, Number: time.Now().UnixMilli(), Entries: copied.Entries}
 	if last := h.latest(); last != nil {
 		version.Previous = &last.Number
 		version.Number = max(version.Number, last.Number+1)

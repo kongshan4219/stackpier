@@ -34,6 +34,13 @@ var stamp = regexp.MustCompile("(?m)^release_version='([^'\\n]*)'$")
 
 var versionPattern = regexp.MustCompile(`^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-pre)?$`)
 
+const RollbackRestriction = "v0.6.0 跨版本升级已变更模板存储格式，不能回滚到 v0.6.0 之前的版本。"
+
+// CompatibleRestore excludes versions that interpret a directory name as a template identity.
+func CompatibleRestore(version string) bool {
+	return versionPattern.MatchString(version) && !Newer(version, "v0.6.0")
+}
+
 // Newer applies the same stable-release policy at the HTTP and privileged boundaries.
 func Newer(current, target string) bool {
 	a, b := versionPattern.FindStringSubmatch(current), versionPattern.FindStringSubmatch(target)

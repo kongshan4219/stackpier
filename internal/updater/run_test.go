@@ -173,3 +173,11 @@ func TestLatestAndVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestCompatibleRestore(t *testing.T) {
+	for version, want := range map[string]bool{"": false, "v0.5.0": false, "v0.5.99": false, "v0.6.0-pre": false, "v0.6.0": true, "v0.6.1": true, "v0.10.0": true, "v1.0.0": true, "unknown": false} {
+		if CompatibleRestore(version) != want {
+			t.Errorf("restore %q: want %v", version, want)
+		}
+	}
+}

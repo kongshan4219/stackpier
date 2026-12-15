@@ -140,7 +140,7 @@ func (d *Deletions) preview(ctx context.Context, tx *sql.Tx, id string) (DeleteP
 	if err != nil {
 		return p, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,slug,type,template_name,config_revision,observed_state,deployed_version,synced_version,
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,slug,type,(SELECT template_name FROM project_templates WHERE template_id=workloads.template_id),config_revision,observed_state,deployed_version,synced_version,
  remote_touched<>0 OR deployed_version IS NOT NULL OR coalesce(json_extract(runtime_json,'$.Intent'),'')<>'',
  coalesce(json_extract(runtime_json,'$.Removed'),0), json_array(deployed_revision,compose_endpoint,compose_engine_id,json_extract(runtime_json,'$.ReleaseHash'),json_extract(runtime_json,'$.PlanHash'))
  FROM workloads WHERE server_id=? ORDER BY slug,id`, id)

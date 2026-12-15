@@ -79,8 +79,15 @@ func projectFixtureWithHost(t *testing.T, host remote.Executor, cfg config.Confi
 	b.add("one", "v1")
 	return b
 }
+func (b *binaryAPI) templatePath(name string) string {
+	var idDir string
+	if err := b.db.QueryRow("SELECT template_id FROM project_templates WHERE template_name=?", name).Scan(&idDir); err != nil {
+		idDir = name
+	}
+	return filepath.Join(b.root, idDir)
+}
 func (b *binaryAPI) add(name, data string) {
-	dir := filepath.Join(b.root, name, "bin")
+	dir := filepath.Join(b.templatePath(name), "bin")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		b.t.Fatal(err)
 	}
@@ -220,7 +227,7 @@ func TestAdmissionRefusesVersionClaimedForCleanup(t *testing.T) {
 	// preview but before task binding. Even the task insert must roll back.
 	for _, state := range []string{"planned", "incomplete"} {
 		if _, err := b.db.Exec(`CREATE TRIGGER claim_snapshot AFTER INSERT ON tasks
- BEGIN UPDATE template_versions SET state='` + state + `' WHERE template_name='one'; END`); err != nil {
+ BEGIN UPDATE template_versions SET state='` + state + `' WHERE template_id=(SELECT template_id FROM project_templates WHERE template_name='one'); END`); err != nil {
 			t.Fatal(err)
 		}
 		out := b.call("POST", path+"/actions/deploy", body, 409)

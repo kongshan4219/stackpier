@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/updater"
 )
 
 const backupsPath = updatePath + "/backups"
@@ -70,6 +71,10 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, invalidParameter("version"))
 			return
 		}
+		if !updater.CompatibleRestore(input.Version) {
+			WriteError(w, apperr.New(409, apperr.CodeConflict, updater.RollbackRestriction, nil))
+			return
+		}
 		req.Action, req.Version = "restore", input.Version
 	} else {
 		if err := requireEmptyBody(w, r); err != nil {
@@ -105,6 +110,13 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 		op := reply.Operation
 		switch {
 		case req.Action == "list" && reply.Backups != nil:
+			for j := range reply.Backups {
+				b := &reply.Backups[j]
+				if !updater.CompatibleRestore(b.Version) {
+					b.CanRestore = false
+					b.Reason = updater.RollbackRestriction
+				}
+			}
 			WriteData(w, 200, reply.Backups)
 		case req.Action == "delete" && reply.Deleted == req.ID:
 			WriteData(w, 200, map[string]string{"id": req.ID})

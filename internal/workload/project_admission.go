@@ -46,7 +46,7 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 	if err != nil {
 		return none, err
 	}
-	if w.TemplateIdentity == "migrating" || o.workloads.templates.Renaming(w.TemplateName) {
+	if w.TemplateIdentity == "migrating" {
 		return none, projectConflict("template_busy")
 	}
 	release, err := o.servers.Observe(ctx, w.ServerID)
@@ -128,7 +128,7 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 			if err != nil {
 				return err
 			}
-			if live.TemplateIdentity == "migrating" || o.workloads.templates.Renaming(live.TemplateName) {
+			if live.TemplateIdentity == "migrating" {
 				return projectConflict("template_busy")
 			}
 			if live.ConfigRevision != w.ConfigRevision || live.TemplateName != w.TemplateName || live.TemplateID != w.TemplateID || live.TemplateIdentity != w.TemplateIdentity || live.Touched != w.Touched || live.Runtime.blockReason() != w.Runtime.blockReason() || objectHash(live.Runtime) != objectHash(w.Runtime) {
@@ -142,7 +142,7 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 			if host != ref.Target.Host || port != ref.Target.Port || root != ref.ManagedRoot {
 				return stalePreview()
 			}
-			if _, err = tx.ExecContext(ctx, "UPDATE tasks SET template_name=?,target_version=nullif(?,0),config_revision=? WHERE id=?", w.TemplateName, input.Target, input.Revision, taskID); err != nil {
+			if _, err = tx.ExecContext(ctx, "UPDATE tasks SET template_name=?,template_id=?,target_version=nullif(?,0),config_revision=? WHERE id=?", w.TemplateName, w.TemplateID, input.Target, input.Revision, taskID); err != nil {
 				return err
 			}
 			if plan != nil {
@@ -150,8 +150,8 @@ func (o *Operations) AdmitProject(ctx context.Context, id, action string, fields
 					return stalePreview()
 				}
 				for _, v := range plan.Versions {
-					res, err := tx.ExecContext(ctx, `INSERT INTO task_version_refs(task_id,template_name,version)
-    SELECT ?,template_name,version FROM template_versions WHERE template_name=? AND version=? AND state='complete'`, taskID, w.TemplateName, v)
+					res, err := tx.ExecContext(ctx, `INSERT INTO task_version_refs(task_id,template_id,version)
+    SELECT ?,template_id,version FROM template_versions WHERE template_id=? AND version=? AND state='complete'`, taskID, w.TemplateID, v)
 					if err != nil {
 						return err
 					}

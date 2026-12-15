@@ -16,7 +16,7 @@ async function readDestinations(api: Api, signal: AbortSignal) {
       path: "workloads/" + encodeURIComponent(w.id), title: w.name, note: w.slug, icon: "layers",
     }))),
     api<Project[]>("/project-templates", { signal }).then(({ data }) => data.map(t => ({
-      path: "project-templates/" + encodeURIComponent(t.template_name), title: t.template_name, note: "项目模板", icon: "package",
+      path: "project-templates/" + encodeURIComponent(t.template_id ?? t.template_name), title: t.template_name, note: "项目模板", icon: "package",
     }))),
   ]);
   return {

@@ -7,7 +7,7 @@ import secrets
 import tempfile
 
 from playwright.async_api import async_playwright, expect
-from browser_trust_fixture import backend
+from browser_trust_fixture import backend, template_dir
 
 
 async def edit_files(page, template):
@@ -233,6 +233,8 @@ async def exercise(page, url, key, root):
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     await button("立即扫描").click()
     await expect(page.get_by_text("最新登记版 ", exact=False)).to_be_visible()
+    template, = (root / "data/artifacts").iterdir()
+    assert len(template.name) == 36
     rename = button("重命名模板 example")
     await rename.click()
     await page.keyboard.press("Escape")
@@ -241,7 +243,7 @@ async def exercise(page, url, key, root):
     name = page.get_by_label("新模板名称")
     await name.fill("../无效目录")
     await name.press("Enter")
-    await expect(page.get_by_role("alert")).to_contain_text("有效的目录名")
+    await expect(page.get_by_role("alert")).to_contain_text("有效的模板名称")
     await page.emulate_media(color_scheme="dark")
     await name.fill("长名称" * 28)
     assert await page.get_by_role("dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -252,7 +254,7 @@ async def exercise(page, url, key, root):
     await page.reload()
     await page.emulate_media(color_scheme="light")
     await expect(page.get_by_role("link", name="订单服务", exact=True)).to_be_visible()
-    assert (root / "data/artifacts/订单服务/.env").read_text() == "fixture"
+    assert (template / ".env").read_text() == "fixture"
     assert not (root / "data/artifacts/example").exists()
     await page.get_by_role("link", name="版本历史").click()
     for entry in (".env", "nested/empty/"):
@@ -261,7 +263,7 @@ async def exercise(page, url, key, root):
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     await page.set_viewport_size({"width": 1280, "height": 800})
     await page.get_by_role("link", name="返回列表").click()
-    await edit_files(page, root / "data/artifacts/订单服务")
+    await edit_files(page, template)
     await button("删除模板 订单服务").click()
     await expect(button("确认删除")).to_be_disabled()
     await page.get_by_label("输入完整模板名称以确认").fill("订单服务")
@@ -301,7 +303,7 @@ async def exercise(page, url, key, root):
     await button("新建工作负载").click()
     await expect(page.locator(".project-progress")).to_contain_text("worker · 已登记")
     assert len(scans) == 1 and len(polls) >= 2 and all(p.endswith("/" + operation) for p in polls)
-    await page.get_by_role("combobox", name="项目模板", exact=True).select_option("worker")
+    await page.get_by_role("combobox", name="项目模板", exact=True).select_option(template_dir(root, "worker").name)
     await button("展开目录 ops").click()
     await button("设为工作目录 ops/bin").click()
     await button("展开目录 ops/bin").click()

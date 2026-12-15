@@ -198,6 +198,20 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	}
 	defer func() { runErr = errors.Join(runErr, workloads.Projects.Shutdown()) }()
 	defer workloads.Deletions.Close()
+	// Before the supervisor commits, serve its probes without ever moving a
+	// template that an automatically restored older binary still needs.
+	pending := filepath.Join(filepath.Dir(opts.configPath), ".pending-upgrade")
+	_, markerErr := os.Lstat(pending)
+	if markerErr != nil && !os.IsNotExist(markerErr) {
+		return markerErr
+	}
+	staging := markerErr == nil && !verifyRestore
+	ready := make(chan struct{})
+	if staging {
+		workloads.Projects.DeferMigration()
+	} else {
+		close(ready)
+	}
 	if err := workloads.Start(ctx); err != nil {
 		return fmt.Errorf("initialize workloads: %w", err)
 	}
@@ -229,7 +243,14 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	refreshDone := make(chan struct{})
-	go func() { defer close(refreshDone); workloads.RunRefresh(bgCtx) }()
+	go func() {
+		defer close(refreshDone)
+		select {
+		case <-ready:
+			workloads.RunRefresh(bgCtx)
+		case <-bgCtx.Done():
+		}
+	}()
 	monitorDone := make(chan struct{})
 	monitorStopped := false
 	stopMonitor := func() {
@@ -248,7 +269,17 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	defer stopMonitor()
 
 	srv := &http.Server{
-		Handler:           webui.Handler(handler),
+		Handler: webui.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-ready:
+			default:
+				if r.URL.Path != "/api/v1/health" && r.URL.Path != "/api/v1/auth/verify" {
+					http.Error(w, "项目模板正在迁移，请稍后重试", http.StatusServiceUnavailable)
+					return
+				}
+			}
+			handler.ServeHTTP(w, r)
+		})),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
@@ -266,6 +297,26 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		opts.onListen(boundAddr)
 	}
 
+	if staging {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			if _, err = os.Lstat(pending); os.IsNotExist(err) {
+				if err = workloads.Projects.CompleteMigration(ctx); err != nil {
+					_ = srv.Close()
+					return fmt.Errorf("迁移项目模板: %w", err)
+				}
+				close(ready)
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-ticker.C:
+			case e := <-serveErrCh:
+				return e
+			}
+		}
+	}
 	stopAdmission := func() {
 		serverSvc.StopProbes()
 		workloads.Tasks.Pause()

@@ -27,7 +27,7 @@ func TestM6PlanRequiresIntermediateVersionAndConfirmedScope(t *testing.T) {
 	end := artifact.Version{Number: 13, Entries: old}
 	chain := []artifact.Version{{Number: 11, Entries: old}, mid, end}
 	n := int64(11)
-	w := Workload{ID: "w", ProjectStatus: ProjectStatus{TemplateName: "x", TemplateIdentity: "legacy", Synced: &n, Deployed: &n, Touched: 1, Runtime: runtimeState{SyncTask: "t"}}}
+	w := Workload{ID: "w", ProjectStatus: ProjectStatus{TemplateName: "renamed", LegacyTemplateName: "x", TemplateIdentity: "legacy", Synced: &n, Deployed: &n, Touched: 1, Runtime: runtimeState{SyncTask: "t"}}}
 	s := driver.Site{Exists: true, Manifest: &driver.RemoteVersion{ID: "w", Task: "t", Template: "x", Version: 11, Entries: old},
 		Entries: append(append([]artifact.Entry{}, old...), artifact.Entry{Path: "cache", Type: "directory"})}
 	p := newPlan(w)
@@ -58,7 +58,7 @@ func TestM6PlanRequiresIntermediateVersionAndConfirmedScope(t *testing.T) {
 
 func TestM6RejectUnknownReleaseAndPlan(t *testing.T) {
 	n := int64(11)
-	w := Workload{ID: "w", ProjectStatus: ProjectStatus{TemplateName: "x", TemplateIdentity: "legacy", Synced: &n, Deployed: &n, Touched: 1, Runtime: runtimeState{SyncTask: "t", ReleaseTask: "t"}}}
+	w := Workload{ID: "w", ProjectStatus: ProjectStatus{TemplateName: "renamed", LegacyTemplateName: "x", TemplateIdentity: "legacy", Synced: &n, Deployed: &n, Touched: 1, Runtime: runtimeState{SyncTask: "t", ReleaseTask: "t"}}}
 	old := []artifact.Entry{{Path: "app", Type: "file", SHA: "1"}}
 	chain := []artifact.Version{{Number: 11, Entries: old}}
 	s := driver.Site{Exists: true, Manifest: &driver.RemoteVersion{ID: "w", Task: "t", Template: "x", Version: 11, Entries: old}, Entries: old}

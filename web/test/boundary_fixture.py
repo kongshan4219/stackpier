@@ -9,7 +9,7 @@ import shutil
 import tempfile
 
 from playwright.async_api import async_playwright, expect
-from browser_trust_fixture import LOOPBACK, backend, build
+from browser_trust_fixture import LOOPBACK, backend, build, template_dir
 
 
 def fixture(name):
@@ -28,8 +28,11 @@ class Lab:
         self.root, self.manager, self.pw, self.browser, self.stack = root, manager, pw, browser, stack
         self.key = secrets.token_hex(32)
         self.db = root / "data/trust.db"
-        self.folder = root / "data/artifacts/demo"
         self.session = AsyncExitStack()
+
+    @property
+    def folder(self):
+        return template_dir(self.root)
 
     async def start(self, *, crash=False):
         self.url = await self.session.enter_async_context(
@@ -74,7 +77,7 @@ class Lab:
         return await self.poll("template-operations/" + item["operation_id"], expect_status)
 
     async def scan(self, value, name="demo"):
-        folder = self.folder.parent / name
+        folder = template_dir(self.root, name)
         folder.mkdir(exist_ok=True)
         (folder / "app").write_text(value)
         op = await self.operation(name=name)

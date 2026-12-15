@@ -10,7 +10,7 @@ import sqlite3
 import tempfile
 
 from playwright.async_api import async_playwright, expect
-from browser_trust_fixture import LOOPBACK, backend, build
+from browser_trust_fixture import LOOPBACK, backend, build, template_dir
 from deletion_fixture import open_deletion, submit_deletion
 
 spec = importlib.util.spec_from_file_location("binary", Path(__file__).with_name("browser-binary.py"))
@@ -128,7 +128,9 @@ async def exercise(root, manager, pw, browser, stack, concurrency):
     url, api = await start()
     template = root / "data/artifacts/demo"
     template.mkdir()
-    versions = [await scan(i) for i in (1, 2)]
+    versions = [await scan(1)]
+    template = template_dir(root)
+    versions.append(await scan(2))
     for host in (a, b):
         host.server = await call("servers", dict(name=host.root.name, host=LOOPBACK, port=host.port, username="root",
                                  auth_type="password", ssh_secret=host.password, monitor_enabled=False), want=201)
@@ -280,7 +282,7 @@ async def exercise(root, manager, pw, browser, stack, concurrency):
 
 
 async def partial_cleanup(page, root, versions, poll, host):
-    history = root / "data/artifacts/demo/.history"
+    history = template_dir(root) / ".history"
     first, partial, untouched = [history / str(v) for v in versions[1:4]]
     manifests = {p: (p / "version.json").read_bytes() for p in (first, partial, untouched)}
     host.checking.clear()
@@ -291,7 +293,7 @@ async def partial_cleanup(page, root, versions, poll, host):
     # and has already been removed when the failure occurs.
     with (partial / "app").open("rb"):
         try:
-            async with page.expect_response(lambda r: r.url.endswith("/demo/cleanup") and r.status == 202) as sent:
+            async with page.expect_response(lambda r: r.url.endswith("/" + template_dir(root).name + "/cleanup") and r.status == 202) as sent:
                 await page.get_by_role("button", name="清理历史版本").click()
             oid = (await (await sent.value).json())["data"]["operation_id"]
             await asyncio.wait_for(host.checking.wait(), 8)
@@ -326,7 +328,7 @@ async def cleanup_progress(page, root, versions, poll):
             WHEN NEW.version={int(versions[2])} AND NEW.state='pruned'
             BEGIN SELECT RAISE(ABORT,'fixture cleanup write failure'); END""")
         try:
-            async with page.expect_response(lambda r: r.url.endswith("/demo/cleanup") and r.status == 202) as response:
+            async with page.expect_response(lambda r: r.url.endswith("/" + template_dir(root).name + "/cleanup") and r.status == 202) as response:
                 await page.get_by_role("button", name="清理历史版本").click()
             operation = (await (await response.value).json())["data"]["operation_id"]
             result = await poll("template-operations/" + operation, "failed")
@@ -341,7 +343,7 @@ async def cleanup_progress(page, root, versions, poll):
     await page.get_by_role("button", name="关闭此结果").click()
     await page.get_by_role("button", name="清理历史版本").click()
     await expect(page.locator(".project-progress")).to_contain_text("清理完成")
-    history = root / "data/artifacts/demo/.history"
+    history = template_dir(root) / ".history"
     assert [v for v in versions if (history / str(v) / ".pruned").exists()] == versions[:4]
     print("Cleanup failure, reopening by operation ID, per-version progress and manual completion passed")
 
@@ -350,7 +352,7 @@ async def template_deletion(page, root, api, host, call, poll):
     app = host.apps["app1"]
     remove = await call(app.path + "/actions/remove", {"remove_mode": "full"}, want=202)
     await poll("tasks/" + remove["task_id"], "succeeded")
-    folder = root / "data/artifacts/demo"
+    folder = template_dir(root)
     template = "project-templates/demo"
     draft = dict(server_id=host.server["id"], name="new draft", slug="app1", type="binary",
                  template_name="demo", desired_state="running", spec_json=dict(executable="app"))
@@ -367,7 +369,7 @@ async def template_deletion(page, root, api, host, call, poll):
             (root / "outside").rename(folder)
         else:
             w = await call("workloads", draft, want=201)
-        async with page.expect_response(lambda r: r.request.method == "DELETE" and r.url.endswith(template)) as response:
+        async with page.expect_response(lambda r: r.request.method == "DELETE" and r.url.endswith("project-templates/" + folder.name)) as response:
             await button("确认删除").click()
         reply = await response.value
         assert reply.status == 409 and (await reply.json())["error"]["details"]["reason"] == "preview_stale"
@@ -391,6 +393,7 @@ async def template_deletion(page, root, api, host, call, poll):
     if folder.exists():
         token = (await call(template + "/delete-preview"))["delete_token"]
         await call(template, dict(confirm_template_name="demo", delete_token=token), "DELETE")
+    folder = template_dir(root)
     folder.mkdir()
     (folder / "app").write_bytes(b"another template")
     op = await call(template + "/scan", want=202)
@@ -405,7 +408,7 @@ async def template_deletion(page, root, api, host, call, poll):
     oid = await submit_deletion(api, host.server)
     await poll("server-deletions/" + oid, "succeeded")
     await call(job, method="GET", want=404)
-    assert (folder / "app").read_bytes() == b"another template"
+    assert (template_dir(root) / "app").read_bytes() == b"another template"
     assert app.calls.count("remove") == 1
     print("Missing directory recovery, new template reference and concurrent deletion protection passed")
 

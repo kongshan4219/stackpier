@@ -120,7 +120,7 @@ func TestTemplateReferenceBlocksEvenDraftOrUninstalled(t *testing.T) {
 		t.Fatal(preview)
 	}
 	_, err = p.db.Exec(`INSERT INTO servers(id,name,host,username,auth_type,ssh_secret,created_at,updated_at) VALUES('s','s','localhost','u','password','test','','');
- INSERT INTO workloads(id,server_id,template_name,slug,name,type,spec_json,desired_state,created_at,updated_at) VALUES('w','s','demo','api','api','binary','{}','stopped','','')`)
+ INSERT INTO workloads(id,server_id,template_id,slug,name,type,spec_json,desired_state,created_at,updated_at) VALUES('w','s',(SELECT template_id FROM project_templates WHERE template_name='demo'),'api','api','binary','{}','stopped','','')`)
 	requireProjectOK(t, err)
 	for _, state := range []string{"unknown", "stopped", "uninstalled"} {
 		_, err = p.db.Exec("UPDATE workloads SET observed_state=?", state)

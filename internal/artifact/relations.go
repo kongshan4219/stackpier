@@ -50,7 +50,7 @@ func relationMembers(ctx context.Context, q scopeReader, name string) (map[strin
  w.server_id,w.slug,w.type,s.host,s.port,s.username,s.managed_root,s.host_key_fingerprint,
  w.compose_endpoint,w.compose_engine_id,w.remote_touched,w.config_revision,w.deployed_revision,
  w.deployed_version,w.synced_version,json_remove(w.runtime_json,'$.Services')) ORDER BY w.id)
- FROM workloads w LEFT JOIN servers s ON s.id=w.server_id WHERE w.template_name=?`, name).Scan(&data)
+ FROM workloads w LEFT JOIN servers s ON s.id=w.server_id WHERE w.template_id=?`, name).Scan(&data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -69,6 +69,7 @@ func relationMembers(ctx context.Context, q scopeReader, name string) (map[strin
 
 type relationTemplate struct {
 	key      string
+	label    string
 	verified bool
 }
 
@@ -85,7 +86,7 @@ func (p *Projects) relationTemplates(ctx context.Context) (map[string]relationTe
 		if err = rows.Scan(&name, &id, &verified); err != nil {
 			return nil, err
 		}
-		templates[name] = relationTemplate{key: checksum([]byte("template_id\x00" + id)), verified: verified}
+		templates[id] = relationTemplate{label: name, key: checksum([]byte("template_id\x00" + id)), verified: verified}
 	}
 	return templates, rows.Err()
 }
@@ -146,7 +147,7 @@ func (p *Projects) openRelations(ctx context.Context) error {
 		proof, known := book.Templates[key]
 		// Import the name-keyed proof from a pre-UUID checkpoint once.
 		if !known {
-			legacy := checksum([]byte(name))
+			legacy := checksum([]byte(template.label))
 			proof, known = book.Templates[legacy]
 			delete(book.Templates, legacy)
 		}
@@ -157,7 +158,7 @@ func (p *Projects) openRelations(ctx context.Context) error {
 		matches := known && proof.Source == book.source && maps.Equal(proof.Required, current)
 		changed := known && (proof.Pending || !interrupted && !matches)
 		if verified && (lost || p.restoreCheck != nil || changed) {
-			if _, err = p.db.ExecContext(ctx, "UPDATE project_templates SET deployment_relations_verified=0 WHERE template_name=?", name); err != nil {
+			if _, err = p.db.ExecContext(ctx, "UPDATE project_templates SET deployment_relations_verified=0 WHERE template_id=?", name); err != nil {
 				return err
 			}
 			verified = false
@@ -205,13 +206,13 @@ func (p *Projects) verifyRelations(ctx context.Context, name, source string, exp
 		return false
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE project_templates SET deployment_relations_verified=1
- WHERE template_name=? AND deployment_relations_verified=0
+ WHERE template_id=? AND deployment_relations_verified=0
  AND (SELECT value FROM system_settings WHERE key='relations-source')=?
- AND NOT EXISTS(SELECT 1 FROM tasks WHERE template_name=? AND status IN ('pending','running'))
- AND NOT EXISTS(SELECT 1 FROM task_version_refs WHERE template_name=?)
- AND NOT EXISTS(SELECT 1 FROM recovery_version_refs WHERE template_name=?)
+ AND NOT EXISTS(SELECT 1 FROM tasks WHERE template_id=? AND status IN ('pending','running'))
+ AND NOT EXISTS(SELECT 1 FROM task_version_refs WHERE template_id=?)
+ AND NOT EXISTS(SELECT 1 FROM recovery_version_refs WHERE template_id=?)
  AND NOT EXISTS(SELECT 1 FROM workloads w JOIN server_deletions d ON d.server_id=w.server_id
-                WHERE w.template_name=? AND d.status='running')`, name, source, name, name, name, name)
+                WHERE w.template_id=? AND d.status='running')`, name, source, name, name, name, name)
 	if err != nil {
 		return false
 	}

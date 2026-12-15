@@ -9,14 +9,14 @@ import sqlite3
 
 from playwright.async_api import expect
 from boundary_fixture import run_cases, templates
-from browser_trust_fixture import LOOPBACK
+from browser_trust_fixture import LOOPBACK, template_dir
 from deletion_fixture import open_deletion, submit_deletion
 
 
 async def relations(lab):
     path = "project-templates/demo"
-    history = lab.folder / ".history"
     v1, v2 = [await lab.scan(str(i)) for i in (1, 2)]
+    history = lab.folder / ".history"
     old = (await lab.call(path + "/delete-preview"))["delete_token"]
     backup = lab.root / "before.db"
     with closing(sqlite3.connect(lab.db)) as db, closing(sqlite3.connect(backup)) as copy:
@@ -49,7 +49,7 @@ async def relations(lab):
         await protected()
         lab.folder.rename(lab.root / "outside")
         await protected()
-        (lab.root / "outside").rename(lab.folder)
+        (lab.root / "outside").rename(history.parent)
         await deferred()
         assert templates.inventory(history) == original
         if source == "rollback":
@@ -267,7 +267,7 @@ async def permissions(lab):
         assert (await lab.call(app.path, method="DELETE", want=409))["code"] == "WORKLOAD_BUSY"
         await stale(token, True)
         for resource, label, action, field in ((host.path, "彻底删除", "确认彻底删除", "delete_token"),
-                ("project-templates/other", "删除模板 other", "确认删除", "delete_token")):
+                ("project-templates/" + template_dir(lab.root, "other").name, "删除模板 other", "确认删除", "delete_token")):
             if resource.startswith("project"):
                 await page.goto(lab.url + "/#/project-templates")
             async with page.expect_response(lambda r: r.url.endswith(resource + "/delete-preview")) as response:
@@ -483,7 +483,7 @@ async def namespace(lab):
 
 
 async def rename(lab):
-    # Optionally create the installation with a pre-UUID M6 executable.
+    # Optionally deploy with a pre-v0.6 M6 executable.
     current = lab.manager
     old = os.getenv("STACKPIER_LEGACY_BINARY")
     if old:
@@ -499,73 +499,56 @@ async def rename(lab):
     prior = await lab.action(app)
     await lab.action(kept)
     await lab.action(kept, "remove", dict(remove_mode="keep_data"))
-    identity = app.dir / "state/identity.json"
+    owners = [instance.dir / "state/identity.json" for instance in (app, kept)]
+    originals = [file.read_bytes() for file in owners]
+    previous_id = (await lab.get("project-templates"))[0].get("template_id")
     if old:
-        assert json.loads(identity.read_bytes())["template_name"] == "demo"
+        assert lab.folder.name == "demo"
         await lab.session.aclose()
         lab.manager = current
         await lab.start()
     template, = await lab.get("project-templates")
-    change = dict(template_id=template["template_id"], template_name="orders")
-    path = "project-templates/demo"
-    original = identity.read_bytes()
-    identity.write_text(json.dumps({**json.loads(original), "workload_id": "foreign"}))
-    await lab.call(path, change, "PATCH", 409)
-    assert lab.folder.is_dir() and json.loads(identity.read_bytes())["workload_id"] == "foreign"
-    identity.write_bytes(original)
+    folder = lab.folder
+    assert folder.name == template["template_id"]
+    path = "project-templates/" + folder.name
+    assert not previous_id or previous_id == folder.name
+    assert [file.read_bytes() for file in owners] == originals
+    backup = lab.root / "before-rename.db"
+    with closing(sqlite3.connect(lab.db)) as db, closing(sqlite3.connect(backup)) as copy:
+        db.backup(copy)
     with closing(sqlite3.connect(lab.db)) as db, db:
         db.execute("UPDATE servers SET status='offline'")
-    await lab.call(path, change, "PATCH", 409)
-    assert identity.read_bytes() == original
-    with closing(sqlite3.connect(lab.db)) as db, db:
-        db.execute("UPDATE servers SET status='online'")
-    # Exercise recovery without a previous executable too. A retained
-    # instance has only its identity file, no publication to reconstruct.
-    retained = kept.dir / "state/identity.json"
-    if not old:
-        owner = json.loads(retained.read_bytes())
-        assert owner.pop("template_id") == template["template_id"]
-        retained.write_text(json.dumps(dict(owner, template_name="demo")))
-        with closing(sqlite3.connect(lab.db)) as db, db:
-            db.execute("UPDATE workloads SET template_identity='legacy' WHERE id=?", (kept.path.split("/")[1],))
-    write = kept.runtime.atomic
-
-    def lost_reply(file, *args, **kwargs):
-        write(file, *args, **kwargs)
-        if file == retained:
-            raise OSError("lost migration receipt")
-
-    kept.runtime.atomic = lost_reply
-    host.hold_check = True
-    pending = asyncio.create_task(lab.call(path, change, "PATCH", 409))
-    try:
-        await asyncio.wait_for(host.checking.wait(), timeout=5)
-        await lab.call(path + "/scan", want=409)
-        await lab.call(app.path + "/actions/restart", want=409)
-    finally:
-        host.resume.set()
-    failure = await pending
-    assert failure["details"]["reason"] == "migration_incomplete"
-    assert lab.folder.is_dir() and json.loads(retained.read_bytes())["template_id"] == template["template_id"]
-    kept.runtime.atomic = write
-    await lab.session.aclose()
-    await lab.start()
-    token = (await lab.preview(app))["deploy_token"]
-    changed = await lab.call(path, change, "PATCH")
+    changed = await lab.call(path, dict(template_name="orders"), "PATCH")
     assert changed["template_id"] == template["template_id"] and changed["latest_version"] == v1
-    assert not lab.folder.exists() and app.running
+    assert folder.is_dir() and app.running
+    assert [file.read_bytes() for file in owners] == originals
     for instance in (app, kept):
-        owner = json.loads((instance.dir / "state/identity.json").read_bytes())
-        assert owner["template_id"] == changed["template_id"] and "template_name" not in owner
         assert (await lab.get(instance.path))["template_name"] == "orders"
     assert (await lab.get("tasks/" + prior["id"]))["template_name"] == "demo"
-    await lab.call(app.path + "/actions/deploy", dict(deploy_token=token), want=409)
-    changed = await lab.call("project-templates/orders", dict(change, template_name="renamed"), "PATCH")
+    changed = await lab.call(path, dict(template_name="renamed"), "PATCH")
     assert changed["template_id"] == template["template_id"]
+    with closing(sqlite3.connect(lab.db)) as db, db:
+        db.execute("UPDATE servers SET status='online'")
     await lab.session.aclose()
     await lab.start()
     await lab.scan("foreign")
-    assert (await lab.get(app.path))["template_id"] == changed["template_id"]
+    replacement = lab.folder
+    assert replacement != folder
+    await lab.session.aclose()
+    # A platform restore rolls back SQLite and leaves both template trees intact.
+    with closing(sqlite3.connect(backup)) as copy, closing(sqlite3.connect(lab.db)) as db:
+        copy.backup(db)
+    (lab.db.parent / ".stackpier-restored").touch()
+    await lab.start()
+    templates_by_id = {item["template_id"]: item for item in await lab.get("project-templates")}
+    assert set(templates_by_id) == {folder.name, replacement.name}
+    assert templates_by_id[replacement.name]["template_name"] == "demo"
+    restored = templates_by_id[folder.name]
+    assert restored["template_name"] == "renamed" and restored["latest_version"] == v1
+    assert not restored.get("problem") and restored["deployment_relations_verified"]
+    for instance in (app, kept):
+        assert (await lab.get(instance.path))["template_id"] == changed["template_id"]
+    assert [file.read_bytes() for file in owners] == originals
     await lab.action(app, "restart")
     await lab.scan("2", "renamed")
     await lab.action(app)
@@ -573,7 +556,7 @@ async def rename(lab):
     for instance in (app, kept):
         assert (instance.dir / "project/app").read_text() == "2"
         await lab.action(instance, "remove", dict(remove_mode="full"))
-    print("UUID rename, online ownership checks, name reuse, deployment and removal passed")
+    print("Offline rename, stable workload directories, name reuse, database restore, deployment and removal passed")
 
 
 if __name__ == "__main__":

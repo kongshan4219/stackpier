@@ -223,7 +223,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
     {w && <>
       <div className="instance-meta"><Badge value={w.observed_state} label={label(w)} />
         <span>{kinds[w.type]} · {w.slug}</span>
-        <a className="resources-link" href={"#/project-templates/" + encodeURIComponent(w.template_name)}><Icon name="package" size={15} />{w.template_name}</a>
+        <a className="resources-link" href={"#/project-templates/" + encodeURIComponent(w.template_id ?? w.template_name)}><Icon name="package" size={15} />{w.template_name}</a>
         <a className="resources-link" href={"#/servers/" + encodeURIComponent(w.server_id)}><Icon name="server" size={15} />{w.server_id}</a>
       </div>
       <Versions item={w} />

@@ -12,7 +12,7 @@ import tempfile
 
 import asyncssh
 from playwright.async_api import async_playwright, expect
-from browser_trust_fixture import BACKEND, LOOPBACK, Host, ProbeSSH, backend
+from browser_trust_fixture import BACKEND, LOOPBACK, Host, ProbeSSH, backend, template_dir
 from deletion_fixture import open_deletion, submit_deletion
 
 
@@ -242,6 +242,7 @@ async def exercise(root, target, api, page, url, key):
     (template / 'bin/app').write_bytes(b'version one')
     (template / 'empty').mkdir()
     await scan()
+    template = template_dir(root)
     w = await call('workloads', dict(server_id=server['id'], slug='demo', name='Demo', type='binary',
                    template_name='demo', desired_state='running', spec_json=dict(executable='bin/app', args=['two words']),
                    env_json={'PRIVATE': 'hidden-value'}), want=201)
@@ -509,7 +510,7 @@ async def exercise(root, target, api, page, url, key):
     await page.get_by_label("实例标识").fill("demo")
     await page.get_by_label("显示名称").fill("Chrome Demo")
     selector = page.get_by_role("combobox", name="项目模板", exact=True)
-    await selector.select_option(value="alternative")
+    await selector.select_option(value=template_dir(root, "alternative").name)
     await page.get_by_role("combobox", name="程序文件", exact=True).select_option("tool")
     await button("添加环境变量").click()
     await page.get_by_label("变量名").fill("MODE")
@@ -517,14 +518,14 @@ async def exercise(root, target, api, page, url, key):
     await button("保存草稿").click()
     await button("编辑配置").click()
     draft_path = page.url.split("#/")[1]
-    await selector.select_option("demo")
+    await selector.select_option(template.name)
     await button("确认更换").click()
     await expect(page.get_by_label("变量名")).to_have_count(0)
     await button("取消").click()
     original = await call(draft_path, method="GET")
     assert original["template_name"] == "alternative" and original["env_json"] == {"MODE": "local"}
     await button("编辑配置").click()
-    await selector.select_option("demo")
+    await selector.select_option(template.name)
     await button("确认更换").click()
     await button("添加环境变量").click()
     await page.get_by_label("变量名").fill("MODE")
@@ -607,7 +608,7 @@ async def exercise(root, target, api, page, url, key):
         await page.get_by_role("combobox", name="服务器", exact=True).select_option(label="loopback")
         await page.get_by_label("实例标识").fill("demo")
         await page.get_by_label("显示名称").fill("Systemd Demo")
-        await page.get_by_role("combobox", name="项目模板", exact=True).select_option(value="demo")
+        await page.get_by_role("combobox", name="项目模板", exact=True).select_option(value=template.name)
         await page.get_by_role("combobox", name="部署后状态").select_option(desired)
         timer = kind == "systemd_timer"
         await page.get_by_label("执行命令" if timer else "启动命令").fill(command)

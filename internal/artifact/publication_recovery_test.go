@@ -27,6 +27,7 @@ func TestSnapshotPublishedBeforeIndexCommit(t *testing.T) {
 					if !first {
 						requireProjectOK(t, os.WriteFile(app, []byte("previous"), 0644))
 						requireProjectOK(t, p.register(ctx, "demo", uuid.NewString(), func(*sql.Tx, string) error { return nil }))
+						app = filepath.Join(p.dir("demo"), "app")
 						count++
 					}
 					requireProjectOK(t, os.WriteFile(app, []byte("published"), 0644))
@@ -48,7 +49,7 @@ func TestSnapshotPublishedBeforeIndexCommit(t *testing.T) {
 					checkRows := func(want int) {
 						t.Helper()
 						var n int
-						requireProjectOK(t, p.db.QueryRow("SELECT count(*) FROM template_versions WHERE template_name='demo'").Scan(&n))
+						requireProjectOK(t, p.db.QueryRow("SELECT count(*) FROM template_versions WHERE template_id=(SELECT template_id FROM project_templates WHERE template_name='demo')").Scan(&n))
 						if n != want {
 							t.Fatalf("%d rows, want %d", n, want)
 						}
@@ -60,6 +61,8 @@ func TestSnapshotPublishedBeforeIndexCommit(t *testing.T) {
 						t.Fatal(h)
 					}
 					v := h.latest()
+					dir = p.dir("demo")
+					app = filepath.Join(dir, "app")
 					snapshot := filepath.Join(dir, historyDir, strconv.FormatInt(v.Number, 10), "app")
 					if edit {
 						requireProjectOK(t, os.WriteFile(app, []byte("edited"), 0644))
@@ -87,6 +90,7 @@ func TestSnapshotPublishedBeforeIndexCommit(t *testing.T) {
 						return nil
 					}))
 					if edit {
+						app = filepath.Join(p.dir("demo"), "app")
 						count++
 					}
 					checkRows(count + 1)

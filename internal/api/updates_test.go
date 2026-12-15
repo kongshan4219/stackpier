@@ -163,7 +163,7 @@ func TestSystemUpdate(t *testing.T) {
 	u.backups = func(_ context.Context, req backupRequest) (backupReply, error) {
 		calls = append(calls, req.Action)
 		if req.Action == "list" {
-			return backupReply{Backups: []systemBackup{{ID: id, Version: "v0.8.0", CanRestore: true}}}, nil
+			return backupReply{Backups: []systemBackup{{ID: id, Version: "v0.8.0", CanRestore: true}, {ID: strings.Repeat("a", 32), Version: "v0.5.0", CanRestore: true, CanDelete: true}}}, nil
 		}
 		if req.ID != id {
 			return backupReply{Error: "not_found"}, nil
@@ -177,7 +177,9 @@ func TestSystemUpdate(t *testing.T) {
 		write("update-status.json", `{"kind":"restore","version":"v0.8.0","status":"backing_up"}`)
 		return backupReply{Operation: &updateOperation{Kind: "restore", Version: req.Version, Status: "backing_up"}}, nil
 	}
-	if !strings.Contains(request("GET", backups, "", true, 200), `"can_restore":true`) {
+	listBody := request("GET", backups, "", true, 200)
+	request("POST", restore, `{"version":"v0.5.0"}`, true, 409)
+	if !strings.Contains(listBody, `"can_restore":false`) || !strings.Contains(listBody, "v0.6.0") || !strings.Contains(listBody, `"can_restore":true`) {
 		t.Fatal("missing backup")
 	}
 	u.gate.RLock()

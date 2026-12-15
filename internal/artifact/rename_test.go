@@ -20,7 +20,10 @@ func TestTemplateRenameHistory(t *testing.T) {
 	}
 	files := fileContents(t, p.dir("新版"))
 	for path, value := range old {
-		rel, e := filepath.Rel(p.dir("demo"), path)
+		rel, e := filepath.Rel(p.dir(before.ID), path)
+		if rel == filepath.Join(historyDir, bindingFile) {
+			continue
+		}
 		requireProjectOK(t, e)
 		if v, ok := files[filepath.Join(p.dir("新版"), rel)]; !ok || v != value {
 			t.Fatal("changed", path)
@@ -103,7 +106,9 @@ func TestTemplatePreviewsBindIdentity(t *testing.T) {
 	requireProjectOK(t, err)
 	remove, err := p.PreviewDelete(ctx, "draft")
 	requireProjectOK(t, err)
-	// Model reuse of the same name and directory with identical content.
+	// Model reuse of the same name with identical content.
+	requireProjectOK(t, os.Rename(p.dir("draft"), filepath.Join(t.TempDir(), "old")))
+	requireProjectOK(t, os.Mkdir(filepath.Join(p.root, "draft"), 0700))
 	_, err = p.db.Exec("DELETE FROM project_templates WHERE template_name='draft'")
 	requireProjectOK(t, err)
 	requireProjectOK(t, p.recoverIndex(ctx, "draft"))
@@ -120,6 +125,12 @@ func TestRenameRecovery(t *testing.T) {
 	for _, phase := range []string{"prepared", "moved", "collision", "committed"} {
 		t.Run(phase, func(t *testing.T) {
 			p := exampleProject(t)
+			// Recreate the layout seen by a v0.5.0 journal.
+			original := p.dir("demo")
+			_, err := p.db.Exec("UPDATE project_templates SET legacy_directory=1")
+			requireProjectOK(t, err)
+			requireProjectOK(t, os.Remove(filepath.Join(original, historyDir, bindingFile)))
+			requireProjectOK(t, os.Rename(original, p.dir("demo")))
 			state, err := p.inspect(t.Context(), "demo")
 			requireProjectOK(t, err)
 			r := renameRecord{Old: "demo", Directory: state.Work.ID, Next: templateBinding{ID: state.History.templateID, Name: "new", LegacyName: "demo", Through: state.History.latest().Number}}
@@ -131,7 +142,7 @@ func TestRenameRecovery(t *testing.T) {
 			want := "demo"
 			if phase == "committed" {
 				_, err = p.db.Exec(`BEGIN; PRAGMA defer_foreign_keys=ON;
-UPDATE project_templates SET template_name='new';UPDATE template_versions SET template_name='new';COMMIT;`)
+UPDATE project_templates SET template_name='new';COMMIT;`)
 				requireProjectOK(t, err)
 				want = "new"
 			}
@@ -156,5 +167,67 @@ UPDATE project_templates SET template_name='new';UPDATE template_versions SET te
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestDirectoryMigrationRecovery(t *testing.T) {
+	p := exampleProject(t)
+	ctx := t.Context()
+	item, _, err := p.project(ctx, "demo")
+	requireProjectOK(t, err)
+	dir := p.dir(item.ID)
+	if _, err = p.PreviewUpload(ctx, item.ID); err == nil {
+		t.Fatal("UUID cannot be a display name")
+	}
+	_, err = p.db.Exec("UPDATE project_templates SET legacy_directory=1")
+	requireProjectOK(t, err)
+	original := filepath.Join(p.root, "demo")
+	requireProjectOK(t, os.Mkdir(original, 0700))
+	if err = p.reconcileNames(ctx); err == nil {
+		t.Fatal("adopted a conflicting UUID directory")
+	}
+	requireProjectOK(t, os.Remove(original))
+	requireProjectOK(t, p.reconcileNames(ctx))
+	if p.dir("demo") != dir {
+		t.Fatal("did not finish interrupted move")
+	}
+	_, err = p.db.Exec("UPDATE project_templates SET legacy_directory=1")
+	requireProjectOK(t, err)
+	requireProjectOK(t, os.Rename(dir, original))
+	requireProjectOK(t, p.recoverIndex(ctx, "demo"))
+	if p.dir("demo") != dir {
+		t.Fatal("did not resume after writing binding")
+	}
+	_, err = p.Chain(ctx, item.ID, 0, 0)
+	requireProjectOK(t, err)
+}
+
+func TestImportHoldsReservationAcrossDirectoryMove(t *testing.T) {
+	p := projectFixture(t, filepath.Join(t.TempDir(), "templates"))
+	ctx := t.Context()
+	requireProjectOK(t, os.Mkdir(p.dir("orders"), 0700))
+	release, err := p.Reserve("orders")
+	requireProjectOK(t, err)
+	defer release()
+	requireProjectOK(t, p.recoverIndex(ctx, "orders"))
+	item, _, err := p.project(ctx, "orders")
+	requireProjectOK(t, err)
+	if unlock, err := p.Reserve(item.ID); reasonOf(err) != "template_busy" {
+		if unlock != nil {
+			unlock()
+		}
+		t.Fatalf("lost reservation during import: %v", err)
+	}
+}
+
+func TestMissingUUIDBindingBlocksDeployment(t *testing.T) {
+	p := exampleProject(t)
+	item, _, err := p.project(t.Context(), "demo")
+	requireProjectOK(t, err)
+	requireProjectOK(t, os.Remove(filepath.Join(p.dir(item.ID), historyDir, bindingFile)))
+	for _, ref := range []string{item.ID, item.Name} {
+		if _, err = p.Chain(t.Context(), ref, 0, 0); reasonOf(err) != "history_conflict" {
+			t.Fatalf("unexpected chain: %v", err)
+		}
 	}
 }

@@ -11,15 +11,15 @@
 - `notes` 是不可信的 Markdown 原文。仅渲染允许的元素，保留 HTML 字面文本，禁止加载图片。只允许无凭据的绝对 HTTPS 链接，以 `noopener noreferrer` 在新标签页打开。空日志保留提示。
 - `enabled` 表示已安装更新服务。仅在 `self_update=true`、目标版本更高、程序与安装脚本及校验清单齐全、当前无更新或恢复阻塞时允许升级。旧服务仍可检查更新和管理已有备份，按 `reason` 提示管理员首次运行新版安装脚本。确认时说明管理端、更新服务和 systemd 配置会一同切换或恢复。确认后向 `POST /system/update` 提交目标 `version`。202 表示已受理。轮询本机状态，重启断线期间保留进度并重连，不自动重发写请求。区分升级成功、未切换失败、已回滚和需要人工恢复。
 
-- 点击「查看备份」时读取 `GET /system/update/backups`。仅用返回的 `id`，按 `can_delete`、`can_restore` 和 `reason` 展示限制。旧更新器返回 503 时提示管理员更新安装脚本，保留检查正式版入口。
+- 点击「查看备份」时读取 `GET /system/update/backups`。仅用返回的 `id`，按 `can_delete`、`can_restore` 和 `reason` 展示限制。v0.6.0 跨版本升级成功后禁止回到更早版本，验证失败仍自动恢复。旧更新器返回 503 时提示管理员更新安装脚本，保留检查正式版入口。
 - 单份删除需确认，`DELETE /system/update/backups/{id}` 不带正文。回滚需明确提示平台数据的覆盖范围，以 `POST /system/update/backups/{id}/restore` 确认目标 `version`。操作 `kind=restore` 时，`succeeded` 表示手动回滚成功，`rolled_back` 表示手动回滚失败且已恢复操作前状态。断线后只查询进度，禁止自动重发写请求。
 
 ## M6 项目模板接口
 
 [M6 HTTP API §4.7](../docs/spec/api-protocol-spec.md#47-m6-接口协议) 已接入项目模板、历史清理、彻底删除服务器、二进制服务、systemd 常驻服务、定时任务、Docker Compose 与共用部署流程。下文「HTTP 客户端」及后续章节仍按 M0–M5 编写。
 
-- 使用 `/api/v1/project-templates` 管理项目模板。列表、目录上传、版本清单和工作负载表单统一使用 `template_name`，路径中的 `{name}` 取模板名称。`project_name` 仅表示 Docker Compose 项目名，不能从卷挂载记录反推模板名称。
-- 在「项目模板」中使用 `PATCH /api/v1/project-templates/{name}` 改名，路径取当前名称，正文提交新 `template_name` 和列表返回的 `template_id`。直接放入的未索引目录没有 ID 时省略。改名与 `auto_scan` 分开提交。提示用户所有已写入目标机的实例都须在线，旧身份会迁移到 UUID。成功后按新名称刷新，失败时保留输入并展示原因，不自动重试。创建工作负载或草稿改选模板时随名称提交选中的 ID，避免误用现在占用旧名的其他模板。
+- 使用 `/api/v1/project-templates` 管理项目模板。已索引模板的路径参数、工作负载表单选择及保存使用 `template_id`。Web 展示 `template_name`。上传按显示名定位。直接放入的未索引目录暂按名称访问，扫描成功后使用返回的 ID。`project_name` 仅表示 Docker Compose 项目名。
+- 在「项目模板」中使用 `PATCH /api/v1/project-templates/{template_id}` 改名，正文只提交 `{"template_name":"订单服务"}`，与 `auto_scan` 分开提交。改名无需连接目标机。成功后刷新显示名，失败时保留输入并展示原因，不自动重试。
 - 扫描和清理历史按操作 ID 查询 `/api/v1/template-operations/{id}`。工作负载按实例 ID 访问 `/api/v1/workloads/{id}`，部署等动作按任务 ID 查询 `/api/v1/tasks/{id}`。
 - 手动扫描和历史清理受理后，按站点保留尚需查询的 `data.operation_id`，重新打开页面时用原 ID 恢复查询。按[HTTP 协议 §4.7](../docs/spec/api-protocol-spec.md#模板操作进度)展示逐项结果。扫描 `completed` 时仍须区分新登记、未变化、跳过和失败。清理展示逐版进度及暂缓或停止原因。管理机重启导致的 `interrupted` 显示为中断，不自动再次提交。
 - 同一站点多个标签页发起的操作按 ID 分别保存。重开页面时逐项查询，完成、关闭结果或重试读取只影响对应操作。恢复其他表单的进度时不得自动替当前表单选择模板。

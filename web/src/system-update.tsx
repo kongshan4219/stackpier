@@ -91,6 +91,9 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
   const checking = canCheck && latest.loading;
   const release = canCheck && !checking && !latest.error ? latest.data : undefined;
   const newer = release?.newer && release.version !== local?.current_version;
+  const crossesStorageVersion = !!local && !!release && /^v0\.[0-5]\./.test(local.current_version) &&
+    !/^v0\.[0-5]\./.test(release.version);
+  const warning = <p className="update-warning">本次为跨版本升级。项目模板将迁移到 UUID 目录，升级成功后不能回滚到 v0.6.0 之前的版本。请先完整备份平台数据和项目模板。</p>;
   const canInstall = local?.enabled && local.self_update && !readOnly && !blocked && newer && release?.installable;
 
   // Poll only local state. A network error during restart must never resubmit the POST.
@@ -168,6 +171,7 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
           {canInstall && <button className="button primary" disabled={busy || !!query.error || query.loading}
             onClick={() => setConfirm(true)}><Icon name="download" size={15} />立即升级</button>}
         </div>
+        {crossesStorageVersion && warning}
         {newer && !release.installable && <p className="update-warning">请核对发行版的程序、安装脚本和校验文件，暂时无法升级。</p>}
         <div className="update-notes"><UpdateNotes notes={release.notes} /></div>
       </div> : <div role="status" className="update-empty">
@@ -181,6 +185,7 @@ export function SystemUpdatePage({ api, refresh, readOnly }: Props) {
     {confirm && release && local && <Dialog title="升级 StackPier 管理端" close={() => setConfirm(false)} busy={submitting}>
       <div className="dialog-body">
         <strong className="update-version">{local.current_version} <Icon name="arrow-right" size={16} /> {release.version}</strong>
+        {crossesStorageVersion && warning}
         <p>升级会短暂中断控制台，已部署的工作负载继续运行。请等待当前任务完成。</p>
         <p>这次会同步升级管理端程序、更新服务和 systemd 配置。</p>
         <p className="muted">系统会先校验发行文件，备份程序、服务配置和平台数据，并单独备份项目模板。切换或验证失败时，系统会恢复升级前的版本、服务和数据，保留现有模板。</p>

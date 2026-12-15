@@ -108,6 +108,11 @@ func openSQLite(ctx context.Context, dbPath string, historical, fresh bool) (*sq
 				return nil, err
 			}
 			defer tx.Rollback()
+			if version > 0 && version <= 4 {
+				if err = checkTemplateMigration(ctx, tx, version); err != nil {
+					return nil, err
+				}
+			}
 			schema := strings.Join(m6Schemas[version:], "")
 			if _, err = tx.ExecContext(ctx, schema); err != nil {
 				return nil, fmt.Errorf("initialize M6: %w", err)

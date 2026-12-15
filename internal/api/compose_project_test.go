@@ -71,7 +71,7 @@ func TestM6ComposeOfflineAndReplicaDetails(t *testing.T) {
 // Engine check. Invalid build paths must fail on the manager before SSH.
 func TestM6ComposePreviewSources(t *testing.T) {
 	b := binaryFixture(t)
-	dir := filepath.Join(b.root, "one", "bin")
+	dir := filepath.Join(b.templatePath("one"), "bin")
 	for name, data := range map[string]string{"Dockerfile": "FROM scratch", ".env": "SOURCE=."} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)

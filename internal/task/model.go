@@ -80,6 +80,7 @@ func IsValidStatus(status string) bool {
 // config_revision, artifact_id, purge_volumes) and must never hold sensitive
 // environment values or SSH credentials.
 type Task struct {
+	TemplateID       string          `json:"template_id,omitempty"`
 	TemplateName     string          `json:"template_name,omitempty"`
 	TargetVersion    *int64          `json:"target_version,omitempty"`
 	ConfigRevision   *int            `json:"config_revision,omitempty"`

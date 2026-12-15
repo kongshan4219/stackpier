@@ -11,7 +11,7 @@ import tempfile
 
 import asyncssh
 from playwright.async_api import async_playwright
-from browser_trust_fixture import LOOPBACK, backend, build
+from browser_trust_fixture import LOOPBACK, backend, build, template_dir
 from deletion_fixture import submit_deletion
 
 spec = importlib.util.spec_from_file_location("binary", Path(__file__).with_name("browser-binary.py"))
@@ -145,6 +145,7 @@ async def exercise(root, pw, targets, initial):
         api = await connect(url)
         template.mkdir()
         versions = [await scan(1)]
+        template = template_dir(root)
         paths = []
         for target in targets:
             server = await call("servers", dict(name=target.root.name, host=LOOPBACK, port=target.port,
@@ -183,8 +184,8 @@ async def exercise(root, pw, targets, initial):
             target.fault = "hold"
         tasks = await asyncio.gather(*(submit(path) for path in paths))
         await asyncio.wait_for(asyncio.gather(*(target.sync_started.wait() for target in targets)), 12)
-        pins = [{(task.removeprefix("tasks/"), "demo", v) for v in versions} for task in tasks]
-        recoveries = [{(path.removeprefix("workloads/"), "demo", v) for v in versions} for path in paths]
+        pins = [{(task.removeprefix("tasks/"), template.name, v) for v in versions} for task in tasks]
+        recoveries = [{(path.removeprefix("workloads/"), template.name, v) for v in versions} for path in paths]
         assert refs("task_version_refs") == pins[0] | pins[1]
         a.point = ("after", "sync-plan.json")
         a.allow_sync.set()

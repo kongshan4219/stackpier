@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kongshan4219/stackpier/internal/artifact"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/store"
 )
@@ -167,12 +168,12 @@ func TestRunRecoversTasksAndPreservesLegacyFiles(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(cfg.DataDir, ".stackpier-restored"), []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec("INSERT INTO project_templates(template_name) VALUES('example')"); err != nil {
+	if _, err = db.Exec("INSERT INTO project_templates(template_name,template_id) VALUES('example','e32f12ba-348a-40dd-a21a-b9a26d871e59')"); err != nil {
 		t.Fatal(err)
 	}
 	for i, status := range []string{"pending", "running"} {
 		id := fmt.Sprint(i)
-		_, err = db.Exec(`INSERT INTO workloads(id,template_name,server_id,slug,name,type,spec_json,desired_state,observed_state,created_at,updated_at) VALUES(?,'example','s',?,'fixture','systemd_service','{}','running','deploying',?,?)`, id, "w"+id, now, now)
+		_, err = db.Exec(`INSERT INTO workloads(id,template_id,server_id,slug,name,type,spec_json,desired_state,observed_state,created_at,updated_at) VALUES(?,'e32f12ba-348a-40dd-a21a-b9a26d871e59','s',?,'fixture','systemd_service','{}','running','deploying',?,?)`, id, "w"+id, now, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,4 +222,139 @@ func TestRunRecoversTasksAndPreservesLegacyFiles(t *testing.T) {
 	if content, err := os.ReadFile(orphan); err != nil || string(content) != "partial" {
 		t.Fatalf("orphan stat=%v", err)
 	}
+}
+
+func TestSnapshotVsTemplateRename(t *testing.T) {
+	for _, rename := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rename_%v", rename), func(t *testing.T) {
+			check := func(e error) {
+				t.Helper()
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			cfgfile := filepath.Join(t.TempDir(), "config.json")
+			cfg, _, err := config.LoadOrCreate(cfgfile)
+			check(err)
+			demo := filepath.Join(cfg.ArtifactDir, "demo")
+			check(os.MkdirAll(demo, 0700))
+			check(os.WriteFile(filepath.Join(demo, "app"), []byte("v1"), 0600))
+			session := func(action func(string)) {
+				ctx, cancel := context.WithCancel(t.Context())
+				addr, exited := startRunForTest(t, ctx, runOptions{configPath: cfgfile, listenAddrOverride: "127.0.0.1:0"}, nil)
+				defer func() { cancel(); check(waitRunExit(t, exited)) }()
+				action("http://" + addr + "/api/v1/project-templates")
+			}
+			client := &http.Client{Timeout: 5 * time.Second}
+			call := func(method, url, req string) []byte {
+				n, _, b := doHTTPJSONRequest(t, client, method, url, cfg.MasterKey, req)
+				if n/100 != 2 {
+					t.Fatalf("%d %s", n, b)
+				}
+				return b
+			}
+			list := func(url string) []artifact.Project {
+				var v struct{ Data []artifact.Project }
+				check(json.Unmarshal(call("GET", url, ""), &v))
+				return v.Data
+			}
+			id := ""
+			session(func(url string) {
+				call("POST", url+"/demo/scan", "")
+				for i := 0; i < 200; i++ {
+					x := list(url)
+					if len(x) == 1 && x[0].Latest != nil {
+						id = x[0].ID
+						break
+					}
+					time.Sleep(15 * time.Millisecond)
+				}
+				if id == "" {
+					t.Fatal("no registered version")
+				}
+			})
+			bkp := filepath.Join(filepath.Dir(cfg.DBPath), "prior.db")
+			db, err := store.Open(t.Context(), cfg.DBPath)
+			check(err)
+			_, err = db.Exec("VACUUM INTO ?", bkp)
+			check(err)
+			check(db.Close())
+			session(func(url string) {
+				if rename {
+					call("PATCH", url+"/demo", fmt.Sprintf("{\"template_id\":%q,\"template_name\":\"orders\"}", id))
+				}
+				x := list(url)
+				if len(x) != 1 || x[0].ID != id || x[0].Missing || x[0].Problem != "" {
+					t.Fatal(x)
+				}
+			})
+			check(os.Rename(bkp, cfg.DBPath))
+			check(os.WriteFile(filepath.Join(cfg.DataDir, ".stackpier-restored"), []byte("fixture"), 0600))
+			for i := 0; i < 2; i++ {
+				session(func(url string) {
+					x := list(url)
+					for _, p := range x {
+						t.Logf("boot=%d name=%s originalID=%v missing=%v problem=%q verified=%v", i+1, p.Name, p.ID == id, p.Missing, p.Problem, p.Verified)
+					}
+					if len(x) != 1 || x[0].ID != id || x[0].Missing || x[0].Problem != "" || x[0].Latest == nil || !x[0].Verified || rename && x[0].Name != "orders" {
+						t.Errorf("expected one usable template with the original UUID after restore")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCrossVersionInstallDefersDirectoryMove(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	cfg, _, err := config.LoadOrCreate(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(cfg.ArtifactDir, "orders")
+	if err = os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(dir, ".pending-upgrade")
+	if err = os.WriteFile(pending, []byte("backup-v0.5.0-01234567\nboot\nupdater\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	addr, exit := startRunForTest(t, ctx, runOptions{configPath: configPath, listenAddrOverride: "127.0.0.1:0"}, nil)
+	defer func() {
+		cancel()
+		if e := waitRunExit(t, exit); e != nil {
+			t.Error(e)
+		}
+	}()
+	if _, err = os.Stat(old); err != nil {
+		t.Fatalf("old installation could no longer recover: %v", err)
+	}
+	client := &http.Client{Timeout: time.Second}
+	url := "http://" + addr + "/api/v1/"
+	if code, _, _ := doHTTPRequest(t, client, "GET", url+"health", cfg.MasterKey); code != 200 {
+		t.Fatal(code)
+	}
+	if code, _, _ := doHTTPRequest(t, client, "GET", url+"project-templates", cfg.MasterKey); code != 503 {
+		t.Fatal(code)
+	}
+	if err = os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	for range 120 {
+		code, _, data := doHTTPRequest(t, client, "GET", url+"project-templates", cfg.MasterKey)
+		if code == 200 {
+			var v struct{ Data []artifact.Project }
+			if json.Unmarshal(data, &v) != nil || len(v.Data) != 1 || v.Data[0].Name != "orders" || v.Data[0].ID == "" {
+				t.Fatal(string(data))
+			}
+			if _, err = os.Stat(filepath.Join(cfg.ArtifactDir, v.Data[0].ID, ".history", "template.json")); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("did not finish directory migration")
 }

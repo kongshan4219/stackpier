@@ -24,7 +24,7 @@ func (p *Projects) Cleanup(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, known, err := p.project(ctx, name)
+	item, known, err := p.project(ctx, name)
 	if err == nil && !known {
 		err = missingProject()
 	}
@@ -32,7 +32,7 @@ func (p *Projects) Cleanup(ctx context.Context, name string) (string, error) {
 		release()
 		return "", err
 	}
-	op := Scan{ID: uuid.NewString(), Kind: "cleanup", Template: name, Status: "pending", Items: []scanItem{}}
+	op := Scan{ID: uuid.NewString(), Kind: "cleanup", Template: item.Name, TemplateID: item.ID, Status: "pending", Items: []scanItem{}}
 	if err = op.save(ctx, p.db); err != nil {
 		release()
 		return "", err
@@ -56,12 +56,12 @@ func cleanupScope(ctx context.Context, q scopeReader, name string) (string, erro
 	err := q.QueryRowContext(ctx, `SELECT json_group_array(json_array(w.id,s.id,s.host,s.port,s.managed_root,s.host_key_fingerprint,
  w.remote_touched,w.deployed_version,w.synced_version,w.compose_engine_id,w.runtime_json,
  EXISTS(SELECT 1 FROM server_deletions d WHERE d.server_id=s.id AND d.status='running')) ORDER BY w.id)
- FROM workloads w JOIN servers s ON w.server_id=s.id WHERE w.template_name=?`, name).Scan(&scope)
+ FROM workloads w JOIN servers s ON w.server_id=s.id WHERE w.template_id=?`, name).Scan(&scope)
 	return checksum([]byte(scope)), err
 }
 
-const unreferenced = ` AND NOT EXISTS(SELECT 1 FROM task_version_refs r WHERE r.template_name=template_versions.template_name AND r.version=template_versions.version)
- AND NOT EXISTS(SELECT 1 FROM recovery_version_refs r WHERE r.template_name=template_versions.template_name AND r.version=template_versions.version)`
+const unreferenced = ` AND NOT EXISTS(SELECT 1 FROM task_version_refs r WHERE r.template_id=template_versions.template_id AND r.version=template_versions.version)
+ AND NOT EXISTS(SELECT 1 FROM recovery_version_refs r WHERE r.template_id=template_versions.template_id AND r.version=template_versions.version)`
 
 func (p *Projects) planCleanup(ctx context.Context, op *Scan, h history, scope string, before int64) error {
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -69,7 +69,7 @@ func (p *Projects) planCleanup(ctx context.Context, op *Scan, h history, scope s
 		return err
 	}
 	defer tx.Rollback()
-	current, err := cleanupScope(ctx, tx, op.Template)
+	current, err := cleanupScope(ctx, tx, op.TemplateID)
 	if err != nil {
 		return err
 	}
@@ -78,8 +78,8 @@ func (p *Projects) planCleanup(ctx context.Context, op *Scan, h history, scope s
 	}
 	var ok bool
 	if err = tx.QueryRowContext(ctx, `SELECT deployment_relations_verified AND NOT directory_missing AND latest_version=?
- AND NOT EXISTS(SELECT 1 FROM workloads w JOIN server_deletions d ON w.server_id=d.server_id WHERE w.template_name=? AND d.status='running')
- FROM project_templates WHERE template_name=?`, h.latest().Number, op.Template, op.Template).Scan(&ok); err != nil {
+ AND NOT EXISTS(SELECT 1 FROM workloads w JOIN server_deletions d ON w.server_id=d.server_id WHERE w.template_id=? AND d.status='running')
+ FROM project_templates WHERE template_id=?`, h.latest().Number, op.TemplateID, op.TemplateID).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -93,7 +93,7 @@ func (p *Projects) planCleanup(ctx context.Context, op *Scan, h history, scope s
 		}
 		// planned excludes new pins, but cannot explain a single missing file.
 		res, e := tx.ExecContext(ctx, `UPDATE template_versions SET state=CASE WHEN state='complete' THEN 'planned' ELSE state END
- WHERE template_name=? AND version=? AND manifest_sha256=? AND state IN ('complete','incomplete')`+unreferenced, op.Template, v.Number, v.Digest)
+ WHERE template_id=? AND version=? AND manifest_sha256=? AND state IN ('complete','incomplete')`+unreferenced, op.TemplateID, v.Number, v.Digest)
 		if e != nil {
 			return e
 		}
@@ -116,7 +116,7 @@ func (p *Projects) runCleanup(ctx context.Context, op *Scan) {
 	finish := func(status, reason string) {
 		op.Status = status
 		op.Reason = reason
-		_, _ = p.db.ExecContext(ctx, "UPDATE template_versions SET state='complete' WHERE template_name=? AND state='planned'", op.Template)
+		_, _ = p.db.ExecContext(ctx, "UPDATE template_versions SET state='complete' WHERE template_id=? AND state='planned'", op.TemplateID)
 		_ = op.save(ctx, p.db)
 	}
 	op.Status = "running"
@@ -124,17 +124,17 @@ func (p *Projects) runCleanup(ctx context.Context, op *Scan) {
 		finish("failed", "storage_error")
 		return
 	}
-	item, _, err := p.project(ctx, op.Template)
+	item, _, err := p.project(ctx, op.TemplateID)
 	if err != nil || item.Missing || !item.Verified || p.boundary == nil {
 		finish("deferred", "relations_unverified")
 		return
 	}
-	scope, err := cleanupScope(ctx, p.db, op.Template)
+	scope, err := cleanupScope(ctx, p.db, op.TemplateID)
 	if err != nil {
 		finish("failed", "storage_error")
 		return
 	}
-	before, reason := p.boundary(ctx, op.Template)
+	before, reason := p.boundary(ctx, op.TemplateID)
 	if reason != "" || before == 0 {
 		if reason == "" {
 			reason = "no_deployment"
@@ -142,7 +142,7 @@ func (p *Projects) runCleanup(ctx context.Context, op *Scan) {
 		finish("deferred", reason)
 		return
 	}
-	h, err := p.history(ctx, op.Template)
+	h, err := p.history(ctx, op.TemplateID)
 	if err != nil {
 		if v := h.latest(); v != nil && v.State == "damaged" {
 			op.Items = append(op.Items, scanItem{Version: v.Number, Result: "failed", Reason: reasonOf(err)})
@@ -197,7 +197,7 @@ func remainingEntries(original, actual []Entry) bool {
 }
 
 func (p *Projects) prune(ctx context.Context, op *Scan, it *scanItem, v VersionInfo, scope string) error {
-	name := op.Template
+	name := op.TemplateID
 	base := filepath.Join(p.dir(name), historyDir, strconv.FormatInt(v.Number, 10))
 	project, _, err := p.project(ctx, name)
 	if err != nil || project.Missing {
@@ -228,7 +228,7 @@ func (p *Projects) prune(ctx context.Context, op *Scan, it *scanItem, v VersionI
 	if now != scope {
 		return conflict("scope_changed")
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE template_versions SET state='incomplete' WHERE template_name=? AND version=? AND manifest_sha256=? AND state IN ('planned','incomplete')`+unreferenced, name, v.Number, v.Digest)
+	res, err := tx.ExecContext(ctx, `UPDATE template_versions SET state='incomplete' WHERE template_id=? AND version=? AND manifest_sha256=? AND state IN ('planned','incomplete')`+unreferenced, name, v.Number, v.Digest)
 	if err != nil {
 		return err
 	}
@@ -313,7 +313,7 @@ func (p *Projects) recordCleaned(ctx context.Context, op *Scan, it *scanItem) er
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE template_versions SET state='pruned' WHERE template_name=? AND version=?", op.Template, it.Version); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE template_versions SET state='pruned' WHERE template_id=? AND version=?", op.TemplateID, it.Version); err != nil {
 		return err
 	}
 	it.Result = "cleaned"
@@ -329,7 +329,10 @@ func (p *Projects) recordCleaned(ctx context.Context, op *Scan, it *scanItem) er
 }
 
 func (p *Projects) reconcileCleanup(ctx context.Context, op *Scan, i int) {
-	h, _ := p.history(ctx, op.Template)
+	if op.TemplateID == "" {
+		op.TemplateID, _ = p.templateKey(ctx, op.Template)
+	}
+	h, _ := p.history(ctx, op.TemplateID)
 	for _, v := range h.Versions {
 		if v.Number != op.Items[i].Version {
 			continue

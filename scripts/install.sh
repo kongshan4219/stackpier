@@ -80,6 +80,20 @@ release_version=''
         echo '请在 Linux amd64 上使用 sudo 安装' >&2
         return 1
     fi
+    # A pending transaction must still be able to resume automatic recovery.
+    if [[ -f $root/VERSION && ! -L $root/VERSION ]]; then
+        local installed
+        installed=$(<"$root/VERSION")
+        if [[ $installed =~ ^v0\.[0-5]\. || $installed == v0.6.0-pre ]]; then
+            if [[ ! $version =~ ^v0\.[0-5]\. && $version != v0.6.0-pre ]]; then
+                echo '警告：v0.6.0 跨版本升级将迁移项目模板到 UUID 目录。升级成功后不能回滚到旧版。请先完整备份平台数据和项目模板。' >&2
+            fi
+        elif [[ $version =~ ^v0\.[0-5]\. || $version == v0.6.0-pre ]] &&
+             ! [[ -f $root/.pending-upgrade && $(head -n 1 "$root/.pending-upgrade") == "backup-$version-"???????? ]]; then
+            echo 'v0.6.0 跨版本升级后禁止回滚至旧版。' >&2
+            return 1
+        fi
+    fi
     umask 077
     if [[ $mode == --apply-update ]]; then
         # Called only in the private staging directory of the running supervisor.

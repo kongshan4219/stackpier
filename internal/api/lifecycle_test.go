@@ -207,3 +207,28 @@ func TestM6ServerBusyPreview(t *testing.T) {
 		})
 	}
 }
+
+func TestUUIDTemplateDirectory(t *testing.T) {
+	b := binaryFixture(t)
+	w := b.call("POST", "workloads", binaryDraft, 201)
+	id := w["template_id"].(string)
+	file := filepath.Join(b.root, id, "bin", "server")
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.db.Exec("UPDATE workloads SET remote_touched=1;UPDATE servers SET status='offline'"); err != nil {
+		t.Fatal(err)
+	}
+	b.call("PATCH", "project-templates/"+id, `{"template_name":"改名"}`, 200)
+	after, err := os.Stat(file)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("moved: %v", err)
+	}
+	got := b.call("GET", "workloads/"+w["id"].(string), "", 200)
+	if got["template_name"] != "改名" || got["template_id"] != id || got["config_revision"] != w["config_revision"] {
+		t.Fatal(got)
+	}
+	draft := strings.ReplaceAll(strings.ReplaceAll(binaryDraft, `"slug":"test"`, `"slug":"copy"`), `"template_name":"one"`, `"template_id":"`+id+`"`)
+	b.call("POST", "workloads", draft, 201)
+}

@@ -246,7 +246,7 @@
 
 本节用于 M6 全新安装，Web 与后端同步切换。§4.1–4.6 记录前序里程碑接口。M6 退出 §4.4 的单文件接口和 §4.2.2 的映射目标接口，不提供模板目录或历史快照下载，保留 §4.2.1 的独立卷管理。
 
-**资源路径与名称（已确认）。** 以下路径统一以 `/api/v1` 为前缀，沿用鉴权、响应封包和错误详情。项目模板以 `template_id`（UUID）标识，路径中的 `{name}` 对应当前 `template_name`。模板列表、目录上传、工作负载的模板引用和[版本清单](data-model-spec.md#版本清单与版本链)均使用 `template_name`。`project_name` 只表示 Docker Compose 项目名，例如卷挂载记录中的 `mounts[].project_name`，不能作为模板引用。
+**资源路径与名称（已确认）。** 路径以 `/api/v1` 为前缀。项目模板路径参数优先使用固定的 `template_id`（UUID）。兼容旧客户端按非 UUID 名称寻址。上传以显示名选择目标，工作负载可提交 UUID，返回当前 `template_name` 供展示。历史记录保留当时名称。Compose 的 `project_name` 独立。
 
 工作负载详情沿用 `GET /workloads/{id}`。部署等工作负载动作按任务 ID 查询 `GET /tasks/{id}`。模板扫描和历史清理按操作 ID 查询 `GET /template-operations/{id}`。彻底删除服务器按操作 ID 查询 `GET /server-deletions/{operation_id}`，服务器记录清除后仍可在有效期内取得回执。
 
@@ -260,14 +260,14 @@
 | `GET /project-templates` | 列出 `template_id`、`template_name`、`latest_version`（未登记时为 `null`）、`has_updates`、`auto_scan`、`locked`、`directory_missing`、`deployment_relations_verified` 及适用的 `problem`。列表的 `meta.max_artifact_size_bytes` 给出上传内容上限。 |
 | `POST /project-templates/upload-preview` | 只提交 `template_name`，返回上传阻止项。允许上传时提供上传凭据和覆盖确认要求。检查不登记版本，不替换目录。 |
 | `POST /project-templates/upload` | 按下方[目录上传协议](#目录上传协议)接收工作目录。成功只更新待登记内容，不登记版本、不自动部署。 |
-| `GET /project-templates/{name}/files` | 列出工作目录的业务文件相对路径。 |
-| `GET /project-templates/{name}/file?path=…`、`PUT /project-templates/{name}/file` | [读取和保存模板文件](#模板文件编辑)。 |
-| `POST /project-templates/scan`、`POST /project-templates/{name}/scan` | 分别受理「扫描全部」和单个模板的「立即扫描」，返回 `202` 和 `data.operation_id`，逐项报告登记、未变化、跳过或失败原因。 |
-| `PATCH /project-templates/{name}` | 设置自动扫描开关，直接增删扫描标记并回读结果。也可单独提交模板改名，见下文。不能解除模板锁。 |
-| `POST /project-templates/{name}/delete-preview` | 只读核对删除范围，返回模板信息、关联工作负载和阻止删除的原因。允许删除时才返回 `delete_token`。 |
-| `DELETE /project-templates/{name}` | 按下方[删除项目模板](#删除项目模板)核验完整名称及凭据，重新检查删除条件。只操作管理机，不触发远端卸载。 |
-| `GET /project-templates/{name}/versions`、`GET /project-templates/{name}/versions/{version}` | 分别返回各版状态（完整、已清理、清理未完成、已损坏）和指定版本的清单。文件选择器读取只读路径和类型。 |
-| `POST /project-templates/{name}/cleanup` | 清理历史版本。返回 `202` 和 `data.operation_id`。每次都重新核实清理界限和受保护版本。无可靠界限时整项暂缓。 |
+| `GET /project-templates/{template_id}/files` | 列出工作目录的业务文件相对路径。 |
+| `GET /project-templates/{template_id}/file?path=…`、`PUT /project-templates/{template_id}/file` | [读取和保存模板文件](#模板文件编辑)。 |
+| `POST /project-templates/scan`、`POST /project-templates/{template_id}/scan` | 分别受理「扫描全部」和单个模板的「立即扫描」，返回 `202` 和 `data.operation_id`，逐项报告登记、未变化、跳过或失败原因。 |
+| `PATCH /project-templates/{template_id}` | 设置自动扫描开关，直接增删扫描标记并回读结果。也可单独提交模板改名，见下文。不能解除模板锁。 |
+| `POST /project-templates/{template_id}/delete-preview` | 只读核对删除范围，返回模板信息、关联工作负载和阻止删除的原因。允许删除时才返回 `delete_token`。 |
+| `DELETE /project-templates/{template_id}` | 按下方[删除项目模板](#删除项目模板)核验完整名称及凭据，重新检查删除条件。只操作管理机，不触发远端卸载。 |
+| `GET /project-templates/{template_id}/versions`、`GET /project-templates/{template_id}/versions/{version}` | 分别返回各版状态（完整、已清理、清理未完成、已损坏）和指定版本的清单。文件选择器读取只读路径和类型。 |
+| `POST /project-templates/{template_id}/cleanup` | 清理历史版本。返回 `202` 和 `data.operation_id`。每次都重新核实清理界限和受保护版本。无可靠界限时整项暂缓。 |
 | `GET /template-operations/{id}` | 按操作 ID 查询[模板操作进度](#模板操作进度)，返回 `200` 和逐项结果。刷新或重新打开页面后仍可查。 |
 | `POST /workloads`、`PATCH /workloads/{id}` | 按[工作负载配置与部署](#工作负载配置与部署)提交公共字段和 `spec_json`。创建或改选模板时拒绝未登记首版或目录缺失的模板。仅首次写入目标机前的草稿可改选模板。保存不自动部署。 |
 | `GET /workloads/{id}` | 查询工作负载详情。Compose 通过 [`compose_services`](#compose-服务状态与日志) 按服务列出各容器的状态。 |
@@ -280,7 +280,7 @@
 
 **卸载结果。** 客户端按任务 ID 查询终态。`keep_data` 成功后，工作负载列表和详情仍返回原 ID、配置、标识与模板引用，显示「已卸载」。允许对原 ID 执行 `deploy` 或 `remove`（`full`）。`full` 成功后原详情返回 `404`。彻底删除服务器前仍可查任务历史。任务受理、失败或结果不明时不得移除记录或释放标识。
 
-**模板改名。** 模板对象和工作负载返回固定 `template_id`，直接放入存储根目录尚未建立索引的模板可暂缺 ID。向原名称对应的路径提交 `{"template_name":"订单服务","template_id":"7db37475-207c-463e-bd6b-fd80b005cf67"}`，与 `auto_scan` 二选一。已建索引时须携带原 ID，未索引时省略，成功返回 `200` 和新名称对应的模板。名称沿用上传校验。非法字段或名称返回 `400`，源目录缺失返回 `404`，名称冲突、ID 变化、锁定、占用或实例状态无法核实时返回 `409`。先核验所有受影响实例在线，完成[旧身份迁移](remote-runtime-spec.md#实例身份的建立与核验)后再改名。迁移中断需核对并重试。改名后用新名称访问，已签发的旧名部署预览需刷新。创建工作负载或草稿换模板时可随名称提交 `template_id` 核对选择，二者不符时拒绝保存。
+**模板改名。** 对 `PATCH /project-templates/{template_id}` 提交 `{"template_name":"订单服务"}`，不能与 `auto_scan` 混用。旧名称路径改名须携带已索引模板的原 ID。成功返回 200 和更新后的模板。非法字段或名称返回 400，目录缺失返回 404，名称占用、模板身份不符、锁定或操作冲突返回 409。改名不依赖远端状态。创建或改选工作负载模板时若同时提交名称和 ID，必须一致。
 
 #### 结构化错误与预览阻止项
 
@@ -413,7 +413,7 @@
 | `total`、`processed` | 扫描按模板计数，清理按计划版本计数。范围尚未确定时 `total` 为 `null`。`processed` 对扫描统计已得出逐项结果的模板，对清理只统计已确认清理完成的版本。 |
 | `items` | 逐项列出对象、`result` 及适用的 `reason`。尚未处理的项为 `not_started`，正在处理的项为 `running`。未开始项不计入进度。 |
 
-**扫描。** 每项用 `template_name` 标识。`counts` 分别统计新登记 `registered`、未变化 `unchanged`、跳过 `skipped` 和失败 `failed`，四项之和等于 `processed`。锁定、复制中或读取期间内容变化时跳过，读取出错时报告失败。跳过或失败均保留原版本，继续其他模板。`completed` 只表示已扫描完全部模板，页面须明确展示失败和跳过的数量及原因。例如以下操作处理了 5 个模板。
+**扫描。** 每项显示 `template_name`。单模板扫描登记完成或确认未变化时，操作返回 `template_id` 供表单选用。`counts` 分别统计新登记 `registered`、未变化 `unchanged`、跳过 `skipped` 和失败 `failed`，四项之和等于 `processed`。锁定、复制中或读取期间内容变化时跳过，读取出错时报告失败。跳过或失败均保留原版本，继续其他模板。`completed` 只表示已扫描完全部模板，页面须明确展示失败和跳过的数量及原因。例如以下操作处理了 5 个模板。
 
 ```json
 {
@@ -438,16 +438,16 @@
 
 #### 删除项目模板
 
-**删除预览（已确认）。** `POST /api/v1/project-templates/{name}/delete-preview` 按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)核对删除条件。预览不修改模板或工作负载。检查完成后返回 `200`，`data` 包含以下信息。
+**删除预览（已确认）。** `POST /api/v1/project-templates/{template_id}/delete-preview` 按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)核对删除条件。预览不修改模板或工作负载。检查完成后返回 `200`，`data` 包含以下信息。
 
 | 字段 | 含义 |
 | --- | --- |
-| `template_name`、`storage_path`、`directory_missing` | 完整模板名称、管理机上的存储路径及目录是否缺失。路径仅用于展示，服务端自行确定删除目标。 |
+| `template_id`、`template_name`、`storage_path`、`directory_missing` | 已索引模板的 UUID、完整模板名称、管理机上的存储路径及目录是否缺失。路径仅用于展示，服务端自行确定删除目标。 |
 | `version_count`、`size_bytes`、`has_unregistered_changes` | 历史版本数、模板工作目录及历史所占的总字节数、是否有未登记修改。目录缺失时无法核实的值返回 `null`。 |
 | `workloads`、`blockers` | 关联工作负载及删除的[阻止项](#结构化错误与预览阻止项)。包含草稿、已停止和保留运行数据卸载的实例。无关联或无阻塞项时对应数组为空。 |
 | `delete_token` | 仅检查通过时发放。绑定模板名称、已有模板 ID、目录身份及存在状态、工作内容和版本历史。不能用 `upload_token` 代替。 |
 
-**提交删除。** 用户手动输入完整模板名称后，向 `DELETE /api/v1/project-templates/{name}` 提交 JSON。以下示例对应 `my-app`。
+**提交删除。** 用户手动输入完整模板名称后，向 `DELETE /api/v1/project-templates/{template_id}` 提交 JSON。以下示例对应 `my-app`。
 
 ```json
 {
@@ -456,7 +456,7 @@
 }
 ```
 
-1. 路径中的模板名称、`confirm_template_name` 与凭据绑定的名称须完全一致。缺少凭据、凭据无效或名称不符时拒绝删除。
+1. 按路径定位模板，当前显示名、`confirm_template_name` 与凭据绑定的名称须完全一致。缺少凭据、凭据无效或名称不符时拒绝删除。
 2. 在模板互斥范围内复核现场。锁定、存在相关在途任务、有任何工作负载引用、目录归属不明或无法核实卸载结果时均拒绝。提交时对新增引用和删除互斥检查，二者不能同时成功。
 3. 工作内容或版本历史变化、目录消失、重新出现或被替换时，旧凭据失效，须重新预览并确认。不得按同名路径删除替代目录。
 4. 检查通过后，仅删除该模板的工作目录、全部历史和索引。若预览和提交时均确认目录缺失，只删除索引。完成后按 §3.1 返回 `200` 和 `{"data":{"deleted":true}}`。全程不调用目标机卸载。
@@ -527,8 +527,8 @@
 | 字段 | 创建 | 编辑 |
 | --- | --- | --- |
 | `server_id`、`slug`、`type` | 必填。指定服务器、该服务器内唯一标识和工作负载类型。 | 创建后固定，不能提交。 |
-| `template_name` | 必填。引用项目模板。 | 仅首次写入目标机前可改选。 |
-| `template_id` | 可选，与 `template_name` 一起校验模板身份。 | 改选模板时可随新名称提交。 |
+| `template_name` | 兼容按名称选择，和 ID 至少提交一项。 | 仅首次写入目标机前可改选。 |
+| `template_id` | 优先使用模板 UUID。 | 改选时建议使用 UUID。 |
 | `name`、`description` | 显示名称必填，备注可选。 | 可分别修改。 |
 | `desired_state` | 必填。常驻类选 `running` 或 `stopped`，定时任务选 `enabled` 或 `disabled`。表单分别预选 `running`、`enabled`。 | 可修改，按原类型校验。 |
 | `env_json` | 可选。环境变量名到字符串值的映射，默认 `{}`。 | 提交时整体替换，`{}` 清空全部变量。 |
@@ -587,7 +587,7 @@
 
 **普通编辑。** `PATCH` 省略的顶层字段保持原值。已提交的对象不与旧对象逐键合并，省略的可选配置按默认值处理。例如 `{"name":"订单查询","env_json":{}}` 只修改名称并清空环境变量，原 `spec_json` 完整保留。
 
-**草稿改选模板。** 改选时按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)重置运行配置。保存时同时提交新的 `template_name` 和完整的 `spec_json`。此时省略 `env_json` 也会清空旧环境变量。可提交重新填写的变量。模板引用、配置和环境变量一起校验、一起保存，失败时原记录与配置修订号均不变。首次写入目标机后即使部署失败或已保留数据卸载，也不能更换模板。
+**草稿改选模板。** 改选时按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)重置运行配置。保存时同时提交新的 `template_id` 和完整的 `spec_json`。此时省略 `env_json` 也会清空旧环境变量。可提交重新填写的变量。模板引用、配置和环境变量一起校验、一起保存，失败时原记录与配置修订号均不变。首次写入目标机后即使部署失败或已保留数据卸载，也不能更换模板。
 
 **拒绝的输入。** 顶层和 `spec_json` 均只接受约定字段。拒绝空补丁、显式 `null`、别名 `spec`、`env`、跨类型字段和未知字段。客户端不能指定部署版本。M6 不接受 `artifact_id`、`config_files`、`script_content`、`compose_yaml`、`data_mappings`、`extra_unit_options`、`pull_before_up`、`dockerfile` 类型或独立的构建、端口及挂载字段。
 
@@ -717,7 +717,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | DELETE `/system/update/backups/{id}` | 空正文。200 返回已删除的 `id`，仅删除该快照。 |
 | POST `/system/update/backups/{id}/restore` | 仅接收 `{"version":"vX.Y.Z"}` 确认目标快照的版本。202 返回已受理操作。 |
 
-手动回滚沿用 `GET /system/update` 轮询。操作新增可选 `kind`，升级为 `update`（旧记录省略），手动回滚为 `restore`。手动回滚时，`backup` 指向操作前的安全快照。沿用升级状态，`succeeded` 表示目标已验证，`rolled_back` 表示手动回滚失败后已恢复到操作前状态。非法输入返回 400，目标不存在返回 404，忙碌、受保护或不兼容返回 409，工作进程不可用或不支持返回 503。断线不得自动重发写请求。
+手动回滚沿用 `GET /system/update` 轮询。操作新增可选 `kind`，升级为 `update`（旧记录省略），手动回滚为 `restore`。手动回滚时，`backup` 指向操作前的安全快照。沿用升级状态，`succeeded` 表示目标已验证，`rolled_back` 表示手动回滚失败后已恢复到操作前状态。非法输入返回 400，目标不存在返回 404，忙碌、受保护或不兼容返回 409，工作进程不可用或不支持返回 503。断线不得自动重发写请求。 v0.6.0 之前的备份返回 `can_restore=false` 与不可跨版本回滚原因。直接请求恢复返回 409。
 
 ## 5. 待评审事项
 

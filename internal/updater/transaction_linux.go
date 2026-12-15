@@ -281,7 +281,8 @@ func (i installation) upgrade(version, scope string, op *operation, apply func()
 	if err := systemctl("stop", unit); err != nil {
 		return err
 	}
-	if err := i.snapshot(dir, scope, op != nil); err != nil {
+	includeTemplates := op != nil || !CompatibleRestore(current) && CompatibleRestore(version)
+	if err := i.snapshot(dir, scope, includeTemplates); err != nil {
 		return errors.Join(err, systemctl("start", unit))
 	}
 	err := i.switchVersion(version, scope, op, apply)

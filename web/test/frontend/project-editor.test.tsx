@@ -184,7 +184,7 @@ it.each(["binary", "systemd_service", "systemd_timer", "docker_compose"] as cons
       docker_compose: { compose_file: "ops/compose.prod.yaml" },
     };
     const item: ProjectWorkload = {
-      type, id: "w", server_id: "s", slug: "slug", name: "App", description: "initial", template_name: "one",
+      type, id: "w", server_id: "s", slug: "slug", name: "App", description: "initial", template_name: "one", template_id: "id-one",
       spec_json: programs[type], env_json: { MODE: "local" }, desired_state: type === "systemd_timer" ? "disabled" : "stopped",
       latest_version: 1, synced_version: null, deployed_version: null, config_revision: 1, deployed_revision: 0,
       has_pending_changes: true, remote_touched: false, uninstalled: false, start_block_reason: null,
@@ -204,10 +204,10 @@ it.each(["binary", "systemd_service", "systemd_timer", "docker_compose"] as cons
     render(<ProjectEditor {...editor} item={item} api={api} />);
     await screen.findByLabelText("搜索相对路径");
     change("备注", "edited");
-    change("项目模板", "two");
+    change("项目模板", "id-two");
     click("取消更换");
-    expect([value("项目模板"), value("变量名"), value("变量值")]).toEqual(["one", "MODE", "local"]);
-    change("项目模板", "two");
+    expect([value("项目模板"), value("变量名"), value("变量值")]).toEqual(["id-one", "MODE", "local"]);
+    change("项目模板", "id-two");
     click("确认更换");
     await screen.findByLabelText("搜索相对路径");
     expect(screen.queryByLabelText("变量名")).toBeNull();
@@ -226,7 +226,7 @@ it.each(["binary", "systemd_service", "systemd_timer", "docker_compose"] as cons
     change("变量名", "MODE");
     change("变量值", "local");
     click("保存配置");
-    expect(writes).toEqual([{ template_name: "two", template_id: "id-two", description: "edited", env_json: { MODE: "local" },
+    expect(writes).toEqual([{ template_id: "id-two", description: "edited", env_json: { MODE: "local" },
       spec_json: expect.any(Object) }]);
   });
 

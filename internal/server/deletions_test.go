@@ -64,8 +64,8 @@ func deletionFixture(t *testing.T) (*Service, *testRemover) {
 	}
 	for i := 1; i <= 6; i++ {
 		id := fmt.Sprint(i)
-		_, err = db.Exec(`INSERT INTO workloads(id,server_id,template_name,slug,name,type,spec_json,desired_state,created_at,updated_at,remote_touched)
- VALUES(?,'a','demo',?,?,'binary','{}','stopped','','',?)`, id, "app"+id, id, i <= 5)
+		_, err = db.Exec(`INSERT INTO workloads(id,server_id,template_id,slug,name,type,spec_json,desired_state,created_at,updated_at,remote_touched)
+ VALUES(?,'a','c6572176-649e-498a-887f-59eaaef6ef5d',?,?,'binary','{}','stopped','','',?)`, id, "app"+id, id, i <= 5)
 		if err != nil {
 			t.Fatal(err)
 		}

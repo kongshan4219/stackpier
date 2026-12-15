@@ -95,9 +95,9 @@ func (s *Service) getActiveTaskCheck() ActiveTaskCheck {
 func (s *Service) UseProjectTemplates(p *artifact.Projects) { s.projects = true; s.templates = p }
 func (s *Service) selectColumns() string {
 	if s.projects {
-		return strings.Replace(workloadSelectJoinColumns, "w.data_mappings_json", `json_object('template_name',w.template_name,'deployed_version',w.deployed_version,'synced_version',w.synced_version,
-		'latest_version',(SELECT latest_version FROM project_templates WHERE template_name=w.template_name),
-		'template_id',(SELECT template_id FROM project_templates WHERE template_name=w.template_name),
+		return strings.Replace(workloadSelectJoinColumns, "w.data_mappings_json", `json_object('template_name',(SELECT template_name FROM project_templates WHERE template_id=w.template_id),'deployed_version',w.deployed_version,'synced_version',w.synced_version,
+		'latest_version',(SELECT latest_version FROM project_templates WHERE template_id=w.template_id),
+		'template_id',w.template_id,'legacy_template_name',w.legacy_template_name,
 		'template_identity',w.template_identity,
 		'touched',w.remote_touched,'runtime',json(w.runtime_json),
         'server_deleting',json(CASE WHEN EXISTS(SELECT 1 FROM server_deletions d WHERE d.server_id=w.server_id AND d.status='running') THEN 'true' ELSE 'false' END))`, 1)

@@ -11,9 +11,9 @@ func addRelation(t *testing.T, p *Projects, id string, v int64) {
 	_, err := p.db.Exec(`INSERT OR IGNORE INTO servers(id,name,host,username,auth_type,ssh_secret,created_at,updated_at)
  VALUES(?,?,?,'u','password','test','','')`, id, id, id)
 	requireProjectOK(t, err)
-	_, err = p.db.Exec(`INSERT INTO workloads(id,server_id,template_name,slug,name,type,spec_json,desired_state,created_at,updated_at,
+	_, err = p.db.Exec(`INSERT INTO workloads(id,server_id,template_id,slug,name,type,spec_json,desired_state,created_at,updated_at,
  remote_touched,deployed_version,synced_version,deployed_revision)
- VALUES(?,?,'demo','app','app','binary','{}','running','','',1,?,?,1)`, id, id, v, v)
+ VALUES(?,?,(SELECT template_id FROM project_templates WHERE template_name='demo'),'app','app','binary','{}','running','','',1,?,?,1)`, id, id, v, v)
 	requireProjectOK(t, err)
 }
 
@@ -58,14 +58,14 @@ func TestRestoreDeploymentRelations(t *testing.T) {
 			case "bad checkpoint":
 				requireProjectOK(t, os.WriteFile(p.relationFile(), []byte("{}"), 0600))
 			case "active":
-				exec("INSERT INTO tasks(id,server_id,workload_id,template_name,action,status,created_at) VALUES('task','A','A','demo','deploy','running','')")
+				exec("INSERT INTO tasks(id,server_id,workload_id,template_id,action,status,created_at) VALUES('task','A','A',(SELECT template_id FROM project_templates WHERE template_name='demo'),'deploy','running','')")
 			case "commit failed":
 				exec(`CREATE TRIGGER reject_verified BEFORE UPDATE OF deployment_relations_verified ON project_templates
  WHEN NEW.deployment_relations_verified=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END`)
 			}
 			seen := map[string]bool{}
 			q := restoreRelations(t, p, func(ctx context.Context, name, id string) bool {
-				if name != "demo" || id != "A" && id != "B" || seen[id] {
+				if !isID(name) || id != "A" && id != "B" || seen[id] {
 					t.Fatal(name, id)
 				}
 				seen[id] = true
