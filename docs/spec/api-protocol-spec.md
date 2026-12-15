@@ -93,7 +93,7 @@
 | `413` | `PAYLOAD_TOO_LARGE` | 上传成品或请求体超过配置上限 | `max_bytes` |
 | `422` | `REMOTE_PERMISSION_DENIED` | 目标机缺少执行 `systemd` 或受管目录操作所需的 `root`/免密 `sudo` 权限 | `required` |
 | `422` | `BACKUP_INCOMPATIBLE` | M7 备份来源或目标不兼容，见 [§4.9](#49-m7-备份管理接口) | `reason` |
-| `503` | `BACKUP_UNAVAILABLE` | M7 业务库、容量或密钥不可用，见 [§4.9](#49-m7-备份管理接口) | `reason` |
+| `503` | `BACKUP_UNAVAILABLE` | M7 业务库不可用或容量不足，见 [§4.9](#49-m7-备份管理接口) | `reason` |
 | `422` | `DOCKER_UNAVAILABLE` | Compose v2 或目标 Engine 不可用，或无法确认当前 Engine 与部署时的绑定一致 | `reason` |
 | `502` | `SSH_AUTH_FAILED` | SSH 用户名、密码、私钥或口令认证失败 | — |
 | `502` | `SSH_CONNECT_FAILED` | 无法建立到目标服务器的 TCP/SSH 连接 | — |
@@ -724,7 +724,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 ### 4.9 M7 备份管理接口
 
-**技术评审稿，当前版本尚未开放。** 对应[产品 §4.9](../product/product-design.md#49-m7-备份管理)。以下路径统一省略 `/api/v1`。沿用主密钥鉴权、§3 响应封包和 §4.7 的预览约定。M7 独立于 `/system/update/backups`。下表以 `{id}` 指对应行的资源 ID。
+**接口设计已确认，当前版本尚未开放。** 对应[产品 §4.9](../product/product-design.md#49-m7-备份管理)。以下路径统一省略 `/api/v1`。沿用主密钥鉴权、§3 响应封包和 §4.7 的预览约定。M7 独立于 `/system/update/backups`。下表以 `{id}` 指对应行的资源 ID。
 
 #### 通用约定
 
@@ -742,10 +742,10 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | `GET /workloads/{id}/backup-options` | 已部署版、发布修订、可用方法、审批差异、关联计划、最近保存与演练时间、禁用原因。草稿及不可核实实例不提供执行凭据。 |
 | `GET /backup-plans`、`GET /backup-plans/{id}` | 按启用状态、来源服务器或工作负载过滤。显示实际部署版与批准范围的差异、上次批次和未来三次触发时间。 |
 | `POST /backup-plans`、`PUT /backup-plans/{id}` | 新建返回 `201` 停用草稿。完整替换按修订返回 `200`，改动批准依据时暂停受影响项。复制计划使用新建，不能复制旧审批。 |
-| `POST /backup-plans/{id}/preview` | 请求 `action=enable/run/delete`，返回调度时区、成员顺序、批准差异、空间上界、归档范围、执行身份和影响。删除展示保留的记录及停止轮换的范围。 |
+| `POST /backup-plans/{id}/preview` | 请求 `action=enable/run/delete`，返回调度时区、成员顺序、批准差异、空间上界、归档范围、副本去向、明文风险、执行身份和影响。删除展示保留的记录及停止轮换的范围。 |
 | `POST /backup-plans/{id}/enable`、`POST /backup-plans/{id}/disable` | 启用或重新批准暂停的成员须交预览凭据和修订。停用只需修订，只停止将来的触发，均返回更新后计划。 |
 | `POST /backup-plans/{id}/run`、`POST /backup-plans/{id}/delete` | 凭据确认后立即运行返回批次，删除需复述名称，有在途批次时拒绝。只移除计划，保留业务备份和历史。 |
-| `POST /workloads/{id}/backup-preview`、`POST /workloads/{id}/backups` | 预览指定 `method_id` 和 `content_mode`，确认后创建无计划单项批次。禁止从客户端传命令或任意输出路径。 |
+| `POST /workloads/{id}/backup-preview`、`POST /workloads/{id}/backups` | 预览所选 `method_id` 和 `content_mode` 对应的明文保存范围，确认后创建无计划单项批次。禁止从客户端传命令或任意输出路径。 |
 | `GET /backup-batches`、`GET /backup-batches/{id}` | 列表按 `plan_id/workload_id/server_id/status`、时间范围筛选。详情含冻结成员、尝试、依赖、跳过原因、归档、副本、清理和通知。 |
 | `POST /backup-batches/{id}/cancel` | `202` 记录取消请求，停止派发。显示仍在运行或待核实的项目，已保存结果不撤销。 |
 | `POST /backup-batches/{id}/retry-preview`、`POST /backup-batches/{id}/retry` | 指定 `scope=items/copy/notification` 和相应 ID。成员重试返回新批次，复制或通知只返回新操作。展示待复用的成功前置证据，数据时间不同不得显示同批完整。 |
@@ -754,7 +754,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 **计划写入字段。** `name`、`schedule`（`cron/timezone/catch_up`）、`retry`（`max_retries` 默认 0，范围 0 至 5，`interval_sec` 30 至 3600）、`retention`、`groups[]`、`rules[]`、`webhook_ids[]`。新建时按数组顺序确定组和组内位置。组含 `mode=serial/parallel`、`members[]`。新成员可用请求内唯一临时标识表示依赖，保存时统一替换为服务端 UUID。成员含稳定 `member_id`、`workload_id`、`method_id`、`content_mode=data/disaster`、`requires_success[]`、`on_failure=continue/stop` 和可选 `retention`。同计划来源唯一，依赖只能指向之前组内已存在的成员。禁止以名称或 IP 保存关联。
 
-`retention.mode` 为 `count`、`duration` 或 `calendar`，前两种分别要求正整数 `count` 或 `days`，默认按 7 份。每条归档规则含 `rule_id`、`member_ids`、`compression=none/gzip`、`encrypt`、`destination_ids` 和 `retention`。省略规则时默认全成员、本地、gzip、无额外加密。显式空规则表示仅保留原件，按保留期淘汰整份过期记录。规则引用停用或缺失的存储、缺少必需密钥、组为空或引用无效时不允许启用。每条规则须显式展示包含和排除项。
+`retention.mode` 为 `count`、`duration` 或 `calendar`，前两种分别要求正整数 `count` 或 `days`，默认按 7 份。每条归档规则含 `rule_id`、`member_ids`、`compression=none/gzip`、`destination_ids` 和 `retention`。省略规则时默认全成员、本地、gzip。显式空规则表示仅保留原件，按保留期淘汰整份过期记录。规则引用停用或缺失的存储、组为空或引用无效时不允许启用。每条规则须显式展示包含和排除项。
 
 **批次读模型。** 头部含 `id/plan_id/plan_revision/trigger/scheduled_at/status/started_at/finished_at` 和各状态数量。成员含来源 ID 与名称快照、版本、修订、方法、`item_id`、`status`、`reason`、`blocked_by`、`attempts[]`、可空 `backup_id`。尝试展示 `attempt_id/task_id/stage/bytes_done/bytes_total`、核实状态和重试时间。未知总量用 `null`。任务详情增加可选 `backup_batch_id`、`backup_item_id`。`action=backup` 仅由管理机派发，不开放通用 `actions/backup`。
 
@@ -762,27 +762,27 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 | 请求 | 结果及限制 |
 | --- | --- |
-| `GET /backup-storage`、`GET /backup-operations/{id}` | 库、目的地、密钥 ID、指纹、剩余和保留空间、挂载状态。操作返回 `kind/status/stage`、进度、阻止原因和结果引用。 |
+| `GET /backup-storage`、`GET /backup-operations/{id}` | 库、目的地、挂载身份、剩余和保留空间、挂载状态。操作返回 `kind/status/stage`、进度、阻止原因和结果引用。 |
 | `POST /backup-storage/reconcile-preview`、`POST /backup-storage/reconcile` | 预览指定已配置库的身份、日志进度与孤立对象。确认后异步核对索引，不能按外部清单直接启用计划或复用旧授权。 |
-| `GET /workload-backups`、`GET /workload-backups/{id}` | 支持实例、服务器、模板、计划、批次、保护、格式和状态过滤。返回来源、采集与保存时间、实际版本、大小、摘要、对象及副本、加密范围、恢复依赖、文件校验和业务验证。 |
+| `GET /workload-backups`、`GET /workload-backups/{id}` | 支持实例、服务器、模板、计划、批次、保护、格式和状态过滤。返回来源、采集与保存时间、实际版本、大小、摘要、对象及副本、内容模式、恢复依赖、文件校验和业务验证。 |
 | `GET /workload-backups/{id}/events`、`POST /workload-backups/{id}/verify` | 分页查看脱敏审计。异步重读文件、核对摘要和可提取性，不启动应用，不改变业务验证结果。 |
 | `PUT /workload-backups/{id}/protection` | `protected` 布尔值与修订。解除须显示影响并显式确认，不能解除任务引用。 |
-| `POST /workload-backups/{id}/download-preview`、`POST /workload-backups/{id}/download` | 选择原件、指定成员或已授权的完整包。预览列出实际包含的数据与保护状态。凭据确认后流式下载，单文件原样返回，目录用受控 tar。整包加密只交付密文。选择单个成员不得向客户端泄露同包其他成员。 |
+| `POST /workload-backups/{id}/download-preview`、`POST /workload-backups/{id}/download` | 选择原件、指定成员或已授权的完整包。预览列出内容范围和明文风险，完整灾备包须特别提示包含部署配置。凭据确认后流式下载，单文件原样返回，目录用受控 tar。选择单个成员不得向客户端泄露同包其他成员。 |
 | `POST /workload-backups/{id}/delete-preview`、`POST /workload-backups/{id}/delete` | 列出对象、所有引用、剩余副本、共享包及不可回收空间。手动删除需凭据与复述备份 ID。受保护或被引用时拒绝，禁止删除仍承载其他有效记录的共享包。 |
 | `POST /backup-plans/{id}/cleanup-preview`、`POST /backup-plans/{id}/cleanup` | 逐条展示保留原因、候选及估计释放量。确认后异步逐项复核，变化时缩小或停止，禁止扩大授权范围。 |
 
 **导入。** `POST /backup-imports/preview` 提交登记模板、格式、来源说明、可空数据时间和文件树。每项为规范相对路径、类型、长度及可选摘要，须保留空目录信息。通过后 `POST /backup-imports` 以凭据及同一份清单创建会话，返回 `201`、`import_id`、到期时间及文件序号。`PUT /backup-imports/{id}/files/{index}` 以二进制流上传一份文件，服务端按长度限流、计算摘要，拒绝未登记条目。`GET /backup-imports/{id}` 查已收序号与摘要。`POST /backup-imports/{id}/commit` 异步复核全部条目，成功才返回可用备份引用。`DELETE /backup-imports/{id}` 仅取消未提交会话。首次版本按文件续传，单文件中断需重传该文件，24 小时无进度清理未提交暂存。外部 SQL 或目录不据文件名执行，不自动展开任意压缩包。
 
-**下载边界。** 复核鉴权和对象身份后持有读取引用，响应设置 `Content-Disposition: attachment`、`Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。禁止将主密钥放入 URL。对加密归档中的指定成员，先在管理机核实可解密且已授权的提取范围，维持原有加密保护后交付，只需恢复时无需下载。中断响应不能在二进制尾部拼接 JSON，记失败并释放引用。
+**下载边界。** 复核鉴权和对象身份后持有读取引用，响应设置 `Content-Disposition: attachment`、`Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。禁止将主密钥放入 URL。对归档中的指定成员，在管理机按授权范围单独提取并核实清单后交付。直接恢复无需先下载。中断响应不能在二进制尾部拼接 JSON，记失败并释放引用。
 
 #### 新建与恢复
 
-1. `GET /workload-backups/{id}/restore-options` 返回原模板与版本、兼容候选、快照是否完整、推荐理由、缺失依赖和密钥状态。原版不在时禁止默认改选。完整包可用 `POST /workload-backups/{id}/template-preview` 和 `POST /workload-backups/{id}/recover-template` 预览、确认并异步登记新模板，重新审核程序和格式。不能写回原模板或携带原服务器授权。
+1. `GET /workload-backups/{id}/restore-options` 返回原模板与版本、兼容候选、快照是否完整、推荐理由、缺失依赖及部署配置来源。原版不在时禁止默认改选。完整包可用 `POST /workload-backups/{id}/template-preview` 和 `POST /workload-backups/{id}/recover-template` 预览、确认并异步登记新模板，重新审核程序和格式。不能写回原模板或携带原服务器授权。
 2. `POST /workloads` 增加可选 `initial_backup`，含 `backup_id`、`target_version`、`restore_profile_id`，模板由已有 `template_id` 指定。完整包恢复可另带经核实的 `config_source=disaster`，由服务端填入已确认的发布配置，备份预览不返回敏感值。确认前提示新实例保存后沿用 §4.7 的环境变量存储与读取权限，不自动沿用原服务器、身份、端口及外部挂载。`PATCH /workloads/{id}` 仅未触及目标的草稿可替换，`clear_initial_backup=true` 显式解除。绑定和释放保护同事务。普通新建、部署和已部署实例编辑沿用 §4.7。
 3. 沿用 `POST /workloads/{id}/deploy-preview`，额外返回 `restore` 区块，含来源、格式、所选版、目标相对路径、内容摘要、跨环境风险、容量、凭据待补项和验证清单。既有 `actions/deploy` 仍只收 `deploy_token`，不能在确认时换来源或版本。已消费的绑定只作历史展示。
-4. `GET /workloads/{id}/restore` 显示写入、发布、业务验证及清理状态。`POST /workloads/{id}/restore/reconcile` 只核实现有现场。`POST /workloads/{id}/restore/verification` 提交 `passed`、核验项与脱敏备注。`POST /workloads/{id}/restore/cleanup-preview` 和 `POST /workloads/{id}/restore/cleanup` 单独处理已核实的初始化文件〔待确认〕。卸载后仍可从备份详情查看演练证据。
+4. `GET /workloads/{id}/restore` 显示写入、发布、业务验证及清理状态。`POST /workloads/{id}/restore/reconcile` 只核实现有现场。`POST /workloads/{id}/restore/verification` 提交 `passed`、核验项与脱敏备注。`POST /workloads/{id}/restore/cleanup-preview` 和 `POST /workloads/{id}/restore/cleanup` 仅在管理员记录业务验证通过后可用。预览绑定本次 MySQL 初始化 SQL 的路径、文件身份和摘要，确认时再核实。未通过验证、文件已变更或来源不符时拒绝清理。卸载后仍可从备份详情查看演练证据。
 5. 删除模板、清理历史版本、完全卸载和彻底删除服务器的现有预览新增 `backup_impact`，包括受影响计划、保留的记录数、原版恢复依赖、活动占用和未取回数据。确认范围变化须重新预览。只有原机已销毁的既有确认流程可额外确认放弃无法取回的输出。
-6. 沿用 §4.8 的快照列表及按版本确认的手动回滚入口。列表增加 `backup_impact`，触发旧版本限制时返回 `can_restore=false` 和 `reason=backup_generation_unsupported`。直接请求恢复返回 `409 CONFLICT`。管理端与独立更新服务分别核实，不能只依靠页面禁用。
+6. 沿用 §4.8 的快照列表及按版本确认的手动回滚入口。列表增加 `backup_impact`，首次 M7 业务写入后，针对 M6 及不兼容的旧快照返回 `can_restore=false` 和 `reason=backup_generation_unsupported`。直接请求恢复返回 `409 CONFLICT`。管理端与独立更新服务分别核实，不能只依靠页面禁用。
 
 #### 错误与前端行为
 
@@ -791,7 +791,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | `400`、`401`、`404`、`413` | 沿用参数校验、未授权、资源不存在及超限错误。字段错误给出路径。 | 修正输入、重新认证或缩小上传范围。 |
 | `409` | `CONFLICT`，原因 `preview_stale`、`revision_changed`、`request_mismatch`、`method_changed`、`backup_in_use`、`backup_protected`、`restore_consumed`、`result_unknown`。仍优先使用 `WORKLOAD_BUSY` 和 `SSH_HOSTKEY_MISMATCH`。 | 刷新、重新预览、查看占用或核实原操作。 |
 | `422` | `BACKUP_INCOMPATIBLE`，原因 `format_mismatch`、`snapshot_missing`、`unsafe_target`、`source_unverified`。 | 补齐兼容声明、可信模板或新目标。 |
-| `503` | `BACKUP_UNAVAILABLE`，原因 `store_unavailable`、`mount_changed`、`key_unavailable`、`insufficient_space`、`reconciliation_required`。 | 核实指定库、密钥或空间，检查通过后再预览。 |
+| `503` | `BACKUP_UNAVAILABLE`，原因 `store_unavailable`、`mount_changed`、`insufficient_space`、`reconciliation_required`。 | 核实指定库、挂载或空间，检查通过后再预览。 |
 
 校验错误沿用现有封包。预览里的阻止项复用上述原因。异步受理后的失败只更新资源状态，客户端不能将 `202` 当成已保存或已恢复。未知原因保留安全提示和操作 ID，不解析文案自动重试。
 
@@ -805,4 +805,4 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 M6 HTTP API 待评审事项已全部确认，见 [§4.7](#47-m6-接口协议)。
 
-M7 [§4.9](#49-m7-备份管理接口) 为评审稿。审批与恢复确认范围〔待确认〕，集中见[架构 §10](../architecture/architecture-design.md#10-待评审事项)。
+M7 备份管理接口及确认范围已确定，见 [§4.9](#49-m7-备份管理接口)。
