@@ -3,7 +3,9 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/kongshan4219/stackpier/internal/artifact"
 )
@@ -24,6 +26,47 @@ func RegisterProjectRoutes(mux *http.ServeMux, p *artifact.Projects) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"data": items, "meta": map[string]any{"total": len(items), "max_artifact_size_bytes": p.MaxBytes()}})
+	})
+	mux.HandleFunc("GET "+base+"/{name}/files", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		files, err := p.Files(r.Context(), r.PathValue("name"))
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		WriteList(w, 200, files, len(files))
+	})
+	mux.HandleFunc("GET "+base+"/{name}/file", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query) != 1 || len(query["path"]) != 1 {
+			WriteError(w, invalidParameter("path"))
+			return
+		}
+		file, err := p.ReadFile(r.Context(), r.PathValue("name"), query.Get("path"))
+		respond(w, file, err)
+	})
+	mux.HandleFunc("PUT "+base+"/{name}/file", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		var input struct {
+			Path    string          `json:"path"`
+			Content json.RawMessage `json:"content"`
+			Token   string          `json:"edit_token"`
+		}
+		if err := DecodeJSON(w, r, &input); err != nil {
+			WriteError(w, err)
+			return
+		}
+		// Check the wire bytes before encoding/json replaces invalid UTF-8.
+		var content *string
+		if !utf8.Valid(input.Content) || json.Unmarshal(input.Content, &content) != nil || content == nil {
+			WriteError(w, invalidParameter("content"))
+			return
+		}
+		file, err := p.SaveFile(r.Context(), r.PathValue("name"), artifact.ProjectFile{
+			Path: input.Path, Content: *content, Token: input.Token,
+		})
+		respond(w, file, err)
 	})
 	mux.HandleFunc("POST "+base+"/upload-preview", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {

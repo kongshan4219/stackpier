@@ -260,6 +260,8 @@
 | `GET /project-templates` | 列出 `template_id`、`template_name`、`latest_version`（未登记时为 `null`）、`has_updates`、`auto_scan`、`locked`、`directory_missing`、`deployment_relations_verified` 及适用的 `problem`。列表的 `meta.max_artifact_size_bytes` 给出上传内容上限。 |
 | `POST /project-templates/upload-preview` | 只提交 `template_name`，返回上传阻止项。允许上传时提供上传凭据和覆盖确认要求。检查不登记版本，不替换目录。 |
 | `POST /project-templates/upload` | 按下方[目录上传协议](#目录上传协议)接收工作目录。成功只更新待登记内容，不登记版本、不自动部署。 |
+| `GET /project-templates/{name}/files` | 列出工作目录的业务文件相对路径。 |
+| `GET /project-templates/{name}/file?path=…`、`PUT /project-templates/{name}/file` | [读取和保存模板文件](#模板文件编辑)。 |
 | `POST /project-templates/scan`、`POST /project-templates/{name}/scan` | 分别受理「扫描全部」和单个模板的「立即扫描」，返回 `202` 和 `data.operation_id`，逐项报告登记、未变化、跳过或失败原因。 |
 | `PATCH /project-templates/{name}` | 设置自动扫描开关，直接增删扫描标记并回读结果。也可单独提交模板改名，见下文。不能解除模板锁。 |
 | `POST /project-templates/{name}/delete-preview` | 只读核对删除范围，返回模板信息、关联工作负载和阻止删除的原因。允许删除时才返回 `delete_token`。 |
@@ -458,6 +460,15 @@
 2. 在模板互斥范围内复核现场。锁定、存在相关在途任务、有任何工作负载引用、目录归属不明或无法核实卸载结果时均拒绝。提交时对新增引用和删除互斥检查，二者不能同时成功。
 3. 工作内容或版本历史变化、目录消失、重新出现或被替换时，旧凭据失效，须重新预览并确认。不得按同名路径删除替代目录。
 4. 检查通过后，仅删除该模板的工作目录、全部历史和索引。若预览和提交时均确认目录缺失，只删除索引。完成后按 §3.1 返回 `200` 和 `{"data":{"deleted":true}}`。全程不调用目标机卸载。
+
+#### 模板文件编辑
+
+沿用主密钥鉴权，响应禁止缓存。路径相对当前工作目录，按目录上传的路径规则校验，不开放历史和平台元数据。三个接口成功均返回 `200`。
+
+- `GET …/files` 的 `data` 为普通文件路径字符串数组，包含尚未登记的文件。
+- `GET …/file` 只接受一个 `path` 查询参数。返回 `data.path`、`content` 和 `edit_token`。凭据绑定模板、目录、路径、文件身份及原内容。
+- `PUT …/file` 提交 JSON 字段 `path`、`content` 和 `edit_token`。正文可为空字符串。仅替换已有文件，成功返回与读取相同的结构及有效的新凭据。
+- 读写限 256 KiB 以内的 UTF-8 文本，允许制表符、回车和换行，拒绝其他 ASCII 控制字符。路径非法、正文或字段不合规返回 `400 VALIDATION_ERROR`，文件或模板不存在返回 `404 NOT_FOUND`，超限返回 `413 PAYLOAD_TOO_LARGE`。锁定、占用、恢复未完成或编辑凭据失效返回 `409 CONFLICT`。凭据失效时 `details.reason=file_changed`，不得自动覆盖。
 
 #### 目录上传协议
 

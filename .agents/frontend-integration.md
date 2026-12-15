@@ -25,6 +25,8 @@
 - 同一站点多个标签页发起的操作按 ID 分别保存。重开页面时逐项查询，完成、关闭结果或重试读取只影响对应操作。恢复其他表单的进度时不得自动替当前表单选择模板。
 - M6 不提供模板目录或快照下载，移除旧单文件上传、内联内容和文件映射流程。独立卷管理继续使用原接口。
 
+**编辑模板文件。** 按[HTTP 协议 §4.7](../docs/spec/api-protocol-spec.md#模板文件编辑)从 `GET /project-templates/{name}/files` 获取工作目录路径。用户选择后才通过 `GET …/file?path=…` 读取单个文件。用 `PUT …/file` 提交路径、完整正文和本次读取的 `edit_token`，成功后换用返回的凭据。正文和凭据只保留在编辑器内存中。遇到 `file_changed` 时保留草稿并提示重新读取，放弃修改前需确认。保存不触发扫描或部署。
+
 **目录上传。** 先完整枚举所选目录，包含隐藏文件、子目录和空目录。无法枚举、发现保留名称或超限时提示原因并停止，不得丢弃条目后上传。向 `POST /api/v1/project-templates/upload-preview` 只提交 `template_name`。预检查被拒绝或用户取消时不发送文件。
 
 按 [HTTP 协议 §4.7](../docs/spec/api-protocol-spec.md#目录上传协议) 构造 `FormData`，先追加 `manifest` JSON 文本，再按 `file_index` 追加 `file_0`、`file_1` 等文件字段。`manifest` 始终携带 `data.upload_token` 的值，字段名为 `upload_token`。仅当 `data.requires_overwrite_confirmation` 为 `true` 且用户明确确认后才发送 `confirm_overwrite: true`。文件直接使用 `File` 对象，路径写在清单中。无需压缩、计算哈希或手动设置 multipart 边界。模板名称或现场变更后重新预检查，不复用旧凭据或上次确认。上传成功后刷新工作目录状态，等待用户手动扫描登记。

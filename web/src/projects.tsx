@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
@@ -29,6 +29,7 @@ const project = (name: string) => base + "/" + encodeURIComponent(name);
 const messages: Record<string, string> = {
   registered: "已登记", unchanged: "未变化", skipped: "已跳过", failed: "失败", interrupted: "已中断",
   locked: "模板已锁定", content_changed: "读取期间目录有变化", recovery_required: "需要检查模板恢复记录",
+  file_changed: "文件已变化，请先复制需要保留的修改，再重新读取文件。",
   directory_missing: "目录缺失", history_conflict: "请核对历史版本归属", history_missing: "历史版本缺失",
   read_failed: "读取失败", template_busy: "模板正被使用", empty_project: "没有普通文件",
   reserved_name: "含平台保留内容", unsafe_entry: "包含不支持的文件类型", manager_restarted: "管理机已重启",
@@ -131,6 +132,126 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
       <button className="button" disabled={busy} onClick={close}>取消</button>
       <button className="button primary" disabled={busy || !selection || !name.trim()} onClick={() => void submit()}>
         {busy ? "处理中…" : check ? "确认覆盖" : "检查并上传"}
+      </button>
+    </footer>
+  </Dialog>;
+}
+
+type ProjectFile = { path: string; content: string; edit_token: string };
+const asTextarea = (content: string) => content.replace(/\r\n?/g, "\n");
+
+function FileEditor({ api, name, close }: { api: Api; name: string; close: () => void }) {
+  const url = project(name);
+  const files = useQuery(useCallback(async (signal: AbortSignal) =>
+    (await api<string[]>(url + "/files", { signal })).data, [api, url]), 0);
+  const [search, setSearch] = useState("");
+  const [path, setPath] = useState("");
+  const [file, setFile] = useState<ProjectFile>();
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState<"reading" | "saving">();
+  const [error, setError] = useState<unknown>();
+  const [saved, setSaved] = useState(false);
+  const term = search.trim().toLowerCase();
+  const visible = files.data?.filter(entry => entry.toLowerCase().includes(term));
+  const dirty = !!file && draft !== asTextarea(file.content);
+  // Textareas use LF internally. Keep the file's original newline convention on disk.
+  const newline = file?.content.match(/\r\n?|\n/)?.[0] ?? "\n";
+  const content = newline === "\n" ? draft : draft.replaceAll("\n", newline);
+  const size = new TextEncoder().encode(content).length;
+  const tooLarge = size > 256 * 1024;
+  const reason = error instanceof ApiError ? error.details?.reason : undefined;
+  const canSave = dirty && !tooLarge && !busy && reason !== "file_changed";
+  const allowDiscard = useCallback(() =>
+    !dirty || window.confirm("放弃「" + path + "」尚未保存的修改？"), [dirty, path]);
+
+  function finish() {
+    if (allowDiscard()) close();
+  }
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    const navigate = (event: Event) => {
+      if (!allowDiscard()) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    window.addEventListener("stackpier:before-navigate", navigate);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      window.removeEventListener("stackpier:before-navigate", navigate);
+    };
+  }, [dirty, allowDiscard]);
+
+  async function read(next: string) {
+    if (busy || !allowDiscard()) return;
+    setBusy("reading"); setError(undefined); setSaved(false);
+    if (path !== next) { setFile(undefined); setDraft(""); setPath(next); }
+    try {
+      const { data } = await api<ProjectFile>(url + "/file?path=" + encodeURIComponent(next));
+      setFile(data); setDraft(asTextarea(data.content));
+    } catch (cause) { setError(cause); }
+    finally { setBusy(undefined); }
+  }
+
+  async function save() {
+    if (!file || !canSave) return;
+    setBusy("saving"); setError(undefined);
+    try {
+      const { data } = await api<ProjectFile>(url + "/file", {
+        method: "PUT", ...jsonBody({ path, content, edit_token: file.edit_token }),
+      });
+      setFile(data); setDraft(asTextarea(data.content)); setSaved(true);
+    } catch (cause) { setError(cause); }
+    finally { setBusy(undefined); }
+  }
+
+  return <Dialog title="编辑文件" sheet busy={busy === "saving"} close={finish}>
+    <div className="sheet-content file-editor">
+      <div className="file-browser">
+        <strong>{name}</strong>
+        <SearchField label="搜索文件" placeholder="搜索文件路径" value={search} onChange={setSearch} />
+        {files.loading && <p role="status">正在读取工作目录…</p>}
+        <ErrorNotice error={files.error} />
+        {!!files.error && <button className="button" onClick={files.reload}>重新加载目录</button>}
+        {visible && <div className="file-paths" aria-label="工作目录">
+          {visible.map(entry => <button key={entry} disabled={!!busy} aria-pressed={path === entry}
+            onClick={() => { if (path !== entry) void read(entry); }}>
+            <Icon name="file-text" size={15} /><span className="mono">{entry}</span>
+          </button>)}
+          {!visible.length && <p className="muted">{term ? "没有匹配的文件" : "工作目录中没有文件"}</p>}
+        </div>}
+      </div>
+      <div className="file-content">
+        {!path && <Empty title="选择文件开始编辑" description="支持不超过 256 KiB 的 UTF-8 文本文件。" />}
+        {path && <div className="file-toolbar">
+          <strong className="mono">{path}</strong>
+          <button className="button ghost" disabled={!!busy} onClick={() => void read(path)}>
+            <Icon name="refresh" size={14} />重新读取
+          </button>
+        </div>}
+        {busy === "reading" && <p role="status">正在读取文件…</p>}
+        <ErrorNotice error={typeof reason === "string" && messages[reason] ? new Error(label(reason)) : error} />
+        {file && <>
+          <textarea className="mono" aria-label="文件内容" autoCapitalize="none" autoComplete="off" spellCheck={false}
+            value={draft} readOnly={!!busy} wrap="off" onChange={event => { setDraft(event.target.value); setSaved(false); }}
+            onKeyDown={event => {
+              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+                event.preventDefault(); void save();
+              }
+            }} />
+          {tooLarge && <p role="alert" className="project-warning">文件超过 256 KiB，请缩减内容后保存。</p>}
+          <div className="file-status">
+            <span role="status">{dirty ? "未保存" : saved ? "已保存到工作目录" : "UTF-8"}</span>
+            <span>{formatSize(size)} · {newline === "\r\n" ? "CRLF" : newline === "\r" ? "CR" : "LF"}</span>
+          </div>
+        </>}
+      </div>
+    </div>
+    <footer className="dialog-actions">
+      <span className="muted">保存后需「立即扫描」登记版本，再手动部署。</span>
+      <button className="button" disabled={busy === "saving"} onClick={finish}>完成</button>
+      <button className="button primary" disabled={!canSave} onClick={() => void save()} title="Ctrl / ⌘ + S">
+        {busy === "saving" ? "正在保存…" : "保存文件"}
       </button>
     </footer>
   </Dialog>;
@@ -271,6 +392,7 @@ function ProjectList({ api, refresh, readOnly }: Props) {
   const [search, setSearch] = useState("");
   const [updatesOnly, setUpdatesOnly] = useState(false);
   const [upload, setUpload] = useState(false);
+  const [editing, setEditing] = useState<string>();
   const [renaming, setRenaming] = useState<Project>();
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [prompt, setPrompt] = useState<DeleteCheck>();
@@ -339,6 +461,11 @@ function ProjectList({ api, refresh, readOnly }: Props) {
               })} /> 每日检查</label>
             <a className="button ghost" href={"#" + url}><Icon name="clock" size={16} />版本历史</a>
             {!readOnly && <>
+              <button className="button ghost" aria-label={"编辑文件 " + name}
+                disabled={disabled || item.locked || item.directory_missing || !!item.problem}
+                onClick={() => { setEditing(name); setMessage(""); setError(undefined); }}>
+                <Icon name="file-text" size={15} />编辑文件
+              </button>
               <button className="button ghost" aria-label={"重命名模板 " + name}
                 disabled={disabled || item.locked || item.directory_missing || item.deployment_relations_verified === false || !!item.problem}
                 onClick={() => { setRenaming(item); setMessage(""); setError(undefined); }}>
@@ -365,6 +492,7 @@ function ProjectList({ api, refresh, readOnly }: Props) {
     </section>
     {upload && <UploadDialog api={api} limit={query.data?.meta?.max_artifact_size_bytes ?? 1073741824}
       close={() => setUpload(false)} uploaded={() => { setUpload(false); setMessage("上传完成，请点击「立即扫描」登记版本。"); reload(); }} />}
+    {editing && <FileEditor api={api} name={editing} close={() => { setEditing(undefined); reload(); }} />}
     {renaming && <RenameDialog api={api} item={renaming} close={() => { setRenaming(undefined); reload(); }}
       saved={name => {
         setRenaming(undefined);

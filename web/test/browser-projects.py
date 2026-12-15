@@ -10,6 +10,76 @@ from playwright.async_api import async_playwright, expect
 from browser_trust_fixture import backend
 
 
+async def edit_files(page, template):
+    path = "nested/" + "中文配置" * 10 + ".yaml"
+    config = template / path
+    config.write_bytes(b"old\r\n" * 100)
+    (template / "binary").write_bytes(b"\x00")
+    trigger = page.get_by_role("button", name="编辑文件 订单服务")
+    drawer = page.get_by_role("dialog", name="编辑文件")
+    button = lambda name: drawer.get_by_role("button", name=name, exact=True)
+    text = drawer.get_by_label("文件内容")
+    if await page.get_by_role("button", name="切换深色主题").count():
+        await page.get_by_role("button", name="切换深色主题").click()
+    await trigger.click()
+    await button("binary").click()
+    await expect(drawer.get_by_role("alert")).to_contain_text("UTF-8")
+    await drawer.get_by_role("searchbox").fill("中文配置")
+    await expect(button(".env")).to_have_count(0)
+    await button(path).click()
+    await expect(text).to_have_value("old\n" * 100)
+    assert await text.evaluate("""el => {
+        const old = el.clientHeight;
+        el.scrollTop = el.scrollHeight;
+        const ok = el.scrollTop > 0 && el.clientHeight === old;
+        el.scrollTop = 0;
+        return ok;
+    }""")
+    await text.fill("version: 2\n")
+    await text.press("Control+s")
+    await expect(drawer.get_by_text("已保存到工作目录")).to_be_visible()
+    assert config.read_bytes() == b"version: 2\r\n"
+    await text.fill("version: 3\n")
+    config.write_bytes(b"version: 4\r\n")
+    await button("保存文件").click()
+    await expect(drawer.get_by_role("alert")).to_contain_text("文件已变化")
+    await expect(text).to_have_value("version: 3\n")
+    assert config.read_bytes() == b"version: 4\r\n"
+    for width, height in [(390, 844), (640, 400)]:
+        await page.set_viewport_size({"width": width, "height": height})
+        assert await drawer.evaluate("""el =>
+            el.scrollWidth <= el.clientWidth &&
+            el.querySelector('.file-editor').scrollWidth <= el.querySelector('.file-editor').clientWidth &&
+            el.querySelector('.file-paths').getBoundingClientRect().bottom <=
+                el.querySelector('.file-toolbar').getBoundingClientRect().top &&
+            el.querySelector('footer').getBoundingClientRect().bottom <= innerHeight
+        """)
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    await page.keyboard.press("Escape")
+    await expect(text).to_have_value("version: 3\n")
+    # In-app navigation changes only the hash, so beforeunload does not run.
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    await page.evaluate("location.hash = '#/overview'")
+    await expect(page).to_have_url(page.url.split('#')[0] + "#/project-templates")
+    await expect(text).to_have_value("version: 3\n")
+    page.once("dialog", lambda dialog: dialog.accept())
+    await button("重新读取").click()
+    await expect(text).to_have_value("version: 4\n")
+    await page.set_viewport_size({"width": 1280, "height": 800})
+    await button("完成").click()
+    await expect(trigger).to_be_focused()
+    await page.get_by_role("button", name="切换浅色主题").click()
+    await trigger.click()
+    await button(".env").click()
+    await expect(text).to_have_value("fixture")
+    await text.fill("")
+    await button("保存文件").click()
+    await expect(drawer.get_by_text("已保存到工作目录")).to_be_visible()
+    assert (template / ".env").read_bytes() == b""
+    assert [f.read_bytes() for f in template.glob(".history/*/.env")] == [b"fixture"]
+    await page.keyboard.press("Escape")
+
+
 async def exercise(page, url, key, root):
     await page.goto(url)
     await page.get_by_placeholder("输入 master_key").fill(key)
@@ -101,6 +171,7 @@ async def exercise(page, url, key, root):
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     await page.set_viewport_size({"width": 1280, "height": 800})
     await page.get_by_role("link", name="返回列表").click()
+    await edit_files(page, root / "data/artifacts/订单服务")
     await button("删除模板 订单服务").click()
     await expect(button("确认删除")).to_be_disabled()
     await page.get_by_label("输入完整模板名称以确认").fill("订单服务")

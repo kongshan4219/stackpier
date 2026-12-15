@@ -3,6 +3,7 @@ package artifact
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,6 +22,25 @@ func fileIdentity(name string) (string, uint64, error) {
 func moveExclusive(from, to string) error {
 	return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
 }
+
+func checkSingleLink(file *os.File) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil {
+		return err
+	}
+	if st.Nlink != 1 {
+		return invalid("unsafe_entry", filepath.Base(file.Name()))
+	}
+	return nil
+}
+
+func replaceFile(from string, parent *os.File, name string) error {
+	if err := unix.Renameat(unix.AT_FDCWD, from, int(parent.Fd()), name); err != nil {
+		return err
+	}
+	return parent.Sync()
+}
+
 func syncDirectory(name string) error {
 	f, err := os.Open(name)
 	if err != nil {

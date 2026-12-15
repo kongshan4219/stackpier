@@ -38,7 +38,33 @@
 .project-manifest h3 { padding: 6px 0 12px; }
 .project-manifest > div { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding: 10px 0; }
 .project-manifest code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.project-dialog.sheet:has(> .file-editor) { width: min(100vw, 1000px); }
+.file-editor { display: grid; grid-template-columns: minmax(200px, 26%) minmax(0, 1fr); gap: 20px; }
+.file-browser, .file-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 12px; }
+.file-content > :not(textarea) { flex-shrink: 0; }
+.file-browser { border-right: 1px solid var(--border); padding-right: 16px; }
+.file-paths { overflow: auto; min-height: 80px; }
+.file-paths button {
+  display: flex; width: 100%; align-items: start; gap: 7px; padding: 8px; background: transparent;
+  color: var(--muted); text-align: left; border: none; border-radius: var(--control-radius); outline-offset: -2px;
+}
+.file-paths button svg { margin-top: 2px; }
+.file-paths button:hover { background: var(--surface-hover); }
+.file-paths button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.file-content .empty-state { margin-block: auto; }
+.file-toolbar, .file-status { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.file-toolbar .button { flex: none; font-size: 13px; }
+.file-editor textarea.mono {
+  flex: 1; min-height: 200px; padding: 14px; tab-size: 4; font-size: 14px; font-weight: 400;
+  line-height: 1.65; resize: none; background: var(--canvas); white-space: pre; overflow: auto;
+}
+.file-status, .file-editor + footer .muted { font-size: 13px; color: var(--muted); }
+.file-editor + footer .muted { margin-right: auto; }
 @media (max-width: 720px) {
+  .file-editor { grid-template-columns: minmax(0, 1fr); grid-template-rows: max-content minmax(310px, 1fr); gap: 14px; }
+  .file-browser { padding: 0; border-right: none; gap: 8px; }
+  .file-paths { max-height: 16dvh; }
+  .file-editor + footer .muted { flex-basis: 100%; }
   .projects .list-filters .search-field { flex: 1; min-width: 145px; }
   .project-versions { grid-template-columns: 100%; }
   .project-versions > div:first-child { max-height: 25dvh; }

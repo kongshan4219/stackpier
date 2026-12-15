@@ -127,6 +127,7 @@ const (
 	business treeKind = iota
 	working
 	snapshot
+	listing // Working paths only, without reading file contents.
 )
 
 // readTree enumerates only verified regular files and directories. If dst is
@@ -158,12 +159,12 @@ func (p *Projects) readTree(ctx context.Context, base string, kind treeKind, dst
 		if err != nil {
 			return err
 		}
-		if kind == working && path == historyDir && d.IsDir() {
+		if (kind == working || kind == listing) && path == historyDir && d.IsDir() {
 			return fs.SkipDir
 		}
 		if !d.IsDir() {
 			t.Bytes += st.Size()
-			if kind == working {
+			if kind == working || kind == listing {
 				switch path {
 				case scanFile:
 					t.Auto = true
@@ -212,6 +213,10 @@ func (p *Projects) readTree(ctx context.Context, base string, kind treeKind, dst
 			}
 		} else {
 			e.Type = "file"
+			if kind == listing {
+				t.Entries = append(t.Entries, e)
+				return nil
+			}
 			f, err := root.Open(filepath.FromSlash(path))
 			if err != nil {
 				return err

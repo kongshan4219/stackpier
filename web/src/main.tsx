@@ -169,7 +169,12 @@ function App() {
   useEffect(trackScrollbars, []);
 
   useEffect(() => {
-    const update = () => {
+    const update = (event: HashChangeEvent) => {
+      // Hash navigation doesn't trigger the browser's beforeunload prompt.
+      if (!window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))) {
+        history.replaceState(history.state, "", event.oldURL);
+        return;
+      }
       setRoute(readRoute());
       requestAnimationFrame(() => {
         heading.current?.focus({ preventScroll: true });

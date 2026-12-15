@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProjectsPage } from "../../src/projects";
+import { ApiError } from "../../src/api";
 import { collectDirectory, droppedFolder } from "../../src/project-directory";
 import { StorageInventories } from "../../src/volumes";
 import { mockApi } from "./component-api";
@@ -80,6 +81,62 @@ it("keeps history cleanup available while a template lock stops scans", async ()
   expect(screen.getByRole("button", { name: "立即扫描" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getByRole("checkbox").hasAttribute("disabled")).toBe(true);
   expect(screen.getByRole("button", { name: "重命名模板 demo" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "编辑文件 demo" }).hasAttribute("disabled")).toBe(true);
+});
+
+it("从工作目录选择文件，保留换行、刷新保存凭据，允许清空内容", async () => {
+  const file = { path: "配置/a #.env", content: "a\r\nb\r\n", edit_token: "first" };
+  const saves: unknown[] = [];
+  render(<ProjectsPage api={mockApi((path, options) => {
+    if (path === "/project-templates") return [{ template_name: "test" }];
+    if (path === "/project-templates/test/files") return ["bin", file.path];
+    if (path === "/project-templates/test/file?path=" + encodeURIComponent(file.path)) return file;
+    if (path === "/project-templates/test/file" && options.method === "PUT") {
+      const body = JSON.parse(String(options.body));
+      saves.push(body);
+      return { ...body, edit_token: "next" };
+    }
+    throw new Error(path);
+  })} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑文件 test" }));
+  fireEvent.click(await screen.findByRole("button", { name: file.path }));
+  const editor = await screen.findByLabelText("文件内容");
+  const save = screen.getByRole("button", { name: "保存文件" });
+  expect(save.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(editor, { target: { value: "one\ntwo\n" } });
+  fireEvent.keyDown(editor, { key: "s", ctrlKey: true });
+  await screen.findByText(/已保存/);
+  fireEvent.change(editor, { target: { value: "" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(saves).toEqual([
+    { ...file, content: "one\r\ntwo\r\n" }, { ...file, content: "", edit_token: "next" },
+  ]));
+});
+
+it("保存冲突保留草稿，切换、关闭和重新读取前确认放弃修改", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  let reads = 0;
+  render(<ProjectsPage api={mockApi((path, options) => {
+    if (path === "/project-templates") return [{ template_name: "test" }];
+    if (path.endsWith("/files")) return ["a", "b"];
+    if (options.method === "PUT") throw new ApiError(409, "CONFLICT", "conflict", { reason: "file_changed" });
+    return { path: "a", content: ++reads === 1 ? "old" : "new", edit_token: "token" };
+  })} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑文件 test" }));
+  fireEvent.click(await screen.findByRole("button", { name: "a" }));
+  const editor = await screen.findByLabelText("文件内容") as HTMLTextAreaElement;
+  fireEvent.change(editor, { target: { value: "draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存文件" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("重新读取");
+  fireEvent.click(screen.getByRole("button", { name: "b" }));
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+  expect(editor.value).toBe("draft");
+  expect(reads).toBe(1);
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+  await screen.findByDisplayValue("new");
+  expect(confirm).toHaveBeenCalledTimes(3);
 });
 
 it("rejects platform content anywhere before sending any upload request", async () => {
