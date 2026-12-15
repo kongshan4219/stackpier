@@ -55,6 +55,13 @@ publish:
 	mkdir -p bin/releases
 	work=$$(mktemp -d "$$root/bin/releases/.build-XXXXXXXX")
 	trap 'cd "$$root" && rm -rf -- "$$work"' EXIT
+	# Keep UTF-8 release notes out of the Windows Make shell command line.
+	notes=()
+	if [[ $$tag == v0.6.0 ]]; then
+	  git show "$$commit:scripts/release-notes/$$tag.md" > "$$work/notes.md"
+	  test -s "$$work/notes.md"
+	  notes=(--notes-file "$$work/notes.md")
+	fi
 	mkdir -p "$$work/src" "$$work/assets"
 	git archive "$$commit" web cmd internal go.mod go.sum scripts/install.sh | tar -xf - -C "$$work/src"
 	(cd "$$work/src/web"
@@ -81,10 +88,6 @@ publish:
 	cp "$$work/assets/$(ASSET)" "$$work/assets/install.sh" "$$work/assets/SHA256SUMS" "$$out/"
 	printf 'Package ready: %s\n' "$$out"
 	cd "$$work/assets"
-	notes=()
-	if [[ $$tag == v0.6.0 ]]; then
-	  notes=(--notes '重要提醒：本次为跨版本升级。项目模板将自动迁移到 UUID 目录，升级成功后不允许回滚到 v0.6.0 之前的版本。请先完整备份平台数据和模板。')
-	fi
 	gh release create "$$tag" $(ASSET) install.sh SHA256SUMS --repo $(RELEASE_REPO) \
 	  --verify-tag --draft --prerelease=$$PRERELEASE --title "StackPier $$tag" "$${notes[@]}" --generate-notes
 	verify="$$work/verify"

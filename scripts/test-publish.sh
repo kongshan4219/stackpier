@@ -34,6 +34,7 @@ fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
     echo '{"name":"fixture","lockfileVersion":3}' > web/package-lock.json
     cp "$source_root/Makefile" .
     cp "$source_root/scripts/install.sh" scripts/
+    cp -R "$source_root/scripts/release-notes" scripts/
     git add .
     git commit -qm fixture
 )
@@ -145,6 +146,16 @@ publish_pair() {
     [[ $(grep -Fxc 'npm ci --include=dev' "$PUBLISH_STATE/events") == 2 ]] || fail 'missing clean dependency install for each release'
     grep -Fxq 'dirty lockfile' web/package-lock.json || fail 'changed working lockfile'
     [[ -f web/node_modules/dev-tool ]] || fail 'changed working dependencies'
+}
+
+upgrade_notes() {
+    local version=v0.6.0
+    local notes="scripts/release-notes/$version.md" release="$PUBLISH_STATE/releases/$version"
+    echo 'dirty notes' > "$notes"
+    publish "$version" || fail "could not publish $version"
+    assert_package "$version"
+    git show "HEAD:$notes" | cmp - "$release/notes" || fail 'release notes differ from the tagged commit'
+    grep -Fq '不允许回滚到 v0.6.0 之前的版本' "$release/notes" || fail 'missing rollback warning'
 }
 
 missing_lockfile() {
@@ -284,6 +295,7 @@ run_case() {
     fi
 }
 
+run_case upgrade-notes upgrade_notes
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
 run_case missing-committed-lockfile missing_lockfile

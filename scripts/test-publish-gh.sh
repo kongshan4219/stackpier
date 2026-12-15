@@ -40,7 +40,7 @@ shift 3
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre)?$ ]] || invalid "release $action $tag"
 printf '%s %s\n' "$action" "$tag" >> "$events"
 release=$releases/$tag
-repo='' draft=unset pre=unset latest=unset verify=false notes=false destination=.
+repo='' draft=unset pre=unset latest=unset verify=false notes=false notes_file='' destination=.
 files=() patterns=()
 while (($#)); do
     case $1 in
@@ -52,6 +52,7 @@ while (($#)); do
         --verify-tag) verify=true ;;
         --title) shift ;;
         --generate-notes) notes=true ;;
+        --notes-file) notes_file=${2:?}; shift ;;
         --dir|-D) destination=${2:?}; shift ;;
         --pattern|-p) patterns+=("${2:?}"); shift ;;
         -*) invalid "$action $1" ;;
@@ -69,6 +70,7 @@ case $action in
         fi
         mkdir "$release"
         mkdir "$release/assets"
+        if [[ -n $notes_file ]]; then cp -- "$notes_file" "$release/notes"; fi
         printf '%s\n' "$draft" > "$release/draft"
         printf 'draft=%s prerelease=%s verify-tag=%s\n' "$draft" "$pre" "$verify" > "$release/create-flags"
         for file in "${files[@]}"; do cp -- "$file" "$release/assets/"; done
