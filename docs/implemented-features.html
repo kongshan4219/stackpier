@@ -45,7 +45,7 @@
     .overview dd { font: 700 .95rem var(--mono); }
     .overview code { background: transparent; padding: 0; font-size: inherit; }
     .layout { display: grid; grid-template-columns: 185px minmax(0, 1fr); align-items: start; gap: 34px; padding-block: 35px 54px; }
-    .toc { position: sticky; inset-block-start: 25px; }
+    .toc { position: sticky; inset-block-start: 25px; max-height: calc(100vh - 50px); overflow-y: auto; }
     .toc-title { color: var(--muted); font-size: .84rem; font-weight: 700; padding: 0 12px 8px; }
     .toc ul { list-style: none; padding: 0; margin: 0; border-inline-start: 1px solid var(--line); }
     .toc a { display: block; color: var(--body); padding: 6px 12px; text-decoration: none; border-radius: 0 6px 6px 0; }
@@ -86,11 +86,12 @@
     thead { background: #edf3f8; }
     thead th:nth-child(1) { width: 5rem; }
     thead th:nth-child(2) { width: 47%; }
-    thead th:nth-child(3) { width: 4rem; }
+    thead th:nth-child(3) { width: 5rem; }
     tbody th { font-weight: 500; }
     tbody td { color: var(--body); }
     .method { border-radius: 3px; padding: .13em .35em; font: 700 .75rem var(--mono); background: #e6eff8; color: #194c78; }
     .method.post { background: #e7f4ea; color: #16603a; }
+    .method.put { background: #eeeaf8; color: #593f86; }
     .method.patch { background: #f8f0da; color: #704807; }
     .method.delete { background: #f8e9ec; color: #8d2937; }
     .http-status { font-family: var(--mono); }
@@ -104,7 +105,7 @@
       .wrap { width: calc(100% - 28px); }
       .hero .wrap { padding-block: 27px 24px; }
       .layout { display: block; padding-block: 16px 30px; }
-      .toc { position: static; margin-block-end: 16px; }
+      .toc { position: static; max-height: none; margin-block-end: 16px; }
       .toc-title { padding: 0 0 5px; }
       .toc ul { display: flex; flex-wrap: wrap; gap: 4px; border: 0; }
       .toc a { padding: 4px 7px; border: 1px solid var(--line); border-radius: 5px; font-size: .84rem; }
@@ -114,7 +115,7 @@
       th, td { padding: 7px 4px; }
       thead th:nth-child(1) { width: 3.45rem; }
       thead th:nth-child(2) { width: 42%; }
-      thead th:nth-child(3) { width: 2rem; }
+      thead th:nth-child(3) { width: 3rem; }
       .method { font-size: .66rem; }
     }
     @media print {
@@ -137,12 +138,12 @@
     <div class="wrap">
       <p class="brand">StackPier</p>
       <h1>已实现功能</h1>
-      <p class="hero-text">从接入 Linux 服务器、查看资源指标，到部署和维护工作负载。</p>
+      <p class="hero-text">管理 Linux 服务器、部署工作负载、备份和恢复业务数据，在管理机签发与保管证书。</p>
       <dl class="overview">
-        <div><dt>后端里程碑</dt><dd>M0–M5</dd></div>
+        <div><dt>后端里程碑</dt><dd>M0–M8</dd></div>
         <div><dt>工作负载类型</dt><dd>4</dd></div>
-        <div><dt>HTTP 操作</dt><dd>31</dd></div>
-        <div><dt>后端功能基准</dt><dd><code>d28c0b0</code></dd></div>
+        <div><dt>HTTP 操作</dt><dd>147</dd></div>
+        <div><dt>后端功能基准</dt><dd><code>7658bc3</code></dd></div>
       </dl>
     </div>
   </header>
@@ -153,11 +154,13 @@
         <li><a href="#system">服务与鉴权</a></li>
         <li><a href="#servers">服务器管理</a></li>
         <li><a href="#monitoring">主机监控</a></li>
-        <li><a href="#artifacts">二进制成品</a></li>
+        <li><a href="#templates">项目模板</a></li>
         <li><a href="#workloads">工作负载</a></li>
         <li><a href="#volumes">Docker 卷管理</a></li>
-        <li><a href="#mappings">部署文件与映射目标</a></li>
         <li><a href="#tasks">异步任务</a></li>
+        <li><a href="#backups">业务备份与恢复</a></li>
+        <li><a href="#certificates">证书管理</a></li>
+        <li><a href="#updates">系统更新与快照</a></li>
         <li><a href="#api">API 索引</a></li>
         <li><a href="#sources">资料依据</a></li>
       </ul>
@@ -171,7 +174,7 @@
           <dl class="fact-grid">
             <div class="fact"><dt>配置初始化</dt><dd>从二进制同目录的 <code>config.json</code> 加载配置。文件缺失时创建默认配置并生成 32 字节随机主密钥。启动时校验配置，并以文件中的主密钥同步 SQLite。</dd></div>
             <div class="fact"><dt>健康检查与 Token</dt><dd>健康检查公开访问。其他 API 均要求有效的主密钥 Bearer Token，客户端可调用专门的核验接口。</dd></div>
-            <div class="fact"><dt>持久化与生命周期</dt><dd>启动时自动应用数据库迁移。数据目录和数据库使用进程锁防止被两个实例同时写入。停机时收拢探测、监控和任务执行后释放资源。</dd></div>
+            <div class="fact"><dt>持久化与生命周期</dt><dd>启动时核验数据库代际和结构，兼容的数据库自动迁移。数据目录和数据库使用进程锁防止并发写入。停机时先停止受理新操作，再释放资源。</dd></div>
             <div class="fact"><dt>敏感数据处理</dt><dd>鉴权后的服务器查询可回显 SSH 凭据，工作负载查询可回显环境变量。运行日志、错误详情与任务输出对敏感值脱敏。</dd></div>
           </dl>
         </section>
@@ -185,7 +188,7 @@
             <div class="fact"><dt>服务器台账</dt><dd>创建、列表、详情、局部修改与删除。支持密码或私钥登录、可选私钥口令、免密 <code>sudo</code>、受管目录和单机监控设置。</dd></div>
             <div class="fact"><dt>连通与能力探测</dt><dd>同步获取系统版本、架构、CPU 核数、总内存，并识别 <code>sudo</code>、<code>systemd</code>、Docker Compose 能力。探测超时默认为 10 秒，可通过后端配置缩短。缺少个别能力会体现在结果里。</dd></div>
             <div class="fact"><dt>SSH 主机身份</dt><dd>首次连接保存 HostKey 指纹，后续连接比对。指纹不同时拒绝连接，用户显式确认后可重新抓取并保存。</dd></div>
-            <div class="fact"><dt>目标变更与删除保护</dt><dd>工作负载已触及远端或有活跃任务时，保护主机、端口和受管根目录。仍有关联工作负载时拒绝删除服务器。删除获准后会清理该服务器的本地卷与映射目标历史，远端卷和文件继续保留。</dd></div>
+            <div class="fact"><dt>彻底删除服务器</dt><dd>预览整机清理范围和备份影响，确认后逐项完全卸载并清除服务器记录。项目模板、Docker 卷和外部挂载保留。仅在原机已销毁并额外确认时允许只清记录。</dd></div>
           </dl>
         </section>
 
@@ -202,56 +205,58 @@
           </dl>
         </section>
 
-        <section class="feature-section" id="artifacts" aria-labelledby="artifacts-title">
+        <section class="feature-section" id="templates" aria-labelledby="templates-title">
           <header class="section-head">
-            <h2 id="artifacts-title">二进制成品</h2><span class="milestone">M3</span>
+            <h2 id="templates-title">项目模板</h2><span class="milestone">M6</span>
           </header>
-          <p class="intro">上传已编译的可执行文件，供 <code>binary</code> 工作负载部署。</p>
+          <p class="intro">四类工作负载共用项目目录。先上传或编辑工作目录，再扫描并登记版本。登记后由用户选择部署时机。</p>
           <dl class="fact-grid">
-            <div class="fact"><dt>上传与校验</dt><dd>通过 <code>multipart/form-data</code> 提交文件、名称与版本。服务端计算 SHA-256，按内容摘要本地存储并去重。上传默认上限为 256 MiB，可在配置里调整。</dd></div>
-            <div class="fact"><dt>查询与安全删除</dt><dd>可查询成品列表、详情及摘要、大小等元数据。仍被工作负载配置或活跃任务引用时，删除返回 <code>ARTIFACT_IN_USE</code>。</dd></div>
+            <div class="fact"><dt>目录与文件</dt><dd>上传前核对覆盖范围，单次上传内容默认上限为 1 GiB。可浏览目录、添加条目、改名、编辑文本和删除。保存文件时校验编辑凭据。</dd></div>
+            <div class="fact"><dt>身份与版本</dt><dd>模板以固定 UUID 标识，可修改显示名。手动或自动扫描登记变更，按版本查看文件清单、完整性和部署关系。</dd></div>
+            <div class="fact"><dt>历史清理</dt><dd>核对相关目标机，保留最早在用版及后续版本、任务和恢复所需快照，以及全部版本清单。无法确认边界时暂缓清理。</dd></div>
+            <div class="fact"><dt>删除保护</dt><dd>预览关联工作负载和备份影响。允许删除时须核对模板名及删除凭据。删除只处理管理机上的模板。</dd></div>
           </dl>
         </section>
 
         <section class="feature-section" id="workloads" aria-labelledby="workloads-title">
           <header class="section-head">
-            <h2 id="workloads-title">工作负载</h2><span class="milestone">M3–M5</span>
+            <h2 id="workloads-title">工作负载</h2><span class="milestone">M3–M7</span>
           </header>
           <p class="intro">按服务器和类型管理配置、发布、运行状态与日志。目标机通过受管路径、单元名或 Compose 项目名隔离。</p>
           <dl class="fact-grid">
-            <div class="fact"><dt>配置与发布</dt><dd>创建、列表、详情和局部更新，支持按服务器及类型过滤。可配置发布后的期望状态。编辑会递增 <code>config_revision</code>，<code>has_pending_changes</code> 标出尚未下发的变更，显式部署成功后更新 <code>deployed_revision</code>。</dd></div>
-            <div class="fact"><dt>状态同步</dt><dd>默认每 60 秒批量同步，也在操作完成后回查并支持手动刷新单项。状态观测成功后更新同步时间，服务器离线时显示 <code>server_offline</code>。</dd></div>
-            <div class="fact"><dt>运行日志</dt><dd>从目标机读取近期日志，默认 200 行，上限 2,000 行。systemd 类型读取 journal，Compose 类型读取项目日志。</dd></div>
-            <div class="fact"><dt>卸载与本地删除</dt><dd>异步卸载保留已同步或状态未知的映射目标，清理其余受管内容后删除工作负载记录。检测到待删范围有挂载或占用时，卸载失败并保留记录。未触及远端的草稿可通过本地删除接口直接删，显式 <code>force_local=true</code> 可仅删本地记录。</dd></div>
+            <div class="fact"><dt>草稿与部署</dt><dd>选择模板并保存期望状态。部署预览核对目标机、版本链和备份影响，确认后按固定版本逐版同步。可分别查看待部署配置、最近成功部署版和最后完整同步版。</dd></div>
+            <div class="fact"><dt>状态同步</dt><dd>定期同步运行状态，操作完成后回查，也可手动刷新单项。状态观测成功后更新同步时间，服务器离线时显示 <code>server_offline</code>。</dd></div>
+            <div class="fact"><dt>状态与日志</dt><dd>按行数读取目标机近期日志。systemd 类型读取 journal。Compose 可查看服务下各副本的状态，并筛选单个服务的日志。</dd></div>
+            <div class="fact"><dt>卸载与草稿删除</dt><dd>未写入目标机且无活动任务的草稿可直接删除。卸载可选择保留运行数据以便原地重部署，或完全卸载并移除实例记录。两种方式均保留模板和 Docker 卷。</dd></div>
           </dl>
           <h3 class="subhead">四类工作负载</h3>
           <div class="type-grid">
             <article class="type-card">
               <p class="type-name"><code>binary</code></p>
-              <h4>二进制成品服务</h4>
-              <p>引用已上传成品，支持启动参数、配置文件、运行用户和环境变量。通过 SFTP 分发并校验 SHA-256，切换成品链接后由 systemd 托管。</p>
+              <h4>二进制服务</h4>
+              <p>选择模板中的可执行文件，按需设置参数、工作目录、用户和重启策略，由 systemd 托管。</p>
               <p class="type-actions"><strong>支持操作</strong> 部署、启动、停止、重启、日志、同步、卸载</p>
             </article>
             <article class="type-card">
               <p class="type-name"><code>systemd_service</code></p>
               <h4>自定义 systemd 服务</h4>
-              <p>按启动命令、工作目录、运行用户、重启策略和白名单单元选项生成受管服务。</p>
+              <p>通过启动命令运行模板中的程序，可配置工作目录、运行用户、环境变量和重启策略。</p>
               <p class="type-actions"><strong>支持操作</strong> 部署、启动、停止、重启、日志、同步、卸载</p>
             </article>
             <article class="type-card">
               <p class="type-name"><code>docker_compose</code></p>
               <h4>Docker Compose 项目</h4>
-              <p>提交 Compose YAML 与环境变量，可在启动前拉取成品镜像。部署先校验候选配置并绑定 Docker Engine。启停和更新检查实际卷挂载，核验后可移除旧服务或挂载关系并保留旧卷。更新失败时保留上次成功修订。指向工作负载目录外的 bind 挂载由用户管理。</p>
+              <p>选择模板内的 Compose 入口文件，在目标机准备镜像并按项目部署。构建、端口、网络和挂载由 Compose 文件声明。卸载保留镜像、卷及外部挂载来源。</p>
               <p class="type-actions"><strong>支持操作</strong> 部署、启动、停止、重启、日志、同步、保卷卸载</p>
             </article>
             <article class="type-card">
               <p class="type-name"><code>systemd_timer</code></p>
               <h4>目标机定时任务</h4>
-              <p>支持命令或脚本、原生 <code>OnCalendar</code>、五段 Cron 和补跑设置。部署时用目标机的 <code>systemd-analyze calendar</code> 校验，安装 <code>.service</code> 和 <code>.timer</code>，由目标机按计划执行。</p>
+              <p>指定执行命令和五段 Cron 或原生 OnCalendar 规则。由目标机校验日历并独立执行计划，可开启补跑，也可立即执行一次。</p>
               <p class="type-actions"><strong>支持操作</strong> 部署、启用计划、停用计划、手动执行一次、日志、同步、卸载</p>
             </article>
           </div>
-          <p class="note">五段 Cron 字段以普通空格分隔，Tab 会被拒绝。工作负载首次成功部署前可提交的异步动作限于部署和卸载。</p>
+          <p class="note">启停使用已发布配置。编辑配置或登记新版后，需重新部署才能应用变更。同步中断时可核对失败阶段后重新部署。</p>
         </section>
 
         <section class="feature-section" id="volumes" aria-labelledby="volumes-title">
@@ -267,38 +272,65 @@
           </dl>
         </section>
 
-        <section class="feature-section" id="mappings" aria-labelledby="mappings-title">
-          <header class="section-head">
-            <h2 id="mappings-title">部署文件与映射目标</h2><span class="milestone">M5</span>
-          </header>
-          <p class="intro">四类工作负载都可通过 <code>data_mappings</code> 将后端主机上的文件或目录同步到目标机的工作负载目录。</p>
-          <dl class="fact-grid">
-            <div class="fact"><dt>部署时同步</dt><dd>每次部署按受理时的映射配置重新读取源内容。整批暂存并校验后逐目标写入，写入全部确认后才发布工作负载。目录按源内容镜像，会清除目标目录中源端没有的条目。</dd></div>
-            <div class="fact"><dt>部分失败</dt><dd>任务详情记录失败阶段与各目标结果。已写入的目标可能保留新内容，工作负载保留上次成功部署的修订号。</dd></div>
-            <div class="fact"><dt>目标清单与残留</dt><dd>按服务器查询本地记录，可查看目标的引用、同步状态与删除回执。同一工作负载目录留有尚未确认清除的同步历史时，创建同名 <code>slug</code> 会被拒绝。保存新草稿或编辑从未写入远端的草稿时，同名工作目录即使为空也会阻止保存。首次部署会再次核验，见<a href="spec/remote-runtime-spec.md#22-slug-与受管命名空间规则">远端运行时规范 §2.2</a>。</dd></div>
-            <div class="fact"><dt>远端删除与历史清理</dt><dd>删除远端内容须复述目标的完整路径。后端核验同步证据、引用及现场占用后处理单个目标并保留历史。单独删除无有效引用的本地历史记录会保留远端内容。</dd></div>
-          </dl>
-        </section>
-
         <section class="feature-section" id="tasks" aria-labelledby="tasks-title">
           <header class="section-head">
-            <h2 id="tasks-title">异步任务</h2><span class="milestone">M3–M5</span>
+            <h2 id="tasks-title">异步任务</h2><span class="milestone">M3–M7</span>
           </header>
           <p class="intro">部署、启停、重启、触发和卸载通过队列执行。受理返回 HTTP <code>202</code> 和任务 ID，可轮询任务。</p>
           <dl class="fact-grid">
             <div class="fact"><dt>状态与执行记录</dt><dd>查询列表或单项，支持按服务器、工作负载和状态过滤并分页。记录排队、运行、成功或失败状态，以及时间戳、脱敏输出与结构化错误。</dd></div>
-            <div class="fact"><dt>互斥与排队</dt><dd>同一工作负载只允许一个活动任务，其他工作负载按全局上限并行执行，默认 4 个。受理时固定执行所需配置和成品，后续编辑不改变已排队任务的输入。</dd></div>
+            <div class="fact"><dt>互斥与排队</dt><dd>同一工作负载仅允许一个活动变更任务，其他工作负载按全局并发上限执行。部署受理时固定版本与配置。业务备份任务还可通过批次和成员追踪。</dd></div>
             <div class="fact"><dt>日志与动作进度</dt><dd>任务输出默认保留末尾 512 KiB。Compose 的动作进度写入任务输出，供查询端随任务状态追踪。</dd></div>
-            <div class="fact"><dt>中断恢复与卸载留痕</dt><dd>服务异常重启后，遗留排队或运行中的任务标记为 <code>TASK_INTERRUPTED</code>。卸载成功后仍可查询任务及当时的工作负载名称等快照。</dd></div>
+            <div class="fact"><dt>中断核实与卸载留痕</dt><dd>可查看失败或中断的阶段、目标版本及脱敏原因。卸载成功后仍可查询当时的任务快照，直到彻底删除该服务器。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="backups" aria-labelledby="backups-title">
+          <header class="section-head">
+            <h2 id="backups-title">业务备份与恢复</h2><span class="milestone">M7</span>
+          </header>
+          <p class="intro">可单独备份一个已部署实例，或按计划分组执行。业务备份库独立于平台更新快照。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>方法与审批</dt><dd>从登记版读取备份定义，核对方法依赖、执行权限和数据范围。计划审批绑定实例与方法，依据变化时暂停受影响的成员。</dd></div>
+            <div class="fact"><dt>调度与批次</dt><dd>设置时区、触发规则、串并行顺序和成功依赖。查看尝试、进度和跳过原因。可取消批次，核实未决结果，或单独重试失败成员、副本、通知。</dd></div>
+            <div class="fact"><dt>保管与下载</dt><dd>按规则归档、保留和复制，支持导入、文件校验、手动保护和清理。业务数据按明文保存，完整灾备包还含部署配置，下载前请核对范围和保管位置。</dd></div>
+            <div class="fact"><dt>恢复与验证</dt><dd>可从完整灾备包恢复项目模板。新建工作负载时绑定备份，在首次部署前核对恢复范围。文件校验与业务验证分开记录，通过验证后可清理指定的 MySQL 初始化 SQL。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="certificates" aria-labelledby="certificates-title">
+          <header class="section-head">
+            <h2 id="certificates-title">证书管理</h2><span class="milestone">M8</span>
+          </header>
+          <p class="intro">无需先登记服务器。管理机将每张证书的当前版本发布到 <code>&lt;data_dir&gt;/cert/&lt;目录名&gt;/</code>。服务自行复制文件并加载，控制台只核实管理机上的版本。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>申请与导入</dt><dd>使用 Let’s Encrypt ACME 申请多域名和泛域名证书，支持 P-256 和 RSA 2048。也可导入公开 CA 的 PEM 证书链与匹配的无口令私钥，后续可转为 ACME 管理。</dd></div>
+            <div class="fact"><dt>账户与 Cloudflare 凭据</dt><dd>注册和停用 ACME 账户，分别维护多个 API Token。可查看引用、轮换 Token、验证有效性并核对可见 Zone。只读预检无法证明 DNS 写权限。</dd></div>
+            <div class="fact"><dt>DNS-01 验证</dt><dd>申请前确认域名、凭据、Zone 和目录。根域名与泛域名共用 TXT 名称时保留各自的值。清理前核对记录 ID、内容与归属，保留借用值和仍有依赖的记录。</dd></div>
+            <div class="fact"><dt>固定路径与版本</dt><dd>核对当前域名、指纹、有效期和目录状态，复制文件路径或下载公开链。Web 和 API 均不返回私钥或 Cloudflare Token。最近三个已发布版本及仍被引用的版本受保护。</dd></div>
+            <div class="fact"><dt>续签与提醒</dt><dd>按上海时间设置日检和 Webhook 目的地，按证书设置提前续签天数。可立即检查或强制续签。暂停自动续签仍保留到期提醒，手动恢复历史版本后需重新开启。</dd></div>
+            <div class="fact"><dt>执行与删除</dt><dd>分别查看签发、文件发布、TXT 清理与通知结果。未知结果先核实，按原执行重试可恢复阶段。彻底删除须确认完整目录名，清理完成后释放路径，外部副本继续保留。</dd></div>
+          </dl>
+        </section>
+
+        <section class="feature-section" id="updates" aria-labelledby="updates-title">
+          <header class="section-head">
+            <h2 id="updates-title">系统更新与快照</h2><span class="milestone">平台维护</span>
+          </header>
+          <p class="intro">查看管理机版本、更新服务能力和发行说明，按版本提交更新。操作进度与终态通过本机更新接口查询。</p>
+          <dl class="fact-grid">
+            <div class="fact"><dt>更新与回滚</dt><dd>跟踪下载、快照、安装和验证进度。可查看、删除本机快照，或按快照 ID 和版本确认手动回滚。</dd></div>
+            <div class="fact"><dt>恢复限制</dt><dd>查看不可恢复的具体原因。业务备份代际不兼容、证书材料缺失或身份核验失败时禁止恢复。恢复后核实备份计划、证书续签开关和待处理执行。</dd></div>
           </dl>
         </section>
 
         <section class="feature-section" id="api" aria-labelledby="api-title">
           <h2 id="api-title">API 索引</h2>
-          <p class="intro">以下路径统一加前缀 <code>/api/v1</code>。除 <code>/health</code> 外，均使用 Bearer Token。</p>
+          <p class="intro">以下路径统一加前缀 <code>/api/v1</code>。除 <code>/health</code> 外，均使用 Bearer Token。<code>202</code> 表示已受理，完成情况需查询相应的任务、操作或执行记录。</p>
+          <p class="note">每行对应一个方法和路径。项目模板路径中的 <code>{name}</code> 优先填模板 UUID，兼容非 UUID 显示名。证书写入及适用的备份操作需携带 <code>Idempotency-Key</code>，断线后先查原请求。参数、确认凭据和错误处理见<a href="spec/api-protocol-spec.md">接口协议</a>。</p>
           <div class="search" id="api-search" hidden>
             <label for="api-query">筛选接口</label>
-            <input type="search" id="api-query" placeholder="例如 volumes、POST、任务" aria-controls="api-table" autocomplete="off">
+            <input type="search" id="api-query" placeholder="例如 M8、POST 续签、/api/v1/backup-plans" aria-controls="api-table" autocomplete="off">
             <p class="results" id="api-result-count" aria-live="polite"></p>
           </div>
           <table id="api-table" aria-labelledby="api-title">
@@ -310,31 +342,147 @@
                 <tr data-domain="服务器管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers</code></th><td class="http-status">201</td><td>创建服务器</td></tr>
                 <tr data-domain="服务器管理"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}</code></th><td class="http-status">200</td><td>获取服务器详情</td></tr>
                 <tr data-domain="服务器管理"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/servers/{id}</code></th><td class="http-status">200</td><td>局部更新服务器</td></tr>
-                <tr data-domain="服务器管理"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}</code></th><td class="http-status">200</td><td>删除无工作负载的服务器</td></tr>
                 <tr data-domain="服务器管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/probe</code></th><td class="http-status">200</td><td>探测连通性及主机能力</td></tr>
                 <tr data-domain="服务器管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/trust-host-key</code></th><td class="http-status">200</td><td>确认并更新 SSH 主机指纹</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/delete-preview</code></th><td class="http-status">200</td><td>预览整机删除范围、阻止项和备份影响</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}</code></th><td class="http-status">202</td><td>确认范围与服务器名称后受理彻底删除</td></tr>
+                <tr data-domain="服务器管理"><td><span class="method get">GET</span></td><th scope="row"><code>/server-deletions/{id}</code></th><td class="http-status">200</td><td>按操作 ID 查询删除进度及回执</td></tr>
                 <tr data-domain="主机监控"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/metrics/latest</code></th><td class="http-status">200</td><td>查询最新快照</td></tr>
                 <tr data-domain="主机监控"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/metrics</code></th><td class="http-status">200</td><td>查询历史指标，支持 from、to、step</td></tr>
-                <tr data-domain="二进制成品"><td><span class="method get">GET</span></td><th scope="row"><code>/artifacts</code></th><td class="http-status">200</td><td>列出成品</td></tr>
-                <tr data-domain="二进制成品"><td><span class="method post">POST</span></td><th scope="row"><code>/artifacts</code></th><td class="http-status">201</td><td>上传二进制成品</td></tr>
-                <tr data-domain="二进制成品"><td><span class="method get">GET</span></td><th scope="row"><code>/artifacts/{id}</code></th><td class="http-status">200</td><td>查询成品详情</td></tr>
-                <tr data-domain="二进制成品"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/artifacts/{id}</code></th><td class="http-status">200</td><td>删除未被引用的成品</td></tr>
-                <tr data-domain="工作负载"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads</code></th><td class="http-status">200</td><td>列出工作负载，支持服务器和类型过滤</td></tr>
-                <tr data-domain="工作负载"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads</code></th><td class="http-status">201</td><td>创建工作负载配置</td></tr>
-                <tr data-domain="工作负载"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>查询工作负载详情</td></tr>
-                <tr data-domain="工作负载"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>编辑配置并增加修订号</td></tr>
-                <tr data-domain="工作负载"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>删除草稿或显式仅删除本地记录</td></tr>
-                <tr data-domain="工作负载"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/actions/{action}</code></th><td class="http-status">202</td><td>提交 deploy、start、stop、restart、trigger 或 remove</td></tr>
-                <tr data-domain="工作负载"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/sync</code></th><td class="http-status">200</td><td>同步单项远端状态</td></tr>
-                <tr data-domain="工作负载"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/logs</code></th><td class="http-status">200</td><td>获取运行日志，可指定 lines</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates</code></th><td class="http-status">200</td><td>列出模板、最近登记版、待登记变更与上传上限</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/upload-preview</code></th><td class="http-status">200</td><td>核对待上传模板名称与覆盖范围</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/upload</code></th><td class="http-status">200</td><td>上传工作目录，等待扫描登记</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/project-templates/{name}</code></th><td class="http-status">200</td><td>修改模板显示名或自动扫描开关</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates/{name}/files</code></th><td class="http-status">200</td><td>列出工作目录文件及子目录</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates/{name}/file</code></th><td class="http-status">200</td><td>按 path 读取单个文件与编辑凭据</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method put">PUT</span></td><th scope="row"><code>/project-templates/{name}/file</code></th><td class="http-status">200</td><td>校验编辑凭据后保存文件</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{name}/entries</code></th><td class="http-status">200</td><td>新建、预览、改名或删除单个条目</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{name}/entries/upload</code></th><td class="http-status">200</td><td>向 parent 指定的目录添加文件或目录树</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/scan</code></th><td class="http-status">202</td><td>扫描全部模板</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{name}/scan</code></th><td class="http-status">202</td><td>扫描一个模板并登记变更</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates/{name}/versions</code></th><td class="http-status">200</td><td>列出模板历史版本及完整性</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates/{name}/versions/{version}</code></th><td class="http-status">200</td><td>查询指定登记版的文件清单</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{name}/cleanup-preview</code></th><td class="http-status">200</td><td>预览历史版本清理范围和备份影响</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{name}/cleanup</code></th><td class="http-status">202</td><td>复核保护范围后清理历史版本</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/template-operations/{id}</code></th><td class="http-status">200</td><td>查看模板操作进度与逐项结果</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{name}/delete-preview</code></th><td class="http-status">200</td><td>预览模板删除范围及引用</td></tr>
+                <tr data-domain="项目模板 M6"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/project-templates/{name}</code></th><td class="http-status">200</td><td>复述模板名并确认删除本机模板</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads</code></th><td class="http-status">200</td><td>列出工作负载，支持服务器和类型过滤</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads</code></th><td class="http-status">201</td><td>创建草稿，可绑定首次部署的恢复来源</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>查询工作负载详情与部署状态</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>编辑配置并增加修订号</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/workloads/{id}</code></th><td class="http-status">200</td><td>删除未写入目标机且无活动任务的草稿</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/deploy-preview</code></th><td class="http-status">200</td><td>核对部署版本、恢复来源和备份影响</td></tr>
+                <tr data-domain="工作负载 业务备份 M7"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/remove-preview</code></th><td class="http-status">200</td><td>预览完全卸载对计划和备份的影响</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/actions/{action}</code></th><td class="http-status">202</td><td>提交 deploy、start、stop、restart、trigger 或 remove</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/sync</code></th><td class="http-status">200</td><td>同步单项远端状态</td></tr>
+                <tr data-domain="工作负载 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/logs</code></th><td class="http-status">200</td><td>按 lines 读取日志，Compose 可按 service 筛选</td></tr>
                 <tr data-domain="Docker 卷管理"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/docker-volumes</code></th><td class="http-status">200</td><td>读取本地 Docker 卷清单</td></tr>
                 <tr data-domain="Docker 卷管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/docker-volumes/refresh</code></th><td class="http-status">200</td><td>现场核对卷及引用状态</td></tr>
                 <tr data-domain="Docker 卷管理"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/docker-volumes/{volume_id}</code></th><td class="http-status">200</td><td>现场复查后删除选定卷，返回卷记录与结果</td></tr>
-                <tr data-domain="映射目标"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/mapping-targets</code></th><td class="http-status">200</td><td>读取本地映射目标清单</td></tr>
-                <tr data-domain="映射目标"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/mapping-targets/{target_id}</code></th><td class="http-status">200</td><td>确认路径并现场复查后删除远端目标，保留历史</td></tr>
-                <tr data-domain="映射目标"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/mapping-targets/{target_id}/record</code></th><td class="http-status">200</td><td>删除无有效引用的本地历史记录</td></tr>
                 <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks</code></th><td class="http-status">200</td><td>按条件分页查询任务</td></tr>
                 <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks/{id}</code></th><td class="http-status">200</td><td>查询单项任务及输出</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates/{template_id}/versions/{version}/backup-definition</code></th><td class="http-status">200</td><td>读取指定模板版本的备份方法和启用状态</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{template_id}/backup-definition/preview</code></th><td class="http-status">200</td><td>核对模板备份定义的声明、权限与依赖</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{template_id}/backup-definition/enable</code></th><td class="http-status">200</td><td>确认启用模板的备份定义</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/backup-options</code></th><td class="http-status">200</td><td>查看已部署版可用方法、审批差异和计划</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/backup-preview</code></th><td class="http-status">200</td><td>预览单次备份的数据范围和明文风险</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/backups</code></th><td class="http-status">202</td><td>发起无计划的单项备份批次</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-plans</code></th><td class="http-status">200</td><td>按启用状态、服务器或工作负载筛选备份计划</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans</code></th><td class="http-status">201</td><td>新建停用的备份计划草稿</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-plans/{id}</code></th><td class="http-status">200</td><td>查看成员、审批依据与计划触发时间</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method put">PUT</span></td><th scope="row"><code>/backup-plans/{id}</code></th><td class="http-status">200</td><td>按修订整体替换计划</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/preview</code></th><td class="http-status">200</td><td>预览启用、立即运行或删除计划的影响</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/enable</code></th><td class="http-status">200</td><td>启用计划或重新批准暂停的成员</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/disable</code></th><td class="http-status">200</td><td>停止计划的后续触发</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/run</code></th><td class="http-status">202</td><td>立即运行计划</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/cleanup-preview</code></th><td class="http-status">200</td><td>预览按保留规则清理的范围</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/cleanup</code></th><td class="http-status">202</td><td>按计划清理过期备份</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/delete</code></th><td class="http-status">200</td><td>删除计划，保留业务备份与历史</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-requests/{key}</code></th><td class="http-status">200</td><td>按幂等键查询原备份请求的受理结果</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-batches</code></th><td class="http-status">200</td><td>按计划、来源、状态或时间筛选批次</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-batches/{id}</code></th><td class="http-status">200</td><td>查看批次成员、尝试、依赖和归档结果</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-batches/{id}/cancel</code></th><td class="http-status">202</td><td>请求取消批次，保留已保存的结果</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-batches/{id}/retry-preview</code></th><td class="http-status">200</td><td>预览重试成员、复制或通知的范围</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-batches/{id}/retry</code></th><td class="http-status">202</td><td>发起新批次或单独补做复制、通知</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-attempts/{id}/reconcile</code></th><td class="http-status">202</td><td>核实原执行，续取已封存的数据</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-attempts/{id}/resolve-preview</code></th><td class="http-status">200</td><td>核对未决项的现场证据与处置条件</td></tr>
+                <tr data-domain="业务备份 M7 批次与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-attempts/{id}/resolve</code></th><td class="http-status">200</td><td>确认无可取回输出后将未决项结为失败</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-storage</code></th><td class="http-status">200</td><td>查询备份库、目的地、挂载及空间</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-storage/reconcile-preview</code></th><td class="http-status">200</td><td>预览备份库身份、日志进度与孤立对象</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-storage/reconcile</code></th><td class="http-status">202</td><td>核对备份库文件和索引</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-operations/{id}</code></th><td class="http-status">200</td><td>查询备份库操作进度与结果</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-imports/preview</code></th><td class="http-status">200</td><td>预览外部备份的导入范围</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-imports</code></th><td class="http-status">201</td><td>创建导入会话</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-imports/{id}</code></th><td class="http-status">200</td><td>查看导入会话及上传进度</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method put">PUT</span></td><th scope="row"><code>/backup-imports/{id}/files/{index}</code></th><td class="http-status">200</td><td>按清单序号上传文件</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-imports/{id}/commit</code></th><td class="http-status">202</td><td>提交导入会话并校验入库</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/backup-imports/{id}</code></th><td class="http-status">200</td><td>取消导入会话</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method get">GET</span></td><th scope="row"><code>/workload-backups</code></th><td class="http-status">200</td><td>按来源、保护、格式或状态筛选业务备份</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method get">GET</span></td><th scope="row"><code>/workload-backups/{id}</code></th><td class="http-status">200</td><td>查看备份来源、文件、归档、副本和恢复依赖</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method get">GET</span></td><th scope="row"><code>/workload-backups/{id}/events</code></th><td class="http-status">200</td><td>分页查看脱敏审计事件</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/workload-backups/{id}/verify</code></th><td class="http-status">202</td><td>校验文件摘要和可提取性</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method put">PUT</span></td><th scope="row"><code>/workload-backups/{id}/protection</code></th><td class="http-status">200</td><td>设置或确认解除手动保护</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/workload-backups/{id}/download-preview</code></th><td class="http-status">200</td><td>预览下载的对象、范围与明文风险</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/workload-backups/{id}/download</code></th><td class="http-status">200</td><td>下载选定业务数据或完整包</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/workload-backups/{id}/delete-preview</code></th><td class="http-status">200</td><td>核对删除范围、引用和共享对象</td></tr>
+                <tr data-domain="业务备份 M7 备份库"><td><span class="method post">POST</span></td><th scope="row"><code>/workload-backups/{id}/delete</code></th><td class="http-status">202</td><td>确认并删除选定备份</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method get">GET</span></td><th scope="row"><code>/workload-backups/{id}/restore-options</code></th><td class="http-status">200</td><td>查询可用恢复来源及依赖</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workload-backups/{id}/template-preview</code></th><td class="http-status">200</td><td>预览从完整灾备包恢复模板</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workload-backups/{id}/recover-template</code></th><td class="http-status">202</td><td>从完整灾备包恢复项目模板</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/restore</code></th><td class="http-status">200</td><td>查询恢复写入、发布、验证与清理状态</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/restore/reconcile</code></th><td class="http-status">200</td><td>核实原恢复现场</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/restore/verification</code></th><td class="http-status">200</td><td>提交业务验证结果和核验项</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/restore/cleanup-preview</code></th><td class="http-status">200</td><td>预览已验证的 MySQL 初始化文件清理范围</td></tr>
+                <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/restore/cleanup</code></th><td class="http-status">200</td><td>核对文件身份与摘要后清理初始化 SQL</td></tr>
+                <tr data-domain="系统更新 平台快照"><td><span class="method get">GET</span></td><th scope="row"><code>/system/update</code></th><td class="http-status">200</td><td>查看当前版本、更新能力和最近操作</td></tr>
+                <tr data-domain="系统更新 平台快照"><td><span class="method get">GET</span></td><th scope="row"><code>/system/update/latest</code></th><td class="http-status">200</td><td>查询最新正式版、发行说明和可安装性</td></tr>
+                <tr data-domain="系统更新 平台快照"><td><span class="method post">POST</span></td><th scope="row"><code>/system/update</code></th><td class="http-status">202</td><td>按版本号提交管理机升级</td></tr>
+                <tr data-domain="系统更新 平台快照"><td><span class="method get">GET</span></td><th scope="row"><code>/system/update/backups</code></th><td class="http-status">200</td><td>列出平台快照及恢复、删除限制</td></tr>
+                <tr data-domain="系统更新 平台快照"><td><span class="method post">POST</span></td><th scope="row"><code>/system/update/backups/{id}/restore</code></th><td class="http-status">202</td><td>按快照 ID 和版本确认手动回滚</td></tr>
+                <tr data-domain="系统更新 平台快照"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/system/update/backups/{id}</code></th><td class="http-status">200</td><td>删除指定平台快照</td></tr>
+                <tr data-domain="证书管理 M8 Cloudflare 凭据"><td><span class="method get">GET</span></td><th scope="row"><code>/cloudflare/credentials</code></th><td class="http-status">200</td><td>列出 API Token 凭据及引用数量</td></tr>
+                <tr data-domain="证书管理 M8 Cloudflare 凭据"><td><span class="method post">POST</span></td><th scope="row"><code>/cloudflare/credentials</code></th><td class="http-status">201</td><td>登记 Cloudflare API Token</td></tr>
+                <tr data-domain="证书管理 M8 Cloudflare 凭据"><td><span class="method get">GET</span></td><th scope="row"><code>/cloudflare/credentials/{id}</code></th><td class="http-status">200</td><td>查看凭据状态与引用的证书</td></tr>
+                <tr data-domain="证书管理 M8 Cloudflare 凭据"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/cloudflare/credentials/{id}</code></th><td class="http-status">200</td><td>修改备注、启停凭据或轮换 Token 并复核原 Zone</td></tr>
+                <tr data-domain="证书管理 M8 Cloudflare 凭据"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/cloudflare/credentials/{id}</code></th><td class="http-status">200</td><td>删除无引用及清理责任的凭据</td></tr>
+                <tr data-domain="证书管理 M8 Cloudflare 凭据"><td><span class="method post">POST</span></td><th scope="row"><code>/cloudflare/credentials/{id}/verify</code></th><td class="http-status">200</td><td>验证 Token 有效性和 Zone 可见性</td></tr>
+                <tr data-domain="证书管理 M8 Cloudflare 凭据"><td><span class="method get">GET</span></td><th scope="row"><code>/cloudflare/credentials/{id}/zones</code></th><td class="http-status">200</td><td>列出可见 Zone 及状态</td></tr>
+                <tr data-domain="证书管理 M8 ACME 账户"><td><span class="method get">GET</span></td><th scope="row"><code>/certificate-accounts/terms</code></th><td class="http-status">200</td><td>按 environment 获取当前 CA 条款地址</td></tr>
+                <tr data-domain="证书管理 M8 ACME 账户"><td><span class="method get">GET</span></td><th scope="row"><code>/certificate-accounts</code></th><td class="http-status">200</td><td>列出 ACME 账户、环境和引用数</td></tr>
+                <tr data-domain="证书管理 M8 ACME 账户"><td><span class="method post">POST</span></td><th scope="row"><code>/certificate-accounts</code></th><td class="http-status">202</td><td>确认条款并注册 ACME 账户</td></tr>
+                <tr data-domain="证书管理 M8 ACME 账户"><td><span class="method get">GET</span></td><th scope="row"><code>/certificate-accounts/{id}</code></th><td class="http-status">200</td><td>查询账户详情、条款和证书引用</td></tr>
+                <tr data-domain="证书管理 M8 ACME 账户"><td><span class="method patch">PATCH</span></td><th scope="row"><code>/certificate-accounts/{id}</code></th><td class="http-status">200/202</td><td>修改名称或启停返回 200，联系 CA 更新邮箱返回 202</td></tr>
+                <tr data-domain="证书管理 M8 ACME 账户"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/certificate-accounts/{id}</code></th><td class="http-status">200</td><td>删除无引用和未决订单的本地账户</td></tr>
+                <tr data-domain="证书管理 M8 设置与执行"><td><span class="method get">GET</span></td><th scope="row"><code>/certificate-settings</code></th><td class="http-status">200</td><td>查询检查时间、通知目的地及发布能力</td></tr>
+                <tr data-domain="证书管理 M8 设置与执行"><td><span class="method put">PUT</span></td><th scope="row"><code>/certificate-settings</code></th><td class="http-status">200</td><td>更新全局检查时间和 Webhook 目的地</td></tr>
+                <tr data-domain="证书管理 M8 设置与执行"><td><span class="method get">GET</span></td><th scope="row"><code>/certificate-requests/{key}</code></th><td class="http-status">200</td><td>按幂等键查证原请求的受理结果</td></tr>
+                <tr data-domain="证书管理 M8 设置与执行"><td><span class="method get">GET</span></td><th scope="row"><code>/certificate-runs</code></th><td class="http-status">200</td><td>按证书、操作、状态或时间筛选执行</td></tr>
+                <tr data-domain="证书管理 M8 设置与执行"><td><span class="method get">GET</span></td><th scope="row"><code>/certificate-runs/{id}</code></th><td class="http-status">200</td><td>查看各域名阶段、清理、通知及重试时间</td></tr>
+                <tr data-domain="证书管理 M8 设置与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/certificate-runs/{id}/retry</code></th><td class="http-status">202</td><td>重试指定的可重试阶段</td></tr>
+                <tr data-domain="证书管理 M8 设置与执行"><td><span class="method post">POST</span></td><th scope="row"><code>/certificate-runs/{id}/reconcile</code></th><td class="http-status">202</td><td>核实未决订单、DNS 记录或本地发布结果</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method get">GET</span></td><th scope="row"><code>/certificates</code></th><td class="http-status">200</td><td>筛选证书，返回分页前统计</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/preview</code></th><td class="http-status">200</td><td>预检申请域名、账户、Zone 绑定与发布目录</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates</code></th><td class="http-status">202</td><td>提交首次 ACME 证书申请</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/import/preview</code></th><td class="http-status">200</td><td>校验首次导入的 PEM 证书链和私钥</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/import</code></th><td class="http-status">202</td><td>导入 PEM 并创建证书</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method get">GET</span></td><th scope="row"><code>/certificates/{id}</code></th><td class="http-status">200</td><td>查询证书配置、当前版本、文件路径及续签窗口</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/configure/preview</code></th><td class="http-status">200</td><td>预览配置变更或转为 ACME 管理</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/configure</code></th><td class="http-status">200</td><td>保存配置或暂停自动续签，保持当前文件</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/check</code></th><td class="http-status">202</td><td>立即检查，符合自动续签条件时发起续签</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/renew/preview</code></th><td class="http-status">200</td><td>预览强制续签范围</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/renew</code></th><td class="http-status">202</td><td>强制续签，保留自动续签开关</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/import/preview</code></th><td class="http-status">200</td><td>校验新材料并核对域名变化</td></tr>
+                <tr data-domain="证书管理 M8 申请与续签"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/import</code></th><td class="http-status">202</td><td>为已有证书导入新版本</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method get">GET</span></td><th scope="row"><code>/certificates/{id}/versions</code></th><td class="http-status">200</td><td>列出历史版本、保护原因和可恢复性</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method get">GET</span></td><th scope="row"><code>/certificates/{id}/versions/{version_id}</code></th><td class="http-status">200</td><td>查看指定版本的域名、指纹和有效期</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method get">GET</span></td><th scope="row"><code>/certificates/{id}/versions/{version_id}/fullchain</code></th><td class="http-status">200</td><td>下载公开链 fullchain.pem</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/restore/preview</code></th><td class="http-status">200</td><td>预览版本恢复与续签暂停影响</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/restore</code></th><td class="http-status">202</td><td>恢复选定版本并暂停自动续签</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/versions/{version_id}/delete/preview</code></th><td class="http-status">200</td><td>核对版本归属与保护引用</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/versions/{version_id}/delete</code></th><td class="http-status">202</td><td>清理未受保护的历史版本</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/delete/preview</code></th><td class="http-status">200</td><td>预览彻底删除涉及的目录、版本和未决事项</td></tr>
+                <tr data-domain="证书管理 M8 版本与恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/certificates/{id}/delete</code></th><td class="http-status">202</td><td>复述完整目录名并确认彻底删除证书</td></tr>
             </tbody>
           </table>
         </section>
@@ -349,8 +497,10 @@
             <li><a href="spec/api-protocol-spec.md">API 协议与错误码</a></li>
             <li><a href="spec/data-model-spec.md">配置与数据模型</a></li>
             <li><a href="spec/remote-runtime-spec.md">目标机运行规则</a></li>
-            <li><a href="acceptance/m4-merge-verification.md">M4 合入前复验记录</a></li>
-            <li><a href="acceptance/m5-linux-verification.md">M5 Linux 实机验收记录</a></li>
+            <li><a href="acceptance/acceptance-spec.md">里程碑验收标准</a></li>
+            <li><a href="acceptance/m6-final-verification.md">M6 项目模板与部署验收记录</a></li>
+            <li><a href="acceptance/m7-final-verification.md">M7 业务备份验收记录</a></li>
+            <li><a href="spec/api-protocol-spec.md#410-m8-证书管理接口">M8 证书管理接口</a></li>
           </ul>
         </section>
     </main>
@@ -361,7 +511,7 @@
     const count = document.getElementById('api-result-count');
     const rows = [...document.querySelectorAll('#api-table tbody tr')].map(row => ({
       row,
-      text: [...row.cells].map(cell => cell.textContent).join(' ').toLowerCase() + ' ' + row.dataset.domain
+      text: [...row.cells].map(cell => cell.textContent).join(' ').toLowerCase() + ' ' + row.dataset.domain.toLowerCase()
     }));
 
     function updateResults() {
