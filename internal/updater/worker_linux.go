@@ -174,7 +174,7 @@ func (i installation) request(line string, send func(any)) error {
 		if err != nil {
 			return err
 		}
-		send(reply{"backups": items})
+		send(reply{"backups": items, "certificate_check": true})
 		return nil
 	}
 	if i.blocked() || !idPattern.MatchString(id) {
@@ -210,14 +210,18 @@ func (i installation) request(line string, send func(any)) error {
 		send(reply{"deleted": id})
 		return nil
 	}
-	if action != "restore" || len(req) != 3 || version != item.Version {
+	if action != "restore" || !(len(req) == 3 || len(req) == 4 && req["certificate_check"] == "required") || version != item.Version {
 		return conflict
 	}
 	if InspectBackupImpact(string(i)).Restriction(version) == BackupGenerationUnsupported {
 		send(reply{"error": BackupGenerationUnsupported})
 		return nil
 	}
-	if !i.compatible(item.path, version, true) {
+	if reason := i.compatibility(item.path, version, true); reason != "" {
+		if reason == CertificateSnapshotInvalid {
+			send(reply{"error": reason})
+			return nil
+		}
 		return conflict
 	}
 	return i.perform(version, item.path, send)

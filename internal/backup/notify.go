@@ -30,6 +30,11 @@ func allowedAddress(ip netip.Addr, ranges []string) bool {
 	return false
 }
 
+// SendWebhook delivers an event to an administrator-configured HTTPS destination.
+func SendWebhook(ctx context.Context, h config.BackupWebhook, body string) string {
+	return sendWebhook(ctx, h, body, nil)
+}
+
 func sendWebhook(ctx context.Context, h config.BackupWebhook, body string, roots *x509.CertPool) string {
 	u, err := url.Parse(h.URL)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Fragment != "" {

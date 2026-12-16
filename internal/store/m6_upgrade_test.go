@@ -63,7 +63,7 @@ INSERT INTO recovery_version_refs VALUES('live','existing',1);`); err != nil {
 		var id, other, live, draft string
 		err = upgraded.QueryRow(`SELECT a.template_id,b.template_id,l.template_identity,d.template_identity
  FROM project_templates a,project_templates b,workloads l,workloads d,stackpier_metadata
- WHERE a.template_name='existing' AND b.template_name='second' AND l.id='live' AND d.id='draft' AND schema_version=6 AND l.template_id=a.template_id AND d.template_id=a.template_id AND l.legacy_template_name='existing'`).Scan(&id, &other, &live, &draft)
+ WHERE a.template_name='existing' AND b.template_name='second' AND l.id='live' AND d.id='draft' AND schema_version=7 AND l.template_id=a.template_id AND d.template_id=a.template_id AND l.legacy_template_name='existing'`).Scan(&id, &other, &live, &draft)
 		if pinned {
 			var valid bool
 			if err := upgraded.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)

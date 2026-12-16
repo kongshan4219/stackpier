@@ -448,11 +448,13 @@ Webhook 仅允许管理员在主机配置中登记的 HTTPS 目的地。计划�
 | 运行方式 | 管理机单进程、Go 单二进制、SQLite 和本地文件，无目标机 Agent |
 | ACME | 项目已有的 [golang.org/x/crypto/acme](https://pkg.go.dev/golang.org/x/crypto@v0.59.0/acme)，由 StackPier 管理账户、订单、DNS-01、续签及恢复。签发不调用 acme.sh、lego、OpenSSL 命令或外部 Shell |
 | 密钥与证书 | Go 标准库生成私钥和 CSR，解析 X.509、校验链与私钥、编解码 PEM |
-| Cloudflare | [官方 Go SDK v7](https://github.com/cloudflare/cloudflare-go)，模块路径 `github.com/cloudflare/cloudflare-go/v7`。要求 Go 1.26+，与[项目工具链](../../go.mod)相符 |
+| Cloudflare | [官方 Go SDK v7](https://github.com/cloudflare/cloudflare-go)，依赖 `github.com/cloudflare/cloudflare-go/v7` v7.16.0。要求 Go 1.26+，与[项目工具链](../../go.mod)相符 |
 
 | 模块 | M8 承担的职责 |
 | --- | --- |
-| `internal/certificate` | 证书定义、账户、订单、挑战编排、文件及版本、调度、执行记录、恢复 |
+| `internal/certificate` | 证书定义、受理与确认、执行记录、恢复、调度和通知 |
+| `internal/certificate/issuance` | ACME 账户与订单、Zone 预检、挑战编排及记录清理 |
+| `internal/certificate/material` | 证书和密钥校验、密文与版本、目录切换及文件操作恢复 |
 | `internal/cloudflare` | 多凭据、Zone 与记录操作，独立于证书业务，不依赖未来 DNS 模块 |
 | `internal/store` | 复用 SQLite 连接与迁移机制。持久化资源、引用、执行、文件操作和调度进度 |
 | `internal/api`、`internal/auth`、Web | 现有鉴权、请求校验、资源操作、结果查询和界面。敏感输入只写 |
@@ -509,10 +511,10 @@ Webhook 仅允许管理员在主机配置中登记的 HTTPS 目的地。计划�
 | 密钥与 CSR | 为新订单生成证书私钥，先加密保存。产生含完整 SAN 集合的 CSR，记录摘要。恢复同一订单时始终使用原密钥与 CSR |
 | 下单 | 记录意图后用 `AuthorizeOrder` 请求订单，保存 Order URL、授权 URL、Finalize URL 和到期时间。URL 只在受信任的 CA 环境内使用 |
 | 验证 | `GetAuthorization` 查询每个授权，选择 DNS-01，以 `DNS01ChallengeRecord` 生成值。确认 DNS 可见后 `Accept`，通过 `WaitAuthorization` 跟踪至终态 |
-| 签发 | `WaitOrder` 确认订单可提交，持久化提交意图，调用 `CreateOrderCert` 提交 CSR 并取回链。保存证书 URL 与候选材料 |
+| 签发 | `WaitOrder` 确认订单可提交，持久化提交意图，用 `CreateCertFromOrder` 按已知订单提交 CSR 并取回链。取链失败时保留原密钥、提交意图及可核实的证书 URL，先查原订单 |
 | 发布 | 通过下述发布校验后保存不可变版本，再切换本地目录。核对版本与文件一致后才记为发布成功 |
 
-正式与 [Let's Encrypt Staging](https://letsencrypt.org/docs/staging-environment/) 使用独立账户、密钥和信任配置。测试链只在隔离测试环境信任，不修改管理机系统信任库。
+正式与 [Let's Encrypt Staging](https://letsencrypt.org/docs/staging-environment/) 使用独立账户、密钥和信任配置。测试链只在隔离测试环境信任，不修改管理机系统信任库。生产材料验链只加载 `/etc/ca-certificates.conf` 中启用的 `/usr/share/ca-certificates/mozilla/*.crt` 常规文件。缺少这套公开根时停止申请和发布，不把本机额外安装的私有根或环境变量指定的根纳入发布信任。
 
 **失败与中断**
 

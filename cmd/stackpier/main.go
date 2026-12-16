@@ -16,6 +16,7 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/backup"
+	"github.com/kongshan4219/stackpier/internal/certificate"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/monitor"
 	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
@@ -33,6 +34,7 @@ const (
 )
 
 type runOptions struct {
+	certificateOptions certificate.Options
 	configPath         string
 	listenAddrOverride string
 	onListen           func(addr string)
@@ -104,6 +106,9 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		slog.String("summary", cfg.RedactedString()),
 	)
 
+	if err := certificateLayout(cfg); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(cfg.DataDir, dataDirPerm); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
@@ -151,6 +156,9 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	restored := filepath.Join(cfg.DataDir, ".stackpier-restored")
 	verifyRestore := false
 	if _, statErr := os.Lstat(restored); statErr == nil {
+		if err = certificate.PauseRestored(ctx, db, cfg.DataDir); err != nil {
+			return fmt.Errorf("verify restored certificate storage: %w", err)
+		}
 		if err = backup.PauseRestoredPlans(ctx, db); err != nil {
 			return fmt.Errorf("pause restored backup plans: %w", err)
 		}
@@ -214,6 +222,14 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	backups := backup.NewController(db, library, cfg, workloads.Operations)
 	updates := api.NewSystemUpdates(db, filepath.Dir(opts.configPath))
 	backups.EnterBackup = updates.EnterBackup
+	certOpts := certificateOptions(cfg, opts.certificateOptions)
+	certOpts.Enter = updates.EnterBackup
+	certificates := certificate.New(db, cfg.DataDir, certOpts)
+	initializeCertificates := func() {
+		if err := certificates.Initialize(); err != nil {
+			logger.Warn("证书密钥或存储不可用，请核实本机证书目录")
+		}
+	}
 	if verifyRestore {
 		workloads.Projects.SetRestoreCheck(workloads.Operations.VerifyRestoredInstance)
 	}
@@ -231,6 +247,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	if staging {
 		workloads.Projects.DeferMigration()
 	} else {
+		initializeCertificates()
 		close(ready)
 	}
 	if err := workloads.Start(ctx); err != nil {
@@ -243,6 +260,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	}
 	defer stopTasks()
 	handler := api.NewManagementRouter(db, cfg.MasterKey, logger, func(mux *http.ServeMux) {
+		api.RegisterCertificateRoutes(mux, certificates)
 		api.RegisterServerRoutes(mux, serverSvc)
 		api.RegisterMetricsRoutes(mux, monitorSvc)
 		api.RegisterSystemdRoutes(mux, workloads)
@@ -266,6 +284,15 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	boundAddr := ln.Addr().String()
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	certDone := make(chan struct{})
+	go func() {
+		defer close(certDone)
+		select {
+		case <-ready:
+			certificates.Run(bgCtx)
+		case <-bgCtx.Done():
+		}
+	}()
 	backupDone := make(chan struct{})
 	go func() {
 		defer close(backupDone)
@@ -295,6 +322,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		<-monitorDone
 		<-refreshDone
 		<-backupDone
+		<-certDone
 	}
 	go func() {
 		defer close(monitorDone)
@@ -340,6 +368,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 					_ = srv.Close()
 					return fmt.Errorf("迁移项目模板: %w", err)
 				}
+				initializeCertificates()
 				close(ready)
 				break
 			}
@@ -352,6 +381,8 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		}
 	}
 	stopAdmission := func() {
+		certificates.StopAdmission()
+		bgCancel()
 		serverSvc.StopProbes()
 		workloads.Tasks.Pause()
 	}

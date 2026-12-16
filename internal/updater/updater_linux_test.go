@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kongshan4219/stackpier/internal/certificate/material"
+	"github.com/kongshan4219/stackpier/internal/store"
 )
 
 func must(t *testing.T, err error) {
@@ -209,6 +212,37 @@ func TestSnapshotScope(t *testing.T) {
 	}
 	if i.recover() == nil || !i.blocked() {
 		t.Fatal("ignored missing updater")
+	}
+}
+
+func TestCertificateSnapshotRequiresManifestWithoutUpdater(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs private root-owned fixture")
+	}
+	i := installation(t.TempDir())
+	put(t, i.path("config.json"), "{}")
+	put(t, i.path("VERSION"), "v0.7.1")
+	put(t, i.path(unit), "fixture")
+	put(t, i.path("stackpier"), "\x7fELF\x02\x01")
+	must(t, os.Chmod(i.path("stackpier"), 0700))
+	db, err := store.Open(t.Context(), i.path("data", "stackpier.db"))
+	must(t, err)
+	must(t, material.New(db, i.path("data")).Initialize())
+	must(t, db.Close())
+	dir := i.path("backups", "backup-v0.7.1-12345678")
+	put(t, dir+"/incomplete", "")
+	must(t, i.snapshot(dir, "", false))
+	if reason := i.compatibility(dir, "v0.7.1", false); reason != "" {
+		t.Fatal("valid snapshot rejected", reason)
+	}
+	must(t, os.Remove(dir+"/platform.sha256"))
+	for _, verify := range []bool{false, true} {
+		if reason := i.compatibility(dir, "v0.7.1", verify); reason == "" {
+			t.Fatal("missing digest allowed", verify)
+		}
+	}
+	if err = i.checkRecoveryDigest(dir, ""); err == nil || err.Error() != "备份校验失败" || !exists(i.path(pending)) {
+		t.Fatal("missing manifest did not block automatic recovery", err)
 	}
 }
 

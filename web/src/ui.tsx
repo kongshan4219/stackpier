@@ -116,6 +116,7 @@ const errorLabels: Record<string, string> = {
 };
 
 const mappingErrors: Record<string, string> = {
+  certificate_snapshot_invalid: "证书快照与当前实例不兼容，或无法核实密钥和文件，已阻止恢复。",
   backup_generation_unsupported: "已使用业务备份，不能手动回滚到不支持业务备份的版本。",
   backup_in_use: "其他操作正在使用这份备份。请等待操作完成后再试。",
   backup_protected: "这份备份已受保护，请先核对保护范围。",

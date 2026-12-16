@@ -830,7 +830,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | GET、POST `/certificate-accounts` | 列表或异步注册。输入 `name`、`email`、`environment`、已确认的 `terms_url`。返回账户摘要含环境、邮箱、条款地址与确认时间、状态、修订、引用数 |
 | GET `/certificate-accounts/terms?environment=…` | 从预设 CA 环境取得当前条款地址。仅 `production` 和隔离实例的 `staging`，不得由客户端指定 CA 服务地址 |
 | GET、PATCH、DELETE `/certificate-accounts/{id}` | 详情含引用。修改名称、邮箱或停用状态，需联系 CA 的更新异步执行。禁止更换环境，引用或订单未解除时禁止删除 |
-| GET、PUT `/certificate-settings` | 全局 `check_time`（上海时间 `HH:mm`）、`webhook_ids[]` 与修订。只可引用管理机已登记目的地。只读返回 `available_webhook_ids[]`、`publish_supported` 和受限原因 |
+| GET、PUT `/certificate-settings` | 全局 `check_time`（上海时间 `HH:mm`）、`webhook_ids[]` 与修订。只可引用管理机已登记目的地。只读返回 `available_webhook_ids[]`、`publish_supported` 和 `reason`。受限原因为 `publish_unsupported`、`key_unavailable` 或 `public_roots_unavailable` |
 
 #### 证书、版本和执行
 
@@ -851,16 +851,16 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | POST `/certificates/{id}/versions/{version_id}/delete` | 预览、异步。复核版本归属与保护引用后清理 |
 | POST `/certificates/{id}/delete` | 预览、异步彻底删除。预览列出完整目录、版本和材料范围、未决项及外部依赖不可见警告。确认时另传 `confirm_directory_name` 精确匹配完整目录名。无仅移除管理或吊销模式 |
 | GET `/certificate-runs`、GET `/certificate-runs/{id}` | 按 `certificate_id`、`action`、`status`、`from`、`to` 筛选或读取执行详情 |
-| POST `/certificate-runs/{id}/retry`、POST `/certificate-runs/{id}/reconcile` | 异步，按执行修订重试允许的 `stage` 或核实未知结果。先查原订单、记录或发布证据。不得借重试改域名或重复签发，以 `run_id` 返回关联尝试 |
+| POST `/certificate-runs/{id}/retry`、POST `/certificate-runs/{id}/reconcile` | 异步，均传执行 `revision`。重试须从 `retryable_stages` 指定 `stage`。核实仅限 `needs_review`，可省略 `stage` 或指定原阶段。先查原订单、记录或发布证据。不得借重试改域名或重复签发，以 `run_id` 返回关联尝试 |
 
 **响应字段**
 
 - 证书摘要含 `id/name/revision/directory_name/source/primary_domain/additional_domains/current_version_id/not_after/validity/directory_state/renewal_state/cleanup_state/last_run_id/needs_attention`。
 - 详情增加 `paths`（`directory/cert/chain/fullchain/private_key` 均仅为路径）、`current_version`、`dns_bindings`、`account_id`、`key_algorithm`、`auto_renew`、`renew_before_days`、`next_check_at`、`renew_at`。无版本或无计划时相应引用、时间为 `null`。
 - 版本含 `id/number/source/domains/serial/fingerprint_sha256/issuer/key_algorithm/not_before/not_after/created_at/protected_reasons/can_restore`。
-- 执行含 `id/revision/action/trigger/status/stage/certificate_id/parent_run_id/before_version_id/after_version_id/started_at/ended_at/next_retry_at/reason/retryable_stages` 及按域名列出的阶段结果。状态值见[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。
+- 执行含 `id/revision/action/trigger/status/stage/certificate_id/account_id/parent_run_id/before_version_id/after_version_id/started_at/ended_at/next_retry_at/reason/retryable_stages` 及按域名列出的 `stages`。`cleanup_state` 和 `notification_state` 分别表示清理与通知状态。状态值见[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。
 
-**失败语义。** 资源缺失、越权跨证书引用、输入不合法、超限分别按 §3 返回 404、404、400、413。修订、预览、幂等键、目录、占用或保护冲突用 `409 CONFLICT` 和 `reason`，有在途执行时带 `active_run_id`。同步材料校验、上游查询及本地能力错误见 §3.3。异步失败在执行详情区分 `credential_denied`、`dns_timeout`、`ca_rejected`、`invalid_material`、`path_conflict`、`publish_failed`、`cleanup_failed`、`outcome_unknown` 等原因，未知结果只能核实。平台快照沿用 §4.8 的 `can_restore`、`reason`，证书状态不兼容或无法核实时阻止恢复。
+**失败语义。** 资源缺失、越权跨证书引用、输入不合法、超限分别按 §3 返回 404、404、400、413。修订、预览、幂等键、目录、占用或保护冲突用 `409 CONFLICT` 和 `reason`，有在途执行时带 `active_run_id`。同步材料校验、上游查询及本地能力错误见 §3.3。异步失败在执行详情区分 `credential_denied`、`dns_timeout`、`ca_rejected`、`invalid_material`、`path_conflict`、`publish_failed`、`cleanup_failed`、`outcome_unknown` 等原因，未知结果只能核实。平台快照沿用 §4.8 的 `can_restore`、`reason`，证书状态不兼容或无法核实时以 `certificate_snapshot_invalid` 阻止恢复。
 
 ---
 

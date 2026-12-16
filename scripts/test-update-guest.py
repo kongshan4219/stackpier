@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import ssl
 import stat
 import subprocess
 import sys
 import threading
 import time
+import uuid
 
 
 root = Path('/opt/stackpier-server')
@@ -107,6 +109,21 @@ subjectAltName=DNS:github.com,DNS:api.github.com
                     '-keyout', 'key.pem', '-out', str(cert), '-config', 'openssl.cnf'], check=True,
                    stderr=subprocess.PIPE)
     cert.chmod(0o644)
+    # The guest has a private /usr and /etc. Enable only its throwaway CA.
+    ca = Path('/usr/share/ca-certificates/mozilla/StackPier_Guest.crt')
+    ca.parent.mkdir(parents=True, exist_ok=True)
+    ca.write_bytes(cert.read_bytes())
+    ca.chmod(0o644)
+    Path('/etc/ca-certificates.conf').write_text('mozilla/' + ca.name + '\n')
+    Path('/etc/ca-certificates.conf').chmod(0o644)
+    Path('leaf.cnf').write_text('basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n'
+                                'subjectAltName=DNS:guest.example.org\n')
+    subprocess.run(['openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-config', 'openssl.cnf',
+                    '-subj', '/CN=guest.example.org', '-keyout', 'leaf.key', '-out', 'leaf.csr'],
+                   check=True, stderr=subprocess.PIPE)
+    subprocess.run(['openssl', 'x509', '-req', '-in', 'leaf.csr', '-CA', str(cert), '-CAkey', 'key.pem',
+                    '-set_serial', '2', '-days', '1', '-extfile', 'leaf.cnf', '-out', 'leaf.crt'],
+                   check=True, stderr=subprocess.PIPE)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert), 'key.pem')
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 443), GitHub)
@@ -118,15 +135,18 @@ class MigrationPending(Exception):
     pass
 
 
-def request(path=url, status=200, post=False, auth=True, method="GET", version=None, timeout=15):
+def request(path=url, status=200, post=False, auth=True, method="GET", version=None, timeout=15, data=None):
     cfg = json.loads((root / 'config.json').read_text())
     client = http.client.HTTPConnection(cfg['listen_addr'], timeout=timeout)
     headers = {'Authorization': 'Bearer ' + cfg['master_key']} if auth else {}
-    if post or version:
+    if post or version or data is not None:
         method = "POST"
         headers['Content-Type'] = 'application/json'
+    if data is not None:
+        headers['Idempotency-Key'] = str(uuid.uuid4())
     try:
-        client.request(method, path, json.dumps({'version': version or GitHub.tag}) if method == 'POST' else None, headers)
+        body = json.dumps(data if data is not None else {'version': version or GitHub.tag}) if method == 'POST' else None
+        client.request(method, path, body, headers)
         response = client.getresponse()
         body = response.read()
         if (method == "GET" and path == url and status == 200 and response.status == 503
@@ -136,6 +156,33 @@ def request(path=url, status=200, post=False, auth=True, method="GET", version=N
         return json.loads(body)['data'] if status < 300 and path != '/' else body
     finally:
         client.close()
+
+
+def import_certificate():
+    endpoint = '/api/v1/certificates/import'
+    data = dict(name='guest', fullchain_pem=Path('leaf.crt').read_text(), private_key_pem=Path('leaf.key').read_text())
+    preview = request(endpoint + '/preview', data=data)
+    assert not preview['blockers']
+    receipt = request(endpoint, status=202, data=dict(data, confirm_token=preview['confirm_token']))
+    for _ in range(100):
+        run = request('/api/v1/certificate-runs/' + receipt['run_id'])
+        if run['status'] == 'succeeded':
+            return receipt['resource_id']
+        assert run['status'] in ('pending', 'running'), run['status']
+        time.sleep(.1)
+    raise TimeoutError('Guest certificate publication timed out')
+
+
+def check_certificate():
+    detail = request('/api/v1/certificates/' + certificate_id)
+    assert detail['directory_state'] == 'consistent'
+    current = root / 'data/cert/guest.example.org'
+    assert (current / 'fullchain.pem').read_bytes() == Path('leaf.crt').read_bytes()
+    for file, mode in [(current, 0o700), (current / 'privkey.pem', 0o600), (root / 'data/.certificate.key', 0o600),
+                       *((current / name, 0o644) for name in ('cert.pem', 'chain.pem', 'fullchain.pem'))]:
+        assert file.owner() == file.group() == 'stackpier' and not file.is_symlink()
+        assert stat.S_IMODE(file.stat().st_mode) == mode
+    print('Verified guest certificate', current.stat().st_ino, detail['current_version']['fingerprint_sha256'][:16])
 
 
 def settled_update(op):
@@ -193,6 +240,7 @@ def exercise(target, expected, version, template='template'):
     assert local['self_update'] and local['enabled']
     assert b'StackPier' in request('/')
     assert request('/api/v1/workloads') == workloads
+    check_certificate()
 
 
 def exercise_backups():
@@ -200,10 +248,49 @@ def exercise_backups():
     request(endpoint, auth=False, status=401)
     old = next((root/'backups').glob('backup-v0.7.1-*'))
     digest = old/'platform.sha256'
+    original = digest.read_bytes()
     digest.write_text('0'*64)
     damaged = next(b for b in request(endpoint) if b['version'] == 'v0.7.1')
+    assert not damaged['can_restore'], damaged
     request(endpoint + '/' + damaged['id'] + '/restore', version='v0.7.1', status=409)
-    digest.unlink()  # Exercise compatibility with a snapshot without a manifest.
+    digest.unlink()
+    missing = next(b for b in request(endpoint) if b['version'] == 'v0.7.1')
+    assert not missing['can_restore'], missing
+    request(endpoint + '/' + missing['id'] + '/restore', version='v0.7.1', status=409)
+    digest.write_bytes(original)
+    digest.chmod(0o600)
+    def refused():
+        item = next(b for b in request(endpoint) if b['version'] == 'v0.7.1')
+        assert not item['can_restore'] and item['reason'] == 'certificate_snapshot_invalid', item
+        request(endpoint + '/' + item['id'] + '/restore', version='v0.7.1', status=409)
+    for folder in (old, root):
+        key = folder/'data/.certificate.key'
+        key.rename(folder/'data/.withheld-key')
+        try:
+            refused()
+            assert not key.exists()
+        finally:
+            (folder/'data/.withheld-key').rename(key)
+    # Simulate a v6 platform snapshot with a plausible version label. The
+    # original data is kept untouched and reinstated before a real restore.
+    (old/'data').rename(old/'saved-data')
+    try:
+        (old/'data').mkdir()
+        legacy = old/'data/stackpier.db'
+        legacy.write_bytes((old/'saved-data/stackpier.db').read_bytes())
+        with sqlite3.connect(legacy) as db:
+            db.execute('PRAGMA foreign_keys=OFF')
+            for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND "
+                                    "(name LIKE 'certificate%' OR name='cloudflare_credentials')").fetchall():
+                db.execute('DROP TABLE "' + name + '"')
+            db.execute('UPDATE stackpier_metadata SET schema_version=6')
+        db.close()
+        refused()
+    finally:
+        for file in (old/'data').iterdir():
+            file.unlink()
+        (old/'data').rmdir()
+        (old/'saved-data').rename(old/'data')
     source = next(b for b in request(endpoint) if b['version'] == 'v0.7.1')
     assert damaged['id'] != source['id']
     request(endpoint + '/' + damaged['id'], method='DELETE', status=404)
@@ -240,6 +327,7 @@ def exercise_backups():
         time.sleep(.5)
     assert op['status'] == 'succeeded', op
     assert settled_update(op)['current_version'] == 'v0.7.1'
+    check_certificate()
     assert (root/'stackpier').read_bytes() == (work/asset).read_bytes()
     assert marker.read_text() == 'old' and template.read_text() == 'keep this template'
     assert (root/'config.json').read_bytes() == config
@@ -289,6 +377,8 @@ if __name__ == '__main__':
     request(auth=False, status=401)
     assert request()['enabled'] and request()['self_update']
     workloads = request('/api/v1/workloads')
+    certificate_id = import_certificate()
+    check_certificate()
     (root / 'data/artifacts/.fixture').write_text('template')
     (root / 'data/marker').write_text('old')
     for name in ('marker', 'artifacts/.fixture'):

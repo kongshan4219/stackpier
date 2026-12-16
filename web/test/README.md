@@ -2,6 +2,18 @@
 
 前端、后端和跨端测试的命令与适用范围见[统一测试指南](../../docs/testing.md)。本页是双机浏览器验收手册，开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
 
+## 证书管理回环检查
+
+在 `web/` 下运行。参数指定已授权的 Debian 测试机和本地 Linux amd64 打包程序。使用现有测试凭据及已核实的 SSH 主机密钥，可另选 `213`。使用本机 Chrome 时设置 `STACKPIER_BROWSER=chrome`。
+
+```bash
+uv run --offline --with playwright --with asyncssh python -B test/browser-certificates.py --authorized-vm 211 ../bin/stackpier-linux-amd64
+```
+
+脚本上传测试程序与两个协议夹具，核对 SHA-256，通过 SSH 转发临时回环端口。每轮使用空库与合成材料，浏览器访问同一打包站点和 API。仅在私有挂载中替换测试进程使用的解析和信任文件。环境要求与独立 HTTP 验收见[测试指南](../../docs/testing.md#m8-证书管理)。
+
+检查导入回执丢失、刷新、复制路径、公开链下载、两个凭据及账户、全局时间、多域名申请、强制续签、单独补清理、恢复、暂停和重开、执行筛选及删除。与磁盘指纹和模拟供应商调用次数交叉核对。可将 `STACKPIER_CERT_EVIDENCE` 指向本机独立空目录，保留列表及桌面、窄屏详情截图。结束后核实本轮 `/var/tmp/spm8-ui-*` 目录已回收。
+
 ## 备份管理回环检查
 
 从 `web/` 执行下列命令。需本地已安装前端依赖、Go、Node.js、uv 缓存的 Playwright 和 AsyncSSH，以及 Playwright 匹配的 Chromium。使用本机 Chrome 时可设置 `STACKPIER_BROWSER=chrome`。可将 `STACKPIER_TEST_BINARY` 设为带控制台的本机候选程序绝对路径，脚本复制到临时目录后运行。未指定时使用当前工作区构建。

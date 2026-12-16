@@ -66,8 +66,11 @@ var backupWorkloadSchema string
 //go:embed backup_plan.sql
 var backupPlanSchema string
 
+//go:embed certificate.sql
+var certificateSchema string
+
 var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema, templateUUIDSchema,
-	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n")}
+	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n"), certificateSchema}
 
 // A pre-v0.6 rename may have stopped while changing a legacy remote
 // identity. Only the original version can finish that operation safely.
@@ -116,7 +119,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fresh, err := inspectDatabase(ctx, path)
+	fresh, err := inspectDatabase(ctx, path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("db_path %s: %w，请检查路径，另设新的 db_path 或恢复兼容的备份", path, err)
 	}
@@ -135,7 +138,17 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return openSQLite(ctx, path, false, fresh)
 }
 
-func inspectDatabase(ctx context.Context, path string) (bool, error) {
+// Inspect reads an isolated copy, including committed WAL frames. It never
+// initializes or migrates the source. The connection is valid only in visit.
+func Inspect(ctx context.Context, path string, visit func(*sql.DB, int) error) error {
+	fresh, err := inspectDatabase(ctx, path, visit)
+	if err == nil && fresh {
+		return os.ErrNotExist
+	}
+	return err
+}
+
+func inspectDatabase(ctx context.Context, path string, visit func(*sql.DB, int) error) (bool, error) {
 	info, err := os.Lstat(path)
 	fresh := errors.Is(err, os.ErrNotExist)
 	if !fresh && err != nil {
@@ -180,6 +193,10 @@ func inspectDatabase(ctx context.Context, path string) (bool, error) {
 		return false, err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.ExecContext(ctx, "PRAGMA trusted_schema=OFF"); err != nil {
+		return false, err
+	}
 	var gen string
 	var version int
 	err = db.QueryRowContext(ctx, "SELECT format_generation,schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &version)
@@ -193,7 +210,10 @@ func inspectDatabase(ctx context.Context, path string) (bool, error) {
 	if err = db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil || result != "ok" {
 		return false, errors.New("SQLite 完整性检查失败")
 	}
-	return false, checkSchema(ctx, db, version)
+	if err = checkSchema(ctx, db, version); err != nil || visit == nil {
+		return false, err
+	}
+	return false, visit(db, version)
 }
 
 type schemaReader interface {
@@ -294,14 +314,14 @@ func migrateGeneration(ctx context.Context, db *sql.DB, version int) (err error)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, m6Schemas[5]); err != nil {
+	if _, err = tx.ExecContext(ctx, strings.Join(m6Schemas[max(5, version):], "\n")); err != nil {
 		return err
 	}
 	after, err := counts()
 	if err != nil || before != after {
 		return errors.New("升级后任务、执行输入、版本引用或卷归属记录不匹配")
 	}
-	if err = checkSchema(ctx, tx, 6); err != nil {
+	if err = checkSchema(ctx, tx, len(m6Schemas)); err != nil {
 		return err
 	}
 	var check string
@@ -312,7 +332,7 @@ func migrateGeneration(ctx context.Context, db *sql.DB, version int) (err error)
 	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&invalid); err != nil || invalid {
 		return errors.New("升级后外键检查失败")
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE stackpier_metadata SET schema_version=6 WHERE id=1"); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE stackpier_metadata SET schema_version=? WHERE id=1", len(m6Schemas)); err != nil {
 		return err
 	}
 	return tx.Commit()

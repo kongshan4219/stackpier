@@ -1,6 +1,6 @@
 export interface Envelope<T> {
   data: T;
-  meta?: { total: number; directories?: string[]; max_artifact_size_bytes?: number };
+  meta?: { total: number; summary?: { total: number; expired: number; expiring: number; needs_attention: number }; directories?: string[]; max_artifact_size_bytes?: number };
 }
 
 export type Api = <T>(path: string, options?: RequestInit) => Promise<Envelope<T>>;
@@ -60,6 +60,9 @@ export function makeApi(token?: string, onUnauthorized?: () => void, sessionSign
       return { data: response as T };
     }
     const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+    if (response.ok && headers.get("Accept") === "application/x-pem-file" && mediaType === "application/x-pem-file") {
+      return { data: response as T };
+    }
     const payload: unknown = mediaType === "application/json" || mediaType?.endsWith("+json")
       ? await response.json().catch(() => undefined)
       : undefined;

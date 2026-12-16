@@ -355,6 +355,14 @@ func checkDeferredMigration(t *testing.T, restored bool) {
 	if code, _, _ := doHTTPRequest(t, client, "GET", url+"project-templates", cfg.MasterKey); code != 503 {
 		t.Fatal(code)
 	}
+	if code, _, _ := doHTTPRequest(t, client, "GET", url+"certificate-settings", cfg.MasterKey); code != 503 {
+		t.Fatal(code)
+	}
+	for _, name := range []string{"cert", ".certificate.key"} {
+		if _, e := os.Lstat(filepath.Join(cfg.DataDir, name)); !os.IsNotExist(e) {
+			t.Fatalf("installer probe initialized %s: %v", name, e)
+		}
+	}
 	if err = os.Remove(pending); err != nil {
 		t.Fatal(err)
 	}

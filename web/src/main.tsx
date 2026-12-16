@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/manrope";
@@ -18,6 +18,10 @@ import { clearSavedKey, readSavedKey, saveKey, verifyKey } from "./session";
 import { ErrorNotice, Icon } from "./ui";
 import { VolumesPage } from "./volumes";
 
+const CertificatesPage = lazy(() => import("./certificates")
+  .then(m => ({ default: m.CertificatesPage }))
+  .catch(() => ({ default: () => <p role="alert">无法加载证书管理，请检查网络并重新加载页面。</p> })));
+
 // Keep the sample dataset outside the embedded production bundle.
 const devDemoApi: Api | undefined = import.meta.env.STACKPIER_DEV_DEMO
   ? async <T,>(path: string, options?: RequestInit) => (await import("./demo")).demoApi<T>(path, options)
@@ -29,6 +33,7 @@ const pages = {
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
   "project-templates": { title: "项目模板", detail: "工作目录", icon: "package" },
   volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
+  certificates: { title: "证书管理", detail: "证书管理", icon: "shield" },
   backups: { title: "备份管理", detail: "备份管理", icon: "file-archive" },
   "system-update": { title: "系统更新", detail: "系统更新", icon: "arrow-down-to-line" },
   tasks: { title: "任务记录", detail: "任务详情", icon: "clipboard-list" },
@@ -41,7 +46,7 @@ type Theme = "light" | "dark";
 
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
-  { label: "资源与任务", pages: ["project-templates", "volumes", "backups", "tasks"] },
+  { label: "资源与任务", pages: ["project-templates", "volumes", "backups", "certificates", "tasks"] },
   { label: "系统", pages: ["system-update"] },
 ];
 
@@ -276,7 +281,7 @@ function App() {
     setRestoreError(undefined);
   }
 
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, tasks: TasksPage, "system-update": SystemUpdatePage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, certificates: CertificatesPage, tasks: TasksPage, "system-update": SystemUpdatePage };
   const View = views[route.page];
 
   if (!api) return <main className="access-screen">
@@ -304,7 +309,7 @@ function App() {
           <button className="icon-button menu-toggle" aria-label="打开导航" onClick={() => sidebar.current?.showModal()}><Icon name="menu" size={21} /></button>
           <button className="icon-button sidebar-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon name="panel" size={19} /></button>
           <span className="crumb-group">{navigation.find(group => group.pages.includes(route.page))?.label}</span>
-          {route.id && route.page !== "volumes" && route.page !== "backups" && <a href={"#/" + route.page}>{current.title}</a>}
+          {route.id && route.page !== "volumes" && route.page !== "backups" && route.page !== "certificates" && <a href={"#/" + route.page}>{current.title}</a>}
           <h1 ref={heading} tabIndex={-1}>{title}</h1>
         </div>
         <div className="top-actions">
@@ -318,7 +323,9 @@ function App() {
         </div>
       </header>
       <main className="main-content" id="main-content">
-        <View key={[route.page, route.id ?? ""].join(":")} api={api} refresh={refresh} selectedId={route.id} versions={route.versions} readOnly={!connected} />
+        <Suspense fallback={<p role="status">正在加载页面…</p>}>
+          <View key={[route.page, route.id ?? ""].join(":")} api={api} refresh={refresh} selectedId={route.id} versions={route.versions} readOnly={!connected} />
+        </Suspense>
       </main>
     </div>
     {jumpOpen && <QuickJump api={api} pages={destinations} close={() => setJumpOpen(false)} />}

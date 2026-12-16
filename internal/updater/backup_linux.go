@@ -2,14 +2,12 @@ package updater
 
 import (
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,8 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 type config struct {
@@ -77,6 +73,11 @@ func (i installation) config(file string) (config, error) {
 		return cfg, errors.New("模板路径异常")
 	}
 	cfg.protected = []string{path, filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".stackpier")}
+	for _, private := range []string{filepath.Join(data, "cert"), filepath.Join(data, ".certificate.key")} {
+		if within(private, db) || within(private, path) || within(path, private) {
+			return cfg, errors.New("证书数据不能与模板或数据库路径重叠")
+		}
+	}
 	return cfg, nil
 }
 
@@ -207,64 +208,61 @@ func verifyDigest(dir string, required bool) error {
 	return nil
 }
 
-func (i installation) compatible(dir, version string, verify bool) bool {
+const incompatible = "备份不完整或与当前安装不兼容"
+
+func (i installation) compatibility(dir, version string, verify bool) string {
 	if InspectBackupImpact(string(i)).Restriction(version) != "" || exists(dir+"/incomplete") {
-		return false
+		return incompatible
 	}
 	for _, name := range platform {
 		if name != "data" && !trusted(dir+"/"+name, false) {
-			return false
+			return incompatible
 		}
 	}
 	if textFile(dir+"/VERSION") != version {
-		return false
+		return incompatible
 	}
 	f, err := os.Open(dir + "/stackpier")
 	if err != nil {
-		return false
+		return incompatible
 	}
 	defer f.Close()
 	var header [6]byte
 	st, err := f.Stat()
 	if err != nil || st.Mode()&0100 == 0 {
-		return false
+		return incompatible
 	}
 	if _, err = io.ReadFull(f, header[:]); err != nil || string(header[:]) != "\x7fELF\x02\x01" {
-		return false
+		return incompatible
 	}
 	cfg, e1 := i.config(i.path("config.json"))
 	old, e2 := i.config(dir + "/config.json")
 	if e1 != nil || e2 != nil || cfg.db != old.db || cfg.protected[0] != old.protected[0] {
-		return false
+		return incompatible
 	}
-	path, err := resolve(dir+"/data", cfg.db)
+	live, err := inspectPlatform(i.path("data"), cfg.db, true)
 	if err != nil {
-		return false
+		return CertificateSnapshotInvalid
 	}
-	st, err = os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() {
-		return false
+	target, err := inspectPlatform(dir+"/data", cfg.db, false)
+	if err != nil || !live.permits(target) {
+		return CertificateSnapshotInvalid
 	}
-	if verify && verifyDigest(dir, false) != nil {
-		return false
+	if supportsBackups(version) && target.schema != 6 && target.schema != 7 || !supportsBackups(version) && target.schema != 5 {
+		return incompatible
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1&_pragma=trusted_schema%3DOFF"}
-	db, err := sql.Open("sqlite", uri.String())
-	if err != nil {
-		return false
+	required := target.schema >= 7 || live.used
+	if (verify || required) && verifyDigest(dir, required) != nil {
+		return incompatible
 	}
-	defer db.Close()
-	var gen string
-	var schema int
-	if db.QueryRow("SELECT format_generation, schema_version FROM stackpier_metadata WHERE id=1").Scan(&gen, &schema) != nil ||
-		gen != "M6" || supportsBackups(version) && schema != 6 || !supportsBackups(version) && schema != 5 {
-		return false
+	return ""
+}
+
+func inspectPlatform(data, db string, live bool) (certificateState, error) {
+	if _, err := resolve(data, db); err != nil {
+		return certificateState{}, err
 	}
-	if !verify {
-		return true
-	}
-	var check string
-	return db.QueryRow("PRAGMA quick_check").Scan(&check) == nil && check == "ok"
+	return inspectCertificates(data, db, live)
 }
 
 var backupName = regexp.MustCompile(`^backup-(v[0-9]+\.[0-9]+\.[0-9]+(-pre)?)-[a-z0-9_]{8}$`)
@@ -350,8 +348,8 @@ next:
 			item.Reason = reason
 		} else if blocked {
 			item.Reason = "更新或恢复未完成，备份已保护"
-		} else if !i.compatible(path, item.Version, false) {
-			item.Reason = "备份不完整或与当前安装不兼容"
+		} else {
+			item.Reason = i.compatibility(path, item.Version, false)
 		}
 		item.Restore = item.Reason == ""
 		templates, err := os.Lstat(path + "/templates")

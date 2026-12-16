@@ -5,6 +5,13 @@
 - 本说明供 `web/` 的 API 客户端、状态管理、表单和前后端联调共用。前端命令见 [Web README](../web/README.md)。当前工作负载使用项目模板版本、部署预览和实例目录模型。历史版本的验收结果见 [M5 Linux 验收记录](../docs/acceptance/m5-linux-verification.md)。
 - 按目标后端版本核对 [HTTP 协议](../docs/spec/api-protocol-spec.md)、[配置与状态](../docs/spec/data-model-spec.md)、[负载字段与远端限制](../docs/spec/remote-runtime-spec.md)、[验收场景](../docs/acceptance/acceptance-spec.md)及 [API 实现](../internal/api/)。遇到未提供的能力，将其列为待确认项，避免用模拟成功代替后端结果。
 
+## M8 证书管理
+
+- 页面入口 `#/certificates`，含证书、ACME 账户、执行记录、Cloudflare 凭据和检查设置。按 [HTTP §4.10](../docs/spec/api-protocol-spec.md#410-m8-证书管理接口)、[证书路由](../internal/api/certificates.go)及[返回结构](../internal/certificate/types.go)核对。证书操作独立于服务器、工作负载和任务。
+- 修改请求用 UUID `Idempotency-Key`，已有资源带修订。预览不传确认字段，确认时重提交原输入和 `confirm_token`，彻底删除另传完整目录名。回执丢失用 `/certificate-requests/{key}` 查原结果，查不到时不自动重发。异步受理按 `run_id` 跟踪终态，未知结果只能核实。
+- 申请展示每个 Zone 的凭据和域名，详情区分下次申请配置与当前 SAN。文件操作只复制路径、下载公开链。Token 和私钥限 HTTPS 或可信回环入口，留在当前表单，禁止写入地址、浏览器持久存储、错误详情及日志。输入 Token 留空只在编辑时表示保留。
+- 目录发布、DNS 清理、通知投递分别核对。清理或投递重试不能产生新订单。关闭自动续签仍保留提醒。系统快照 `certificate_snapshot_invalid` 时禁止恢复并展示原因。复验见[证书管理回环检查](../web/test/README.md#证书管理回环检查)。
+
 ## M7 备份管理
 
 按[HTTP §4.9](../docs/spec/api-protocol-spec.md#49-m7-备份管理接口)和[架构 §9.3](../docs/architecture/architecture-design.md#93-m7-备份管理)对接。控制台入口见 [backups.tsx](../web/src/backups.tsx)，打包版验收见[备份管理回环检查](../web/test/README.md#备份管理回环检查)。

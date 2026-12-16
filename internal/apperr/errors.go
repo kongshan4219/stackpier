@@ -2,6 +2,10 @@ package apperr
 
 // Standard API error codes defined in docs/spec/api-protocol-spec.md §3.3.
 const (
+	CodeCertificateInvalid        = "CERTIFICATE_INVALID"
+	CodeCertificateUnavailable    = "CERTIFICATE_UNAVAILABLE"
+	CodeCertificateProviderFailed = "CERTIFICATE_PROVIDER_FAILED"
+
 	CodeUpdateUnavailable      = "UPDATE_UNAVAILABLE"
 	CodeUpdateCheckFailed      = "UPDATE_CHECK_FAILED"
 	CodeValidationError        = "VALIDATION_ERROR"

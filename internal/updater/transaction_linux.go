@@ -42,6 +42,15 @@ func (i installation) snapshot(dir, scope string, templates bool) error {
 	if err != nil {
 		return err
 	}
+	// Keep pre-M6 bootstrap snapshots usable. Once the store generation
+	// supports certificates or the vault exists, validate the whole set.
+	verify := supportsBackups(textFile(i.path("VERSION"))) || exists(i.path("data", ".certificate.key")) || exists(i.path("data", "cert"))
+	var before certificateState
+	if verify {
+		if before, err = inspectPlatform(i.path("data"), cfg.db, true); err != nil {
+			return errors.New(CertificateSnapshotInvalid)
+		}
+	}
 	for _, name := range platform {
 		if name == "data" {
 			if err := copyData(i.path(name), dir+"/data", append(cfg.protected, i.path("data", spconfig.BackupUsageFile)), false); err != nil {
@@ -80,6 +89,12 @@ func (i installation) snapshot(dir, scope string, templates bool) error {
 					return err
 				}
 			}
+		}
+	}
+	if verify {
+		after, e := inspectPlatform(dir+"/data", cfg.db, false)
+		if e != nil || before != after {
+			return errors.New(CertificateSnapshotInvalid)
 		}
 	}
 	digest, err := snapshotDigest(dir)
@@ -125,6 +140,13 @@ func (i installation) manual(dir string) error {
 	if err != nil {
 		return err
 	}
+	// Re-check after the service has stopped. A queued write might have
+	// completed between the original request and taking the upgrade lock.
+	if supportsBackups(textFile(i.path("VERSION"))) || exists(i.path("data", "cert")) {
+		if reason := i.compatibility(dir, textFile(dir+"/VERSION"), true); reason != "" {
+			return errors.New(reason)
+		}
+	}
 	if err = i.restoreData(dir, cfg.protected); err != nil {
 		return err
 	}
@@ -132,6 +154,25 @@ func (i installation) manual(dir string) error {
 }
 
 var pendingName = regexp.MustCompile(`^backup-[\w.-]+$`)
+
+// A manual rollback has no updater scope but still creates a new platform
+// snapshot. Only pre-certificate snapshots may lack a digest. Validate the
+// snapshot alone here because the live installation can be partially replaced.
+func (i installation) checkRecoveryDigest(dir, scope string) error {
+	required := scope != ""
+	if supportsBackups(textFile(dir+"/VERSION")) || exists(dir+"/data/cert") || exists(dir+"/data/.certificate.key") {
+		cfg, err := i.config(dir + "/config.json")
+		if err != nil {
+			return err
+		}
+		state, err := inspectPlatform(dir+"/data", cfg.db, false)
+		if err != nil {
+			return errors.New(CertificateSnapshotInvalid)
+		}
+		required = required || state.schema >= 7
+	}
+	return verifyDigest(dir, required)
+}
 
 func (i installation) recover() error {
 	if !trusted(i.path(pending), false) {
@@ -170,7 +211,7 @@ func (i installation) recover() error {
 			}
 		}
 	}
-	if err := verifyDigest(dir, scope != ""); err != nil {
+	if err := i.checkRecoveryDigest(dir, scope); err != nil {
 		return err
 	}
 	state, err := i.unitState()

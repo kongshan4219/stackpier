@@ -93,7 +93,8 @@ function BackupList({ api, refresh, version, disabled, readOnly, restore, onDele
           <time dateTime={backup.created_at}>{timestamp(backup)}</time></div>
         <div className="muted">{formatSize(backup.size_bytes)} · {backup.has_templates ? "含模板副本" : "仅平台快照"}</div>
         {backup.reason && <div className="backup-reason">{backup.reason === "backup_generation_unsupported"
-          ? "已使用业务备份，不能手动回滚到不支持业务备份的版本。" : backup.reason}</div>}
+          ? "已使用业务备份，不能手动回滚到不支持业务备份的版本。" : backup.reason === "certificate_snapshot_invalid"
+            ? "证书快照与当前实例不兼容，或无法核实密钥和文件，已阻止恢复。" : backup.reason}</div>}
       </div>
       <div className="backup-actions">
         <button className="button" disabled={locked || !backup.can_restore}

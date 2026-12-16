@@ -617,13 +617,14 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 
 #### 关键关系与约束
 
-以下列出持久化必需信息。内部资源 ID 用 UUID 文本，供应商 ID 按原值存文本，修订为递增整数。可修改对象保存创建及更新时间。有效期、截止时间与调度游标按同一绝对时刻比较，对外显示按 HTTP 时间合同。无当前版本、未开始或尚无结果时相应列为空，不用占位版本或零时间。
+物理列、索引、约束和初始值见 [certificate.sql](../../internal/store/certificate.sql)。下表按业务含义列出持久化信息，包括保存在 `data_json` 中的字段。内部资源 ID 用 UUID 文本，供应商 ID 按原值存文本，修订为递增整数。可修改对象保存创建及更新时间。有效期、截止时间与调度游标按同一绝对时刻比较，对外显示按 HTTP 时间合同。无当前版本、未开始或尚无结果时相应列为空，不用占位版本或零时间。
 
 | 表 | 关键字段与约束 |
 | --- | --- |
 | `cloudflare_credentials` | `id`、名称、备注、启用状态、修订、认证加密的 Token、最近验证时间和结果。引用或清理责任未解除时限制删除 |
 | `certificate_accounts` | `id`、名称、`environment`、邮箱、账户 URL、密钥引用、条款 URL 与确认时刻、状态和修订。环境固定，注册成功后环境与账户 URL 组合唯一 |
-| `certificate_settings` | 单例，`check_time`、`webhook_ids`、修订及日检游标。时区固定为 `Asia/Shanghai` |
+| `certificate_settings` | 单例，`check_time`、`webhook_ids`、修订及日检游标。时区固定为 `Asia/Shanghai`。`key_id` 记录本机加密密钥标识 |
+| `certificate_key_operations` | 主键 `(kind, id)`。在创建账户、订单或能力探测工作目录前登记唯一 `workspace`，记录目录身份 `identity` 和密文摘要 `digest`。异常退出后核实原目录及使用关系，确认已清除再撤销登记 |
 | `certificates` | `id`、名称、唯一规范目录名、来源、主域名、有序附加域名、算法、账户引用、自动续签开关、正整数提前天数、配置修订、当前版本引用、下次检查和重试时刻。域名去重，手动管理允许无账户 |
 | `certificate_dns_bindings` | 主键 `(certificate_id, zone_id)`，保存 Zone 名称与凭据 ID。多个域名可共用一条绑定，跨 Zone 能独立选凭据。禁止账户或凭据级联删除证书 |
 | `certificate_versions` | `id`、`certificate_id`、单调递增序号、来源、实际 SAN、序列号、叶证书 SHA-256、签发者、算法、生效及到期时间、执行 ID、清单摘要与材料引用。证书内序号唯一，当前指针必须属于本证书，内容不可变。完整材料判重，不能只看叶证书指纹 |

@@ -83,6 +83,24 @@ uv run --offline --with playwright --with asyncssh python -B test/live-backup.py
 
 双机脚本在本机临时目录启动管理机，在目标机使用随机的 `/opt/spm7<标识>`，仅在 .213 建立短期提权测试账号。用 `mysql:8.4.4`、`vaultwarden/server:1.34.3`、`b3log/siyuan:v3.1.28` 和 .213 的 `busybox:1.37.0`。按需通过 `M7_ONLY=mysql|vaultwarden|siyuan|resume` 单跑一项。测试管理端重启只针对本轮子进程，断线仅切断脚本自己的回环代理。核对管理机文件、SQLite、目标机运行状态与远端执行次数。成功和失败均应回收本轮容器、工作目录、短期密钥、账号和提权规则。完整判据见[验收规范 §4.6](acceptance/acceptance-spec.md#46-m7-备份管理)。
 
+### M8 证书管理
+
+先运行全量常规测试、竞态检查、Web 测试及下方嵌入构建。可用 `go test -count=1 ./internal/certificate/... ./internal/cloudflare ./internal/store ./internal/api ./internal/updater ./cmd/stackpier` 定位。Windows 可验证发布受限、策略、迁移和协议。目录交换和完整 HTTP 流程须在 Linux 运行。
+
+在授权 Debian 测试机的全新私有目录准备当前 Linux 测试程序、内嵌控制台的 `stackpier-linux-amd64` 及 [loopback-certificates.py](../web/test/loopback-certificates.py)、[certificate_fixture.py](../web/test/certificate_fixture.py)。下列命令需 root、独立的挂载与网络命名空间、Python 3.11+、OpenSSL、iproute2 和 Debian 公开根目录。不要在生产机运行。先从仓库根构建材料测试程序 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o bin/material.test ./internal/certificate/material`。
+
+```bash
+unshare --mount --propagation private -- bash -eu <<'M8'
+disk=$(mktemp -d "$PWD/disk.XXXXXXXX")
+mount -t tmpfs -o size=16m,mode=1777 tmpfs "$disk"
+trap 'umount "$disk"; rmdir "$disk"' EXIT
+STACKPIER_TEST_CERT_TMPFS="$disk" ./material.test -test.v -test.timeout=3m
+M8
+python3 -B loopback-certificates.py ./stackpier-linux-amd64
+```
+
+第一组在专用临时盘触发 ENOSPC，并用真实进程中断验证发布、恢复和删除。第二组自动建立独立网络与挂载，临时 CA、Cloudflare、DNS 只监听内部回环。程序以非特权账号运行。核对导入、接替与回退、同名 TXT、跨区签发、丢回执、清理、目录、密钥和重启恢复。浏览器步骤见[证书管理回环检查](../web/test/README.md#证书管理回环检查)。另复验 M7 业务备份及下方一次性更新客体。真实 Staging 和 Cloudflare 测试域需单独授权。
+
 ## 打包与安装验证
 
 在仓库根目录按改动选择离线回归。在 Git Bash 或 Linux Bash 中准备 GNU Make、Git 和 Go。发布回归脚本用临时 Git 仓库和模拟的 `gh` 校验版本与附件，安装器测试在本地校验版本参数和下载选择。

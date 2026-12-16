@@ -305,12 +305,14 @@ func (u *SystemUpdates) checkIdle(ctx context.Context) error {
   OR EXISTS(SELECT 1 FROM backup_batches WHERE status IN ('queued','running'))
   OR EXISTS(SELECT 1 FROM backup_claims)
   OR EXISTS(SELECT 1 FROM backup_abandonments)
+  OR EXISTS(SELECT 1 FROM certificate_runs WHERE status IN ('pending','running'))
+  OR EXISTS(SELECT 1 FROM certificate_file_operations WHERE stage<>'done')
   OR EXISTS(SELECT 1 FROM backup_restores WHERE phase IN ('preparing','write_intent','written','publish_intent','needs_review'))`).Scan(&busy)
 	if err != nil {
 		return err
 	}
 	if busy {
-		return apperr.New(409, apperr.CodeConflict, "请先等待部署、模板操作、备份和服务器删除完成。", nil)
+		return apperr.New(409, apperr.CodeConflict, "请先等待部署、模板操作、证书操作、备份和服务器删除完成。", nil)
 	}
 	return nil
 }

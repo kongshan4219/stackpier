@@ -30,15 +30,17 @@ type systemBackup struct {
 }
 
 type backupRequest struct {
-	Action  string `json:"action"`
-	ID      string `json:"id,omitempty"`
-	Version string `json:"version,omitempty"`
+	Action           string `json:"action"`
+	ID               string `json:"id,omitempty"`
+	Version          string `json:"version,omitempty"`
+	CertificateCheck string `json:"certificate_check,omitempty"`
 }
 type backupReply struct {
-	Backups   []systemBackup   `json:"backups"`
-	Deleted   string           `json:"deleted"`
-	Operation *updateOperation `json:"operation"`
-	Error     string           `json:"error"`
+	CertificateCheck bool             `json:"certificate_check"`
+	Backups          []systemBackup   `json:"backups"`
+	Deleted          string           `json:"deleted"`
+	Operation        *updateOperation `json:"operation"`
+	Error            string           `json:"error"`
 }
 
 func requestBackup(ctx context.Context, socket string, req backupRequest) (backupReply, error) {
@@ -96,6 +98,18 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, backupsUnavailable)
 		return
 	}
+	var needsCertificateCheck bool
+	if req.Action != "delete" {
+		if err := u.db.QueryRowContext(r.Context(), "SELECT key_id<>'' FROM certificate_settings WHERE id=1").Scan(&needsCertificateCheck); err != nil {
+			WriteError(w, backupsUnavailable)
+			return
+		}
+		if req.Action == "restore" && needsCertificateCheck {
+			// Older supervisors reject the additional field instead of
+			// accepting a restore without checking the certificate vault.
+			req.CertificateCheck = "required"
+		}
+	}
 	if req.Action != "list" {
 		if err := u.checkIdle(r.Context()); err != nil {
 			WriteError(w, err)
@@ -108,6 +122,8 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch reply.Error {
+	case updater.CertificateSnapshotInvalid:
+		WriteError(w, apperr.New(409, apperr.CodeConflict, "证书数据、解密密钥或快照版本无法核实，已阻止恢复。", map[string]string{"reason": reply.Error}))
 	case updater.BackupGenerationUnsupported:
 		WriteError(w, backupRollbackConflict)
 	case "not_found":
@@ -125,6 +141,9 @@ func (u *SystemUpdates) manageBackups(w http.ResponseWriter, r *http.Request) {
 				if reason := impact.Restriction(b.Version); reason != "" {
 					b.CanRestore = false
 					b.Reason = reason
+				} else if needsCertificateCheck && !reply.CertificateCheck {
+					b.CanRestore = false
+					b.Reason = updater.CertificateSnapshotInvalid
 				}
 			}
 			WriteData(w, 200, reply.Backups)

@@ -65,6 +65,17 @@ local_installer() {
         LC_ALL=C grep -aFq -- "$mode" "$exe"
 }
 
+# A release number alone cannot establish which storage format a candidate
+# understands. Refuse a legacy executable before it gets access to the data.
+require_certificate_reader() {
+    if [[ -e $root/data/.certificate.key || -L $root/data/.certificate.key ||
+          -e $root/data/cert || -L $root/data/cert ]] &&
+       ! LC_ALL=C grep -aFq -- 'certificate_file_operations' "$1"; then
+        echo '目标程序无法核实证书数据，禁止切换。' >&2
+        exit 1
+    fi
+}
+
 install_stackpier() {
 # The local package build stamps the tag so the installer downloads its matching binary.
 release_version=''
@@ -106,6 +117,7 @@ release_version=''
         # Called only in the private staging directory of the running supervisor.
         [[ $version == "$release_version" && $PWD == "$root"/.download-* ]]
         [[ $(stat -c %u:%a .) == 0:700 && -f "$root/.pending-upgrade" ]]
+        require_certificate_reader ./stackpier-linux-amd64
         write_units
         "$root/stackpier-update" --apply-update "$version"
         # The parent may still be the M6 updater. The new, installed worker
@@ -138,6 +150,7 @@ release_version=''
         fi
     done <SHA256SUMS
     [[ $count == 1 ]] || { echo '缺少唯一的程序校验值' >&2; return 1; }
+    require_certificate_reader "$asset"
     chmod 755 "$asset"
     # Legacy web binaries ignore unknown options. Never launch one as the installer.
     if ! LC_ALL=C grep -aFq -- "$mode" "$asset"; then
