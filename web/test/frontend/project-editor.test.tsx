@@ -217,8 +217,10 @@ it.each(["binary", "systemd_service", "systemd_timer", "docker_compose"] as cons
     if (type === "binary") {
       expect(screen.queryByLabelText("参数 1")).toBeNull();
       change("程序文件", "custom");
-    } else if (type === "docker_compose") change("Compose 文件", "ops/compose.prod.yaml");
-    else if (type === "systemd_service") change("启动命令", "/bin/false");
+    } else if (type === "docker_compose") {
+      click("展开目录 ops");
+      change("Compose 文件", "ops/compose.prod.yaml");
+    } else if (type === "systemd_service") change("启动命令", "/bin/false");
     else {
       change("执行命令", "/bin/false");
       change("定时表达式", "daily");
@@ -244,6 +246,10 @@ it("refreshes the manifest in place and selects the template after a successful 
   render(<ProjectEditor {...editor} api={api} />);
   change("显示名称", "保留表单");
   fireEvent.click(await screen.findByText("立即扫描 · demo"));
+  await screen.findByRole("button", { name: "展开目录 ops" });
+  expect(screen.queryByRole("option", { name: "ops/bin/worker" })).toBeNull();
+  click("展开目录 ops");
+  click("展开目录 ops/bin");
   await screen.findByRole("option", { name: "ops/bin/worker" });
   expect(value("项目模板")).toBe("demo");
   expect(value("显示名称")).toBe("保留表单");
@@ -279,7 +285,7 @@ it.each(["binary", "docker_compose", "systemd_service", "systemd_timer"])("brows
     click("展开目录 ops/bin");
     click("选择程序文件 ops/bin/worker");
     expect(value("程序文件")).toBe("ops/bin/worker");
-    click("收起目录 ops");
+    click("ops");
     change("搜索相对路径", "bin/ser");
     click("选择程序文件 ops/bin/server");
     expect(value("程序文件")).toBe("ops/bin/server");
@@ -288,6 +294,7 @@ it.each(["binary", "docker_compose", "systemd_service", "systemd_timer"])("brows
   } else {
     expect(screen.queryByRole("button", { name: /选择程序文件/ })).toBeNull();
   }
+  click("根目录");
   click("设为工作目录 empty");
   expect(value("工作目录")).toBe("empty");
   click("设为工作目录 .");

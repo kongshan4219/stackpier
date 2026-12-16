@@ -27,7 +27,7 @@ it("only submits the selected Compose file from the template", async () => {
   const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   change("工作负载类型", "docker_compose");
   change("服务器", "s"); change("实例标识", "demo"); change("显示名称", "网站"); change("项目模板", "web");
-  await screen.findByText("ops/stack");
+  fireEvent.click(await screen.findByRole("button", { name: "展开目录 ops" }));
   change("Compose 文件", "ops/stack");
   expect(screen.queryByLabelText("工作目录")).toBeNull();
   expect(screen.queryByLabelText("运行用户")).toBeNull();

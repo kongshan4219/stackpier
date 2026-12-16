@@ -1,3 +1,4 @@
+import { ManifestTree } from "./manifest-tree";
 import { useRef, useState, type RefObject } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { mutate, plainRisk, PreviewSummary, type Preview } from "./backup-common";
@@ -144,8 +145,7 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
           <small>也可以将目录拖到这里，空目录会保留。</small>
         </div>
         {selection && <details><summary>{selection.entries.length} 个条目 · {formatSize(selection.size)}</summary>
-          {selection.entries.slice(0, 100).map(e => <p key={e.path}>{e.path} · {e.type === "file" ? formatSize(e.size) : "目录"}</p>)}
-          {selection.entries.length > 100 && <p>仅展示前 100 项。</p>}
+          <ManifestTree entries={selection.entries} />
         </details>}
       </fieldset>
       {session && <p>会话 ID <code>{session.import_id}</code> · 有效至 {formatDate(session.expires_at)}</p>}

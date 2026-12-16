@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
@@ -9,6 +9,7 @@ import type { Directory } from "./project-directory";
 import { useQuery } from "./query";
 import { useTemplateOperation, type OperationProgress } from "./template-operation";
 import { Empty, ErrorNotice, FilterToggle, formatDate, formatSize, Icon, SearchField, useModal } from "./ui";
+import { ManifestTree } from "./manifest-tree";
 import "./projects.css";
 import { BackupConsequences, DefinitionDialog, type BackupImpact } from "./backup-workload";
 
@@ -128,6 +129,7 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
         <small>{selection ? selection.files.length + " 个文件 · " + (selection.entries.length - selection.files.length) + " 个目录 · " + formatSize(selection.size)
           : "或将一个目录拖到这里 · 上限 " + formatSize(limit)}</small>
       </div>
+      {selection && <details><summary>查看上传清单</summary><ManifestTree entries={selection.entries} /></details>}
       <label className="field">模板名称<input value={name} disabled={busy} onChange={e => { setName(e.target.value); setCheck(undefined); }} /></label>
       <label><input type="checkbox" checked={auto} disabled={busy} onChange={e => setAuto(e.target.checked)} /> 新建时开启每日检查，同名模板保留原设置</label>
       {check && <p className="project-warning" role="alert">「{name}」有未登记的内容。上传会替换整个工作目录，已登记的历史版本将保留。</p>}
@@ -159,8 +161,7 @@ function FileEditor({ api, item, close }: { api: Api; item: Project; close: () =
   const [busy, setBusy] = useState<"reading" | "saving">();
   const [error, setError] = useState<unknown>();
   const [saved, setSaved] = useState(false);
-  const term = search.trim().toLowerCase();
-  const visible = files.data?.filter(entry => entry.toLowerCase().includes(term));
+  const entries = useMemo(() => files.data?.map(path => ({ path, type: "file" })), [files.data]);
   const dirty = !!file && draft !== normalizeNewlines(file.content);
   // The editor uses LF internally. Keep the file's original newline convention on disk.
   const newline = file?.content.match(/\r\n?|\n/)?.[0] ?? "\n";
@@ -250,13 +251,8 @@ function FileEditor({ api, item, close }: { api: Api; item: Project; close: () =
         {files.loading && <p role="status">正在读取工作目录…</p>}
         <ErrorNotice error={files.error} />
         {!!files.error && <button className="button" onClick={files.reload}>重新加载目录</button>}
-        {visible && <div className="file-paths" aria-label="工作目录">
-          {visible.map(entry => <button key={entry} disabled={!!busy} aria-pressed={path === entry}
-            onClick={() => { if (path !== entry) void read(entry); }}>
-            <Icon name="file-text" size={15} /><span className="mono">{entry}</span>
-          </button>)}
-          {!visible.length && <p className="muted">{term ? "没有匹配的文件" : "工作目录中没有文件"}</p>}
-        </div>}
+        {entries && <ManifestTree entries={entries} search={search} clearSearch={() => setSearch("")}
+          file={{ value: path, disabled: !!busy, select: next => { if (path !== next) void read(next); } }} />}
       </div>
       <div className="file-content" onKeyDown={event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -403,10 +399,8 @@ function Versions({ api, name, refresh, readOnly }: Props & { name: string }) {
         <strong>{v.version}</strong><small>{formatDate(new Date(v.version).toISOString())} · {label(v.state)}</small>
       </button>)}</div>
       <div className="project-manifest"><h3>版本清单 {manifest.data && <span className="count">{manifest.data.entries.length}</span>}</h3>
-        {manifest.loading ? <p>读取中…</p> : !manifest.error && manifest.data?.entries.map(e =>
-          <div key={e.path}><Icon name={e.type === "file" ? "file-text" : "box"} size={16} />
-            <code>{e.path}{e.type === "directory" && "/"}</code>{e.sha256 && <small title={e.sha256}>{e.sha256.slice(0, 12)}</small>}
-          </div>)}
+        {manifest.loading ? <p>读取中…</p> : !manifest.error && manifest.data &&
+          <ManifestTree key={version} entries={manifest.data.entries} />}
       </div>
     </div>}
   </section>;
@@ -440,7 +434,7 @@ function ProgressItem({ progress, active, error, retry, dismiss }: OperationProg
 
 export function ProjectsPage(props: Props) {
   return props.selectedId
-    ? <Versions {...props} name={props.selectedId} />
+    ? <Versions key={props.selectedId} {...props} name={props.selectedId} />
     : <ProjectList {...props} />;
 }
 

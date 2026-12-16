@@ -84,12 +84,10 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
   const ready = manifest.data?.name === name && manifest.data.latest === latest && !selected?.directory_missing;
   const entries = ready ? manifest.data?.entries ?? [] : [];
   const recommended = (path: string) => compose ? /(^|\/)(docker-)?compose\.ya?ml$/i.test(path) : ["app", "main", "server", selected?.template_name].includes(path.split("/").at(-1) ?? "");
-  const files = entries.filter(e => e.type === "file").map(e => e.path)
-    .sort((a, b) => Number(recommended(b)) - Number(recommended(a)));
-  const dirs = [".", ...entries.filter(e => e.type === "directory").map(e => e.path)];
-  const pathsValid = compose ? files.includes(program.compose_file ?? "") : dirs.includes(program.working_dir ?? "") && (!binary || files.includes(program.executable ?? ""));
+  const pathsValid = compose ? entries.some(e => e.type === "file" && e.path === program.compose_file)
+    : (program.working_dir === "." || entries.some(e => e.type === "directory" && e.path === program.working_dir))
+      && (!binary || entries.some(e => e.type === "file" && e.path === program.executable));
   const valid = ready && (disaster || pathsValid && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim()));
-  const visible = (path: string) => path.toLowerCase().includes(search.toLowerCase());
   const selectFile = (path: string) => setProgram(compose ? { compose_file: path } : { ...program, executable: path });
   const selectDirectory = (path: string) => setProgram({ ...program, working_dir: path });
   function reset(value: string) {
@@ -204,16 +202,12 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
           <label className="field wide">搜索相对路径<input type="search" value={search} onChange={e => setSearch(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
             placeholder={compose ? "筛选 Compose 文件" : binary ? "筛选程序文件与工作目录" : "筛选工作目录"} /></label>
-          <ManifestTree key={JSON.stringify([name, latest, kind])} files={files} directories={dirs} search={search} recommended={recommended}
-            file={compose ? { label: "选择 Compose 文件", value: program.compose_file, select: selectFile }
-              : binary ? { label: "选择程序文件", value: program.executable, select: selectFile } : undefined}
+          <ManifestTree key={JSON.stringify([name, latest, kind])} entries={entries} search={search} clearSearch={() => setSearch("")} recommended={recommended}
+            file={compose ? { label: "Compose 文件", value: program.compose_file, select: selectFile }
+              : binary ? { label: "程序文件", value: program.executable, select: selectFile } : undefined}
             workingDir={compose ? undefined : { value: program.working_dir, select: selectDirectory }} />
         </>}
         {compose ? <>
-          <label className="field wide">Compose 文件<select required value={program.compose_file} onChange={e => selectFile(e.target.value)}>
-            <option value="">选择文件</option>
-            {files.filter(f => f === program.compose_file || visible(f)).map(f => <option key={f}>{f}</option>)}
-          </select></label>
           {ready && !pathsValid && program.compose_file && <p className="project-warning wide">原 Compose 文件已失效，请重新选择。</p>}
           <small className="muted wide">在目标机按所选文件构建和发布整个项目。下方变量优先于同目录的 .env，容器环境由 Compose 文件声明。</small>
         </> : <>
@@ -222,12 +216,6 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
             placeholder={timer ? "/bin/sh ./job.sh" : "/usr/bin/node app.js"} onChange={e => setProgram({ ...program, exec_start: e.target.value })} /></label>
           <small className="muted wide">使用 systemd 原生 ExecStart 语法。需要 Shell 时请显式调用，例如 /bin/sh ./run.sh。</small>
         </>}
-        {binary && <label className="field">程序文件<select required value={program.executable} onChange={e => selectFile(e.target.value)}>
-          <option value="">选择文件</option>{files.filter(f => f === program.executable || visible(f)).map(f => <option key={f}>{f}</option>)}
-        </select></label>}
-        <label className="field">工作目录<select value={program.working_dir} onChange={e => selectDirectory(e.target.value)}>
-          {dirs.filter(d => d === "." || d === program.working_dir || visible(d)).map(d => <option key={d}>{d}</option>)}
-        </select></label>
         {ready && !pathsValid && (!binary || program.executable) && <p className="project-warning wide">原程序文件或工作目录已失效，请重新选择。</p>}
         <label className="field">运行用户<input placeholder="默认 root" value={program.run_user ?? ""} onChange={e => setProgram({ ...program, run_user: e.target.value })} /></label>
         {timer ? <>

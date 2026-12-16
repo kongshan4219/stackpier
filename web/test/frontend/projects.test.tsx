@@ -90,6 +90,54 @@ function replaceCode(editor: HTMLElement, insert: string) {
   act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
 }
 
+it("版本清单按层级展示，可跳回祖先、查看空目录并在切换版本后回到根目录", async () => {
+  const entries = [
+    { path: "README", type: "file" },
+    { path: "ops", type: "directory" }, { path: "ops/bin", type: "directory" },
+    { path: "ops/bin/app", type: "file", sha256: "123456789012abcdef" },
+    { path: "empty", type: "directory" },
+  ];
+  render(<ProjectsPage selectedId="test" refresh={0} api={mockApi(path => {
+    if (path === "/project-templates") return [];
+    if (path.endsWith("/versions")) return [2, 1].map(version => ({ version, state: "complete" }));
+    return { entries: path.endsWith("/2") ? entries : [{ path: "old", type: "file" }] };
+  })} />);
+  await screen.findByText("README");
+  expect(screen.queryByText("ops/bin/app")).toBeNull();
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  click("展开目录 ops");
+  click("展开目录 ops/bin");
+  expect(screen.getByText("app")).toBeTruthy();
+  expect(screen.getByTitle("123456789012abcdef").textContent).toBe("123456789012");
+  click("ops");
+  expect(screen.queryByText("app")).toBeNull();
+  click("根目录");
+  click("展开目录 empty");
+  expect(screen.getByText("空目录")).toBeTruthy();
+  fireEvent.click(screen.getByText("1", { selector: "strong" }));
+  await screen.findByText("old");
+  expect(screen.queryByText("empty")).toBeNull();
+});
+
+it("万条路径仅渲染当前层的一页，切换搜索词从第一页显示，清空后回到原目录", async () => {
+  const files = Array.from({ length: 10870 }, (_, i) => "sites/" + (i < 200 ? "images/" : "other/") + i + ".png");
+  render(<ProjectsPage api={mockApi(path => path.endsWith("/files") ? files : [{ template_name: "test" }])} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑文件 test" }));
+  fireEvent.click(await screen.findByRole("button", { name: "展开目录 sites" }));
+  const list = () => screen.getByRole("list", { name: "当前目录" });
+  expect(list().children.length).toBe(2);
+  fireEvent.click(screen.getByRole("button", { name: "展开目录 sites/images" }));
+  expect(list().children.length).toBe(100);
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(screen.getByText("199.png")).toBeTruthy();
+  const search = screen.getByRole("searchbox", { name: "搜索文件" });
+  fireEvent.change(search, { target: { value: "OTHER/" } });
+  expect(screen.getByText("sites/other/200.png")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByText("images", { selector: "strong" })).toBeTruthy();
+  expect(list().children.length).toBe(100);
+});
+
 it("脚本高亮和行号随输入和文件切换更新，未识别的文件仍可编辑", async () => {
   const files = new Map([
     ["scripts/Deploy.SH", "if true; then\n  echo 'ok'\nfi\n"],
@@ -108,11 +156,13 @@ it("脚本高亮和行号随输入和文件切换更新，未识别的文件仍�
     fireEvent.click(await screen.findByRole("button", { name }));
     return screen.findByRole("textbox", { name: "文件内容" });
   }
+  fireEvent.click(await screen.findByRole("button", { name: "展开目录 scripts" }));
   const shell = await open("scripts/Deploy.SH");
   expect(shell.querySelector(".tok-keyword")?.textContent).toBe("if");
   expect(shell.querySelector(".tok-builtin")?.textContent).toBe("echo");
   expect(shell.querySelector(".tok-string")?.textContent).toBe("'ok'");
   expect(screen.getByText("4", { selector: ".cm-lineNumbers .cm-gutterElement" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
   const python = await open("demo.py");
   expect(python.querySelector(".tok-keyword")?.textContent).toBe("def");
   expect(python.querySelector(".tok-number")?.textContent).toBe("42");
@@ -217,11 +267,14 @@ it("从工作目录选择文件，保留换行、刷新保存凭据，允许清�
     throw new Error(path);
   })} refresh={0} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑文件 test" }));
+  fireEvent.click(await screen.findByRole("button", { name: "展开目录 配置" }));
   fireEvent.click(await screen.findByRole("button", { name: file.path }));
   const editor = await screen.findByLabelText("文件内容");
   const save = screen.getByRole("button", { name: "保存文件" });
   expect(save.hasAttribute("disabled")).toBe(true);
   replaceCode(editor, "one\ntwo\n");
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
+  expect(editor.textContent).toContain("two");
   fireEvent.keyDown(editor, { key: "s", ctrlKey: true });
   await screen.findByText(/已保存/);
   replaceCode(editor, "");
@@ -266,6 +319,11 @@ it("rejects platform content anywhere before sending any upload request", async 
 it("includes empty directories, hidden files and waits for explicit overwrite confirmation", async () => {
   const call = await choose([file(".env", ""), folder("空目录", [])]);
   await screen.findByDisplayValue("站点");
+  fireEvent.click(screen.getByText("查看上传清单"));
+  fireEvent.click(screen.getByRole("button", { name: "展开目录 空目录" }));
+  expect(screen.getByRole("list", { name: "当前目录" }).textContent).toBe("空目录");
+  fireEvent.click(screen.getByRole("button", { name: "根目录" }));
+  expect(screen.getByText(".env")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "检查并上传" }));
   const confirm = await screen.findByRole("button", { name: "确认覆盖" });
   expect(call.mock.calls.some(([path]) => path.endsWith("/upload"))).toBe(false);

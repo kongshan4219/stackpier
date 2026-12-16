@@ -1,0 +1,51 @@
+.path-browser {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  font-size: 13px;
+}
+.path-browser button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  padding: 5px 7px;
+  min-height: 32px;
+  text-align: left;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.path-browser button:hover:not(:disabled) { background: var(--surface-hover); }
+.path-browser button:focus-visible, .path-header nav:focus-visible { outline-offset: -2px; }
+.path-browser button[aria-pressed=true] { color: var(--accent-text); background: var(--accent-soft); font-weight: 600; }
+.path-browser svg { flex: none; color: var(--muted); }
+.path-header, .path-pages, .path-header nav, .file-paths li, .path-name { display: flex; align-items: center; }
+.path-header, .path-pages { flex-wrap: wrap; justify-content: space-between; padding: 4px 7px; background: var(--soft); }
+.path-header { border-bottom: 1px solid var(--line); max-height: 20dvh; overflow: auto; }
+.path-header nav { flex: 1; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.path-header nav strong { padding: 7px; min-width: 0; }
+.path-header small, .path-header nav span, .path-pages { color: var(--muted); font-size: 12px; }
+.path-header nav button, .path-browser .path-assign, .path-name .lucide-folder { color: var(--accent-text); }
+.path-browser .path-assign { font-size: 12px; flex-shrink: 0; }
+.file-paths { list-style: none; padding: 4px; margin: 0; max-height: 48dvh; overflow: auto; }
+.path-picker .file-paths { max-height: 220px; }
+.file-browser .file-paths { max-height: none; }
+.file-paths .muted { justify-content: center; padding: 16px; }
+.path-name, .path-browser button.path-name { flex: 1; min-width: 0; gap: 9px; padding: 8px; }
+.path-name code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.path-name small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.path-picker .path-name small { color: var(--accent-text); }
+.project-manifest .file-paths li + li { border-top: 1px solid var(--line); }
+.project-manifest .path-name { padding-block: 11px; }
+.path-pages { border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) {
+  .project-manifest .file-paths .path-name { flex-wrap: wrap; }
+  .project-manifest .path-name code { flex-basis: 50%; }
+  .project-manifest .path-name small { margin-left: auto; }
+}

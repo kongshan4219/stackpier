@@ -257,8 +257,13 @@ async def exercise(page, url, key, root):
     assert (template / ".env").read_text() == "fixture"
     assert not (root / "data/artifacts/example").exists()
     await page.get_by_role("link", name="版本历史").click()
-    for entry in (".env", "nested/empty/"):
-        await expect(page.get_by_text(entry, exact=True)).to_be_visible()
+    await expect(page.get_by_text(".env", exact=True)).to_be_visible()
+    await expect(button("展开目录 nested/empty")).to_have_count(0)
+    await button("展开目录 nested").click()
+    await button("展开目录 nested/empty").click()
+    await expect(page.get_by_text("空目录", exact=True)).to_be_visible()
+    await button("根目录").click()
+    await expect(page.get_by_text(".env", exact=True)).to_be_visible()
     await expect(page.get_by_text("fixture", exact=True)).to_have_count(0)
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     await page.set_viewport_size({"width": 1280, "height": 800})
