@@ -149,13 +149,13 @@ publish_pair() {
 }
 
 upgrade_notes() {
-    local version=$1 warning=$2
+    local version=$1 expected=$2
     local notes="scripts/release-notes/$version.md" release="$PUBLISH_STATE/releases/$version"
     echo 'dirty notes' > "$notes"
     publish "$version" || fail "could not publish $version"
     assert_package "$version"
     git show "HEAD:$notes" | cmp - "$release/notes" || fail 'release notes differ from the tagged commit'
-    grep -Fq "$warning" "$release/notes" || fail 'missing rollback warning'
+    grep -Fq "$expected" "$release/notes" || fail "missing expected release note for $version"
     if [[ $version == v0.7.0 ]]; then
         grep -Fq '备份文件以明文保存' "$release/notes" || fail 'missing plaintext warning'
     fi
@@ -300,6 +300,7 @@ run_case() {
 
 run_case upgrade-notes upgrade_notes v0.6.0 '不允许回滚到 v0.6.0 之前的版本'
 run_case backup-upgrade-notes upgrade_notes v0.7.0 '不能手动回滚到 v0.6.0'
+run_case directory-browser-notes upgrade_notes v0.7.1 '点击面包屑可直接返回任意上级目录'
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
 run_case missing-committed-lockfile missing_lockfile
