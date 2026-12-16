@@ -9,6 +9,7 @@ import type { Directory } from "./project-directory";
 import { useQuery } from "./query";
 import { useTemplateOperation, type OperationProgress } from "./template-operation";
 import { Empty, ErrorNotice, FilterToggle, formatDate, formatSize, Icon, SearchField, useModal } from "./ui";
+import type { EntryAction } from "./project-entries";
 import { ManifestTree } from "./manifest-tree";
 import "./projects.css";
 import { BackupConsequences, DefinitionDialog, type BackupImpact } from "./backup-workload";
@@ -144,13 +145,16 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
   </Dialog>;
 }
 
+const EntryDialog = lazy(() => import("./project-entries"));
 const CodeEditor = lazy(() => import("./code-editor"));
 type ProjectFile = { path: string; content: string; edit_token: string };
 
-function WorkingDirectory({ api, url, refresh, value, disabled, select }: {
+function WorkingDirectory({ api, url, refresh, value, disabled, select, limit, changed }: {
+  limit?: number; changed?: () => void;
   api: Api; url: string; refresh: number; value?: string; disabled?: boolean; select?: (path: string) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [action, setAction] = useState<EntryAction>();
   const files = useQuery(useCallback(async (signal: AbortSignal) => {
     const { data, meta } = await api<string[]>(url + "/files", { signal });
     return [
@@ -158,13 +162,46 @@ function WorkingDirectory({ api, url, refresh, value, disabled, select }: {
       ...data.map(path => ({ path, type: "file" })),
     ];
   }, [api, url]), refresh);
+  const manage = !!changed && !!select;
+  const blocked = disabled || files.loading;
+  const searchBox = <SearchField label="搜索文件" placeholder="搜索文件路径" value={search} onChange={setSearch} />;
   return <>
-    <SearchField label="搜索文件" placeholder="搜索文件路径" value={search} onChange={setSearch} />
+    {!manage && searchBox}
     {files.loading && <p role="status">正在读取工作目录…</p>}
     <ErrorNotice error={files.error} />
     {!!files.error && <button className="button" onClick={files.reload}>重新加载目录</button>}
     {files.data && !files.error && <ManifestTree entries={files.data} search={search} clearSearch={() => setSearch("")}
-      file={select && { value, disabled: disabled || files.loading, select }} />}
+      toolbar={manage ? folder => <div className="resources-toolbar entry-toolbar">
+        {searchBox}
+        <div className="resources-actions">
+          {(["create", "upload"] as const).map(kind => (["file", "directory"] as const).map(type =>
+            <button type="button" className="button" key={kind + type} disabled={blocked}
+              onClick={() => setAction({ kind, type, path: folder })}>
+              <Icon name={kind === "create" ? "plus" : "upload"} size={15} />
+              {kind === "create" ? "新建" : "上传"}{type === "file" ? "文件" : "目录"}
+            </button>))}
+        </div>
+      </div> : undefined}
+      actions={manage ? entry => <div className="entry-actions">
+        {(["rename", "delete"] as const).map(kind => {
+          const label = kind === "rename" ? "重命名" : "删除";
+          return <button type="button" key={kind} disabled={blocked} title={label} aria-label={label + " " + entry.path}
+            onClick={() => setAction({ kind, path: entry.path, type: entry.type })}>
+            <Icon name={kind === "rename" ? "pencil" : "trash"} size={15} />
+          </button>;
+        })}
+      </div> : undefined}
+      file={select && { value, disabled: blocked, select }} />}
+    {action && <Suspense fallback={<p role="status">正在加载操作…</p>}><EntryDialog api={api} url={url} action={action} limit={limit ?? 1073741824}
+      close={() => setAction(undefined)} done={created => {
+        setAction(undefined); setSearch(""); changed?.();
+        // Listing and reading share the per-template lock. Open the new file
+        // without racing its first read against a second directory request.
+        if (created && files.data) {
+          files.replace([...files.data, { path: created, type: "file" }]);
+          select?.(created);
+        } else files.reload();
+      }} /></Suspense>}
   </>;
 }
 
@@ -597,6 +634,7 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
       {selected && !selected.locked && !selected.directory_missing && !selected.problem &&
         <div className="panel resources-panel project-manifest">
           <WorkingDirectory api={api} url={project(selected.template_id ?? selected.template_name)} refresh={refresh}
+            limit={query.data?.meta?.max_artifact_size_bytes} changed={reload}
             disabled={disabled || !!query.error} select={readOnly ? undefined : initialPath => setEditing({ item: selected, initialPath })} />
           {!readOnly && <p className="collection-footnote">点击文件查看或编辑不超过 256 KiB 的 UTF-8 文本。保存后点击「立即扫描」登记版本，再手动部署。</p>}
         </div>}

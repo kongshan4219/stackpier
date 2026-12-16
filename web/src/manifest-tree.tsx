@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState } from "react";
+import { type ReactNode, Fragment, useMemo, useRef, useState } from "react";
 import { Folder } from "lucide-react";
 import { formatSize, Icon } from "./ui";
 import "./manifest-tree.css";
@@ -11,6 +11,8 @@ type Props = {
   clearSearch?: () => void;
   file?: Choice & { label?: "Compose 文件" | "程序文件"; disabled?: boolean };
   workingDir?: Choice;
+  toolbar?: (folder: string) => ReactNode;
+  actions?: (entry: Entry) => ReactNode;
   recommended?: (path: string) => boolean;
 };
 
@@ -34,7 +36,7 @@ function indexPaths(entries: Entry[]) {
   return { registered, paths, children };
 }
 
-export function ManifestTree({ entries, search = "", clearSearch, file, workingDir, recommended }: Props) {
+export function ManifestTree({ entries, search = "", clearSearch, file, workingDir, recommended, toolbar, actions }: Props) {
   const [folder, setFolder] = useState(".");
   const [page, setPage] = useState({ term: "", offset: 0 });
   const nav = useRef<HTMLElement>(null);
@@ -81,6 +83,7 @@ export function ManifestTree({ entries, search = "", clearSearch, file, workingD
   }
 
   return <>
+    {toolbar?.(current)}
     <div className={"path-browser" + (picker ? " wide path-picker" : "")}>
       <div className="path-header">
         <nav aria-label="目录路径" tabIndex={-1} ref={nav}>
@@ -112,6 +115,7 @@ export function ManifestTree({ entries, search = "", clearSearch, file, workingD
               {label}{e.sha256 && <small title={e.sha256}>{e.sha256.slice(0, 12)}</small>}
               {e.size != null && <small>{formatSize(e.size)}</small>}
             </div>}
+            {actions?.(e)}
           </li>;
         })}
         {!rows.length && <li className="muted">{term ? "没有匹配的路径" : foldersOnly ? "无可选子目录" : "空目录"}</li>}

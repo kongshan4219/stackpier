@@ -106,6 +106,12 @@ it("模板详情直接显示未登记的工作目录，点击文件打开编辑�
   }
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
   click("展开目录 conf");
+  for (const name of ["上传文件", "上传目录", "新建文件", "新建目录", "重命名 conf/new.conf", "删除 conf/new.conf"]) {
+    expect(screen.getByRole("button", { name })).toBeTruthy();
+  }
+  click("新建文件");
+  expect((await screen.findByRole("dialog")).textContent).toContain("conf");
+  click("取消");
   click("conf/new.conf");
   await screen.findByText("UTF-8");
   click("完成");

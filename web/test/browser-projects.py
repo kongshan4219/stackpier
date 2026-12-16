@@ -170,6 +170,55 @@ async def edit_files(page, template):
     await page.keyboard.press("Escape")
 
 
+async def manage_entries(page, template, root):
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    dialog = page.get_by_role("dialog")
+    await button("新建目录").click()
+    await dialog.get_by_label("目录名称").fill("assets")
+    await button("确认新建").click()
+    await button("展开目录 nested/assets").click()
+    await button("新建文件").click()
+    await dialog.get_by_label("文件名称").fill("new.txt")
+    await button("确认新建").click()
+    await expect(page.get_by_label("文件内容")).to_be_visible()
+    await button("完成").click()
+    await button("重命名 nested/assets/new.txt").click()
+    await dialog.get_by_label("新名称").fill("改名.txt")
+    await button("确认重命名").click()
+    await expect(button("nested/assets/改名.txt")).to_be_visible()
+    await button("上传文件").click()
+    await dialog.locator("input[type=file]").set_input_files(
+        {"name": "bytes.bin", "mimeType": "application/octet-stream", "buffer": b"abc\x00"})
+    await button("确认上传").click()
+    await expect(button("nested/assets/bytes.bin")).to_be_visible()
+    assert (template / "nested/assets/bytes.bin").read_bytes() == b"abc\x00"
+    await button("删除 nested/assets/bytes.bin").click()
+    await button("确认删除").click()
+    await expect(button("nested/assets/bytes.bin")).to_have_count(0)
+    local = root / "images"
+    (local / "icons").mkdir(parents=True)
+    (local / "icons/logo.svg").write_text("<svg/>")
+    await page.evaluate("window.showDirectoryPicker = undefined")
+    await button("上传目录").click()
+    await dialog.locator("input[type=file]").set_input_files(local)
+    await button("确认上传").click()
+    await expect(button("展开目录 nested/assets/images")).to_be_visible()
+    assert (template / "nested/assets/images/icons/logo.svg").read_text() == "<svg/>"
+    await button("nested").click()
+    await button("重命名 nested/assets").click()
+    await dialog.get_by_label("新名称").fill("static")
+    await button("确认重命名").click()
+    await button("删除 nested/static").click()
+    await expect(dialog).to_contain_text("目录内共 4 项")
+    await button("取消").click()
+    assert (template / "nested/static/改名.txt").exists()
+    await button("删除 nested/static").click()
+    await button("确认删除").click()
+    await expect(button("展开目录 nested/static")).to_have_count(0)
+    assert not (template / "nested/static").exists()
+    assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
 async def exercise(page, url, key, root):
     await page.goto(url)
     await page.get_by_placeholder("输入 master_key").fill(key)
@@ -275,6 +324,7 @@ async def exercise(page, url, key, root):
     await button("完成").click()
     assert draft.read_text() == "saved"
     await expect(button("nested/draft.conf")).to_be_visible()
+    await manage_entries(page, template, root)
     await page.get_by_role("link", name="版本历史").click()
     await expect(page.get_by_role("heading", level=1, name="版本历史")).to_be_visible()
     await page.reload()

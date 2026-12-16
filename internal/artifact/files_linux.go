@@ -49,3 +49,8 @@ func syncDirectory(name string) error {
 	defer f.Close()
 	return f.Sync()
 }
+
+func moveEntry(parent *os.File, src, dst string) error {
+	fd := int(parent.Fd())
+	return unix.Renameat2(fd, src, fd, dst, unix.RENAME_NOREPLACE)
+}

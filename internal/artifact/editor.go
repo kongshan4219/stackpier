@@ -91,13 +91,16 @@ type editTarget struct {
 
 // Verify each component, including the spelling on case-insensitive Windows
 // volumes where short names can otherwise alias a reserved entry.
-func (p *Projects) resolveFile(item Project, path string) (editTarget, error) {
+func (p *Projects) resolveEntry(item Project, path string, directory bool) (editTarget, error) {
 	target := editTarget{projectID: item.ID}
 	dir := p.dir(item.Name)
 	var err error
 	target.file, target.directoryID, err = checkNode(dir, true, p.mount)
 	if err != nil {
 		return target, err
+	}
+	if path == "." {
+		return target, nil
 	}
 	parts := strings.Split(path, "/")
 	for i, part := range parts {
@@ -112,7 +115,7 @@ func (p *Projects) resolveFile(item Project, path string) (editTarget, error) {
 		}
 		dir = filepath.Join(dir, part)
 		target.parent = target.file
-		target.file, target.fileID, err = checkNode(dir, i < len(parts)-1, p.mount)
+		target.file, target.fileID, err = checkNode(dir, directory || i < len(parts)-1, p.mount)
 		if err != nil {
 			return target, err
 		}
@@ -147,7 +150,7 @@ func (p *Projects) readText(ctx context.Context, name, path string) (ProjectFile
 	if err != nil {
 		return file, target, err
 	}
-	target, err = p.resolveFile(item, path)
+	target, err = p.resolveEntry(item, path, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return file, target, missingProject()
 	}

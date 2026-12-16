@@ -135,6 +135,10 @@ func (p *Projects) receiveUpload(ctx context.Context, manifest uploadManifest, r
 }
 
 func (m uploadManifest) validate() (map[string]string, error) {
+	return m.validateEntries(false)
+}
+
+func (m uploadManifest) validateEntries(allowEmpty bool) (map[string]string, error) {
 	kinds := map[string]string{}
 	files := map[string]string{}
 	for _, e := range m.Entries {
@@ -164,7 +168,7 @@ func (m uploadManifest) validate() (map[string]string, error) {
 			return nil, invalid("invalid_type", e.Path)
 		}
 	}
-	if len(files) == 0 {
+	if !allowEmpty && len(files) == 0 {
 		return nil, invalid("empty_project", "entries")
 	}
 	for i := 0; i < len(files); i++ {

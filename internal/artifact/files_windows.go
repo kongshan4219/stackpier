@@ -56,3 +56,13 @@ func checkSingleLink(file *os.File) error {
 func replaceFile(from string, parent *os.File, name string) error {
 	return moveFile(from, filepath.Join(parent.Name(), name), windows.MOVEFILE_WRITE_THROUGH|windows.MOVEFILE_REPLACE_EXISTING)
 }
+
+func moveEntry(parent *os.File, src, dst string) error {
+	if !filepath.IsAbs(src) {
+		src = filepath.Join(parent.Name(), src)
+	}
+	if !filepath.IsAbs(dst) {
+		dst = filepath.Join(parent.Name(), dst)
+	}
+	return moveExclusive(src, dst)
+}

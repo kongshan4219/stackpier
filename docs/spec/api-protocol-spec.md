@@ -264,6 +264,8 @@
 | `POST /project-templates/upload-preview` | 只提交 `template_name`，返回上传阻止项。允许上传时提供上传凭据和覆盖确认要求。检查不登记版本，不替换目录。 |
 | `POST /project-templates/upload` | 按下方[目录上传协议](#目录上传协议)接收工作目录。成功只更新待登记内容，不登记版本、不自动部署。 |
 | `GET /project-templates/{template_id}/files` | 列出工作目录的业务文件及目录相对路径。 |
+| `POST /project-templates/{template_id}/entries` | 新建、预览、重命名或删除单个工作目录条目。 |
+| `POST /project-templates/{template_id}/entries/upload?parent=…` | 向已有目录添加单个文件或整棵目录树，禁止覆盖。 |
 | `GET /project-templates/{template_id}/file?path=…`、`PUT /project-templates/{template_id}/file` | [读取和保存模板文件](#模板文件编辑)。 |
 | `POST /project-templates/scan`、`POST /project-templates/{template_id}/scan` | 分别受理「扫描全部」和单个模板的「立即扫描」，返回 `202` 和 `data.operation_id`，逐项报告登记、未变化、跳过或失败原因。 |
 | `PATCH /project-templates/{template_id}` | 设置自动扫描开关，直接增删扫描标记并回读结果。也可单独提交模板改名，见下文。不能解除模板锁。 |
@@ -472,6 +474,13 @@
 - `GET …/file` 只接受一个 `path` 查询参数。返回 `data.path`、`content` 和 `edit_token`。凭据绑定模板、目录、路径、文件身份及原内容。
 - `PUT …/file` 提交 JSON 字段 `path`、`content` 和 `edit_token`。正文可为空字符串。仅替换已有文件，成功返回与读取相同的结构及有效的新凭据。
 - 读写限 256 KiB 以内的 UTF-8 文本，允许制表符、回车和换行，拒绝其他 ASCII 控制字符。路径非法、正文或字段不合规返回 `400 VALIDATION_ERROR`，文件或模板不存在返回 `404 NOT_FOUND`，超限返回 `413 PAYLOAD_TOO_LARGE`。锁定、占用、恢复未完成或编辑凭据失效返回 `409 CONFLICT`。凭据失效时 `details.reason=file_changed`，不得自动覆盖。
+
+#### 工作目录条目
+
+- `POST …/entries` 使用 JSON，`path` 为工作目录下的完整相对路径，`type` 为 `file` 或 `directory`。根目录、保留项及越界路径不可操作。请求沿用在线编辑的模板锁和目录校验。
+- `action=create` 在已有父目录下创建空文件或空目录。`action=preview` 返回 `entry_token` 和后代条目数 `count`。`action=rename` 另传同级单段名称 `new_name`，`action=delete` 递归删除指定条目。重命名和删除都必须携带预览的 `entry_token`，内容变化时返回 `409 preview_stale`。
+- `POST …/entries/upload` 的 `parent` 指定已有目录，根目录用 `.`。沿用下节 multipart 文件分片规则，首段 `manifest` 仅含 `entries` 数组，清单小于 16 MiB。首项为单个文件或目录，其余项必须位于该目录下，允许空目录。成功返回 `uploaded=true`。
+- 新建、上传与重命名均不覆盖同名项，冲突返回 `409 entry_exists`。所有变更只影响工作目录，保留登记历史，不触发扫描或部署。
 
 #### 目录上传协议
 

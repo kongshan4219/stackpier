@@ -40,6 +40,29 @@ func RegisterProjectRoutes(mux *http.ServeMux, p *artifact.Projects) {
 			"meta": map[string]any{"total": len(files.Paths), "directories": files.Directories},
 		})
 	})
+	mux.HandleFunc("POST "+base+"/{name}/entries", func(w http.ResponseWriter, r *http.Request) {
+		var input artifact.EntryChange
+		if err := DecodeJSON(w, r, &input); err != nil {
+			WriteError(w, err)
+			return
+		}
+		data, err := p.ChangeEntry(r.Context(), r.PathValue("name"), input)
+		respond(w, data, err)
+	})
+	mux.HandleFunc("POST "+base+"/{name}/entries/upload", func(w http.ResponseWriter, r *http.Request) {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query) != 1 || len(query["parent"]) != 1 {
+			WriteError(w, invalidParameter("parent"))
+			return
+		}
+		reader, err := r.MultipartReader()
+		if err != nil {
+			WriteError(w, invalidParameter("multipart"))
+			return
+		}
+		err = p.UploadEntry(r.Context(), r.PathValue("name"), query.Get("parent"), reader)
+		respond(w, map[string]bool{"uploaded": true}, err)
+	})
 	mux.HandleFunc("GET "+base+"/{name}/file", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		query, err := url.ParseQuery(r.URL.RawQuery)

@@ -106,3 +106,14 @@
   .project-row .resource-icon { display: none; }
   .project-row .resources-actions { flex-basis: 100%; }
 }
+.entry-toolbar { flex-wrap: wrap; gap: 10px; }
+.entry-toolbar .resources-actions { flex-wrap: wrap; }
+.entry-actions { display: flex; gap: 2px; padding-right: 4px; }
+.entry-actions button { justify-content: center; min-width: 32px; }
+.entry-actions button:hover svg { color: var(--accent-text); }
+.entry-actions button:last-child:hover svg { color: var(--red); }
+.entry-target { overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .entry-toolbar .resources-actions { display: grid; grid-template-columns: repeat(2, 1fr); width: 100%; }
+  .entry-toolbar .search-field { width: 100%; }
+}
