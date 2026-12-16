@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
@@ -13,7 +13,7 @@ import { ManifestTree } from "./manifest-tree";
 import "./projects.css";
 import { BackupConsequences, DefinitionDialog, type BackupImpact } from "./backup-workload";
 
-type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
+type Props = { api: Api; selectedId?: string; versions?: boolean; refresh: number; readOnly?: boolean };
 export type Project = {
   template_id?: string;
   template_name: string; latest_version: number | null; locked: boolean; auto_scan: boolean;
@@ -147,12 +147,32 @@ function UploadDialog({ api, limit, close, uploaded }: { api: Api; limit: number
 const CodeEditor = lazy(() => import("./code-editor"));
 type ProjectFile = { path: string; content: string; edit_token: string };
 
-function FileEditor({ api, item, close }: { api: Api; item: Project; close: () => void }) {
+function WorkingDirectory({ api, url, refresh, value, disabled, select }: {
+  api: Api; url: string; refresh: number; value?: string; disabled?: boolean; select?: (path: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const files = useQuery(useCallback(async (signal: AbortSignal) => {
+    const { data, meta } = await api<string[]>(url + "/files", { signal });
+    return [
+      ...(meta?.directories ?? []).map(path => ({ path, type: "directory" })),
+      ...data.map(path => ({ path, type: "file" })),
+    ];
+  }, [api, url]), refresh);
+  return <>
+    <SearchField label="搜索文件" placeholder="搜索文件路径" value={search} onChange={setSearch} />
+    {files.loading && <p role="status">正在读取工作目录…</p>}
+    <ErrorNotice error={files.error} />
+    {!!files.error && <button className="button" onClick={files.reload}>重新加载目录</button>}
+    {files.data && !files.error && <ManifestTree entries={files.data} search={search} clearSearch={() => setSearch("")}
+      file={select && { value, disabled: disabled || files.loading, select }} />}
+  </>;
+}
+
+function FileEditor({ api, item, initialPath, close }: {
+  api: Api; item: Project; initialPath?: string; close: () => void;
+}) {
   const name = item.template_name;
   const url = project(item.template_id ?? name);
-  const files = useQuery(useCallback(async (signal: AbortSignal) =>
-    (await api<string[]>(url + "/files", { signal })).data, [api, url]), 0);
-  const [search, setSearch] = useState("");
   const [path, setPath] = useState("");
   const [file, setFile] = useState<ProjectFile & { source: Source }>();
   const editor = useRef<EditorActions>(null);
@@ -161,7 +181,6 @@ function FileEditor({ api, item, close }: { api: Api; item: Project; close: () =
   const [busy, setBusy] = useState<"reading" | "saving">();
   const [error, setError] = useState<unknown>();
   const [saved, setSaved] = useState(false);
-  const entries = useMemo(() => files.data?.map(path => ({ path, type: "file" })), [files.data]);
   const dirty = !!file && draft !== normalizeNewlines(file.content);
   // The editor uses LF internally. Keep the file's original newline convention on disk.
   const newline = file?.content.match(/\r\n?|\n/)?.[0] ?? "\n";
@@ -231,6 +250,14 @@ function FileEditor({ api, item, close }: { api: Api; item: Project; close: () =
     finally { setBusy(undefined); }
   }
 
+  const opened = useRef(false);
+  useEffect(() => {
+    if (initialPath && !opened.current) {
+      opened.current = true;
+      void read(initialPath);
+    }
+  }, [initialPath]);
+
   async function save() {
     if (!file || !canSave) return;
     setBusy("saving"); setError(undefined);
@@ -244,16 +271,12 @@ function FileEditor({ api, item, close }: { api: Api; item: Project; close: () =
   }
 
   return <Dialog title="编辑文件" sheet busy={busy === "saving"} close={finish}>
-    <div className={fullscreen ? "sheet-content file-editor is-fullscreen" : "sheet-content file-editor"}>
-      <div className="file-browser">
+    <div className={"sheet-content file-editor" + (fullscreen ? " is-fullscreen" : initialPath ? " is-single" : "")}>
+      {!initialPath && <div className="file-browser">
         <strong>{name}</strong>
-        <SearchField label="搜索文件" placeholder="搜索文件路径" value={search} onChange={setSearch} />
-        {files.loading && <p role="status">正在读取工作目录…</p>}
-        <ErrorNotice error={files.error} />
-        {!!files.error && <button className="button" onClick={files.reload}>重新加载目录</button>}
-        {entries && <ManifestTree entries={entries} search={search} clearSearch={() => setSearch("")}
-          file={{ value: path, disabled: !!busy, select: next => { if (path !== next) void read(next); } }} />}
-      </div>
+        <WorkingDirectory api={api} url={url} refresh={0} value={path} disabled={!!busy}
+          select={next => { if (path !== next) void read(next); }} />
+      </div>}
       <div className="file-content" onKeyDown={event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
           event.preventDefault(); void save();
@@ -261,7 +284,7 @@ function FileEditor({ api, item, close }: { api: Api; item: Project; close: () =
       }}>
         {!path && <Empty title="选择文件开始编辑" description="支持不超过 256 KiB 的 UTF-8 文本文件。" />}
         {path && <div className="file-toolbar">
-          <strong className="mono">{fullscreen ? name + "/" + path : path}</strong>
+          <strong className="mono">{fullscreen || initialPath ? name + "/" + path : path}</strong>
           <div className="file-tools">
             {file && <>
               <button className="icon-button" aria-label="查找" title="查找 (Ctrl+F)" aria-keyshortcuts="Control+f"
@@ -377,8 +400,15 @@ function DeleteDialog({ api, check, close, removed, trigger }: {
   </Dialog>;
 }
 
+function BackupDefinition({ api, selectedId, version, refresh, readOnly }: Props & { version: number }) {
+  const [open, show] = useState(false);
+  return <>
+    <button type="button" className="button" onClick={() => show(true)}>备份定义</button>
+    {open && <DefinitionDialog api={api} refresh={refresh} version={version} selectedId={selectedId} close={() => show(false)} readOnly={readOnly} />}
+  </>;
+}
+
 function Versions({ api, name, refresh, readOnly }: Props & { name: string }) {
-  const [definition, show] = useState(false);
   const path = project(name) + "/versions";
   const displayName = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<Project[]>(base, { signal })).data.find(item => item.template_id === name)?.template_name,
@@ -389,10 +419,14 @@ function Versions({ api, name, refresh, readOnly }: Props & { name: string }) {
   const manifest = useQuery(useCallback(async (signal: AbortSignal) =>
     version ? (await api<Manifest>(path + "/" + version, { signal })).data : undefined, [api, path, version]), refresh);
   return <section className="panel resources-panel">
-    <div className="panel-header"><h2>{displayName.data ?? (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name) ? "版本历史" : name)}</h2><a className="button" href={"#" + base}><Icon name="arrow-left" size={16} />返回列表</a></div>
+    <div className="panel-header"><h2>{displayName.data ?? (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name) ? "版本历史" : name)}</h2>
+      <div className="resources-actions"><a className="button" href={"#" + project(name)}>工作目录</a>
+        <a className="button" href={"#" + base}><Icon name="arrow-left" size={16} />返回列表</a></div>
+    </div>
     <ErrorNotice error={versions.error ?? manifest.error} />
-    {version && <div className="resources-actions"><button type="button" className="button" onClick={() => show(true)}>备份定义</button></div>}
-    {definition && version && <DefinitionDialog api={api} refresh={refresh} version={version} selectedId={name} close={() => show(false)} readOnly={readOnly} />}
+    {version && <div className="resources-actions">
+      <BackupDefinition api={api} refresh={refresh} version={version} selectedId={name} readOnly={readOnly} />
+    </div>}
     {versions.data?.length === 0 && <Empty title="尚未登记版本" description="在模板列表点击「立即扫描」登记首版。" />}
     {!!versions.data?.length && <div className="project-versions">
       <div>{versions.data.map(v => <button type="button" key={v.version} aria-pressed={v.version === version} onClick={() => choose(v.version)}>
@@ -433,16 +467,16 @@ function ProgressItem({ progress, active, error, retry, dismiss }: OperationProg
 }
 
 export function ProjectsPage(props: Props) {
-  return props.selectedId
+  return props.versions && props.selectedId
     ? <Versions key={props.selectedId} {...props} name={props.selectedId} />
-    : <ProjectList {...props} />;
+    : <ProjectList key={props.selectedId} {...props} />;
 }
 
-function ProjectList({ api, refresh, readOnly }: Props) {
+function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
   const [search, setSearch] = useState("");
   const [updatesOnly, setUpdatesOnly] = useState(false);
   const [upload, setUpload] = useState(false);
-  const [editing, setEditing] = useState<Project>();
+  const [editing, setEditing] = useState<{ item: Project; initialPath?: string }>();
   const [renaming, setRenaming] = useState<Project>();
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [prompt, setPrompt] = useState<DeleteCheck>();
@@ -480,36 +514,44 @@ function ProjectList({ api, refresh, readOnly }: Props) {
 
   const items = query.data?.data;
   const term = search.trim().toLowerCase();
-  const visible = items?.filter(item => (!updatesOnly || item.has_updates) && item.template_name.toLowerCase().includes(term));
+  const selected = selectedId ? items?.find(item => item.template_id === selectedId) ??
+    items?.find(item => item.template_name === selectedId) : undefined;
+  const visible = selectedId ? (selected ? [selected] : []) : items?.filter(item => (!updatesOnly || item.has_updates) && item.template_name.toLowerCase().includes(term));
   const disabled = busy || operation.active;
   return <div className="resources-page projects">
     <section className="collection">
-      <header className="page-heading">
-        <div><h2>模板目录</h2>{visible && <span className="count">{visible.length}</span>}</div>
-        {!readOnly && <div className="resources-actions">
-          <button className="button" disabled={disabled} onClick={() => scan()}><Icon name="refresh" size={16} />扫描全部</button>
-          <button className="button primary" disabled={busy || query.loading || !!query.error} onClick={() => setUpload(true)}><Icon name="upload" size={16} />上传目录</button>
-        </div>}
-      </header>
-      <div className="list-filters">
-        <SearchField label="搜索模板" placeholder="搜索模板名称" value={search} onChange={setSearch} />
-        <FilterToggle label="仅有更新" active={updatesOnly} onChange={setUpdatesOnly} />
-        {(search || updatesOnly) && <button className="button ghost" onClick={() => { setSearch(""); setUpdatesOnly(false); }}>重置筛选</button>}
-      </div>
+      {selectedId ? <header className="page-heading">
+        <h2 className="project-title">{selected?.template_name ?? "工作目录"}</h2>
+        <a className="button" href={"#" + base}><Icon name="arrow-left" size={16} />返回列表</a>
+      </header> : <>
+        <header className="page-heading">
+          <div><h2>模板目录</h2>{visible && <span className="count">{visible.length}</span>}</div>
+          {!readOnly && <div className="resources-actions">
+            <button className="button" disabled={disabled} onClick={() => scan()}><Icon name="refresh" size={16} />扫描全部</button>
+            <button className="button primary" disabled={busy || query.loading || !!query.error} onClick={() => setUpload(true)}><Icon name="upload" size={16} />上传目录</button>
+          </div>}
+        </header>
+        <div className="list-filters">
+          <SearchField label="搜索模板" placeholder="搜索模板名称" value={search} onChange={setSearch} />
+          <FilterToggle label="仅有更新" active={updatesOnly} onChange={setUpdatesOnly} />
+          {(search || updatesOnly) && <button className="button ghost" onClick={() => { setSearch(""); setUpdatesOnly(false); }}>重置筛选</button>}
+        </div>
+      </>}
       <ErrorNotice error={error ?? query.error} />
       {message && <p role="status" className="resources-feedback">{message}</p>}
       <TemplateProgress operation={operation} />
       <TemplateProgress operation={editorScan} />
       {!items && query.loading && <p role="status">正在读取模板…</p>}
-      {items?.length === 0 && <Empty title="还没有项目模板" description="上传完整的项目目录，或在管理机准备目录后点击「扫描全部」。"/>}
-      {!!items?.length && !visible?.length && <Empty title="没有匹配的模板" />}
+      {selectedId && items && !selected && <Empty title="未找到项目模板" />}
+      {!selectedId && items?.length === 0 && <Empty title="还没有项目模板" description="上传完整的项目目录，或在管理机准备目录后点击「扫描全部」。"/>}
+      {!selectedId && !!items?.length && !visible?.length && <Empty title="没有匹配的模板" />}
       {!!visible?.length && <div className="panel project-list">{visible.map(item => {
         const name = item.template_name;
         const ref = item.template_id ?? name;
         const url = project(ref);
         return <article className="project-row" key={item.template_id ?? name}>
           <span className="resource-icon"><Icon name="package" size={17} /></span>
-          <div className="project-name"><a className="resources-link" href={"#" + url}>{name}</a>
+          <div className="project-name">{!selectedId && <a className="resources-link" href={"#" + url}>{name}</a>}
             <small>{item.directory_missing ? "目录缺失" : item.latest_version ? "最新登记版 " + item.latest_version : "尚未登记"}</small>
             {item.locked && <small className="project-warning">已锁定，请由创建者在管理机移除锁文件。</small>}
             {!item.deployment_relations_verified && <small className="project-warning">部署关系待核实</small>}
@@ -521,13 +563,15 @@ function ProjectList({ api, refresh, readOnly }: Props) {
               onChange={() => void run(async () => {
                 await api(url, { method: "PATCH", ...jsonBody({ auto_scan: !item.auto_scan }) }); reload();
               })} /> 每日检查</label>
-            <a className="button ghost" href={"#" + url}><Icon name="clock" size={16} />版本历史</a>
+            <a className="button ghost" href={"#" + url + "/versions"}><Icon name="clock" size={16} />版本历史</a>
+            {selectedId && !!item.latest_version &&
+              <BackupDefinition api={api} refresh={refresh} version={item.latest_version} selectedId={ref} readOnly={readOnly} />}
             {!readOnly && <>
-              <button className="button ghost" aria-label={"编辑文件 " + name}
+              {!selectedId && <button className="button ghost" aria-label={"编辑文件 " + name}
                 disabled={disabled || item.locked || item.directory_missing || !!item.problem}
-                onClick={() => { setEditing(item); setMessage(""); setError(undefined); }}>
+                onClick={() => { setEditing({ item }); setMessage(""); setError(undefined); }}>
                 <Icon name="file-text" size={15} />编辑文件
-              </button>
+              </button>}
               <button className="button ghost" aria-label={"重命名模板 " + name}
                 disabled={disabled || item.locked || item.directory_missing || !!item.problem}
                 onClick={() => { setRenaming(item); setMessage(""); setError(undefined); }}>
@@ -550,20 +594,31 @@ function ProjectList({ api, refresh, readOnly }: Props) {
           </div>
         </article>;
       })}</div>}
-      <p className="collection-footnote"><Icon name="clock" size={14} />每日 05:00（北京时间）检查已开启提醒的模板。手动扫描会登记有变化的版本。</p>
+      {selected && !selected.locked && !selected.directory_missing && !selected.problem &&
+        <div className="panel resources-panel project-manifest">
+          <WorkingDirectory api={api} url={project(selected.template_id ?? selected.template_name)} refresh={refresh}
+            disabled={disabled || !!query.error} select={readOnly ? undefined : initialPath => setEditing({ item: selected, initialPath })} />
+          {!readOnly && <p className="collection-footnote">点击文件查看或编辑不超过 256 KiB 的 UTF-8 文本。保存后点击「立即扫描」登记版本，再手动部署。</p>}
+        </div>}
+      {!selectedId && <p className="collection-footnote"><Icon name="clock" size={14} />每日 05:00（北京时间）检查已开启提醒的模板。手动扫描会登记有变化的版本。</p>}
     </section>
     {upload && <UploadDialog api={api} limit={query.data?.meta?.max_artifact_size_bytes ?? 1073741824}
       close={() => setUpload(false)} uploaded={() => { setUpload(false); setMessage("上传完成，请点击「立即扫描」登记版本。"); reload(); }} />}
-    {editing && <FileEditor api={api} item={editing} close={() => { setEditing(undefined); reload(); }} />}
+    {editing && <FileEditor api={api} {...editing} close={() => { setEditing(undefined); reload(); }} />}
     {renaming && <RenameDialog api={api} item={renaming} close={() => { setRenaming(undefined); reload(); }}
       saved={name => {
         setRenaming(undefined);
+        if (selectedId && selectedId !== renaming.template_id) location.hash = "#" + project(renaming.template_id ?? name);
         if (!name.toLowerCase().includes(term)) setSearch("");
         setMessage("项目模板已重命名为「" + name + "」。");
         reload();
       }} />}
     {prompt && <DeleteDialog trigger={deleteTrigger} api={api} check={prompt} close={() => { setPrompt(undefined); reload(); }}
-      removed={() => { setPrompt(undefined); setMessage("项目模板已删除。"); reload(); }} />}
+      removed={() => {
+        setPrompt(undefined);
+        if (selectedId) location.hash = "#" + base;
+        else { setMessage("项目模板已删除。"); reload(); }
+      }} />}
     {cleanup && <Dialog title="清理历史版本" close={() => setCleanup(undefined)} busy={busy} trigger={cleanupTrigger}>
       <div className="dialog-body">
         <p>清理历史快照正文后，部分业务备份可能需要另选兼容版本恢复。原有备份文件仍保留。</p>

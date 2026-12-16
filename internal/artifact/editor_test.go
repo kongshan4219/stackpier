@@ -7,6 +7,16 @@ import (
 	"testing"
 )
 
+func TestWorkingDirectoryListing(t *testing.T) {
+	p := exampleProject(t)
+	requireProjectOK(t, os.MkdirAll(filepath.Join(p.dir("demo"), "conf", "empty"), 0700))
+	files, err := p.Files(t.Context(), "demo")
+	requireProjectOK(t, err)
+	if strings.Join(files.Paths, ",") != "app" || strings.Join(files.Directories, ",") != "conf,conf/empty" {
+		t.Fatalf("unexpected listing: %+v", files)
+	}
+}
+
 func TestEditFileConcurrentSaves(t *testing.T) {
 	p := exampleProject(t)
 	ctx := t.Context()

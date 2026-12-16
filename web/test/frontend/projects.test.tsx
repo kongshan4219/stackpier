@@ -90,6 +90,29 @@ function replaceCode(editor: HTMLElement, insert: string) {
   act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
 }
 
+it("模板详情直接显示未登记的工作目录，点击文件打开编辑器并保留目录位置", async () => {
+  const calls: string[] = [];
+  render(<ProjectsPage selectedId="fixed" refresh={0} api={mockApi(path => {
+    calls.push(path);
+    if (path === "/project-templates") return [{ template_id: "fixed", template_name: "demo", auto_scan: false }];
+    if (path === "/project-templates/fixed/files") return ["conf/new.conf", ".env"];
+    if (path.endsWith("/file?path=conf%2Fnew.conf")) return { path: "conf/new.conf", content: "new", edit_token: "token" };
+    throw new Error(path);
+  })} />);
+  await screen.findByRole("button", { name: ".env" });
+  expect(screen.getByRole("link", { name: "版本历史" }).getAttribute("href")).toBe("#/project-templates/fixed/versions");
+  for (const name of ["重命名模板 demo", "立即扫描", "删除模板 demo", "清理历史版本"]) {
+    expect(screen.getByRole("button", { name })).toBeTruthy();
+  }
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  click("展开目录 conf");
+  click("conf/new.conf");
+  await screen.findByText("UTF-8");
+  click("完成");
+  expect(screen.getByRole("button", { name: "conf/new.conf" })).toBeTruthy();
+  expect(calls.some(path => path.includes("/versions"))).toBe(false);
+});
+
 it("版本清单按层级展示，可跳回祖先、查看空目录并在切换版本后回到根目录", async () => {
   const entries = [
     { path: "README", type: "file" },
@@ -97,7 +120,7 @@ it("版本清单按层级展示，可跳回祖先、查看空目录并在切换�
     { path: "ops/bin/app", type: "file", sha256: "123456789012abcdef" },
     { path: "empty", type: "directory" },
   ];
-  render(<ProjectsPage selectedId="test" refresh={0} api={mockApi(path => {
+  render(<ProjectsPage selectedId="test" versions refresh={0} api={mockApi(path => {
     if (path === "/project-templates") return [];
     if (path.endsWith("/versions")) return [2, 1].map(version => ({ version, state: "complete" }));
     return { entries: path.endsWith("/2") ? entries : [{ path: "old", type: "file" }] };

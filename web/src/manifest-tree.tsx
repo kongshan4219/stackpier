@@ -18,7 +18,7 @@ const pageSize = 100;
 const order = new Intl.Collator("zh-CN", { numeric: true });
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-// The editor supplies file paths only. Inferred parents are navigable but
+// Older servers supply file paths only. Inferred parents are navigable but
 // never offered as working directories without a registered directory entry.
 function indexPaths(entries: Entry[]) {
   const registered = new Map(entries.map(entry => [entry.path, entry]));

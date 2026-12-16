@@ -123,7 +123,7 @@ it("keeps form scans and cleanup separate until the progress is visible", async 
   fireEvent.click(await screen.findByText("立即扫描 · demo"));
   await screen.findByText(/扫描中.*0\/1/);
   form.unmount();
-  const history = render(<ProjectsPage api={api} refresh={0} selectedId="old" />);
+  const history = render(<ProjectsPage api={api} refresh={0} selectedId="old" versions />);
   await screen.findByText("尚未登记版本");
   expect(reads).toEqual(["/template-operations/cleanup", "/template-operations/editor"]);
   history.rerender(<ProjectsPage api={api} refresh={0} />);

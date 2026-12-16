@@ -226,11 +226,12 @@ function readFixture(path: string): Envelope<unknown> {
       if (!id) return list(templates);
       const template = templates.find(t => t.template_name === id);
       if (!template) throw new ApiError(404, "NOT_FOUND", "未找到演示模板。");
-      if (section !== "versions") return { data: template };
-      if (!action) return list([{ version: exampleVersion, state: "complete" }]);
+      if (section === "versions" && !action) return list([{ version: exampleVersion, state: "complete" }]);
       const type = find(instances, id).type;
       const entries = type === "binary" ? [{ path: "bin", type: "directory" }, { path: "bin/worker", type: "file" }]
         : [{ path: type === "docker_compose" ? "compose.yaml" : "run.sh", type: "file" }];
+      if (section === "files") return list(entries.filter(e => e.type === "file").map(e => e.path));
+      if (section !== "versions") return { data: template };
       return { data: { entries } };
     }
     case "backup-batches":

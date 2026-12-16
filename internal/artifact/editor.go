@@ -40,7 +40,12 @@ func (p *Projects) editableProject(ctx context.Context, name string) (Project, e
 	return item, nil
 }
 
-func (p *Projects) Files(ctx context.Context, name string) ([]string, error) {
+type ProjectFiles struct {
+	Paths       []string
+	Directories []string
+}
+
+func (p *Projects) Files(ctx context.Context, name string) (*ProjectFiles, error) {
 	release, err := p.acquire(name)
 	if err != nil {
 		return nil, err
@@ -56,13 +61,15 @@ func (p *Projects) Files(ctx context.Context, name string) ([]string, error) {
 	if t.Locked {
 		return nil, conflict("locked")
 	}
-	paths := []string{}
+	files := &ProjectFiles{Paths: []string{}, Directories: []string{}}
 	for _, e := range t.Entries {
 		if e.Type == "file" {
-			paths = append(paths, e.Path)
+			files.Paths = append(files.Paths, e.Path)
+		} else if e.Type == "directory" {
+			files.Directories = append(files.Directories, e.Path)
 		}
 	}
-	return paths, nil
+	return files, nil
 }
 
 func checkText(s string) error {

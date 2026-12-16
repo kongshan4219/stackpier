@@ -35,7 +35,10 @@ func RegisterProjectRoutes(mux *http.ServeMux, p *artifact.Projects) {
 			WriteError(w, err)
 			return
 		}
-		WriteList(w, 200, files, len(files))
+		writeJSON(w, 200, map[string]any{
+			"data": files.Paths,
+			"meta": map[string]any{"total": len(files.Paths), "directories": files.Directories},
+		})
 	})
 	mux.HandleFunc("GET "+base+"/{name}/file", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

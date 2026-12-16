@@ -27,7 +27,7 @@ const pages = {
   overview: { title: "总览", detail: "总览", icon: "dashboard" },
   servers: { title: "服务器", detail: "服务器详情", icon: "server" },
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
-  "project-templates": { title: "项目模板", detail: "版本历史", icon: "package" },
+  "project-templates": { title: "项目模板", detail: "工作目录", icon: "package" },
   volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
   backups: { title: "备份管理", detail: "备份管理", icon: "file-archive" },
   "system-update": { title: "系统更新", detail: "系统更新", icon: "arrow-down-to-line" },
@@ -35,7 +35,7 @@ const pages = {
 } as const;
 
 type Page = keyof typeof pages;
-type Route = { page: Page; id?: string };
+type Route = { page: Page; versions?: boolean; id?: string };
 type Session = { token: string; abort: AbortController };
 type Theme = "light" | "dark";
 
@@ -46,11 +46,11 @@ const navigation: { label: string; pages: Page[] }[] = [
 ];
 
 function readRoute(): Route {
-  const [name, item] = location.hash.replace(/^#\/?/, "").split("/");
+  const [name, item, section] = location.hash.replace(/^#\/?/, "").split("/");
   if (!Object.hasOwn(pages, name)) return { page: "overview" };
   const page = name as Page;
   if (!item || page === "overview" || page === "system-update") return { page };
-  try { return { page, id: decodeURIComponent(item) }; }
+  try { return { page, id: decodeURIComponent(item), versions: page === "project-templates" && section === "versions" }; }
   catch { return { page }; }
 }
 
@@ -167,6 +167,7 @@ function App() {
   const restoring = Boolean(restoringKey);
   const status = restoring ? "正在验证密钥" : connected ? "密钥已验证" : devDemoApi && demo ? "只读演示" : "等待验证";
   const current = pages[route.page];
+  const title = route.versions ? "版本历史" : route.id ? current.detail : current.title;
 
   useEffect(trackScrollbars, []);
 
@@ -194,7 +195,7 @@ function App() {
     return () => desktop.removeEventListener("change", closeDrawer);
   }, []);
 
-  useEffect(() => { document.title = (route.id ? current.detail : current.title) + " · StackPier"; }, [route, current]);
+  useEffect(() => { document.title = title + " · StackPier"; }, [title]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("stackpier-theme", theme); } catch { /* Theme remains active for this page. */ }
@@ -304,7 +305,7 @@ function App() {
           <button className="icon-button sidebar-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon name="panel" size={19} /></button>
           <span className="crumb-group">{navigation.find(group => group.pages.includes(route.page))?.label}</span>
           {route.id && route.page !== "volumes" && route.page !== "backups" && <a href={"#/" + route.page}>{current.title}</a>}
-          <h1 ref={heading} tabIndex={-1}>{route.id ? current.detail : current.title}</h1>
+          <h1 ref={heading} tabIndex={-1}>{title}</h1>
         </div>
         <div className="top-actions">
           <button className="jump-button" aria-label="快速跳转" aria-keyshortcuts="Control+k Meta+k" onClick={() => setJumpOpen(true)}>
@@ -317,7 +318,7 @@ function App() {
         </div>
       </header>
       <main className="main-content" id="main-content">
-        <View key={[route.page, route.id ?? ""].join(":")} api={api} refresh={refresh} selectedId={route.id} readOnly={!connected} />
+        <View key={[route.page, route.id ?? ""].join(":")} api={api} refresh={refresh} selectedId={route.id} versions={route.versions} readOnly={!connected} />
       </main>
     </div>
     {jumpOpen && <QuickJump api={api} pages={destinations} close={() => setJumpOpen(false)} />}

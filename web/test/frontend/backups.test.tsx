@@ -113,7 +113,7 @@ it("登记版备份定义显式预览确认后启用", async () => {
     if (path.endsWith("/enable")) { writes.push(JSON.parse(String(options.body))); return {}; }
     return [{ template_id: "template", template_name: "MySQL" }];
   });
-  render(<ProjectsPage api={api} refresh={0} selectedId="template" />);
+  render(<ProjectsPage api={api} refresh={0} selectedId="template" versions />);
   await click("备份定义");
   await screen.findByText(/DB_PASS/);
   await click("启用定义");
