@@ -57,7 +57,7 @@ publish:
 	trap 'cd "$$root" && rm -rf -- "$$work"' EXIT
 	# Keep UTF-8 release notes out of the Windows Make shell command line.
 	notes=()
-	if [[ $$tag == v0.6.0 || $$tag == v0.7.0 || $$tag == v0.7.1 ]]; then
+	if [[ $$tag == v0.6.0 || $$tag == v0.7.0 || $$tag == v0.7.1 || $$tag == v0.7.2 ]]; then
 	  git show "$$commit:scripts/release-notes/$$tag.md" > "$$work/notes.md"
 	  test -s "$$work/notes.md"
 	  notes=(--notes-file "$$work/notes.md")

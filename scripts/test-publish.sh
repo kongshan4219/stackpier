@@ -301,6 +301,7 @@ run_case() {
 run_case upgrade-notes upgrade_notes v0.6.0 '不允许回滚到 v0.6.0 之前的版本'
 run_case backup-upgrade-notes upgrade_notes v0.7.0 '不能手动回滚到 v0.6.0'
 run_case directory-browser-notes upgrade_notes v0.7.1 '点击面包屑可直接返回任意上级目录'
+run_case template-workspace-notes upgrade_notes v0.7.2 '点击模板名称直接进入工作目录'
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
 run_case missing-committed-lockfile missing_lockfile
