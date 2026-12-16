@@ -13,6 +13,7 @@
   - [4.7 M6 接口协议](#47-m6-接口协议)
   - [4.8 系统更新](#48-系统更新)
   - [4.9 M7 备份管理接口](#49-m7-备份管理接口)
+  - [4.10 M8 证书管理接口](#410-m8-证书管理接口)
 - [5. 待评审事项](#5-待评审事项)
 
 ---
@@ -58,8 +59,8 @@
   }
 }
 ```
-  - 除 [M7 新列表](#49-m7-备份管理接口) 外，仅 `tasks` 列表使用 `limit`/`offset` 分页，`meta.total` 为符合过滤条件的任务总数。其余列表一次返回全部查询结果，`meta.total` 等于 `data` 的元素数。
-- **删除成功响应**：删除本地资源记录（含映射目标历史记录 `DELETE .../mapping-targets/{target_id}/record`）返回 HTTP `200 OK`，正文为 `{"data": {"deleted": true}}`。手动删除远端 Docker 卷或远端映射目标只删除远端对象，本地历史保留，响应为更新后的记录（§4.2.1、§4.2.2）。
+  - 除 [M7 新列表](#49-m7-备份管理接口) 和 [M8 新列表](#410-m8-证书管理接口) 外，仅 `tasks` 列表使用 `limit`/`offset` 分页，`meta.total` 为符合过滤条件的任务总数。其余列表一次返回全部查询结果，`meta.total` 等于 `data` 的元素数。
+- **删除成功响应**：除 §4.10 明确异步受理的清理操作外，删除本地资源记录（含映射目标历史记录 `DELETE .../mapping-targets/{target_id}/record`）返回 HTTP `200 OK`，正文为 `{"data": {"deleted": true}}`。手动删除远端 Docker 卷或远端映射目标只删除远端对象，本地历史保留，响应为更新后的记录（§4.2.1、§4.2.2）。
 - **异步任务受理**：工作负载 `actions/{action}` 端点返回 HTTP `202 Accepted`，`data` 为新创建的 `Task` 对象。
 
 ### 3.2 错误响应封包
@@ -83,8 +84,8 @@
 | --- | --- | --- | --- |
 | `400` | `VALIDATION_ERROR` | 请求体格式非法、字段缺失或参数越界（含非法 `managed_root` / `slug` / 定时规则 / `data_mappings` 路径与重叠 / `confirm_target_path` 不匹配） | `field`, `reason` |
 | `401` | `UNAUTHORIZED` | 缺少或无效的 Bearer Token | — |
-| `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载、任务或该服务器下的卷/映射目标记录不存在 | `resource`, `id` |
-| `409` | `CONFLICT` | 资源唯一约束冲突、试图更改已绑定的部署目的地、在途探测及指纹确认时服务器端点已改变、手动删除的历史卷仍被引用或受角色保护，或映射目标冲突/不可删/同 `slug` 存在残留 | `field`、`server_id`、`reason` 或 `paths` |
+| `404` | `NOT_FOUND` | 请求的服务器、成品、工作负载、任务、M8 资源或该服务器下的卷/映射目标记录不存在 | `resource`, `id` |
+| `409` | `CONFLICT` | M8 资源冲突（见 §4.10）、资源唯一约束冲突、试图更改已绑定的部署目的地、在途探测及指纹确认时服务器端点已改变、手动删除的历史卷仍被引用或受角色保护，或映射目标冲突/不可删/同 `slug` 存在残留 | `field`、`server_id`、`reason` 或 `paths` |
 | `409` | `SERVER_HAS_WORKLOADS` | 删除服务器时其下仍存在工作负载记录 | `server_id`, `workload_count` |
 | `409` | `ARTIFACT_IN_USE` | 删除成品时仍有工作负载期望配置或活跃异步任务引用该成品 | `artifact_id`, `workload_ids` |
 | `409` | `WORKLOAD_BUSY` | 目标工作负载已有进行中的 `pending`/`running` 异步任务 | `workload_id`, `active_task_id` |
@@ -94,6 +95,9 @@
 | `422` | `REMOTE_PERMISSION_DENIED` | 目标机缺少执行 `systemd` 或受管目录操作所需的 `root`/免密 `sudo` 权限 | `required` |
 | `422` | `BACKUP_INCOMPATIBLE` | M7 备份来源或目标不兼容，见 [§4.9](#49-m7-备份管理接口) | `reason` |
 | `503` | `BACKUP_UNAVAILABLE` | M7 业务库不可用或容量不足，见 [§4.9](#49-m7-备份管理接口) | `reason` |
+| `422` | `CERTIFICATE_INVALID` | 证书材料、信任或版本校验失败，见 [§4.10](#410-m8-证书管理接口) | `reason` |
+| `503` | `CERTIFICATE_UNAVAILABLE` | 本地存储、密钥或发布能力不可用 | `reason` |
+| `502` | `CERTIFICATE_PROVIDER_FAILED` | ACME 或 Cloudflare 同步查询失败 | `provider`、`reason` |
 | `422` | `DOCKER_UNAVAILABLE` | Compose v2 或目标 Engine 不可用，或无法确认当前 Engine 与部署时的绑定一致 | `reason` |
 | `502` | `SSH_AUTH_FAILED` | SSH 用户名、密码、私钥或口令认证失败 | — |
 | `502` | `SSH_CONNECT_FAILED` | 无法建立到目标服务器的 TCP/SSH 连接 | — |
@@ -804,6 +808,60 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 校验错误沿用现有封包。预览里的阻止项复用上述原因。异步受理后的失败只更新资源状态，客户端不能将 `202` 当成已保存或已恢复。未知原因保留安全提示和操作 ID，不解析文案自动重试。
 
+### 4.10 M8 证书管理接口
+
+对应[产品 §4.10](../product/product-design.md#410-m8-证书管理)、[执行与恢复 §9.4](../architecture/architecture-design.md#94-m8-证书管理)及[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。路径省略 `/api/v1`，包括文件下载在内均执行 §2 鉴权。下文 `{id}` 为相应资源 ID，版本必须属于路径中的证书。无服务器、工作负载、部署、服务重载或通用 DNS 写入端点。
+
+#### 受理、预览与查询
+
+- 使用 §1 严格 JSON、字段及时间规则。查询和修改默认返回 `200` 与 §3 封包，新建同步资源返回 `201`。证书、版本、执行列表按创建时间及 ID 倒序，沿用 §4.9 的 `limit`、`offset` 和过滤后 `meta.total`。其余集合返回全部，Zone 查询须读完上游分页。
+- 变更请求使用 §4.9 的 `Idempotency-Key`（UUID）及去重规则，请求摘要不得泄露敏感输入。修改已有资源须提供 `revision`，无正文的删除用同名查询参数。相同请求重试返回原受理结果，不重复建单、创建 TXT 或发布。断线后 `GET /certificate-requests/{key}` 查原 `status`、`resource_id` 与 `run_id`，无受理证据时 `status=0`，不得自动重放。
+- 下表标注「预览」的操作先向同路径追加 `/preview` 发只读 POST，提交同一业务输入，不带确认凭据。按 §4.9 返回 `scope`、`warnings[]`、`blockers[]`、`expires_at` 及无阻止项时有效 10 分钟的 `confirm_token`。预览可查 Zone、解析材料，禁止写 DNS、下单或发布。确认时重提交输入和凭据，绑定修订、环境、域名、Zone、目录身份、材料摘要、版本及受影响范围。导入预览不保留明文请求。冲突须重新预览。
+- 标注「异步」的操作持久受理后返回 `202` 和 `run_id`、相应的 `resource_id`，关闭页面不取消。证书首次申请和导入返回已分配的证书 ID。执行结果以 `GET /certificate-runs/{id}` 为准，不能把受理、签发、发布和 DNS 清理视作同一结果。执行记录独立于 `/tasks`。
+- Token、导入私钥仅允许作为写入字段，经可信加密通道提交。不返回私钥、Token、密文、挑战正文、原始供应商响应、订单密钥路径或密钥包。响应、预览和执行错误只包含展示所需的脱敏字段。资源详情及下载使用 `Cache-Control: no-store`。
+
+#### 凭据、账户与全局设置
+
+| 方法与路径 | 输入与结果 |
+| --- | --- |
+| GET、POST `/cloudflare/credentials` | 列表或登记。写入 `name`、`api_token`，可选 `enabled`、`note`。返回 ID、名称、备注、启用状态、修订、最近验证时间与结果及引用数量 |
+| GET、PATCH、DELETE `/cloudflare/credentials/{id}` | 详情含引用列表。局部更新省略 Token 表示保留，提供非空值则轮换并重新核实原绑定。被引用或有待清理记录时拒绝删除 |
+| POST `/cloudflare/credentials/{id}/verify`、GET `/cloudflare/credentials/{id}/zones` | 验证凭据，或列出可见 Zone 的 `id`、`name` 和状态。单独报告有效性、可见性、写权限是否已确认，不通过创建测试记录预检 |
+| GET、POST `/certificate-accounts` | 列表或异步注册。输入 `name`、`email`、`environment`、已确认的 `terms_url`。返回账户摘要含环境、邮箱、条款地址与确认时间、状态、修订、引用数 |
+| GET `/certificate-accounts/terms?environment=…` | 从预设 CA 环境取得当前条款地址。仅 `production` 和隔离实例的 `staging`，不得由客户端指定 CA 服务地址 |
+| GET、PATCH、DELETE `/certificate-accounts/{id}` | 详情含引用。修改名称、邮箱或停用状态，需联系 CA 的更新异步执行。禁止更换环境，引用或订单未解除时禁止删除 |
+| GET、PUT `/certificate-settings` | 全局 `check_time`（上海时间 `HH:mm`）、`webhook_ids[]` 与修订。只可引用管理机已登记目的地。只读返回 `available_webhook_ids[]`、`publish_supported` 和受限原因 |
+
+#### 证书、版本和执行
+
+**申请字段。** `name`、`primary_domain`、`additional_domains[]`、可选 `directory_name`、`key_algorithm`（`ec_p256` 或 `rsa_2048`）、`account_id`、`default_credential_id`、按 Zone 覆盖的 `dns_bindings[]`（`zone_id`、`credential_id`）、`auto_renew`、`renew_before_days`（正整数）。使用产品默认值。预览列出规范域名、每项解析的 Zone、凭据 ID、预检结果与最终路径。不可输入文件或目录绝对路径。
+
+**导入字段。** 首次导入指定名称和可选目录名。材料为 `fullchain_pem` 或同时提供 `cert_pem`、`chain_pem`，二选一，另附 `private_key_pem`。沿用 §1 请求体限制。预览展示解析结果和差异，既有证书不允许改目录。不得在 URL、确认凭据或浏览器持久存储中携带材料。
+
+| 方法与路径 | 输入与结果 |
+| --- | --- |
+| GET `/certificates` | `q` 搜索名称或域名，支持 `source`、`validity`、`needs_attention`。返回证书摘要，`meta.summary` 含过滤后分页前的总数、即将过期、已过期、异常数量，允许重叠 |
+| POST `/certificates`、POST `/certificates/import` | 首次申请或导入（均预览、异步）。申请预览路径为 `/certificates/preview` |
+| GET `/certificates/{id}` | 摘要及配置、实际当前版本、目录及四个文件的绝对路径、DNS 绑定、策略、下次检查与续签窗口、最近执行及异常 |
+| POST `/certificates/{id}/configure` | 预览。修改显示名、期望域名、算法、账户、凭据绑定、开关或提前量，亦用于导入后转为 ACME 管理。省略字段保留，目录名不可改。返回新修订，不改变当前文件 |
+| POST `/certificates/{id}/check`、POST `/certificates/{id}/renew` | 异步立即检查、异步强制续签。强制续签需预览，不改变自动续签开关 |
+| POST `/certificates/{id}/import`、POST `/certificates/{id}/restore` | 预览、异步。前者导入新材料，后者指定 `version_id`，预览提示恢复后暂停自动续签 |
+| GET `/certificates/{id}/versions`、GET `/certificates/{id}/versions/{version_id}` | 版本列表、详情，含保护原因与可恢复性 |
+| GET `/certificates/{id}/versions/{version_id}/fullchain` | 仅下载公开链。成功返回 `200 application/x-pem-file` 附件 `fullchain.pem`，不带 JSON 封包。错误仍用 §3 |
+| POST `/certificates/{id}/versions/{version_id}/delete` | 预览、异步。复核版本归属与保护引用后清理 |
+| POST `/certificates/{id}/delete` | 预览、异步彻底删除。预览列出完整目录、版本和材料范围、未决项及外部依赖不可见警告。确认时另传 `confirm_directory_name` 精确匹配完整目录名。无仅移除管理或吊销模式 |
+| GET `/certificate-runs`、GET `/certificate-runs/{id}` | 按 `certificate_id`、`action`、`status`、`from`、`to` 筛选或读取执行详情 |
+| POST `/certificate-runs/{id}/retry`、POST `/certificate-runs/{id}/reconcile` | 异步，按执行修订重试允许的 `stage` 或核实未知结果。先查原订单、记录或发布证据。不得借重试改域名或重复签发，以 `run_id` 返回关联尝试 |
+
+**响应字段**
+
+- 证书摘要含 `id/name/revision/directory_name/source/primary_domain/additional_domains/current_version_id/not_after/validity/directory_state/renewal_state/cleanup_state/last_run_id/needs_attention`。
+- 详情增加 `paths`（`directory/cert/chain/fullchain/private_key` 均仅为路径）、`current_version`、`dns_bindings`、`account_id`、`key_algorithm`、`auto_renew`、`renew_before_days`、`next_check_at`、`renew_at`。无版本或无计划时相应引用、时间为 `null`。
+- 版本含 `id/number/source/domains/serial/fingerprint_sha256/issuer/key_algorithm/not_before/not_after/created_at/protected_reasons/can_restore`。
+- 执行含 `id/revision/action/trigger/status/stage/certificate_id/parent_run_id/before_version_id/after_version_id/started_at/ended_at/next_retry_at/reason/retryable_stages` 及按域名列出的阶段结果。状态值见[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。
+
+**失败语义。** 资源缺失、越权跨证书引用、输入不合法、超限分别按 §3 返回 404、404、400、413。修订、预览、幂等键、目录、占用或保护冲突用 `409 CONFLICT` 和 `reason`，有在途执行时带 `active_run_id`。同步材料校验、上游查询及本地能力错误见 §3.3。异步失败在执行详情区分 `credential_denied`、`dns_timeout`、`ca_rejected`、`invalid_material`、`path_conflict`、`publish_failed`、`cleanup_failed`、`outcome_unknown` 等原因，未知结果只能核实。平台快照沿用 §4.8 的 `can_restore`、`reason`，证书状态不兼容或无法核实时阻止恢复。
+
 ---
 
 ## 5. 待评审事项
@@ -815,3 +873,5 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 M6 HTTP API 待评审事项已全部确认，见 [§4.7](#47-m6-接口协议)。
 
 M7 备份管理接口及确认范围已确定，见 [§4.9](#49-m7-备份管理接口)。
+
+M8 证书管理接口范围已确认，见 [§4.10](#410-m8-证书管理接口)。
