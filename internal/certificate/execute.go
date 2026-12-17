@@ -44,8 +44,8 @@ func (s *Service) execute(parent context.Context, id string) {
 	if r.Status == "running" {
 		r.Status = "succeeded"
 	}
-	now = s.now()
-	r.EndedAt = &now
+	ended := s.now()
+	r.EndedAt = &ended
 	stageStatus := r.Status
 	if r.Reason == "cleanup_failed" && r.Status == "succeeded" {
 		stageStatus = "failed"
@@ -163,7 +163,7 @@ func (s *Service) perform(ctx context.Context, r *execution, progress func(strin
 		}
 		if e != nil {
 			switch result.Reason {
-			case "provider_unavailable", "dns_timeout", "rate_limited":
+			case "provider_unavailable", "dns_timeout", "dns_query_timeout", "dns_query_failed", "rate_limited":
 				r.fail(result.Reason, s.now(), result.RetryAfter)
 			case "ca_rejected", "invalid_material":
 				r.Status, r.Reason = "failed", result.Reason

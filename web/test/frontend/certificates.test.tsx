@@ -4,6 +4,16 @@ import { ApiError, makeApi } from "../../src/api";
 import { CertificatesPage } from "../../src/certificates";
 import { mockApi } from "./component-api";
 
+it.each([
+  ["dns_query_timeout", /查询超时.*53/],
+  ["dns_query_failed", /查询失败.*代理/],
+  ["dns_timeout", /生效超时.*TXT/],
+] as const)("执行详情说明 DNS 故障 %s", async (reason, message) => {
+  const api = mockApi(() => ({ id: "r1", action: "issue", status: "failed", stages: [], reason }));
+  render(<CertificatesPage api={api} refresh={0} selectedId="runs:r1" />);
+  expect((await screen.findByText(message)).className).toContain("project-warning");
+});
+
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 const fill = async (name: string, value: string) => fireEvent.change(await screen.findByLabelText(name), { target: { value } });
 const version = { id: "v3", domains: ["example.org"], fingerprint_sha256: "0123aabb", key_algorithm: "ec_p256" };

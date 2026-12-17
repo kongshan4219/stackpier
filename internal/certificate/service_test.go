@@ -46,6 +46,56 @@ func basicDefinition() Definition {
 	return Definition{ID: uuid.NewString(), Name: "example", DirectoryName: "example.org", Source: "import", PrimaryDomain: "example.org", Revision: 1, RenewBeforeDays: 15, KeyAlgorithm: "ec_p256", AdditionalDomains: []string{}, DNSBindings: []issuance.Binding{}}
 }
 
+func TestPendingChallengeAttention(t *testing.T) {
+	s := fixture(t, Options{})
+	d := basicDefinition()
+	addDefinition(t, s, d)
+	ctx := t.Context()
+	r := newRun("issue", "manual")
+	r.CertificateID, r.Definition, r.Status = &d.ID, d, "running"
+	if err := s.transaction(ctx, func(tx *sql.Tx) error { return s.insert(ctx, tx, r, "", nil) }); err != nil {
+		t.Fatal(err)
+	}
+	oid := uuid.NewString()
+	if _, err := s.db.Exec("INSERT INTO certificate_orders(id,run_id,environment,status,created_at,updated_at) VALUES(?,?,'production','active','','')", oid, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("INSERT INTO certificate_challenges(id,order_id,credential_revision,zone_id,txt_name,status,created_at,updated_at) VALUES(?,?,1,'z','name','pending','','')", uuid.NewString(), oid); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"running", "succeeded"} {
+		r.Status = status
+		if err := s.save(ctx, s.db, r); err != nil {
+			t.Fatal(err)
+		}
+		v, err := s.Detail(ctx, d.ID)
+		if err != nil || v.CleanupState != "pending" || v.NeedsAttention != (status != "running") {
+			t.Errorf("%s: cleanup=%s attention=%v err=%v", status, v.CleanupState, v.NeedsAttention, err)
+		}
+	}
+}
+
+func TestRunPreservesStart(t *testing.T) {
+	now := time.Now()
+	s := fixture(t, Options{Now: func() time.Time { now = now.Add(time.Second); return now }})
+	d := basicDefinition()
+	addDefinition(t, s, d)
+	ctx := t.Context()
+	resp, err := s.Submit(ctx, uuid.NewString(), "check", d.ID, Input{Revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt Request
+	if err := json.Unmarshal(resp.Data, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	s.execute(ctx, *receipt.RunID)
+	r, err := s.RunDetail(ctx, *receipt.RunID)
+	if err != nil || r.StartedAt == nil || r.EndedAt == nil || !r.StartedAt.Before(*r.EndedAt) {
+		t.Fatalf("start=%v end=%v err=%v", r.StartedAt, r.EndedAt, err)
+	}
+}
+
 func TestAdmissionRestartPreviewAndDailyCursor(t *testing.T) {
 	now := time.Date(2026, 8, 23, 4, 0, 0, 0, clock.Location())
 	s := fixture(t, Options{Now: func() time.Time { return now }})

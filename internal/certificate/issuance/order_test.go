@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -127,6 +128,36 @@ func TestIndependentCleanupRefusesExternalEdits(t *testing.T) {
 		t.Fatalf("unsafe cleanup %s: %v", state, err)
 	}
 }
+
+type failingDNS struct {
+	issuance.DNS
+	err error
+}
+
+func (d failingDNS) TXT(context.Context, string, cloudflare.Zone) ([]string, error) {
+	return nil, d.err
+}
+
+func TestDNSQueryFailures(t *testing.T) {
+	for reason, cause := range map[string]error{
+		"dns_query_timeout": &net.DNSError{IsTimeout: true},
+		"dns_query_failed":  &net.DNSError{Err: "private detail"},
+		"dns_timeout":       &net.DNSError{IsNotFound: true},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			f := setup(t)
+			plan := f.plan(t)
+			f.run(t, "run")
+			opts := f.p.Options()
+			opts.DNS = failingDNS{opts.DNS, cause}
+			r, err := issuance.New(f.db, f.v, opts).Issue(t.Context(), "run", plan, nil)
+			if err == nil || err.Error() != reason || r.Reason != reason || len(f.p.Records) != 0 {
+				t.Fatalf("reason=%s err=%v cleanup=%s", r.Reason, err, r.CleanupState)
+			}
+		})
+	}
+}
+
 func TestPropagationDeadlineAndOrderReuse(t *testing.T) {
 	f := setup(t)
 	plan := f.plan(t)

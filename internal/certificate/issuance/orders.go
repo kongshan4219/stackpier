@@ -24,11 +24,13 @@ import (
 )
 
 var (
-	errUnknown  = errors.New("outcome_unknown")
-	errInvalid  = errors.New("invalid_material")
-	errRejected = errors.New("ca_rejected")
-	errTimeout  = errors.New("dns_timeout")
-	errIdentity = errors.New("identity_changed")
+	errUnknown         = errors.New("outcome_unknown")
+	errInvalid         = errors.New("invalid_material")
+	errRejected        = errors.New("ca_rejected")
+	errTimeout         = errors.New("dns_timeout")
+	errDNSQueryTimeout = errors.New("dns_query_timeout")
+	errDNSQueryFailed  = errors.New("dns_query_failed")
+	errIdentity        = errors.New("identity_changed")
 )
 
 type orderData struct {
@@ -165,7 +167,8 @@ func failure(err error, now time.Time) (string, time.Time) {
 	var ca *acme.Error
 	var next time.Time
 	switch {
-	case errors.Is(err, errUnknown), errors.Is(err, errInvalid), errors.Is(err, errIdentity), errors.Is(err, errTimeout), errors.Is(err, errRejected):
+	case errors.Is(err, errUnknown), errors.Is(err, errInvalid), errors.Is(err, errIdentity), errors.Is(err, errTimeout), errors.Is(err, errRejected),
+		errors.Is(err, errDNSQueryTimeout), errors.Is(err, errDNSQueryFailed):
 		return err.Error(), next
 	case errors.As(err, &api):
 		if api.Code == apperr.CodeCertificateUnavailable {

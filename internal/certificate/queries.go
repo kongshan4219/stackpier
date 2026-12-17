@@ -152,8 +152,21 @@ func (s *Service) Detail(ctx context.Context, id string) (Certificate, error) {
 	if err != nil {
 		return v, err
 	}
-	if v.CleanupState == "pending" || v.CleanupState == "needs_review" {
+	if v.CleanupState == "needs_review" {
 		v.NeedsAttention = true
+	}
+	if v.CleanupState == "pending" {
+		// An active retry may own challenges from the original order.
+		var unattended bool
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+challengeJoin+`
+ AND c.status NOT IN ('completed','failed')
+ AND NOT EXISTS (SELECT 1 FROM certificate_runs active
+ WHERE active.certificate_id=r.certificate_id AND active.status='running'
+ AND json_extract(active.data_json,'$.OriginalID')=o.run_id))`, id).Scan(&unattended)
+		if err != nil {
+			return v, err
+		}
+		v.NeedsAttention = v.NeedsAttention || unattended
 	}
 	var last string
 	err = s.db.QueryRowContext(ctx, `SELECT id FROM certificate_runs WHERE certificate_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, id).Scan(&last)

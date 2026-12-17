@@ -861,6 +861,8 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 - 版本含 `id/number/source/domains/serial/fingerprint_sha256/issuer/key_algorithm/not_before/not_after/created_at/protected_reasons/can_restore`。
 - 执行含 `id/revision/action/trigger/status/stage/certificate_id/account_id/parent_run_id/before_version_id/after_version_id/started_at/ended_at/next_retry_at/reason/retryable_stages` 及按域名列出的 `stages`。`cleanup_state` 和 `notification_state` 分别表示清理与通知状态。状态值见[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。
 
+DNS 生效等待结束时，按最后一次检查区分查询超时 `dns_query_timeout`、其他查询失败 `dns_query_failed`、未确认全部 TXT（含无记录）`dns_timeout`。三者沿用原有重试策略，历史 `dns_timeout` 不追溯细分。运行中的原订单或其重试持有的临时 TXT 不单独触发 `needs_attention`，清理待核实和遗留待清理记录仍告警。
+
 **失败语义。** 资源缺失、越权跨证书引用、输入不合法、超限分别按 §3 返回 404、404、400、413。修订、预览、幂等键、目录、占用或保护冲突用 `409 CONFLICT` 和 `reason`，有在途执行时带 `active_run_id`。同步材料校验、上游查询及本地能力错误见 §3.3。异步失败在执行详情区分 `credential_denied`、`dns_timeout`、`ca_rejected`、`invalid_material`、`path_conflict`、`publish_failed`、`cleanup_failed`、`outcome_unknown` 等原因，未知结果只能核实。平台快照沿用 §4.8 的 `can_restore`、`reason`，证书状态不兼容或无法核实时以 `certificate_snapshot_invalid` 阻止恢复。
 
 ---

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"slices"
 	"sort"
 	"sync"
@@ -179,14 +180,26 @@ func (e *Engine) propagate(parent context.Context, g []*pending, r route) error 
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 	left := 5 * time.Minute
+	// Keep only the last observation category, never raw DNS errors or TXT values.
+	reason := errTimeout
 	for delay := 3 * time.Second; left > 0; delay = min(15*time.Second, delay*2) {
 		d := min(delay, left)
 		if err := e.opts.Wait(ctx, d); err != nil {
-			return errTimeout
+			return reason
 		}
 		left -= d
 		values, err := e.opts.DNS.TXT(ctx, g[0].name, r.zone)
+		reason = errTimeout
 		if err != nil {
+			var networkErr net.Error
+			switch {
+			case noData(err):
+				// A negative response is expected before propagation.
+			case errors.As(err, &networkErr) && networkErr.Timeout():
+				reason = errDNSQueryTimeout
+			default:
+				reason = errDNSQueryFailed
+			}
 			continue
 		}
 		ready := true
@@ -200,7 +213,7 @@ func (e *Engine) propagate(parent context.Context, g []*pending, r route) error 
 			return nil
 		}
 	}
-	return errTimeout
+	return reason
 }
 
 func (e *Engine) prepareGroups(ctx context.Context, routes map[string]route, pendingList []*pending) error {

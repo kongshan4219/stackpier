@@ -7,6 +7,8 @@
 
 ## M8 证书管理
 
+- DNS 生效阶段按最后一次检查区分查询超时（`dns_query_timeout`）、查询失败（`dns_query_failed`）和未确认全部 TXT（`dns_timeout`，兼容旧记录）。仅展示固定提示，不回显原始错误。签发中的临时 TXT 可显示清理待处理，是否告警以 `needs_attention` 为准。
+
 - 页面入口 `#/certificates`，含证书、ACME 账户、执行记录、Cloudflare 凭据和检查设置。按 [HTTP §4.10](../docs/spec/api-protocol-spec.md#410-m8-证书管理接口)、[证书路由](../internal/api/certificates.go)及[返回结构](../internal/certificate/types.go)核对。证书操作独立于服务器、工作负载和任务。
 - 修改请求用 UUID `Idempotency-Key`，已有资源带修订。预览不传确认字段，确认时重提交原输入和 `confirm_token`，彻底删除另传完整目录名。回执丢失用 `/certificate-requests/{key}` 查原结果，查不到时不自动重发。异步受理按 `run_id` 跟踪终态，未知结果只能核实。
 - 申请展示每个 Zone 的凭据和域名，详情区分下次申请配置与当前 SAN。文件操作只复制路径、下载公开链。Token 和私钥限 HTTPS 或可信回环入口，留在当前表单，禁止写入地址、浏览器持久存储、错误详情及日志。输入 Token 留空只在编辑时表示保留。
