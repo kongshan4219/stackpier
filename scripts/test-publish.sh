@@ -305,6 +305,7 @@ run_case template-workspace-notes upgrade_notes v0.7.2 '点击模板名称直接
 run_case certificate-management-notes upgrade_notes v0.8.0 '恢复历史版本会暂停自动续签'
 run_case system-settings-notes upgrade_notes v0.8.1 '在侧边栏「系统 → 系统设置」中直接查看与修改'
 run_case certificate-dns-notes upgrade_notes v0.8.2 '优先通过 Cloudflare DoH'
+run_case certificate-sync-notes upgrade_notes v0.9.0 '不会重载或重启服务'
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
 run_case missing-committed-lockfile missing_lockfile
