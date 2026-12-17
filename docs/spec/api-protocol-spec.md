@@ -16,6 +16,7 @@
   - [4.10 M8 证书管理接口](#410-m8-证书管理接口)
   - [4.11 系统设置接口](#411-系统设置接口)
   - [4.12 M9 服务器证书同步](#412-m9-服务器证书同步)
+  - [4.13 M10 Cloudflare DNS 管理接口](#413-m10-cloudflare-dns-管理接口)
 - [5. 待评审事项](#5-待评审事项)
 
 ---
@@ -100,6 +101,8 @@
 | `422` | `CERTIFICATE_INVALID` | 证书材料、信任或版本校验失败，见 [§4.10](#410-m8-证书管理接口) | `reason` |
 | `503` | `CERTIFICATE_UNAVAILABLE` | 本地存储、密钥或发布能力不可用 | `reason` |
 | `502` | `CERTIFICATE_PROVIDER_FAILED` | ACME 或 Cloudflare 同步查询失败 | `provider`、`reason` |
+| `429` | `RATE_LIMITED` | 上游服务（如 Cloudflare API）限流 | `provider`、`retry_after` |
+| `502` | `CLOUDFLARE_API_FAILED` | Cloudflare DNS 管理上游请求被拒绝或不可用 | `provider`、`reason` |
 | `422` | `DOCKER_UNAVAILABLE` | Compose v2 或目标 Engine 不可用，或无法确认当前 Engine 与部署时的绑定一致 | `reason` |
 | `502` | `SSH_AUTH_FAILED` | SSH 用户名、密码、私钥或口令认证失败 | — |
 | `502` | `SSH_CONNECT_FAILED` | 无法建立到目标服务器的 TCP/SSH 连接 | — |
@@ -828,7 +831,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | --- | --- |
 | GET、POST `/cloudflare/credentials` | 列表或登记。写入 `name`、`api_token`，可选 `enabled`、`note`。返回 ID、名称、备注、启用状态、修订、最近验证时间与结果及引用数量 |
 | GET、PATCH、DELETE `/cloudflare/credentials/{id}` | 详情含引用列表。局部更新省略 Token 表示保留，提供非空值则轮换并重新核实原绑定。被引用或有待清理记录时拒绝删除 |
-| POST `/cloudflare/credentials/{id}/verify`、GET `/cloudflare/credentials/{id}/zones` | 验证凭据，或列出可见 Zone 的 `id`、`name` 和状态。单独报告有效性、可见性、写权限是否已确认，不通过创建测试记录预检 |
+| POST `/cloudflare/credentials/{id}/verify`、GET `/cloudflare/credentials/{id}/zones` | 验证凭据，或列出可见 Zone 的 `id`、`name`、`status` 与只读 `name_servers`。单独报告有效性、可见性、写权限是否已确认，不通过创建测试记录预检 |
 | GET、POST `/certificate-accounts` | 列表或异步注册。输入 `name`、`email`、`environment`、已确认的 `terms_url`。返回账户摘要含环境、邮箱、条款地址与确认时间、状态、修订、引用数 |
 | GET `/certificate-accounts/terms?environment=…` | 从预设 CA 环境取得当前条款地址。仅 `production` 和隔离实例的 `staging`，不得由客户端指定 CA 服务地址 |
 | GET、PATCH、DELETE `/certificate-accounts/{id}` | 详情含引用。修改名称、邮箱或停用状态，需联系 CA 的更新异步执行。禁止更换环境，引用或订单未解除时禁止删除 |
@@ -911,6 +914,69 @@ DNS 生效等待结束时，按最后一次检查区分查询超时 `dns_query_t
 
 ---
 
+### 4.13 M10 Cloudflare DNS 管理接口
+
+路径省略 `/api/v1`。继承 §1–3 的主密钥鉴权、严格 JSON 解码、统一封包、上海时区时间与 `Cache-Control: no-store`。凭据管理与可见 Zone 列表直接复用 §4.10 的 `/cloudflare/credentials` 与 `/cloudflare/credentials/{id}/zones`。下表 `Z` 表示 `/cloudflare/credentials/{id}/zones/{zone_id}`，`R` 表示 `Z/records`。所有接口均实时直连 Cloudflare，无本地记录缓存或异步任务队列。
+
+| 方法与路径 | 查询参数 / 请求体 | 成功响应 |
+| --- | --- | --- |
+| `GET R` | 可选 `type`（大写记录类型，如 `A`、`TXT`）、`q`（按名称、内容、备注不区分大小写子串匹配） | `200`，`data` 为 DNS 记录数组，`meta` 含 `total`、`zone`（`id`、`name`、`status`、`name_servers`） |
+| `POST R` | JSON 记录创建输入（见下表） | `201`，`data` 为新建的 DNS 记录对象 |
+| `PATCH R/{record_id}` | JSON 记录更新输入：支持全字段更新或仅含 `proxied`（行内快捷切换代理）；可选 `expected_modified_on` 乐观并发保护 | `200`，`data` 为更新后的 DNS 记录对象 |
+| `DELETE R/{record_id}` | 可选查询参数 `expected_modified_on`（RFC 3339 时间字符串） | `200`，`{"data": {"deleted": true}}` |
+
+**响应记录对象（`DNSRecord`）**
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `string` | Cloudflare DNS 记录 ID |
+| `zone_id` | `string` | 所属 Zone ID |
+| `zone_name` | `string` | 所属 Zone 域名（小写无末尾根点） |
+| `type` | `string` | 记录类型（如 `A`、`AAAA`、`CNAME`、`TXT`、`MX`、`NS`、`CAA`、`SRV` 或其他既有类型） |
+| `name` | `string` | 规范化完整记录名（小写无末尾根点，如 `example.com`、`www.example.com`） |
+| `content` | `string` | 展示与常规类型使用的记录内容 |
+| `ttl` | `int` | TTL 秒数，`1` 表示自动 |
+| `proxied` | `bool` | 是否启用 Cloudflare 代理 |
+| `proxiable` | `bool` | Cloudflare 是否允许代理该记录 |
+| `priority` | `int \| null` | `MX` 优先级（0–65535）；非适用类型省略或为 `null` |
+| `data` | `object \| null` | 结构化数据：`CAA` 为 `{flags, tag, value}`，`SRV` 为 `{priority, weight, port, target}`；其余类型省略或为 `null` |
+| `comment` | `string` | 备注（可为空字符串） |
+| `editable` | `bool` | 类型属于首期可编辑集合（`A/AAAA/CNAME/TXT/MX/NS/CAA/SRV`）且未受保护时为 `true` |
+| `protected` | `bool` | 是否受本地保护（如正在进行证书 DNS-01 验证的记录） |
+| `protected_reason` | `string` | 受保护原因（如 `acme_challenge_active`），无保护时省略 |
+| `created_on` | `string \| null` | 创建时间（上海时区 RFC 3339） |
+| `modified_on` | `string \| null` | 最近修改时间（上海时区 RFC 3339） |
+
+**可编辑记录输入与校验规则**
+
+- **支持创建与编辑的 8 种类型**：`A`、`AAAA`、`CNAME`、`TXT`、`MX`、`NS`、`CAA`、`SRV`。对其他既有类型（`editable=false`）发起 `PATCH` 或 `DELETE` 一律返回 `400 VALIDATION_ERROR`（`details.reason = "unsupported_record_type"`），禁止改写或误删非支持结构化记录。
+- **`name`**：必填。允许 `@`（表示 Zone 根域）、相对子域名（自动追加 `.<zone_name>`）或已归属当前 Zone 的 FQDN（允许末尾根点并自动去除）；拒绝空值、空白、越出当前 Zone 的其他域名或非法字符。
+- **`ttl`**：`1`（自动）或 `60`–`86400` 整数（创建省略时默认 `1`）；当 `proxied=true` 时服务端强制规范为 `1`。
+- **`proxied`**：仅允许在 `A`、`AAAA`、`CNAME` 类型设为 `true`；对 `TXT`/`MX`/`NS`/`CAA`/`SRV` 提交 `proxied=true`，或对 Cloudflare 标记 `proxiable=false` 的记录开启代理，返回 `400 VALIDATION_ERROR`（`details.reason = "not_proxiable"`）。
+- **类型专属字段**：
+  - `A`：必填合法 IPv4 地址；`AAAA`：必填合法 IPv6 地址；
+  - `CNAME`、`NS`：必填非空主机名（拒绝 IP 与非法空白）；
+  - `TXT`：必填非空文本内容（单条不超过 2048 字节）；
+  - `MX`：必填非空邮件主机名 `content` 与整数 `priority`（`0`–`65535`）；
+  - `CAA`：必填 `data` 对象，含 `flags`（`0`–`255`）、非空 `tag`（如 `issue`、`issuewild`、`iodef`）与 `value`；
+  - `SRV`：必填 `data` 对象，含 `priority`（`0`–`65535`）、`weight`（`0`–`65535`）、`port`（`0`–`65535`）与非空 `target`。
+- **`PATCH` 两种调用形态**：
+  1. **行内快捷代理切换**：仅提交 `{"proxied": true|false}`（可附 `expected_modified_on`），服务端先回读记录核验类型、`proxiable` 与保护状态，保留原 `name`/`content`/`comment`，开启代理时 `ttl=1`。
+  2. **完整记录编辑**：可更新 `name`、`content`、`ttl`、`proxied`、`priority`、`data`、`comment`（不允许跨类型更改 `type`；若传入 `type` 须与原记录一致，否则返回 `400 VALIDATION_ERROR`）。
+- **快捷 IP 填充来源**：控制台复用既有 `GET /api/v1/servers` 获取已登记服务器列表及其 `host` 字段，仅在前端筛选合法 IPv4 / IPv6 地址供 `A` / `AAAA` 表单快速填入，后端不新增服务器-DNS 绑定接口。
+
+**错误与安全语义**
+
+- `400 VALIDATION_ERROR`：未知查询参数、非法 `zone_id`/`record_id`、非法记录类型或字段值、`not_proxiable`、`unsupported_record_type`、`type_immutable`；上游因参数规则拒绝时返回 `details.reason = "provider_rejected"`。
+- `404 NOT_FOUND`：凭据不存在、Zone 对该凭据不可见或不存在、记录不存在。
+- `409 CONFLICT`：`details.reason` 区分 `acme_challenge_active`（活跃证书 DNS-01 验证 TXT 禁止改删）、`record_changed`（`expected_modified_on` 与 Cloudflare 当前记录不一致）、`record_conflict`（Cloudflare 报告重复记录或同名 CNAME 冲突）、`system_busy`（系统更新或回滚期间暂停写入）。
+- `429 RATE_LIMITED`：Cloudflare 限流，`details` 含 `provider: "cloudflare"` 及可选 `retry_after`（RFC 3339 时间字符串）。
+- `502 CLOUDFLARE_API_FAILED`：`details` 含 `provider: "cloudflare"` 与 `reason`（`credential_denied` 表示凭据停用或缺少 Zone/DNS 权限；`provider_unavailable` 表示上游不可达、超时或异常响应）。
+- `503 CERTIFICATE_UNAVAILABLE`：本地密钥不可用导致凭据无法解密（`details.reason = "key_unavailable"`）。
+- 所有错误与响应均不得透传 API Token、密文或 Cloudflare 原始错误文本。
+
+---
+
 ## 5. 待评审事项
 
 系统更新、更新服务自更新与本机备份管理已确认，见 §4.8。
@@ -924,3 +990,5 @@ M7 备份管理接口及确认范围已确定，见 [§4.9](#49-m7-备份管理�
 M8 证书管理接口范围已确认，见 [§4.10](#410-m8-证书管理接口)。
 
 M9 同步接口见 [§4.12](#412-m9-服务器证书同步)。
+
+M10 Cloudflare DNS 管理接口已确认，见 [§4.13](#413-m10-cloudflare-dns-管理接口)。

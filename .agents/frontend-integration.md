@@ -5,6 +5,15 @@
 - 本说明供 `web/` 的 API 客户端、状态管理、表单和前后端联调共用。前端命令见 [Web README](../web/README.md)。当前工作负载使用项目模板版本、部署预览和实例目录模型。历史版本的验收结果见 [M5 Linux 验收记录](../docs/acceptance/m5-linux-verification.md)。
 - 按目标后端版本核对 [HTTP 协议](../docs/spec/api-protocol-spec.md)、[配置与状态](../docs/spec/data-model-spec.md)、[负载字段与远端限制](../docs/spec/remote-runtime-spec.md)、[验收场景](../docs/acceptance/acceptance-spec.md)及 [API 实现](../internal/api/)。遇到未提供的能力，将其列为待确认项，避免用模拟成功代替后端结果。
 
+## M10 Cloudflare DNS 管理
+
+- 侧边栏「资源与任务」提供 `#/dns` 入口（页签含「域名解析」和「Cloudflare 凭据」），复用 `/cloudflare/credentials` 与 `/cloudflare/credentials/{id}/zones`（含只读 `name_servers`）以及既有凭据维护组件。按[产品 §4.12](../docs/product/product-design.md#412-m10-cloudflare-dns-管理)与[HTTP §4.13](../docs/spec/api-protocol-spec.md#413-m10-cloudflare-dns-管理接口)对接。
+- DNS 记录实时查询 `GET /cloudflare/credentials/{id}/zones/{zone_id}/records`（支持 `type` 与 `q`），创建用 `POST`，编辑与行内小黄云切换均用 `PATCH`，删除用 `DELETE`。修改和删除随请求附带当前记录的 `modified_on` 作为 `expected_modified_on`，遇 `409 CONFLICT`（`reason=record_changed`）提示记录已被外部更新并引导刷新。
+- 仅 `editable=true`（`A/AAAA/CNAME/TXT/MX/NS/CAA/SRV` 且 `protected=false`）的记录允许编辑与删除。`protected=true`（`protected_reason=acme_challenge_active`）显示「证书验证中」并禁用改删；其余非支持类型标注只读并禁用改删。
+- 代理（小黄云）开关同时支持在列表行内一键切换（仅发 `{"proxied": ..., "expected_modified_on": ...}`）与在编辑弹窗内随表单保存；仅 `A`/`AAAA`/`CNAME` 且 `proxiable=true` 且未受保护时允许切换，开启代理时 TTL 自动固定为 `1`（自动）。
+- 新增/编辑 `A` / `AAAA` 记录时可读取 `GET /servers`，仅筛选合法 IPv4 / IPv6 的 `host` 供快捷填入，不建立任何服务器绑定关系。
+- 上游权限错误返回 `502 CLOUDFLARE_API_FAILED`（`reason=credential_denied`），限流返回 `429 RATE_LIMITED`（可含 `retry_after`），不会触发主密钥失效登出。
+
 ## M9 服务器证书同步
 
 - 入口与行为见[产品 §4.11](../docs/product/product-design.md#411-m9-服务器证书同步)，按[HTTP §4.12](../docs/spec/api-protocol-spec.md#412-m9-服务器证书同步)和[数据 §5.6](../docs/spec/data-model-spec.md#56-m9-服务器证书同步)区分本地执行、远端任务和自动开关。前端从关系响应复制目标路径，不自行拼接。任务详情不假定有工作负载。

@@ -38,8 +38,10 @@
 | 证书同步关系 | `Certificate Sync Target` | 授权将一张证书的当前版本同步到一台已登记服务器，包含自动同步选择。 | 不指代工作负载或证书使用方。 |
 | 证书同步任务 | `Certificate Sync Task` | 针对一条关系的一次远端同步或只读核实，关联服务器任务记录。 | 与管理机的证书执行记录分开。 |
 | ACME 账户 | `ACME Account` | 在指定 CA 环境登记、用于授权签发请求的身份。 | 账户私钥与每个订单的证书私钥分开。 |
-| Cloudflare 凭据 | `Cloudflare Credential` | 由管理机保管、可独立引用和轮换的 Cloudflare API Token。 | 与 ACME 账户、StackPier 登录主密钥区分。 |
-| DNS 绑定 | `DNS Binding` | 一张证书对一个权威区域（Zone）及其 Cloudflare 凭据的明确选择。 | 与临时 DNS-01 挑战记录区分。 |
+| Cloudflare 凭据 | `Cloudflare Credential` | 由管理机保管、可独立引用和轮换的 Cloudflare API Token，供证书 DNS-01 验证与 DNS 记录管理共用。 | 与 ACME 账户、StackPier 登录主密钥区分。 |
+| DNS 区域 | `DNS Zone` | 托管在 Cloudflare、通过 Cloudflare 凭据可见的权威域名区域，包含 Zone ID、域名、状态及权威域名服务器。 | 不在本地缓存或替代 Cloudflare 权威状态。 |
+| DNS 记录 | `DNS Record` | 归属于某个 Cloudflare Zone 的单条解析记录（如 `A`、`AAAA`、`CNAME`、`TXT`、`MX`、`NS`、`CAA`、`SRV` 等）。 | 与证书的持久化 `DNS Binding` 区分。 |
+| DNS 绑定 | `DNS Binding` | 一张证书对一个权威区域（Zone）及其 Cloudflare 凭据的明确选择。 | 与临时 DNS-01 挑战记录及通用 `DNS Record` 区分。 |
 | 监控样本 | `MetricSample` | 单次对某台服务器采集得到的资源占用快照（CPU、负载、内存、磁盘、网络速率与运行时长），按时间序列持久化于 SQLite。 | 不指工作负载的运行状态同步记录。 |
 | 连通探测 | `Probe` | 对指定服务器发起的同步 SSH 连通检查，采集主机基础信息（OS、架构、CPU 核数、内存总量）与运行能力标记（`sudo` / `systemd` / `docker_compose`）。 | 不指后台周期性的监控样本采集。 |
 | 主密钥 | `MasterKey` | 配置于 JSON 配置文件并同步至 SQLite 的服务端密钥，在无用户管理模式下直接作为 HTTP API 的 Bearer Token 使用。 | 不称「管理员密码」或「加密密钥」，不用于证书材料加解密。 |

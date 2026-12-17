@@ -1,6 +1,6 @@
 # StackPier 系统架构设计
 
-> Go 模块化单体、SQLite 和纯 SSH/SFTP。§1–8 描述 M0–M5 基线。M6 的职责与执行顺序见 [§9.1](#91-m6-部署方案)，M7 备份管理见 [§9.3](#93-m7-备份管理)，M8 证书管理见 [§9.4](#94-m8-证书管理)。
+> Go 模块化单体、SQLite 和纯 SSH/SFTP。§1–8 描述 M0–M5 基线。M6 的职责与执行顺序见 [§9.1](#91-m6-部署方案)，M7 备份管理见 [§9.3](#93-m7-备份管理)，M8 证书管理见 [§9.4](#94-m8-证书管理)，M9 服务器证书同步见 [§9.5](#95-m9-服务器证书同步)，M10 Cloudflare DNS 管理见 [§9.6](#96-m10-cloudflare-dns-管理)。
 
 本文定义 StackPier 后端的模块职责边界、状态所有权、进程生命周期、远端执行机制、存储与并发调度架构及关键架构决定。用户可见行为与需求见[产品设计](../product/product-design.md)；API、数据模型与远端落盘格式见 [`docs/spec/`](../spec/api-protocol-spec.md)；通过标准见[验收与测试](../acceptance/acceptance-spec.md)；术语见[术语表](../glossary.md)。
 
@@ -20,6 +20,7 @@
   - [9.3 M7 备份管理](#93-m7-备份管理)
   - [9.4 M8 证书管理](#94-m8-证书管理)
   - [9.5 M9 服务器证书同步](#95-m9-服务器证书同步)
+  - [9.6 M10 Cloudflare DNS 管理](#96-m10-cloudflare-dns-管理)
 - [10. 待评审事项](#10-待评审事项)
 
 ---
@@ -457,7 +458,7 @@ Webhook 仅允许管理员在主机配置中登记的 HTTPS 目的地。计划�
 | `internal/certificate` | 证书定义、受理与确认、执行记录、恢复、调度和通知 |
 | `internal/certificate/issuance` | ACME 账户与订单、Zone 预检、挑战编排及记录清理 |
 | `internal/certificate/material` | 证书和密钥校验、密文与版本、目录切换及文件操作恢复 |
-| `internal/cloudflare` | 多凭据、Zone 与记录操作，独立于证书业务，不依赖未来 DNS 模块 |
+| `internal/cloudflare` | 多凭据、Zone 与通用/验证 DNS 记录操作，由装配层统一创建并注入给证书与 DNS 模块 |
 | `internal/store` | 复用 SQLite 连接与迁移机制。持久化资源、引用、执行、文件操作和调度进度 |
 | `internal/api`、`internal/auth`、Web | 现有鉴权、请求校验、资源操作、结果查询和界面。敏感输入只写 |
 | `internal/clock`、`internal/schedule`、装配入口 | 时间计算、并发限制、更新准入、启动恢复、停止顺序与受控通知适配 |
@@ -472,7 +473,7 @@ Webhook 仅允许管理员在主机配置中登记的 HTTPS 目的地。计划�
 
 控制台区分「Token 有效」「可见指定 Zone」「具备所需 DNS 操作权限」。验证 Token 或只读列举 Zone 不能证明可写。建议为所需 Zone 单独授权 Zone 读取和 DNS 记录读写。凭据被引用或尚有清理任务时禁止删除。轮换后复核原 Zone 身份和可访问性，权限不足时阻止新写入，标明哪些验证记录尚待处理。
 
-证书模块决定写什么 TXT、等待多久以及何时清理。后续 DNS 管理复用客户端与凭据，不从证书模块读取密钥，不直接修改仍在验证的记录。本期不提供通用 DNS 写入界面或对外通用记录写接口。
+证书模块决定写什么 TXT、等待多久以及何时清理。M10 DNS 管理复用 `internal/cloudflare` 凭据与客户端，不从证书模块读取密钥，不直接修改仍在验证的记录，详见 [§9.6](#96-m10-cloudflare-dns-管理)。
 
 ##### 从域名到 Zone
 
@@ -579,6 +580,32 @@ Webhook 仅允许管理员在主机配置中登记的 HTTPS 目的地。计划�
 
 **授权和恢复。** 绑定服务器 ID、端点、登录身份、已信任主机指纹和规范化根路径。端点或身份变化不得静默转移授权，受理变更前解除关系；同一身份轮换登录密钥不得复用过期连接。同步与服务器删除、证书彻底删除、更新及恢复的空闲门禁双向互斥。恢复平台快照后冻结旧写入和自动待办，先重核目标归属、当前版本和授权，显式重新确认后才能再发送私钥。常规重启不清除已授权的有效待办。
 
+---
+
+### 9.6 M10 Cloudflare DNS 管理
+
+范围见[产品 §4.12](../product/product-design.md#412-m10-cloudflare-dns-管理)，接口见[HTTP §4.13](../spec/api-protocol-spec.md#413-m10-cloudflare-dns-管理接口)，验收见[验收 §4.9](../acceptance/acceptance-spec.md#49-m10-cloudflare-dns-管理)。
+
+#### 模块边界与凭据所有权
+
+| 模块 | M10 承担的职责 |
+| --- | --- |
+| `internal/cloudflare` | 持有凭据台账 `Credentials`、每凭据并发限流（每凭据至多 2 路在途上游请求）及封装后的 SDK v7 客户端。新增通用 DNS 记录查询、创建、编辑、更新与删除方法，保留 M8 证书专用的 `CreateTXT`/`Records`/`Get`/`Delete` 语义不变；将 Cloudflare SDK 数值错误码映射为脱敏结构化错误，绝不透传上游错误原文或 Token。 |
+| `internal/dns` | 承载 DNS 管理业务编排：输入校验与记录名规范化（`@`、相对子域名、FQDN）、八类可编辑类型约束与非支持类型只读拦截、活跃 ACME 挑战只读查询与写入保护、`expected_modified_on` 乐观并发核对、写操作写入门禁（`updates.EnterBackup`）与凭据写权限确认（`Credentials.ConfirmWrite`）。 |
+| `cmd/stackpier` | 将 `cloudflare.Credentials` 的构造提升至装配层（使用同一 `db`、证书材料密钥库 `Secrets` 与受控传输层），同时注入 `certificate` 与 `dns` 服务，消除 `dns` 对 `certificate` 业务的反向依赖。 |
+| `internal/api` 与 Web | 注册 `/api/v1/cloudflare/credentials/{id}/zones/{zone_id}/records` 路由并执行严格 JSON 解码与 `Cache-Control: no-store`；前端新增 `#/dns` 页面，复用既有凭据管理组件与服务器列表只读接口提供 IP 快捷填充。 |
+
+#### 无状态直连、保护与并发控制
+
+1. **无本地持久化副本。** M10 不新增 SQLite 表、不修改数据库结构版本，不缓存 Zone 或 DNS 记录，不对升级、平台快照恢复或手动回滚引入新代际兼容壁垒。所有列表、查询与变更均直接面向 Cloudflare API，受单请求超时（20 秒）和 `context.Context` 取消约束。
+2. **活跃 ACME 挑战只读互查。** `internal/dns` 通过只读 SQLite 查询读取 `certificate_challenges` 中 `zone_id = ? AND status NOT IN ('completed','failed')` 的记录。列表与单条查询均据此计算 `protected` 与 `protected_reason = "acme_challenge_active"`：优先按非空 `record_id` 精确匹配；当挑战处于尚未落回 `record_id` 的中间态时，按 `type == "TXT"`、规范化名称匹配 `txt_name` 且归属操作备注匹配（或该名称存在未决未知 ID 挑战）一并保护。执行编辑、代理切换或删除前必须重新回读目标记录并复核保护集合，命中时拒绝写入并返回 `409 CONFLICT`。
+3. **写前核验与并发防覆盖。**
+   - `PATCH` / `PUT` / `DELETE` 执行前先向 Cloudflare 按 `(zone_id, record_id)` 回读当前记录，确认记录存在、属于受支持的可编辑类型且不受 ACME 挑战保护；若调用方提供 `expected_modified_on` 且与当前记录 `modified_on` 不一致，立即返回 `409 CONFLICT`（`reason = "record_changed"`），不发出覆盖写请求。
+   - 列表行内快捷切换代理状态走 `PATCH` 局部更新（仅修改 `proxied`，开启时将 TTL 规范为 `1` 自动，且要求记录类型为 `A`/`AAAA`/`CNAME` 且 `proxiable == true`）。
+   - 所有写操作遵循全局系统更新门禁（`EnterBackup`），管理端切换升级或手动回滚期间拒绝新的 DNS 写操作；不在 SQLite 写事务内发起任何网络请求。
+   - 外部写入请求禁用 SDK 自动重试（`WithMaxRetries(0)`），避免超时造成重复创建。
+4. **安全与脱敏。** 凭据解密与客户端构造完全留在 `internal/cloudflare`，Token 与上游原始响应正文绝不进入日志、错误消息、HTTP 响应或前端状态。上游 `401/403` 映射为 `502 CLOUDFLARE_API_FAILED`（`reason = "credential_denied"`），避免与管理端主密钥 `401 UNAUTHORIZED` 混淆；上游 `429` 映射为 `429 RATE_LIMITED` 并携带 `retry_after`；上游明确的记录冲突（如重复记录、CNAME 与同主机名冲突）仅凭 Cloudflare 结构化数值错误码映射为 `409 CONFLICT`（`reason = "record_conflict"`），未知上游错误一律返回脱敏通用提示。
+
 ## 10. 待评审事项
 
 系统更新、更新服务自更新与本机备份管理已确认，见 §9.2。
@@ -592,3 +619,5 @@ M7 备份管理架构及相关技术决定已确认，见 [§9.3](#93-m7-备份�
 M8 证书管理架构已确认，见 [§9.4](#94-m8-证书管理)。
 
 M9 职责和恢复边界见 [§9.5](#95-m9-服务器证书同步)。
+
+M10 模块边界、无状态直连与保护机制已确认，见 [§9.6](#96-m10-cloudflare-dns-管理)。

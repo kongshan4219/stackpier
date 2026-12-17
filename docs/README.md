@@ -20,6 +20,7 @@
 | 查阅 M7 备份管理 | [定稿总览](product/product-design.md#49-m7-备份管理)、[架构 §9.3](architecture/architecture-design.md#93-m7-备份管理)、[HTTP §4.9](spec/api-protocol-spec.md#49-m7-备份管理接口)、[数据模型 §5.4](spec/data-model-spec.md#54-m7-业务备份)、[远端运行时 §3.7](spec/remote-runtime-spec.md#37-m7-备份与首次恢复)、[验收 §4.6](acceptance/acceptance-spec.md#46-m7-备份管理)、[实测记录](acceptance/m7-final-verification.md)、[现有服务与 svrctl 接替](acceptance/m7-svrctl-transition.md)。 |
 | 查阅 M8 证书管理 | [产品 §4.10](product/product-design.md#410-m8-证书管理)、[架构 §9.4](architecture/architecture-design.md#94-m8-证书管理)、[HTTP §4.10](spec/api-protocol-spec.md#410-m8-证书管理接口)、[数据模型 §5.5](spec/data-model-spec.md#55-m8-证书与凭据)、[验收 §4.7](acceptance/acceptance-spec.md#47-m8-证书管理)、[实测记录](acceptance/m8-final-verification.md)。管理机发布到固定目录，各服务自行复制。 |
 | 查阅 M9 服务器证书同步 | [产品 §4.11](product/product-design.md#411-m9-服务器证书同步)、[架构 §9.5](architecture/architecture-design.md#95-m9-服务器证书同步)、[HTTP §4.12](spec/api-protocol-spec.md#412-m9-服务器证书同步)、[数据 §5.6](spec/data-model-spec.md#56-m9-服务器证书同步)、[远端 §2.4](spec/remote-runtime-spec.md#24-m9-目标机证书目录)、[验收 §4.8](acceptance/acceptance-spec.md#48-m9-服务器证书同步)。 |
+| 查阅 M10 Cloudflare DNS 管理 | [产品 §4.12](product/product-design.md#412-m10-cloudflare-dns-管理)、[架构 §9.6](architecture/architecture-design.md#96-m10-cloudflare-dns-管理)、[HTTP §4.13](spec/api-protocol-spec.md#413-m10-cloudflare-dns-管理接口)、[验收 §4.9](acceptance/acceptance-spec.md#49-m10-cloudflare-dns-管理)。复用 Cloudflare 凭据，直连无状态管理。 |
 | 确认模块边界、状态所有权、执行/存储/并发机制与架构决定 | [系统架构设计](architecture/architecture-design.md) |
 | 查阅 HTTP 端点与错误码 / 配置与 SQLite Schema / 远端落盘格式 | [API 协议规范](spec/api-protocol-spec.md)、[数据模型规范](spec/data-model-spec.md)、[远端运行时规范](spec/remote-runtime-spec.md) |
 | 设计测试、核对发布门槛或执行里程碑验收 | [验收与测试规范](acceptance/acceptance-spec.md) |
@@ -45,7 +46,7 @@
 | [API 协议规范](spec/api-protocol-spec.md) | 规范 | HTTP `/api/v1` 协议、Bearer Token 鉴权、统一响应/错误封包、错误码表与全部端点 DTO。 |
 | [数据模型规范](spec/data-model-spec.md) | 规范 | JSON 配置文件、SQLite 参数与迁移、数据表 Schema、状态枚举与流转、本地成品、备份与证书存储布局。 |
 | [远端运行时规范](spec/remote-runtime-spec.md) | 规范 | 目标机前提与能力探测输出、受管命名空间与路径约束、四类 Workload 落盘与控制合同、服务器证书同步、主机探针采样口径。 |
-| [验收与测试规范](acceptance/acceptance-spec.md) | 验收 | 测试分层与隔离策略、里程碑发布门槛、P0、M6–M9 验收矩阵 `AT-*`/`AR-*`/`SEC-*`。 |
+| [验收与测试规范](acceptance/acceptance-spec.md) | 验收 | 测试分层与隔离策略、里程碑发布门槛、P0、M6–M10 验收矩阵 `AT-*`/`AR-*`/`SEC-*`。 |
 
 ## 文档约定
 
@@ -71,8 +72,8 @@
 | 前缀 | 含义 | 定义位置 |
 | --- | --- | --- |
 | `WF-01`–`WF-06` | 核心端到端工作流 | [产品设计 §3](product/product-design.md#3-核心闭环与端到端使用场景) |
-| `SYS` `SRV` `MON` `ART` `WKL` `TSK` `CERT` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
-| `M0`–`M9` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
+| `SYS` `SRV` `MON` `ART` `WKL` `TSK` `CERT` `DNS` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
+| `M0`–`M10` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
 | `D01`–`D28` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
 | `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 
