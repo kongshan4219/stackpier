@@ -50,11 +50,16 @@ func resolve(root, raw string) (string, error) {
 }
 
 func (i installation) config(file string) (config, error) {
-	cfg := config{Listen: ":8080", Data: "data", DB: "data/stackpier.db", Artifacts: "data/artifacts"}
 	b, err := os.ReadFile(file)
 	if err != nil {
-		return cfg, err
+		return config{}, err
 	}
+	return i.configBytes(b)
+}
+
+func (i installation) configBytes(b []byte) (config, error) {
+	cfg := config{Listen: ":8080", Data: "data", DB: "data/stackpier.db", Artifacts: "data/artifacts"}
+	var err error
 	if err = json.Unmarshal(b, &cfg); err != nil {
 		return cfg, err
 	}

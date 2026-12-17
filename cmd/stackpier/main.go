@@ -221,6 +221,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	workloads.Operations.SetBackupLibrary(library)
 	backups := backup.NewController(db, library, cfg, workloads.Operations)
 	updates := api.NewSystemUpdates(db, filepath.Dir(opts.configPath))
+	systemSettings := api.NewSystemSettings(opts.configPath, cfg, updates, logger)
 	backups.EnterBackup = updates.EnterBackup
 	certOpts := certificateOptions(cfg, opts.certificateOptions)
 	certOpts.Enter = updates.EnterBackup
@@ -260,6 +261,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	}
 	defer stopTasks()
 	handler := api.NewManagementRouter(db, cfg.MasterKey, logger, func(mux *http.ServeMux) {
+		api.RegisterSystemSettingsRoutes(mux, systemSettings)
 		api.RegisterCertificateRoutes(mux, certificates)
 		api.RegisterServerRoutes(mux, serverSvc)
 		api.RegisterMetricsRoutes(mux, monitorSvc)

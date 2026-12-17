@@ -23,6 +23,13 @@
 - 大文件按流处理。下载保持 Bearer 请求头，不能将主密钥写入 URL、日志、持久化状态或错误提示。浏览器不支持大文件流式写入时明确提示限制，禁止把整个大归档读入内存。不提供备份加密或密钥管理入口。计划启用、立即备份和下载前说明保存范围和明文风险。完整灾备包特别提示环境变量、密码和令牌，列出目的地，不展示具体值。
 - 清理、保护、删除与回滚页面列出保留或阻止原因。同步目录只显示本地写入状态。预览凭据失效后保留表单并重新预览。首次写入 M7 业务状态后，按服务端返回的 `can_restore` 和 `reason` 禁用 M6 手动回滚并提示原因。未知原因使用安全文案。
 
+## 系统设置
+
+- 侧边栏「系统」区域在「系统更新」上方提供 `#/system-settings` 入口，对接 [HTTP API §4.11](../docs/spec/api-protocol-spec.md#411-系统设置接口)。进入页面读取 `GET /system/settings`，展示只读基础路径（`config_path`、`data_dir`、`db_path`）与全量可编辑配置（`listen_addr`、监控与探测、部署与任务、模板/备份存储路径、`backup_limits`、`backup_destinations`、`backup_webhooks`）。
+- 提交修改使用 `PUT /system/settings`，携带 `revision`、`restart` 与 `settings`。修改 `listen_addr`、`artifact_dir`、`workload_backup_dir` 或勾选重启生效前须二次确认。
+- 访问密钥不回显当前明文，仅显示配置与待生效状态；通过独立确认弹窗调用 `POST /system/settings/master-key` 更换（支持客户端生成 64 位随机十六进制密钥，不写入 URL、持久存储或日志）。
+- 当 `restart_required=true` 且 `can_restart=true` 时提供「立即重启服务生效」调用 `POST /system/settings/restart`；重启受理（`202`）后仅轮询 `GET /system/settings` 跟踪 `last_operation`，断线期间自动重连、不自动重发写请求。若本次重启修改了 `master_key` 或 `listen_addr`，提示用户使用新密钥重新验证或同步调整反向代理上游。
+
 ## 系统更新
 
 - `#/system-update` 使用[HTTP API §4.8](../docs/spec/api-protocol-spec.md#48-系统更新)。主密钥只发送给本站 API。进入或刷新页面时读取 `GET /system/update`，自动请求一次 `GET /system/update/latest` 显示最新正式版说明。「检查更新」可手动刷新或重试。升级、回滚和核实提交回执期间只轮询本机状态。

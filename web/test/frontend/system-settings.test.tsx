@@ -1,0 +1,214 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { expect, it } from "vitest";
+import { SystemSettingsPage } from "../../src/system-settings";
+import { mockApi } from "./component-api";
+
+function makePayload(overrides: Record<string, unknown> = {}) {
+  return {
+    config_path: "/opt/stackpier-server/config.json",
+    mode: "managed",
+    can_write: true,
+    can_restart: true,
+    revision: "rev-001",
+    restart_required: false,
+    pending_fields: [],
+    master_key_configured: true,
+    master_key_changed_pending: false,
+    readonly: {
+      data_dir: "./data",
+      data_dir_resolved: "/opt/stackpier-server/data",
+      db_path: "./data/stackpier.db",
+      db_path_resolved: "/opt/stackpier-server/data/stackpier.db",
+      artifact_dir_resolved: "/opt/stackpier-server/data/artifacts",
+    },
+    settings: {
+      listen_addr: "127.0.0.1:8080",
+      artifact_dir: "./data/artifacts",
+      max_artifact_size_bytes: 1073741824,
+      monitor_default_interval_sec: 30,
+      monitor_retention_days: 7,
+      deploy_timeout_sec: 1800,
+      compose_wait_timeout_sec: 120,
+      probe_timeout_sec: 10,
+      task_max_concurrency: 4,
+      task_output_max_bytes: 524288,
+      workload_backup_dir: "/opt/stackpier-server/workload-backups",
+      backup_destinations: [],
+      backup_webhooks: [],
+      backup_limits: {
+        fetch_concurrency: 2,
+        destination_concurrency: 1,
+        min_free_bytes: 1073741824,
+        max_item_bytes: 4294967296,
+        max_entries: 100000,
+        export_timeout_sec: 3600,
+        no_progress_timeout_sec: 120,
+      },
+    },
+    defaults: {
+      min_max_artifact_size_bytes: 1024,
+      min_monitor_interval_sec: 5,
+      min_monitor_retention_days: 1,
+      min_probe_timeout_sec: 1,
+      min_task_max_concurrency: 1,
+      min_task_output_max_bytes: 4096,
+      min_master_key_length: 16,
+      backup_limits: {
+        fetch_concurrency: 2,
+        destination_concurrency: 1,
+        min_free_bytes: 1073741824,
+        max_item_bytes: 4294967296,
+        max_entries: 100000,
+        export_timeout_sec: 3600,
+        no_progress_timeout_sec: 120,
+      },
+    },
+    last_operation: null,
+    ...overrides,
+  };
+}
+
+it("加载系统设置展示只读路径，不回显密钥，修改常规参数可直接保存", async () => {
+  const puts: unknown[] = [];
+  const api = mockApi((path, options) => {
+    expect(path).toBe("/system/settings");
+    if (options.method === "PUT") {
+      const parsed = JSON.parse(String(options.body));
+      puts.push(parsed);
+      return makePayload({
+        revision: "rev-002",
+        restart_required: true,
+        pending_fields: ["monitor_retention_days"],
+        settings: parsed.settings,
+      });
+    }
+    return makePayload();
+  });
+
+  render(<SystemSettingsPage api={api} refresh={0} />);
+  await screen.findByText("StackPier 系统设置");
+  expect(screen.getByText(/\/opt\/stackpier-server\/data\/stackpier\.db/)).toBeTruthy();
+  expect(screen.getByText("不回显当前明文密钥")).toBeTruthy();
+
+  const retentionInput = screen.getByLabelText(/监控历史保留天数/) as HTMLInputElement;
+  fireEvent.change(retentionInput, { target: { value: "14" } });
+
+  fireEvent.click(await screen.findByRole("button", { name: "保存设置" }));
+  await screen.findByText(/已保存但尚未重启生效：监控保留天数/);
+
+  expect(puts).toHaveLength(1);
+  expect((puts[0] as { revision: string; restart: boolean; settings: { monitor_retention_days: number } })).toMatchObject({
+    revision: "rev-001",
+    restart: false,
+    settings: { monitor_retention_days: 14 },
+  });
+});
+
+it("修改监听地址或选择保存并重启生效时要求二次确认，确认后提交重启请求", async () => {
+  const puts: unknown[] = [];
+  const api = mockApi((path, options) => {
+    expect(path).toBe("/system/settings");
+    if (options.method === "PUT") {
+      const parsed = JSON.parse(String(options.body));
+      puts.push(parsed);
+      return makePayload({
+        revision: "rev-002",
+        settings: parsed.settings,
+        last_operation: {
+          action: "apply_config",
+          status: "succeeded",
+          updated_at: "2026-12-17T04:00:00Z",
+          message: "新配置已生效，服务已通过健康与鉴权检查。",
+        },
+      });
+    }
+    return makePayload();
+  });
+
+  render(<SystemSettingsPage api={api} refresh={0} />);
+  const listenInput = await screen.findByLabelText(/监听地址/) as HTMLInputElement;
+  fireEvent.change(listenInput, { target: { value: "127.0.0.1:9090" } });
+
+  fireEvent.click(await screen.findByRole("button", { name: "保存并重启生效" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toMatch(/监听地址已变更/);
+
+  fireEvent.click(screen.getByRole("button", { name: "确认保存并重启" }));
+  await screen.findByText("最近配置应用记录");
+  expect(screen.getAllByText(/新配置已生效，服务已通过健康与鉴权检查/).length).toBeGreaterThan(0);
+  expect(puts).toHaveLength(1);
+  expect((puts[0] as { restart: boolean; settings: { listen_addr: string } })).toMatchObject({
+    restart: true,
+    settings: { listen_addr: "127.0.0.1:9090" },
+  });
+});
+
+it("支持通过独立弹窗生成随机密钥并更换访问密钥", async () => {
+  const posts: unknown[] = [];
+  const api = mockApi((path, options) => {
+    if (path === "/system/settings/master-key" && options.method === "POST") {
+      posts.push(JSON.parse(String(options.body)));
+      return makePayload({
+        revision: "rev-003",
+        restart_required: true,
+        pending_fields: ["master_key"],
+        master_key_changed_pending: true,
+      });
+    }
+    return makePayload();
+  });
+
+  render(<SystemSettingsPage api={api} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "更换访问密钥" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toMatch(/更换访问密钥/);
+
+  fireEvent.click(screen.getByRole("button", { name: "生成 64 位随机密钥" }));
+  const keyInput = screen.getByLabelText(/新访问密钥/) as HTMLInputElement;
+  expect(keyInput.value).toMatch(/^[0-9a-f]{64}$/);
+
+  const submitBtn = screen.getByRole("button", { name: "确认保存新密钥" }) as HTMLButtonElement;
+  expect(submitBtn.disabled).toBe(true);
+
+  fireEvent.click(screen.getByLabelText(/我已妥善记录新的访问密钥/));
+  expect(submitBtn.disabled).toBe(false);
+
+  fireEvent.click(submitBtn);
+  await screen.findByText("新密钥待重启生效");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({
+    revision: "rev-001",
+    new_master_key: keyInput.value,
+    restart: false,
+  });
+});
+
+it("支持动态增删 Webhook 并将逗号分隔的 CIDR 拆分为数组提交", async () => {
+  const puts: unknown[] = [];
+  const api = mockApi((path, options) => {
+    expect(path).toBe("/system/settings");
+    if (options.method === "PUT") {
+      const parsed = JSON.parse(String(options.body));
+      puts.push(parsed);
+      return makePayload({ mode: "standalone", can_restart: false, revision: "rev-002", settings: parsed.settings });
+    }
+    return makePayload({ mode: "standalone", can_restart: false });
+  });
+
+  render(<SystemSettingsPage api={api} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "添加 Webhook" }));
+
+  fireEvent.change(screen.getByLabelText("Webhook ID"), { target: { value: "ops-alert" } });
+  fireEvent.change(screen.getByLabelText("HTTPS 地址"), { target: { value: "https://hooks.example.com/notify" } });
+  fireEvent.change(screen.getByLabelText(/允许解析的目标网段/), { target: { value: "198.51.100.0/24, 203.0.113.0/24" } });
+
+  fireEvent.click(await screen.findByRole("button", { name: "保存设置" }));
+  await screen.findByText(/请在主机手动重启/);
+
+  expect(puts).toHaveLength(1);
+  expect((puts[0] as { settings: { backup_webhooks: unknown[] } }).settings.backup_webhooks).toEqual([{
+    id: "ops-alert",
+    url: "https://hooks.example.com/notify",
+    allowed_cidrs: ["198.51.100.0/24", "203.0.113.0/24"],
+  }]);
+});

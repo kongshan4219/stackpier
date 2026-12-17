@@ -139,7 +139,7 @@ func (i installation) request(line string, send func(any)) error {
 		if err != nil {
 			return err
 		}
-		send(reply{"self_update": true, "sha256": digest})
+		send(reply{"self_update": true, "config_manage": true, "sha256": digest})
 		return nil
 	}
 	lock, err := i.lock()
@@ -160,6 +160,17 @@ func (i installation) request(line string, send func(any)) error {
 	}
 	if validVersion.MatchString(line) {
 		return i.perform(line, "", send)
+	}
+	var head struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal([]byte(line), &head) == nil {
+		switch head.Action {
+		case "apply_config":
+			return i.applyConfigRequest(line, send)
+		case "restart":
+			return i.restartRequest(line, send)
+		}
 	}
 	var req map[string]string
 	if json.Unmarshal([]byte(line), &req) != nil {
@@ -234,7 +245,7 @@ func (i installation) serve() error {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(4 * time.Second))
-	line, err := bufio.NewReader(io.LimitReader(conn, 512)).ReadString('\n')
+	line, err := bufio.NewReader(io.LimitReader(conn, 256<<10)).ReadString('\n')
 	if err != nil {
 		return err
 	}

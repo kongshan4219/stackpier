@@ -9,6 +9,7 @@ import { QuickJump } from "./quick-jump";
 import { trackScrollbars } from "./scrollbars";
 import { Overview } from "./overview";
 import { ProjectsPage } from "./projects";
+import { SystemSettingsPage } from "./system-settings";
 import { SystemUpdatePage } from "./system-update";
 import { BackupsPage } from "./backups";
 import { TasksPage } from "./resources";
@@ -35,6 +36,7 @@ const pages = {
   volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
   certificates: { title: "证书管理", detail: "证书管理", icon: "shield" },
   backups: { title: "备份管理", detail: "备份管理", icon: "file-archive" },
+  "system-settings": { title: "系统设置", detail: "系统设置", icon: "settings" },
   "system-update": { title: "系统更新", detail: "系统更新", icon: "arrow-down-to-line" },
   tasks: { title: "任务记录", detail: "任务详情", icon: "clipboard-list" },
 } as const;
@@ -47,14 +49,14 @@ type Theme = "light" | "dark";
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
   { label: "资源与任务", pages: ["project-templates", "volumes", "backups", "certificates", "tasks"] },
-  { label: "系统", pages: ["system-update"] },
+  { label: "系统", pages: ["system-settings", "system-update"] },
 ];
 
 function readRoute(): Route {
   const [name, item, section] = location.hash.replace(/^#\/?/, "").split("/");
   if (!Object.hasOwn(pages, name)) return { page: "overview" };
   const page = name as Page;
-  if (!item || page === "overview" || page === "system-update") return { page };
+  if (!item || page === "overview" || page === "system-settings" || page === "system-update") return { page };
   try { return { page, id: decodeURIComponent(item), versions: page === "project-templates" && section === "versions" }; }
   catch { return { page }; }
 }
@@ -281,7 +283,7 @@ function App() {
     setRestoreError(undefined);
   }
 
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, certificates: CertificatesPage, tasks: TasksPage, "system-update": SystemUpdatePage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, certificates: CertificatesPage, tasks: TasksPage, "system-settings": SystemSettingsPage, "system-update": SystemUpdatePage };
   const View = views[route.page];
 
   if (!api) return <main className="access-screen">

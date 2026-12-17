@@ -280,3 +280,22 @@ func TestDefaultBackupDirectory(t *testing.T) {
 		t.Fatal("unsafe downgrade")
 	}
 }
+
+func TestValidateCandidateConfig(t *testing.T) {
+	i := installation(t.TempDir())
+	oldRaw := []byte(`{"listen_addr":"127.0.0.1:8080","data_dir":"./data","db_path":"./data/stackpier.db","artifact_dir":"./data/artifacts","master_key":"0123456789abcdef0123456789abcdef"}` + "\n")
+	validNew := []byte(`{"listen_addr":"127.0.0.1:8081","data_dir":"./data","db_path":"./data/stackpier.db","artifact_dir":"./data/artifacts","master_key":"0123456789abcdef0123456789abcdef","monitor_retention_days":14}` + "\n")
+	if err := i.validateCandidateConfig(oldRaw, validNew); err != nil {
+		t.Fatalf("expected valid candidate config, got %v", err)
+	}
+	for name, bad := range map[string]string{
+		"change_data_dir": `{"listen_addr":"127.0.0.1:8080","data_dir":"./other","db_path":"./data/stackpier.db","artifact_dir":"./data/artifacts","master_key":"0123456789abcdef0123456789abcdef"}`,
+		"change_db_path":  `{"listen_addr":"127.0.0.1:8080","data_dir":"./data","db_path":"./data/other.db","artifact_dir":"./data/artifacts","master_key":"0123456789abcdef0123456789abcdef"}`,
+		"ephemeral_port":  `{"listen_addr":"127.0.0.1:0","data_dir":"./data","db_path":"./data/stackpier.db","artifact_dir":"./data/artifacts","master_key":"0123456789abcdef0123456789abcdef"}`,
+		"cert_overlap":    `{"listen_addr":"127.0.0.1:8080","data_dir":"./data","db_path":"./data/stackpier.db","artifact_dir":"./data/cert/sub","master_key":"0123456789abcdef0123456789abcdef"}`,
+	} {
+		if err := i.validateCandidateConfig(oldRaw, []byte(bad)); err == nil {
+			t.Fatalf("%s: expected rejection", name)
+		}
+	}
+}

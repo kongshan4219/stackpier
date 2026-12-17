@@ -5,7 +5,7 @@ import {
   Cloud, CodeXml, Copy, Cpu, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff,
   FileArchive, FileText, HardDrive, KeyRound, Layers3, LayoutDashboard, Link2, ListTodo,
   LoaderCircle, LockKeyhole, LogIn, LogOut, Maximize, MemoryStick, Menu, Minimize, Monitor, Moon, Network, Package, PanelLeft,
-  Pause, Pencil, Play, PlugZap, Plus, Radio, RefreshCw, Replace, Search, Server, ShieldCheck,
+  Pause, Pencil, Play, PlugZap, Plus, Radio, RefreshCw, Replace, Search, Server, Settings, ShieldCheck,
   SquareTerminal, Sun, Terminal, Trash2, Upload, UploadCloud, Wifi, WifiOff, X, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -27,7 +27,7 @@ const icons: Record<string, LucideIcon> = {
   panel: PanelLeft, menu: Menu, monitor: Monitor, moon: Moon, network: Network, package: Package, pause: Pause, pencil: Pencil,
   maximize: Maximize, minimize: Minimize, play: Play, plug: PlugZap, plus: Plus, radio: Radio,
   refresh: RefreshCw, replace: Replace, search: Search,
-  server: Server, shield: ShieldCheck, sun: Sun, terminal: Terminal, "square-terminal": SquareTerminal,
+  server: Server, settings: Settings, shield: ShieldCheck, sun: Sun, terminal: Terminal, "square-terminal": SquareTerminal,
   tasks: ListTodo, trash: Trash2, upload: Upload, "upload-cloud": UploadCloud,
   wifi: Wifi, "wifi-off": WifiOff, x: X, zap: Zap,
 };
@@ -139,6 +139,8 @@ const mappingErrors: Record<string, string> = {
   mapping_target_not_deletable: "该目标当前不具备远端删除条件，请核对同步状态和最近删除回执。",
   mapping_target_path_conflict: "目标路径与有效映射或部署文件重叠。",
   mapping_target_check_unconfirmed: "无法确认目标路径的占用情况。",
+  restart_unsupported: "当前运行模式不支持在线重启服务，请仅保存后在主机手动重启。",
+  config_readonly: "当前环境不支持在线修改配置文件。",
 };
 
 export function ErrorNotice({ error }: { error: unknown }) {

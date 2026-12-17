@@ -14,6 +14,7 @@
   - [4.8 系统更新](#48-系统更新)
   - [4.9 M7 备份管理接口](#49-m7-备份管理接口)
   - [4.10 M8 证书管理接口](#410-m8-证书管理接口)
+  - [4.11 系统设置接口](#411-系统设置接口)
 - [5. 待评审事项](#5-待评审事项)
 
 ---
@@ -861,6 +862,26 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 - 执行含 `id/revision/action/trigger/status/stage/certificate_id/account_id/parent_run_id/before_version_id/after_version_id/started_at/ended_at/next_retry_at/reason/retryable_stages` 及按域名列出的 `stages`。`cleanup_state` 和 `notification_state` 分别表示清理与通知状态。状态值见[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。
 
 **失败语义。** 资源缺失、越权跨证书引用、输入不合法、超限分别按 §3 返回 404、404、400、413。修订、预览、幂等键、目录、占用或保护冲突用 `409 CONFLICT` 和 `reason`，有在途执行时带 `active_run_id`。同步材料校验、上游查询及本地能力错误见 §3.3。异步失败在执行详情区分 `credential_denied`、`dns_timeout`、`ca_rejected`、`invalid_material`、`path_conflict`、`publish_failed`、`cleanup_failed`、`outcome_unknown` 等原因，未知结果只能核实。平台快照沿用 §4.8 的 `can_restore`、`reason`，证书状态不兼容或无法核实时以 `certificate_snapshot_invalid` 阻止恢复。
+
+---
+
+### 4.11 系统设置接口
+
+以下接口均要求主密钥，路径相对 `/api/v1`，沿用 §3 封包。用于从控制台读取并修改 `config.json` 中的受管系统配置，免去手工编辑文件。
+
+| 方法与路径 | 成功响应 data |
+| --- | --- |
+| GET `/system/settings` | 200，返回配置路径、运行模式与权限能力、只读字段、可编辑字段当前磁盘值、`revision`、`restart_required`、`pending_fields`、`master_key_configured`、`master_key_changed_pending`、`last_operation` 与默认值说明。绝不返回 `master_key` 明文。 |
+| PUT `/system/settings` | 接收 `{"revision":"...","restart":false\|true,"settings":{...}}`。仅修改非密钥可编辑字段（拒绝 `master_key`、`data_dir`、`db_path`）。`restart=false` 返回 200 及最新状态；`restart=true` 返回 202 及重启受理状态。 |
+| POST `/system/settings/master-key` | 独立更换访问密钥，接收 `{"revision":"...","new_master_key":"...","restart":false\|true}`。`new_master_key` 去首尾空白后至少 16 个字符且不含空白字符。响应与日志均不回显明文密钥。仅保存返回 200，保存并重启返回 202。 |
+| POST `/system/settings/restart` | 空正文，仅在支持在线重启的托管安装模式下可用。校验当前磁盘 `config.json` 后重启服务并执行健康与鉴权检查，返回 202。 |
+
+**字段范围与权限模型。**
+- 只读展示：`config_path`、`data_dir`、`data_dir_resolved`、`db_path`、`db_path_resolved`。`PUT /system/settings` 不接受修改 `data_dir`、`db_path` 或 `master_key`。
+- 可编辑字段：`listen_addr`、`artifact_dir`、`workload_backup_dir`、`max_artifact_size_bytes`、`monitor_default_interval_sec`、`monitor_retention_days`、`probe_timeout_sec`、`deploy_timeout_sec`、`compose_wait_timeout_sec`、`task_max_concurrency`、`task_output_max_bytes`、`backup_limits`、`backup_destinations`、`backup_webhooks`。所有校验规则与[数据模型 §1.1](data-model-spec.md#11-配置字段)及证书目录隔离一致。
+- 运行模式：`mode` 为 `managed`（Linux 官方安装目录 `/opt/stackpier-server`，通过 `update.sock` 由 root 侧更新服务写入 `0640 root:stackpier` 并支持安全重启与失败自动回滚）或 `standalone`（独立运行，直接原子写入 `config.json`，`can_restart=false`，需手动重启服务生效）。若旧版更新服务不支持配置写入或文件不可写，则 `can_write=false` 并返回 `readonly_reason`。
+- 并发与冲突：所有写操作均携带读取到的 `revision`（当前磁盘配置规范摘要），不匹配返回 `409 CONFLICT`（`details.reason="revision_changed"`）。触发重启前须满足空闲检查（无在途任务、模板操作、服务器删除、业务备份或证书执行），忙碌或系统更新进行中返回 `409 CONFLICT`。
+- 重启与自动回滚：托管安装模式触发重启时，`last_operation` 记录 `action`（`apply_config` / `restart`）、`status`（`restarting` / `succeeded` / `rolled_back` / `failed`）、`updated_at` 与脱敏 `message`。重启后 30 秒内未通过健康与鉴权检查时，更新服务自动恢复原 `config.json` 并重新拉起原服务。
 
 ---
 

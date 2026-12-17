@@ -1,0 +1,1138 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ApiError, jsonBody, type Api } from "./api";
+import { Dialog } from "./projects";
+import { useQuery } from "./query";
+import { Badge, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import "./system-settings.css";
+
+const endpoint = "/system/settings";
+
+type BackupDestination = {
+  id: string;
+  kind: "mount" | "directory" | "sync";
+  path: string;
+  expected_device?: string;
+  mount_point?: string;
+  min_free_bytes: number;
+};
+
+type BackupWebhook = {
+  id: string;
+  url: string;
+  allowed_cidrs: string[];
+  credential_file?: string;
+};
+
+type BackupLimits = {
+  fetch_concurrency: number;
+  destination_concurrency: number;
+  min_free_bytes: number;
+  max_item_bytes: number;
+  max_entries: number;
+  export_timeout_sec: number;
+  no_progress_timeout_sec: number;
+};
+
+type EditableSettings = {
+  listen_addr: string;
+  artifact_dir: string;
+  max_artifact_size_bytes: number;
+  monitor_default_interval_sec: number;
+  monitor_retention_days: number;
+  deploy_timeout_sec: number;
+  compose_wait_timeout_sec: number;
+  probe_timeout_sec: number;
+  task_max_concurrency: number;
+  task_output_max_bytes: number;
+  workload_backup_dir: string;
+  backup_destinations: BackupDestination[];
+  backup_webhooks: BackupWebhook[];
+  backup_limits: BackupLimits;
+};
+
+type ConfigOperation = {
+  action: "apply_config" | "restart";
+  status: "restarting" | "succeeded" | "rolled_back" | "failed";
+  updated_at: string;
+  message: string;
+};
+
+type SettingsPayload = {
+  config_path: string;
+  mode: "managed" | "standalone";
+  can_write: boolean;
+  can_restart: boolean;
+  readonly_reason?: string;
+  revision: string;
+  restart_required: boolean;
+  pending_fields: string[];
+  master_key_configured: boolean;
+  master_key_changed_pending: boolean;
+  readonly: {
+    data_dir: string;
+    data_dir_resolved: string;
+    db_path: string;
+    db_path_resolved: string;
+    artifact_dir_resolved: string;
+  };
+  settings: EditableSettings;
+  defaults: {
+    min_max_artifact_size_bytes: number;
+    min_monitor_interval_sec: number;
+    min_monitor_retention_days: number;
+    min_probe_timeout_sec: number;
+    min_task_max_concurrency: number;
+    min_task_output_max_bytes: number;
+    min_master_key_length: number;
+    backup_limits: BackupLimits;
+  };
+  last_operation: ConfigOperation | null;
+};
+
+type WebhookDraft = {
+  id: string;
+  url: string;
+  allowed_cidrs_text: string;
+  credential_file: string;
+};
+
+type SettingsDraft = Omit<EditableSettings, "backup_webhooks"> & {
+  backup_webhooks: WebhookDraft[];
+};
+
+type Props = { api: Api; refresh: number; readOnly?: boolean };
+
+const fieldNames: Record<string, string> = {
+  listen_addr: "监听地址",
+  data_dir: "数据目录",
+  db_path: "数据库路径",
+  artifact_dir: "项目模板目录",
+  master_key: "访问密钥",
+  max_artifact_size_bytes: "模板上传大小上限",
+  monitor_default_interval_sec: "默认监控间隔",
+  monitor_retention_days: "监控保留天数",
+  deploy_timeout_sec: "全局部署超时",
+  compose_wait_timeout_sec: "Compose 就绪超时",
+  probe_timeout_sec: "SSH 探测超时",
+  task_max_concurrency: "任务最大并发数",
+  task_output_max_bytes: "任务输出保留上限",
+  workload_backup_dir: "业务备份目录",
+  backup_limits: "备份限制",
+  backup_destinations: "副本目的地",
+  backup_webhooks: "Webhook 通知",
+};
+
+const opStatusLabels: Record<ConfigOperation["status"], [string, string]> = {
+  restarting: ["正在重启并验证", "deploying"],
+  succeeded: ["配置已生效", "succeeded"],
+  rolled_back: ["验证失败已自动回滚", "pending"],
+  failed: ["重启验证失败", "failed"],
+};
+
+function toDraft(src: EditableSettings): SettingsDraft {
+  return {
+    ...src,
+    backup_limits: { ...src.backup_limits },
+    backup_destinations: (src.backup_destinations ?? []).map(d => ({
+      id: d.id,
+      kind: d.kind,
+      path: d.path,
+      expected_device: d.expected_device ?? "",
+      mount_point: d.mount_point ?? "",
+      min_free_bytes: d.min_free_bytes,
+    })),
+    backup_webhooks: (src.backup_webhooks ?? []).map(h => ({
+      id: h.id,
+      url: h.url,
+      allowed_cidrs_text: (h.allowed_cidrs ?? []).join(", "),
+      credential_file: h.credential_file ?? "",
+    })),
+  };
+}
+
+function toPayload(draft: SettingsDraft): EditableSettings {
+  return {
+    listen_addr: draft.listen_addr.trim(),
+    artifact_dir: draft.artifact_dir.trim(),
+    max_artifact_size_bytes: draft.max_artifact_size_bytes,
+    monitor_default_interval_sec: draft.monitor_default_interval_sec,
+    monitor_retention_days: draft.monitor_retention_days,
+    deploy_timeout_sec: draft.deploy_timeout_sec,
+    compose_wait_timeout_sec: draft.compose_wait_timeout_sec,
+    probe_timeout_sec: draft.probe_timeout_sec,
+    task_max_concurrency: draft.task_max_concurrency,
+    task_output_max_bytes: draft.task_output_max_bytes,
+    workload_backup_dir: draft.workload_backup_dir.trim(),
+    backup_limits: { ...draft.backup_limits },
+    backup_destinations: draft.backup_destinations.map(d => {
+      const base: BackupDestination = {
+        id: d.id.trim(),
+        kind: d.kind,
+        path: d.path.trim(),
+        min_free_bytes: d.min_free_bytes,
+      };
+      if (d.kind === "mount" || d.expected_device?.trim() || d.mount_point?.trim()) {
+        base.expected_device = d.expected_device?.trim() || "";
+        base.mount_point = d.mount_point?.trim() || "";
+      }
+      return base;
+    }),
+    backup_webhooks: draft.backup_webhooks.map(h => {
+      const item: BackupWebhook = {
+        id: h.id.trim(),
+        url: h.url.trim(),
+        allowed_cidrs: h.allowed_cidrs_text
+          .split(/[\s,，]+/)
+          .map(s => s.trim())
+          .filter(Boolean),
+      };
+      if (h.credential_file.trim()) {
+        item.credential_file = h.credential_file.trim();
+      }
+      return item;
+    }),
+  };
+}
+
+function listChangedKeys(base: EditableSettings, next: EditableSettings): string[] {
+  const changed: string[] = [];
+  const keys: (keyof EditableSettings)[] = [
+    "listen_addr", "artifact_dir", "max_artifact_size_bytes", "monitor_default_interval_sec",
+    "monitor_retention_days", "deploy_timeout_sec", "compose_wait_timeout_sec", "probe_timeout_sec",
+    "task_max_concurrency", "task_output_max_bytes", "workload_backup_dir",
+    "backup_limits", "backup_destinations", "backup_webhooks",
+  ];
+  for (const key of keys) {
+    if (JSON.stringify(base[key]) !== JSON.stringify(next[key])) {
+      changed.push(key);
+    }
+  }
+  return changed;
+}
+
+function generateRandomHexKey(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function parseIntInput(value: string, fallback: number): number {
+  if (!value.trim()) return 0;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+function fieldErrorOf(err: unknown, field: string): string | undefined {
+  if (!(err instanceof ApiError) || err.code !== "VALIDATION_ERROR") return undefined;
+  const f = err.details?.field;
+  if (typeof f !== "string") return undefined;
+  if (f === field) return err.message;
+  return undefined;
+}
+
+export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
+  const query = useQuery(useCallback(async (signal: AbortSignal) =>
+    (await api<SettingsPayload>(endpoint, { signal })).data, [api]), refresh);
+  const server = query.data;
+  const [draft, setDraft] = useState<SettingsDraft>();
+  const [baseRevision, setBaseRevision] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [notice, setNotice] = useState<{ tone: "green" | "blue" | "amber"; text: string }>();
+  const [confirmSave, setConfirmSave] = useState<{ restart: boolean }>();
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [keyModal, setKeyModal] = useState(false);
+  const [restartingWait, setRestartingWait] = useState<{ listenChanged?: boolean; keyChanged?: boolean }>();
+
+  // Initialize or resync draft when server data loads/revisions change and user has no unsaved edits.
+  useEffect(() => {
+    if (!server) return;
+    if (!draft || baseRevision !== server.revision) {
+      setDraft(toDraft(server.settings));
+      setBaseRevision(server.revision);
+    }
+  }, [server, baseRevision, draft]);
+
+  const normalizedDraft = useMemo(() => (draft ? toPayload(draft) : undefined), [draft]);
+  const changedKeys = useMemo(() => {
+    if (!server || !normalizedDraft) return [];
+    return listChangedKeys(server.settings, normalizedDraft);
+  }, [server, normalizedDraft]);
+  const dirty = changedKeys.length > 0;
+
+  const op = server?.last_operation;
+  const isRestarting = op?.status === "restarting" || Boolean(restartingWait);
+  const editable = Boolean(server?.can_write && !readOnly && !isRestarting);
+  const canRestart = Boolean(server?.can_restart && !readOnly && !isRestarting);
+
+  // Warn before navigating away with unsaved changes.
+  useEffect(() => {
+    if (!dirty) return;
+    const onHashNav = (event: Event) => {
+      if (!window.confirm("系统设置中有尚未保存的更改，确认离开当前页面吗？")) {
+        event.preventDefault();
+      }
+    };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("stackpier:before-navigate", onHashNav);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("stackpier:before-navigate", onHashNav);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [dirty]);
+
+  // Poll GET /system/settings while service restart is in progress. Never resubmit writes.
+  useEffect(() => {
+    if (!isRestarting || query.loading) return;
+    const timer = window.setTimeout(query.reload, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isRestarting, query.loading, query.reload]);
+
+  useEffect(() => {
+    if (!restartingWait || !server) return;
+    if (server.last_operation && server.last_operation.status !== "restarting") {
+      setRestartingWait(undefined);
+      setDraft(toDraft(server.settings));
+      setBaseRevision(server.revision);
+      if (server.last_operation.status === "succeeded") {
+        setNotice({ tone: "green", text: server.last_operation.message || "服务已重启，新配置已生效。" });
+      } else if (server.last_operation.status === "rolled_back") {
+        setNotice({ tone: "amber", text: server.last_operation.message || "新配置启动验证失败，已自动回滚原配置。" });
+      }
+    }
+  }, [restartingWait, server]);
+
+  function updateDraft<K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) {
+    setDraft(prev => (prev ? { ...prev, [key]: value } : prev));
+    setError(undefined);
+  }
+
+  function updateLimit<K extends keyof BackupLimits>(key: K, value: number) {
+    setDraft(prev => (prev ? { ...prev, backup_limits: { ...prev.backup_limits, [key]: value } } : prev));
+    setError(undefined);
+  }
+
+  function handleSaveRequest(restart: boolean) {
+    if (!server || !normalizedDraft || !editable || submitting) return;
+    setError(undefined);
+    setNotice(undefined);
+    const highRisk = changedKeys.some(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir");
+    if (highRisk || restart) {
+      setConfirmSave({ restart });
+      return;
+    }
+    void submitSave(false);
+  }
+
+  async function submitSave(restart: boolean) {
+    if (!server || !normalizedDraft || submitting) return;
+    const listenChanged = server.settings.listen_addr !== normalizedDraft.listen_addr;
+    setSubmitting(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const { data } = await api<SettingsPayload>(endpoint, {
+        method: "PUT",
+        ...jsonBody({
+          revision: server.revision,
+          restart,
+          settings: normalizedDraft,
+        }),
+      });
+      query.replace(data);
+      setDraft(toDraft(data.settings));
+      setBaseRevision(data.revision);
+      if (restart) {
+        setRestartingWait({ listenChanged });
+        setNotice({
+          tone: "blue",
+          text: listenChanged
+            ? "已保存配置并触发服务重启。监听地址已变更，如通过反向代理访问请同步更新上游地址。"
+            : "已保存配置并触发服务重启，正在等待服务恢复并完成健康检查…",
+        });
+      } else {
+        setNotice({
+          tone: "green",
+          text: data.can_restart
+            ? "配置已写入 config.json。点击上方「立即重启服务生效」可使更改立即生效。"
+            : "配置已写入 config.json，请在主机手动重启 StackPier 服务使其生效。",
+        });
+      }
+    } catch (e) {
+      setError(e);
+    } finally {
+      setConfirmSave(undefined);
+      setSubmitting(false);
+    }
+  }
+
+  async function submitRestartOnly() {
+    if (!server || !canRestart || submitting) return;
+    setSubmitting(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const { data } = await api<SettingsPayload>(endpoint + "/restart", { method: "POST" });
+      query.replace(data);
+      setRestartingWait({
+        listenChanged: server.pending_fields.includes("listen_addr"),
+        keyChanged: server.master_key_changed_pending,
+      });
+      setNotice({ tone: "blue", text: "已提交服务重启请求，正在自动重连并核实服务状态…" });
+    } catch (e) {
+      setError(e);
+    } finally {
+      setConfirmRestart(false);
+      setSubmitting(false);
+    }
+  }
+
+  function discardChanges() {
+    if (!server) return;
+    setDraft(toDraft(server.settings));
+    setBaseRevision(server.revision);
+    setError(undefined);
+    setNotice(undefined);
+  }
+
+  function addDestination() {
+    setDraft(prev => prev ? {
+      ...prev,
+      backup_destinations: [
+        ...prev.backup_destinations,
+        { id: "", kind: "directory", path: "", expected_device: "", mount_point: "", min_free_bytes: 1073741824 },
+      ],
+    } : prev);
+  }
+
+  function updateDestination(index: number, patch: Partial<BackupDestination>) {
+    setDraft(prev => prev ? {
+      ...prev,
+      backup_destinations: prev.backup_destinations.map((item, i) => (i === index ? { ...item, ...patch } : item)),
+    } : prev);
+    setError(undefined);
+  }
+
+  function removeDestination(index: number) {
+    setDraft(prev => prev ? {
+      ...prev,
+      backup_destinations: prev.backup_destinations.filter((_, i) => i !== index),
+    } : prev);
+    setError(undefined);
+  }
+
+  function addWebhook() {
+    setDraft(prev => prev ? {
+      ...prev,
+      backup_webhooks: [
+        ...prev.backup_webhooks,
+        { id: "", url: "https://", allowed_cidrs_text: "", credential_file: "" },
+      ],
+    } : prev);
+  }
+
+  function updateWebhook(index: number, patch: Partial<WebhookDraft>) {
+    setDraft(prev => prev ? {
+      ...prev,
+      backup_webhooks: prev.backup_webhooks.map((item, i) => (i === index ? { ...item, ...patch } : item)),
+    } : prev);
+    setError(undefined);
+  }
+
+  function removeWebhook(index: number) {
+    setDraft(prev => prev ? {
+      ...prev,
+      backup_webhooks: prev.backup_webhooks.filter((_, i) => i !== index),
+    } : prev);
+    setError(undefined);
+  }
+
+  if (query.loading && !server) {
+    return <div className="settings-page"><p className="muted" role="status">正在读取系统配置…</p></div>;
+  }
+
+  if (!server || !draft) {
+    return <div className="settings-page">
+      <ErrorNotice error={query.error} />
+      <div><button type="button" className="button" onClick={query.reload}><Icon name="refresh" size={15} />重新读取</button></div>
+    </div>;
+  }
+
+  const modeBadge = readOnly
+    ? <Badge value="unknown" label="只读演示" />
+    : server.mode === "managed"
+      ? <Badge value={server.can_write ? "enabled" : "pending"} label={server.can_write ? "托管安装 · 支持在线重启" : "托管安装 · 需升级更新服务"} />
+      : <Badge value={server.can_write ? "in_use" : "pending"} label={server.can_write ? "独立运行 · 需手动重启" : "独立运行 · 文件只读"} />;
+
+  const pendingLabels = server.pending_fields.map(f => fieldNames[f] ?? f).join("、");
+  const highRiskChanges = changedKeys.filter(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir");
+
+  return <div className="settings-page">
+    <section className="panel">
+      <div className="panel-header settings-summary">
+        <div className="settings-summary-title">
+          <span className="settings-mark"><Icon name="settings" size={22} /></span>
+          <div>
+            <h2>StackPier 系统设置</h2>
+            <code className="settings-path">{server.config_path}</code>
+          </div>
+        </div>
+        <div className="settings-summary-actions">
+          {modeBadge}
+        </div>
+      </div>
+
+      {isRestarting ? <div className="settings-banner" data-tone="blue" role="status" aria-live="polite">
+        <div className="settings-banner-main">
+          <Icon name="loader" size={16} />
+          <span>{query.error ? "服务正在重启中，管理端短暂断开，正在自动重连…" : op?.message || "正在重启服务并校验配置…"}</span>
+        </div>
+        {restartingWait?.keyChanged && <span>新密钥生效后可能需要重新验证会话。</span>}
+      </div> : server.readonly_reason ? <div className="settings-banner" data-tone="amber">
+        <div className="settings-banner-main"><Icon name="circle-alert" size={16} /><span>{server.readonly_reason}</span></div>
+      </div> : server.restart_required ? <div className="settings-banner" data-tone="amber">
+        <div className="settings-banner-main">
+          <Icon name="clock" size={16} />
+          <span>已保存但尚未重启生效：{pendingLabels || "配置已变更"}。{!server.can_restart && "请在主机手动重启 StackPier 服务。"}</span>
+        </div>
+        {canRestart && <button type="button" className="button primary" disabled={submitting} onClick={() => setConfirmRestart(true)}>
+          <Icon name="refresh" size={15} />立即重启服务生效
+        </button>}
+      </div> : <div className="settings-banner">
+        <div className="settings-banner-main">
+          <Icon name="circle-check" size={16} />
+          <span>当前运行配置与磁盘 <code>config.json</code> 一致。</span>
+        </div>
+        {server.can_restart && <span>保存时可直接重启并自动健康校验</span>}
+      </div>}
+    </section>
+
+    {op && op.status !== "restarting" && <section className="panel" aria-live="polite">
+      <div className="panel-header">
+        <div>
+          <h2>最近配置应用记录</h2>
+          <p>{op.updated_at ? formatDate(op.updated_at) : ""}</p>
+        </div>
+        <Badge value={opStatusLabels[op.status]?.[1] ?? "unknown"} label={opStatusLabels[op.status]?.[0] ?? op.status} />
+      </div>
+      {op.message && <div className="panel-body"><p>{op.message}</p></div>}
+    </section>}
+
+    {notice && <div className="panel">
+      <div className="settings-banner" data-tone={notice.tone} role="status" aria-live="polite" style={{ borderTop: 0, borderRadius: "var(--radius)" }}>
+        <div className="settings-banner-main"><Icon name={notice.tone === "green" ? "circle-check" : notice.tone === "amber" ? "circle-alert" : "loader"} size={16} /><span>{notice.text}</span></div>
+      </div>
+    </div>}
+
+    {!isRestarting && <ErrorNotice error={error ?? query.error} />}
+
+    {/* 1. 服务与访问安全 */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2>服务与访问安全</h2>
+          <p>控制 HTTP 监听地址与 API 访问主密钥。</p>
+        </div>
+      </div>
+      <div className="panel-body form-grid">
+        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "listen_addr"))}>
+          <label className="settings-field-label" htmlFor="setting-listen-addr">
+            <span>监听地址 <code className="muted">listen_addr</code></span>
+            <span className="settings-unit">TCP host:port</span>
+          </label>
+          <input id="setting-listen-addr" className="mono" type="text" value={draft.listen_addr} disabled={!editable}
+            placeholder="127.0.0.1:8080" onChange={e => updateDraft("listen_addr", e.target.value)} />
+          <span className="settings-warning">高风险：修改后需重启生效。若通过 Nginx 等反向代理访问，请同步更新上游地址；托管安装模式要求固定端口（1–65535）。</span>
+          {fieldErrorOf(error, "listen_addr") && <span className="settings-field-error">{fieldErrorOf(error, "listen_addr")}</span>}
+        </div>
+
+        <div className="settings-field-row full">
+          <div className="settings-field-label">
+            <span>主访问密钥 <code className="muted">master_key</code></span>
+          </div>
+          <div className="settings-key-row">
+            <div className="settings-key-meta">
+              <Icon name="lock" size={16} />
+              <span>不回显当前明文密钥</span>
+              <Badge value={server.master_key_configured ? "enabled" : "failed"} label={server.master_key_configured ? "已配置" : "未配置"} />
+              {server.master_key_changed_pending && <Badge value="pending" label="新密钥待重启生效" />}
+            </div>
+            <button type="button" className="button" disabled={!editable || submitting} onClick={() => setKeyModal(true)}>
+              <Icon name="key" size={15} />更换访问密钥
+            </button>
+          </div>
+          <span className="settings-hint">用于 Bearer 鉴权连接控制台与 API。更换密钥为独立操作，不随普通配置一起提交。</span>
+        </div>
+      </div>
+    </section>
+
+    {/* 2. 监控与探测 */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2>监控与探测</h2>
+          <p>控制服务器资源采集频率、历史保留周期与 SSH 探测超时。</p>
+        </div>
+      </div>
+      <div className="panel-body form-grid">
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "monitor_default_interval_sec"))}>
+          <label className="settings-field-label" htmlFor="setting-monitor-interval">
+            <span>默认监控采样间隔</span>
+            <span className="settings-unit">秒（≥ {server.defaults.min_monitor_interval_sec}）</span>
+          </label>
+          <input id="setting-monitor-interval" type="number" min={server.defaults.min_monitor_interval_sec} step={1}
+            value={draft.monitor_default_interval_sec} disabled={!editable}
+            onChange={e => updateDraft("monitor_default_interval_sec", parseIntInput(e.target.value, draft.monitor_default_interval_sec))} />
+          <span className="settings-hint">新建服务器未显式指定间隔时沿用的默认采集周期。</span>
+          {fieldErrorOf(error, "monitor_default_interval_sec") && <span className="settings-field-error">{fieldErrorOf(error, "monitor_default_interval_sec")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "monitor_retention_days"))}>
+          <label className="settings-field-label" htmlFor="setting-monitor-retention">
+            <span>监控历史保留天数</span>
+            <span className="settings-unit">天（≥ {server.defaults.min_monitor_retention_days}）</span>
+          </label>
+          <input id="setting-monitor-retention" type="number" min={server.defaults.min_monitor_retention_days} step={1}
+            value={draft.monitor_retention_days} disabled={!editable}
+            onChange={e => updateDraft("monitor_retention_days", parseIntInput(e.target.value, draft.monitor_retention_days))} />
+          <span className="settings-hint">超过此天数的历史监控采样记录将被定期清理。</span>
+          {fieldErrorOf(error, "monitor_retention_days") && <span className="settings-field-error">{fieldErrorOf(error, "monitor_retention_days")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "probe_timeout_sec"))}>
+          <label className="settings-field-label" htmlFor="setting-probe-timeout">
+            <span>SSH 探测与采样超时</span>
+            <span className="settings-unit">秒（≥ {server.defaults.min_probe_timeout_sec}）</span>
+          </label>
+          <input id="setting-probe-timeout" type="number" min={server.defaults.min_probe_timeout_sec} step={1}
+            value={draft.probe_timeout_sec} disabled={!editable}
+            onChange={e => updateDraft("probe_timeout_sec", parseIntInput(e.target.value, draft.probe_timeout_sec))} />
+          <span className="settings-hint">单次服务器探测和指标采样的超时上限（同步探测同时受 10 秒硬上限约束）。</span>
+          {fieldErrorOf(error, "probe_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "probe_timeout_sec")}</span>}
+        </div>
+      </div>
+    </section>
+
+    {/* 3. 部署与任务执行 */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2>部署与任务执行</h2>
+          <p>调整模板上传限制、部署时限、并发工作线程及日志缓冲。</p>
+        </div>
+      </div>
+      <div className="panel-body form-grid">
+        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "max_artifact_size_bytes"))}>
+          <label className="settings-field-label" htmlFor="setting-max-artifact">
+            <span>单次模板上传大小上限</span>
+            <span className="settings-unit">字节 · 当前 {formatSize(draft.max_artifact_size_bytes)}</span>
+          </label>
+          <input id="setting-max-artifact" type="number" min={server.defaults.min_max_artifact_size_bytes} step={1024}
+            value={draft.max_artifact_size_bytes} disabled={!editable}
+            onChange={e => updateDraft("max_artifact_size_bytes", parseIntInput(e.target.value, draft.max_artifact_size_bytes))} />
+          <div className="settings-presets">
+            {([["256 MiB", 256 * 1024 ** 2], ["512 MiB", 512 * 1024 ** 2], ["1 GiB", 1024 ** 3], ["2 GiB", 2 * 1024 ** 3]] as const).map(([label, bytes]) =>
+              <button key={label} type="button" className="button settings-preset" disabled={!editable}
+                onClick={() => updateDraft("max_artifact_size_bytes", bytes)}>{label}</button>
+            )}
+          </div>
+          <span className="settings-hint">限制通过 Web 单次上传项目模板目录的文件总字节数（不限制主机本地扫描）。</span>
+          {fieldErrorOf(error, "max_artifact_size_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "max_artifact_size_bytes")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "deploy_timeout_sec"))}>
+          <label className="settings-field-label" htmlFor="setting-deploy-timeout">
+            <span>全局部署超时</span>
+            <span className="settings-unit">秒（≥ 1）</span>
+          </label>
+          <input id="setting-deploy-timeout" type="number" min={1} step={1}
+            value={draft.deploy_timeout_sec} disabled={!editable}
+            onChange={e => updateDraft("deploy_timeout_sec", parseIntInput(e.target.value, draft.deploy_timeout_sec))} />
+          <span className="settings-hint">含文件传输、镜像构建与拉取的总执行时限。</span>
+          {fieldErrorOf(error, "deploy_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "deploy_timeout_sec")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "compose_wait_timeout_sec"))}>
+          <label className="settings-field-label" htmlFor="setting-compose-wait">
+            <span>Compose 就绪等待超时</span>
+            <span className="settings-unit">秒（≥ 1）</span>
+          </label>
+          <input id="setting-compose-wait" type="number" min={1} step={1}
+            value={draft.compose_wait_timeout_sec} disabled={!editable}
+            onChange={e => updateDraft("compose_wait_timeout_sec", parseIntInput(e.target.value, draft.compose_wait_timeout_sec))} />
+          <span className="settings-hint">期望运行的 Docker Compose 部署在启动后的就绪等待时间。</span>
+          {fieldErrorOf(error, "compose_wait_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "compose_wait_timeout_sec")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "task_max_concurrency"))}>
+          <label className="settings-field-label" htmlFor="setting-task-concurrency">
+            <span>任务与证书最大并发数</span>
+            <span className="settings-unit">个（≥ {server.defaults.min_task_max_concurrency}）</span>
+          </label>
+          <input id="setting-task-concurrency" type="number" min={server.defaults.min_task_max_concurrency} step={1}
+            value={draft.task_max_concurrency} disabled={!editable}
+            onChange={e => updateDraft("task_max_concurrency", parseIntInput(e.target.value, draft.task_max_concurrency))} />
+          <span className="settings-hint">同时执行的后台工作负载任务与证书检查并发上限。</span>
+          {fieldErrorOf(error, "task_max_concurrency") && <span className="settings-field-error">{fieldErrorOf(error, "task_max_concurrency")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "task_output_max_bytes"))}>
+          <label className="settings-field-label" htmlFor="setting-task-output">
+            <span>任务输出尾部保留上限</span>
+            <span className="settings-unit">字节 · 当前 {formatSize(draft.task_output_max_bytes)}</span>
+          </label>
+          <input id="setting-task-output" type="number" min={server.defaults.min_task_output_max_bytes} step={4096}
+            value={draft.task_output_max_bytes} disabled={!editable}
+            onChange={e => updateDraft("task_output_max_bytes", parseIntInput(e.target.value, draft.task_output_max_bytes))} />
+          <span className="settings-hint">单个任务日志在数据库保留的最大尾部字节数（最小 {formatSize(server.defaults.min_task_output_max_bytes)}）。</span>
+          {fieldErrorOf(error, "task_output_max_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "task_output_max_bytes")}</span>}
+        </div>
+      </div>
+    </section>
+
+    {/* 4. 存储路径 */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2>存储路径</h2>
+          <p>核心数据目录与数据库路径为只读；模板与业务备份目录可按需调整。</p>
+        </div>
+      </div>
+      <div className="panel-body form-grid">
+        <div className="settings-field-row">
+          <span className="settings-field-label"><span>数据目录 <code className="muted">data_dir</code></span><span className="settings-unit">只读</span></span>
+          <div className="settings-readonly-box">
+            <code>{server.readonly.data_dir}</code>
+            <small>实际路径：{server.readonly.data_dir_resolved}</small>
+          </div>
+        </div>
+
+        <div className="settings-field-row">
+          <span className="settings-field-label"><span>SQLite 数据库 <code className="muted">db_path</code></span><span className="settings-unit">只读</span></span>
+          <div className="settings-readonly-box">
+            <code>{server.readonly.db_path}</code>
+            <small>实际路径：{server.readonly.db_path_resolved}</small>
+          </div>
+        </div>
+
+        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "artifact_dir"))}>
+          <label className="settings-field-label" htmlFor="setting-artifact-dir">
+            <span>项目模板存储目录 <code className="muted">artifact_dir</code></span>
+            <span className="settings-unit">支持相对路径（相对 config.json）</span>
+          </label>
+          <input id="setting-artifact-dir" className="mono" type="text" value={draft.artifact_dir} disabled={!editable}
+            onChange={e => updateDraft("artifact_dir", e.target.value)} />
+          <span className="settings-hint">当前解析路径：<code>{server.readonly.artifact_dir_resolved}</code></span>
+          <span className="settings-warning">风险提示：修改目录不会自动搬迁已有项目模板，也不能与数据、数据库、备份或证书私密目录重叠。</span>
+          {fieldErrorOf(error, "artifact_dir") && <span className="settings-field-error">{fieldErrorOf(error, "artifact_dir")}</span>}
+        </div>
+
+        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "workload_backup_dir"))}>
+          <label className="settings-field-label" htmlFor="setting-backup-dir">
+            <span>业务备份主库目录 <code className="muted">workload_backup_dir</code></span>
+            <span className="settings-unit">必须为绝对路径</span>
+          </label>
+          <input id="setting-backup-dir" className="mono" type="text" value={draft.workload_backup_dir} disabled={!editable}
+            onChange={e => updateDraft("workload_backup_dir", e.target.value)} />
+          <span className="settings-warning">风险提示：修改路径不会自动迁移历史业务备份，需确保目标目录存在、归属正确，重启后请在「备份管理 → 存储设置」核对索引。</span>
+          {fieldErrorOf(error, "workload_backup_dir") && <span className="settings-field-error">{fieldErrorOf(error, "workload_backup_dir")}</span>}
+        </div>
+      </div>
+    </section>
+
+    {/* 5. 业务备份限制 */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2>业务备份限制</h2>
+          <p>配置业务备份拉取并发、副本复制并发、保留空间与归档安全阈值。</p>
+        </div>
+      </div>
+      <div className="panel-body form-grid">
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.fetch_concurrency"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-fetch">
+            <span>并发拉取数</span><span className="settings-unit">≥ 1</span>
+          </label>
+          <input id="setting-bl-fetch" type="number" min={1} step={1} value={draft.backup_limits.fetch_concurrency} disabled={!editable}
+            onChange={e => updateLimit("fetch_concurrency", parseIntInput(e.target.value, draft.backup_limits.fetch_concurrency))} />
+          {fieldErrorOf(error, "backup_limits.fetch_concurrency") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.fetch_concurrency")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.destination_concurrency"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-dest">
+            <span>目的地并发复制数</span><span className="settings-unit">≥ 1</span>
+          </label>
+          <input id="setting-bl-dest" type="number" min={1} step={1} value={draft.backup_limits.destination_concurrency} disabled={!editable}
+            onChange={e => updateLimit("destination_concurrency", parseIntInput(e.target.value, draft.backup_limits.destination_concurrency))} />
+          {fieldErrorOf(error, "backup_limits.destination_concurrency") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.destination_concurrency")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.min_free_bytes"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-minfree">
+            <span>主库最低保留空间</span><span className="settings-unit">{formatSize(draft.backup_limits.min_free_bytes)}</span>
+          </label>
+          <input id="setting-bl-minfree" type="number" min={1} step={1048576} value={draft.backup_limits.min_free_bytes} disabled={!editable}
+            onChange={e => updateLimit("min_free_bytes", parseIntInput(e.target.value, draft.backup_limits.min_free_bytes))} />
+          {fieldErrorOf(error, "backup_limits.min_free_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.min_free_bytes")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.max_item_bytes"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-maxitem">
+            <span>单项归档大小上限</span><span className="settings-unit">{formatSize(draft.backup_limits.max_item_bytes)}</span>
+          </label>
+          <input id="setting-bl-maxitem" type="number" min={1} step={1048576} value={draft.backup_limits.max_item_bytes} disabled={!editable}
+            onChange={e => updateLimit("max_item_bytes", parseIntInput(e.target.value, draft.backup_limits.max_item_bytes))} />
+          {fieldErrorOf(error, "backup_limits.max_item_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.max_item_bytes")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.max_entries"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-entries">
+            <span>归档最大条目数</span><span className="settings-unit">≥ 1</span>
+          </label>
+          <input id="setting-bl-entries" type="number" min={1} step={1000} value={draft.backup_limits.max_entries} disabled={!editable}
+            onChange={e => updateLimit("max_entries", parseIntInput(e.target.value, draft.backup_limits.max_entries))} />
+          {fieldErrorOf(error, "backup_limits.max_entries") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.max_entries")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.export_timeout_sec"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-export">
+            <span>备份导出超时</span><span className="settings-unit">秒（≥ 1）</span>
+          </label>
+          <input id="setting-bl-export" type="number" min={1} step={60} value={draft.backup_limits.export_timeout_sec} disabled={!editable}
+            onChange={e => updateLimit("export_timeout_sec", parseIntInput(e.target.value, draft.backup_limits.export_timeout_sec))} />
+          {fieldErrorOf(error, "backup_limits.export_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.export_timeout_sec")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.no_progress_timeout_sec"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-noprogress">
+            <span>无进度超时</span><span className="settings-unit">秒（≥ 1）</span>
+          </label>
+          <input id="setting-bl-noprogress" type="number" min={1} step={10} value={draft.backup_limits.no_progress_timeout_sec} disabled={!editable}
+            onChange={e => updateLimit("no_progress_timeout_sec", parseIntInput(e.target.value, draft.backup_limits.no_progress_timeout_sec))} />
+          {fieldErrorOf(error, "backup_limits.no_progress_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.no_progress_timeout_sec")}</span>}
+        </div>
+      </div>
+    </section>
+
+    {/* 6. 备份副本目的地 */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2>备份副本目的地</h2>
+          <p>登记额外的挂载盘、本地目录或同步目录作为业务备份副本目的地。</p>
+        </div>
+        <button type="button" className="button" disabled={!editable} onClick={addDestination}>
+          <Icon name="plus" size={15} />添加目的地
+        </button>
+      </div>
+      <div className="panel-body settings-collection">
+        {draft.backup_destinations.length === 0 && <p className="settings-empty-inline">尚未配置副本目的地。</p>}
+        {draft.backup_destinations.map((dest, index) => {
+          const p = `backup_destinations[${index}]`;
+          return <div className="settings-item" key={index}>
+            <div className="settings-item-header">
+              <strong>目的地 #{index + 1}{dest.id ? ` · ${dest.id}` : ""}</strong>
+              <button type="button" className="button ghost" disabled={!editable} onClick={() => removeDestination(index)}>
+                <Icon name="trash" size={15} />移除
+              </button>
+            </div>
+            <div className="form-grid">
+              <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, `${p}.id`))}>
+                <label className="settings-field-label" htmlFor={`dest-id-${index}`}><span>目的地 ID</span></label>
+                <input id={`dest-id-${index}`} className="mono" type="text" placeholder="usb-disk-1" value={dest.id} disabled={!editable}
+                  onChange={e => updateDestination(index, { id: e.target.value })} />
+                {fieldErrorOf(error, `${p}.id`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.id`)}</span>}
+              </div>
+
+              <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, `${p}.kind`))}>
+                <label className="settings-field-label" htmlFor={`dest-kind-${index}`}><span>类型</span></label>
+                <select id={`dest-kind-${index}`} value={dest.kind} disabled={!editable}
+                  onChange={e => updateDestination(index, { kind: e.target.value as BackupDestination["kind"] })}>
+                  <option value="directory">本地目录（directory）</option>
+                  <option value="mount">挂载盘（mount）</option>
+                  <option value="sync">同步目录（sync）</option>
+                </select>
+                {fieldErrorOf(error, `${p}.kind`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.kind`)}</span>}
+              </div>
+
+              <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, `${p}.path`))}>
+                <label className="settings-field-label" htmlFor={`dest-path-${index}`}><span>目标路径（绝对路径）</span></label>
+                <input id={`dest-path-${index}`} className="mono" type="text" placeholder="/mnt/backup/stackpier" value={dest.path} disabled={!editable}
+                  onChange={e => updateDestination(index, { path: e.target.value })} />
+                {fieldErrorOf(error, `${p}.path`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.path`)}</span>}
+              </div>
+
+              <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, `${p}.min_free_bytes`))}>
+                <label className="settings-field-label" htmlFor={`dest-minfree-${index}`}>
+                  <span>最低保留空间</span><span className="settings-unit">{formatSize(dest.min_free_bytes)}</span>
+                </label>
+                <input id={`dest-minfree-${index}`} type="number" min={1} step={1048576} value={dest.min_free_bytes} disabled={!editable}
+                  onChange={e => updateDestination(index, { min_free_bytes: parseIntInput(e.target.value, dest.min_free_bytes) })} />
+                {fieldErrorOf(error, `${p}.min_free_bytes`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.min_free_bytes`)}</span>}
+              </div>
+
+              {dest.kind === "mount" && <>
+                <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, `${p}.expected_device`))}>
+                  <label className="settings-field-label" htmlFor={`dest-dev-${index}`}><span>预期设备标识</span></label>
+                  <input id={`dest-dev-${index}`} className="mono" type="text" placeholder="/dev/sdb1 或 UUID" value={dest.expected_device ?? ""} disabled={!editable}
+                    onChange={e => updateDestination(index, { expected_device: e.target.value })} />
+                  {fieldErrorOf(error, `${p}.expected_device`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.expected_device`)}</span>}
+                </div>
+                <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, `${p}.mount_point`))}>
+                  <label className="settings-field-label" htmlFor={`dest-mount-${index}`}><span>挂载点（必须包含目标路径）</span></label>
+                  <input id={`dest-mount-${index}`} className="mono" type="text" placeholder="/mnt/backup" value={dest.mount_point ?? ""} disabled={!editable}
+                    onChange={e => updateDestination(index, { mount_point: e.target.value })} />
+                  {fieldErrorOf(error, `${p}.mount_point`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.mount_point`)}</span>}
+                </div>
+              </>}
+            </div>
+          </div>;
+        })}
+      </div>
+    </section>
+
+    {/* 7. HTTPS Webhook 通知 */}
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <h2>HTTPS Webhook 通知</h2>
+          <p>供「备份管理」与「证书管理」按 ID 共用的 HTTPS 通知目标。</p>
+        </div>
+        <button type="button" className="button" disabled={!editable} onClick={addWebhook}>
+          <Icon name="plus" size={15} />添加 Webhook
+        </button>
+      </div>
+      <div className="panel-body settings-collection">
+        {draft.backup_webhooks.length === 0 && <p className="settings-empty-inline">尚未配置 Webhook 通知目标。</p>}
+        {draft.backup_webhooks.map((hook, index) => {
+          const p = `backup_webhooks[${index}]`;
+          return <div className="settings-item" key={index}>
+            <div className="settings-item-header">
+              <strong>Webhook #{index + 1}{hook.id ? ` · ${hook.id}` : ""}</strong>
+              <button type="button" className="button ghost" disabled={!editable} onClick={() => removeWebhook(index)}>
+                <Icon name="trash" size={15} />移除
+              </button>
+            </div>
+            <div className="form-grid">
+              <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, `${p}.id`))}>
+                <label className="settings-field-label" htmlFor={`hook-id-${index}`}><span>Webhook ID</span></label>
+                <input id={`hook-id-${index}`} className="mono" type="text" placeholder="ops-alert" value={hook.id} disabled={!editable}
+                  onChange={e => updateWebhook(index, { id: e.target.value })} />
+                {fieldErrorOf(error, `${p}.id`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.id`)}</span>}
+              </div>
+
+              <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, `${p}.credential_file`))}>
+                <label className="settings-field-label" htmlFor={`hook-cred-${index}`}><span>凭据文件路径（可选）</span></label>
+                <input id={`hook-cred-${index}`} className="mono" type="text" placeholder="/etc/stackpier/webhook.token" value={hook.credential_file} disabled={!editable}
+                  onChange={e => updateWebhook(index, { credential_file: e.target.value })} />
+                {fieldErrorOf(error, `${p}.credential_file`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.credential_file`)}</span>}
+              </div>
+
+              <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, `${p}.url`))}>
+                <label className="settings-field-label" htmlFor={`hook-url-${index}`}><span>HTTPS 地址</span></label>
+                <input id={`hook-url-${index}`} className="mono" type="url" placeholder="https://hooks.example.com/notify" value={hook.url} disabled={!editable}
+                  onChange={e => updateWebhook(index, { url: e.target.value })} />
+                {fieldErrorOf(error, `${p}.url`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.url`)}</span>}
+              </div>
+
+              <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, `${p}.allowed_cidrs`))}>
+                <label className="settings-field-label" htmlFor={`hook-cidrs-${index}`}><span>允许解析的目标网段（CIDR，逗号或换行分隔）</span></label>
+                <input id={`hook-cidrs-${index}`} className="mono" type="text" placeholder="198.51.100.0/24, 203.0.113.0/24" value={hook.allowed_cidrs_text} disabled={!editable}
+                  onChange={e => updateWebhook(index, { allowed_cidrs_text: e.target.value })} />
+                {fieldErrorOf(error, `${p}.allowed_cidrs`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.allowed_cidrs`)}</span>}
+              </div>
+            </div>
+          </div>;
+        })}
+      </div>
+    </section>
+
+    {/* 浮动保存操作栏 */}
+    {dirty && editable && <div className="settings-sticky-bar" role="region" aria-label="保存系统设置">
+      <p>已修改 {changedKeys.length} 项设置：{changedKeys.map(k => fieldNames[k] ?? k).join("、")}</p>
+      <div className="settings-summary-actions">
+        <button type="button" className="button ghost" disabled={submitting} onClick={discardChanges}>放弃更改</button>
+        <button type="button" className={canRestart ? "button" : "button primary"} disabled={submitting}
+          onClick={() => handleSaveRequest(false)}>
+          {submitting ? "正在保存…" : "保存设置"}
+        </button>
+        {canRestart && <button type="button" className="button primary" disabled={submitting}
+          onClick={() => handleSaveRequest(true)}>
+          <Icon name="refresh" size={15} />{submitting ? "正在提交…" : "保存并重启生效"}
+        </button>}
+      </div>
+    </div>}
+
+    {/* 高风险保存或重启确认弹窗 */}
+    {confirmSave && <Dialog title={confirmSave.restart ? "保存配置并重启服务" : "确认保存高风险配置"}
+      close={() => setConfirmSave(undefined)} busy={submitting}>
+      <div className="dialog-body">
+        <p>本次将修改以下设置并写入 <code>config.json</code>：</p>
+        <ul className="settings-confirm-list">
+          {changedKeys.map(k => <li key={k}><strong>{fieldNames[k] ?? k}</strong></li>)}
+        </ul>
+        {highRiskChanges.includes("listen_addr") && <p className="settings-warning">监听地址已变更：若通过反向代理访问，重启后需同步更新上游地址，否则控制台可能暂时失联。</p>}
+        {highRiskChanges.includes("artifact_dir") && <p className="settings-warning">项目模板目录已变更：系统不会自动搬迁已有模板文件，请确保主机目录权限与数据已准备就绪。</p>}
+        {highRiskChanges.includes("workload_backup_dir") && <p className="settings-warning">业务备份主库目录已变更：系统不会自动迁移历史备份，重启后请在「备份管理 → 存储设置」核对索引。</p>}
+        {confirmSave.restart && <p className="muted">保存后将立即重启 StackPier 管理端（已部署的工作负载不受影响）。如果新配置 30 秒内未通过健康与鉴权检查，本机更新服务会自动恢复原配置并重新拉起服务。</p>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="button" disabled={submitting} onClick={() => setConfirmSave(undefined)}>取消</button>
+        <button type="button" className="button primary" disabled={submitting} onClick={() => void submitSave(confirmSave.restart)}>
+          {submitting ? "正在提交…" : confirmSave.restart ? "确认保存并重启" : "确认保存"}
+        </button>
+      </footer>
+    </Dialog>}
+
+    {/* 仅重启确认弹窗 */}
+    {confirmRestart && <Dialog title="立即重启 StackPier 服务" close={() => setConfirmRestart(false)} busy={submitting}>
+      <div className="dialog-body">
+        <p>重启将加载当前磁盘 <code>config.json</code> 中的已保存设置，控制台会短暂断开约数秒，已部署的工作负载继续运行。</p>
+        {pendingLabels && <p>待生效项：<strong>{pendingLabels}</strong></p>}
+        {server.master_key_changed_pending && <p className="settings-warning">访问密钥即将生效，重启完成后请使用新密钥重新验证会话。</p>}
+        <p className="muted">重启前须等待当前部署、备份、证书或服务器删除任务完成。</p>
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="button" disabled={submitting} onClick={() => setConfirmRestart(false)}>取消</button>
+        <button type="button" className="button primary" disabled={submitting} onClick={() => void submitRestartOnly()}>
+          {submitting ? "正在提交…" : "确认重启"}
+        </button>
+      </footer>
+    </Dialog>}
+
+    {/* 独立更换访问密钥弹窗 */}
+    {keyModal && <MasterKeyDialog
+      api={api}
+      revision={server.revision}
+      canRestart={canRestart}
+      minLength={server.defaults.min_master_key_length}
+      close={() => setKeyModal(false)}
+      onSaved={(data, restart) => {
+        query.replace(data);
+        setBaseRevision(data.revision);
+        setKeyModal(false);
+        if (restart) {
+          setRestartingWait({ keyChanged: true });
+          setNotice({ tone: "blue", text: "新访问密钥已写入并触发服务重启。服务恢复后请使用新密钥重新验证控制台。" });
+        } else {
+          setNotice({
+            tone: "green",
+            text: data.can_restart
+              ? "新访问密钥已写入 config.json，重启服务后将生效。"
+              : "新访问密钥已写入 config.json，请在主机手动重启服务后使用新密钥登录。",
+          });
+        }
+      }}
+    />}
+  </div>;
+}
+
+function MasterKeyDialog({ api, revision, canRestart, minLength, close, onSaved }: {
+  api: Api;
+  revision: string;
+  canRestart: boolean;
+  minLength: number;
+  close: () => void;
+  onSaved: (data: SettingsPayload, restart: boolean) => void;
+}) {
+  const [newKey, setNewKey] = useState("");
+  const [visible, setVisible] = useState(false);
+  const [backedUp, setBackedUp] = useState(false);
+  const [restart, setRestart] = useState(false);
+  const [copied, setCopied] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<unknown>();
+
+  async function copyKey() {
+    if (!newKey.trim()) return;
+    try {
+      await navigator.clipboard.writeText(newKey.trim());
+      setCopied("已复制到剪贴板");
+    } catch {
+      setCopied("无法自动复制，请手动选中并保存新密钥。");
+    }
+  }
+
+  function generate() {
+    const generated = generateRandomHexKey();
+    setNewKey(generated);
+    setVisible(true);
+    setCopied("");
+    setError(undefined);
+  }
+
+  async function submit() {
+    const trimmed = newKey.trim();
+    if (trimmed.length < minLength) {
+      setError(new Error(`新访问密钥至少需要 ${minLength} 个字符。`));
+      return;
+    }
+    if (/\s/.test(trimmed)) {
+      setError(new Error("访问密钥不能包含空白字符。"));
+      return;
+    }
+    setSubmitting(true);
+    setError(undefined);
+    try {
+      const { data } = await api<SettingsPayload>(endpoint + "/master-key", {
+        method: "POST",
+        ...jsonBody({ revision, new_master_key: trimmed, restart }),
+      });
+      onSaved(data, restart);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return <Dialog title="更换访问密钥" close={close} busy={submitting}>
+    <div className="dialog-body">
+      <p>更换后会更新 <code>config.json</code> 中的 <code>master_key</code>。重启生效时，旧密钥将立即失效，当前浏览器会话需要重新输入新密钥。</p>
+      <div className="settings-field-row">
+        <label className="settings-field-label" htmlFor="new-master-key">
+          <span>新访问密钥</span>
+          <span className="settings-unit">至少 {minLength} 个非空白字符</span>
+        </label>
+        <div className="settings-key-input">
+          <input id="new-master-key" type={visible ? "text" : "password"} autoComplete="off" spellCheck={false}
+            placeholder="输入新访问密钥或点击下方生成" value={newKey} disabled={submitting}
+            onChange={e => { setNewKey(e.target.value); setCopied(""); setError(undefined); }} />
+          <button type="button" className="icon-button" aria-label={visible ? "隐藏新密钥" : "显示新密钥"}
+            onClick={() => setVisible(v => !v)}><Icon name={visible ? "eye-off" : "eye"} size={16} /></button>
+        </div>
+        <div className="settings-key-tools">
+          <button type="button" className="button" disabled={submitting} onClick={generate}>
+            <Icon name="zap" size={14} />生成 64 位随机密钥
+          </button>
+          <button type="button" className="button" disabled={submitting || !newKey.trim()} onClick={() => void copyKey()}>
+            <Icon name="copy" size={14} />复制新密钥
+          </button>
+          {copied && <span className="settings-status-note" role="status">{copied}</span>}
+        </div>
+      </div>
+
+      {canRestart && <label className="settings-check">
+        <input type="checkbox" checked={restart} disabled={submitting} onChange={e => setRestart(e.target.checked)} />
+        <span>保存后立即重启服务使新密钥生效（若验证失败会自动回滚旧密钥）</span>
+      </label>}
+
+      <label className="settings-check">
+        <input type="checkbox" checked={backedUp} disabled={submitting} onChange={e => setBackedUp(e.target.checked)} />
+        <span>我已妥善记录新的访问密钥，了解提交后界面不再回显明文。</span>
+      </label>
+
+      <ErrorNotice error={error} />
+    </div>
+    <footer className="dialog-actions">
+      <button type="button" className="button" disabled={submitting} onClick={close}>取消</button>
+      <button type="button" className="button primary" disabled={submitting || !backedUp || !newKey.trim()}
+        onClick={() => void submit()}>
+        {submitting ? "正在提交…" : restart ? "确认更换并重启" : "确认保存新密钥"}
+      </button>
+    </footer>
+  </Dialog>;
+}

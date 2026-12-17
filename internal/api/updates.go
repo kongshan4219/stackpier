@@ -61,14 +61,17 @@ func (op *updateOperation) active() bool {
 }
 
 type SystemUpdates struct {
-	db         *sql.DB
-	root       string
-	client     *http.Client
-	ready      func() bool
-	selfUpdate func(context.Context) bool
-	send       func(context.Context, string) (*updateOperation, error)
-	backups    func(context.Context, backupRequest) (backupReply, error)
-	gate       sync.RWMutex
+	db           *sql.DB
+	root         string
+	client       *http.Client
+	ready        func() bool
+	selfUpdate   func(context.Context) bool
+	configManage func(context.Context) bool
+	send         func(context.Context, string) (*updateOperation, error)
+	backups      func(context.Context, backupRequest) (backupReply, error)
+	applyConfig  func(context.Context, configApplyRequest) (configApplyReply, error)
+	restartSvc   func(context.Context) (configApplyReply, error)
+	gate         sync.RWMutex
 }
 
 func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
@@ -90,8 +93,22 @@ func NewSystemUpdates(db *sql.DB, root string) *SystemUpdates {
 			}
 			return exchangeUpdate(ctx, socket, `{"action":"probe"}`, &reply) == nil && reply.SelfUpdate
 		},
+		configManage: func(ctx context.Context) bool {
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			var reply struct {
+				ConfigManage bool `json:"config_manage"`
+			}
+			return exchangeUpdate(ctx, socket, `{"action":"probe"}`, &reply) == nil && reply.ConfigManage
+		},
 		backups: func(ctx context.Context, req backupRequest) (backupReply, error) {
 			return requestBackup(ctx, socket, req)
+		},
+		applyConfig: func(ctx context.Context, req configApplyRequest) (configApplyReply, error) {
+			return requestConfigApply(ctx, socket, req)
+		},
+		restartSvc: func(ctx context.Context) (configApplyReply, error) {
+			return requestServiceRestart(ctx, socket)
 		},
 		send: func(ctx context.Context, version string) (*updateOperation, error) {
 			return requestUpdate(ctx, socket, version)
