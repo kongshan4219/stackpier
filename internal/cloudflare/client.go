@@ -23,10 +23,52 @@ type Zone struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Status      string   `json:"status"`
-	NameServers []string `json:"-"`
+	NameServers []string `json:"name_servers,omitempty"`
 }
 
 type Record struct{ ID, Type, Name, Content, Comment string }
+
+type CAAData struct {
+	Flags int    `json:"flags"`
+	Tag   string `json:"tag"`
+	Value string `json:"value"`
+}
+
+type SRVData struct {
+	Priority int    `json:"priority"`
+	Weight   int    `json:"weight"`
+	Port     int    `json:"port"`
+	Target   string `json:"target"`
+}
+
+type DNSRecord struct {
+	ID         string     `json:"id"`
+	Type       string     `json:"type"`
+	Name       string     `json:"name"`
+	Content    string     `json:"content"`
+	TTL        int        `json:"ttl"`
+	Proxied    bool       `json:"proxied"`
+	Proxiable  bool       `json:"proxiable"`
+	Priority   *int       `json:"priority,omitempty"`
+	CAAData    *CAAData   `json:"-"`
+	SRVData    *SRVData   `json:"-"`
+	Comment    string     `json:"comment"`
+	CreatedOn  *time.Time `json:"created_on"`
+	ModifiedOn *time.Time `json:"modified_on"`
+}
+
+type DNSRecordWrite struct {
+	Type     string
+	Name     string
+	Content  string
+	TTL      int
+	Proxied  bool
+	Priority *int
+	CAAData  *CAAData
+	SRVData  *SRVData
+	Comment  string
+}
+
 type Client struct {
 	tokens  *user.TokenService
 	zones   *zones.ZoneService
@@ -37,16 +79,37 @@ var identifier = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 type Error struct {
 	Status     int
+	Codes      []int64
 	RetryAfter time.Time
 }
 
-func (e *Error) Error() string { return "Cloudflare API request failed" }
-func (e *Error) Denied() bool  { return e.Status == 401 || e.Status == 403 }
+func (e *Error) Error() string      { return "Cloudflare API request failed" }
+func (e *Error) Denied() bool       { return e.Status == 401 || e.Status == 403 }
+func (e *Error) NotFound() bool     { return e.Status == 404 }
+func (e *Error) RateLimited() bool  { return e.Status == 429 }
+func (e *Error) Rejected() bool     { return (e.Status == 400 || e.Status == 422) && !e.Conflict() }
+func (e *Error) Conflict() bool {
+	if e.Status == 409 {
+		return true
+	}
+	for _, code := range e.Codes {
+		switch code {
+		case 81053, 81054, 81057, 81058:
+			return true
+		}
+	}
+	return false
+}
 
 func providerError(err error) error {
 	var e *sdk.Error
 	if errors.As(err, &e) {
 		problem := &Error{Status: e.StatusCode}
+		for _, item := range e.Errors {
+			if item.Code != 0 {
+				problem.Codes = append(problem.Codes, item.Code)
+			}
+		}
 		if e.Response != nil {
 			problem.RetryAfter = RetryTime(e.Response.Header.Get("Retry-After"), time.Now())
 		}
@@ -190,4 +253,239 @@ func (c *Client) Delete(ctx context.Context, zone, id string) error {
 		return providerError(err)
 	}
 	return nil
+}
+
+func parseDNSRecord(r *dns.RecordResponse, err error) (DNSRecord, error) {
+	if err != nil || r == nil || !identifier.MatchString(r.ID) {
+		return DNSRecord{}, providerError(err)
+	}
+	rec := DNSRecord{
+		ID:        r.ID,
+		Type:      strings.ToUpper(string(r.Type)),
+		Name:      strings.ToLower(strings.TrimSuffix(r.Name, ".")),
+		Content:   r.Content,
+		TTL:       int(r.TTL),
+		Proxied:   r.Proxied,
+		Proxiable: r.Proxiable,
+		Comment:   r.Comment,
+	}
+	if !r.CreatedOn.IsZero() {
+		t := r.CreatedOn
+		rec.CreatedOn = &t
+	}
+	if !r.ModifiedOn.IsZero() {
+		t := r.ModifiedOn
+		rec.ModifiedOn = &t
+	}
+	var rawPayload struct {
+		Priority *float64        `json:"priority"`
+		Data     json.RawMessage `json:"data"`
+	}
+	if raw := r.JSON.RawJSON(); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &rawPayload)
+	}
+	if rec.Type == "MX" {
+		p := int(r.Priority)
+		if rawPayload.Priority != nil {
+			p = int(*rawPayload.Priority)
+		}
+		rec.Priority = &p
+	}
+	dataRaw := rawPayload.Data
+	if len(dataRaw) == 0 && r.Data != nil {
+		dataRaw, _ = json.Marshal(r.Data)
+	}
+	if len(dataRaw) > 0 && string(dataRaw) != "null" {
+		switch rec.Type {
+		case "CAA":
+			var d struct {
+				Flags float64 `json:"flags"`
+				Tag   string  `json:"tag"`
+				Value string  `json:"value"`
+			}
+			if json.Unmarshal(dataRaw, &d) == nil {
+				rec.CAAData = &CAAData{Flags: int(d.Flags), Tag: d.Tag, Value: d.Value}
+			}
+		case "SRV":
+			var d struct {
+				Priority float64 `json:"priority"`
+				Weight   float64 `json:"weight"`
+				Port     float64 `json:"port"`
+				Target   string  `json:"target"`
+			}
+			if json.Unmarshal(dataRaw, &d) == nil {
+				rec.SRVData = &SRVData{
+					Priority: int(d.Priority),
+					Weight:   int(d.Weight),
+					Port:     int(d.Port),
+					Target:   strings.TrimSuffix(d.Target, "."),
+				}
+			}
+		}
+	}
+	return rec, nil
+}
+
+func (c *Client) ListDNSRecords(ctx context.Context, zone string) ([]DNSRecord, error) {
+	if !identifier.MatchString(zone) {
+		return nil, &Error{Status: 400}
+	}
+	all, err := pages(ctx, func(ctx context.Context, n float64) (*pagination.V4PagePaginationArray[dns.RecordResponse], error) {
+		return c.records.List(ctx, dns.RecordListParams{ZoneID: sdk.F(zone), Page: sdk.F(n), PerPage: sdk.F(100.0)})
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]DNSRecord, 0, len(all))
+	for i := range all {
+		rec, err := parseDNSRecord(&all[i], nil)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, rec)
+	}
+	return result, nil
+}
+
+func (c *Client) GetDNSRecord(ctx context.Context, zone, id string) (DNSRecord, error) {
+	if !identifier.MatchString(zone) || !identifier.MatchString(id) {
+		return DNSRecord{}, &Error{Status: 400}
+	}
+	return parseDNSRecord(c.records.Get(ctx, id, dns.RecordGetParams{ZoneID: sdk.F(zone)}))
+}
+
+func buildRecordBody(in DNSRecordWrite) (dns.RecordNewParamsBodyUnion, error) {
+	ttl := dns.TTL(in.TTL)
+	switch strings.ToUpper(in.Type) {
+	case "A":
+		return dns.ARecordParam{
+			Type:    sdk.F(dns.ARecordTypeA),
+			Name:    sdk.F(in.Name),
+			Content: sdk.F(in.Content),
+			TTL:     sdk.F(ttl),
+			Proxied: sdk.F(in.Proxied),
+			Comment: sdk.F(in.Comment),
+		}, nil
+	case "AAAA":
+		return dns.AAAARecordParam{
+			Type:    sdk.F(dns.AAAARecordTypeAAAA),
+			Name:    sdk.F(in.Name),
+			Content: sdk.F(in.Content),
+			TTL:     sdk.F(ttl),
+			Proxied: sdk.F(in.Proxied),
+			Comment: sdk.F(in.Comment),
+		}, nil
+	case "CNAME":
+		return dns.CNAMERecordParam{
+			Type:    sdk.F(dns.CNAMERecordTypeCNAME),
+			Name:    sdk.F(in.Name),
+			Content: sdk.F(in.Content),
+			TTL:     sdk.F(ttl),
+			Proxied: sdk.F(in.Proxied),
+			Comment: sdk.F(in.Comment),
+		}, nil
+	case "TXT":
+		return dns.TXTRecordParam{
+			Type:    sdk.F(dns.TXTRecordTypeTXT),
+			Name:    sdk.F(in.Name),
+			Content: sdk.F(in.Content),
+			TTL:     sdk.F(ttl),
+			Comment: sdk.F(in.Comment),
+		}, nil
+	case "MX":
+		priority := 0.0
+		if in.Priority != nil {
+			priority = float64(*in.Priority)
+		}
+		return dns.MXRecordParam{
+			Type:     sdk.F(dns.MXRecordTypeMX),
+			Name:     sdk.F(in.Name),
+			Content:  sdk.F(in.Content),
+			Priority: sdk.F(priority),
+			TTL:      sdk.F(ttl),
+			Comment:  sdk.F(in.Comment),
+		}, nil
+	case "NS":
+		return dns.NSRecordParam{
+			Type:    sdk.F(dns.NSRecordTypeNS),
+			Name:    sdk.F(in.Name),
+			Content: sdk.F(in.Content),
+			TTL:     sdk.F(ttl),
+			Comment: sdk.F(in.Comment),
+		}, nil
+	case "CAA":
+		if in.CAAData == nil {
+			return nil, &Error{Status: 400}
+		}
+		return dns.CAARecordParam{
+			Type: sdk.F(dns.CAARecordTypeCAA),
+			Name: sdk.F(in.Name),
+			TTL:  sdk.F(ttl),
+			Data: sdk.F(dns.CAARecordDataParam{
+				Flags: sdk.F(float64(in.CAAData.Flags)),
+				Tag:   sdk.F(in.CAAData.Tag),
+				Value: sdk.F(in.CAAData.Value),
+			}),
+			Comment: sdk.F(in.Comment),
+		}, nil
+	case "SRV":
+		if in.SRVData == nil {
+			return nil, &Error{Status: 400}
+		}
+		return dns.SRVRecordParam{
+			Type: sdk.F(dns.SRVRecordTypeSRV),
+			Name: sdk.F(in.Name),
+			TTL:  sdk.F(ttl),
+			Data: sdk.F(dns.SRVRecordDataParam{
+				Priority: sdk.F(float64(in.SRVData.Priority)),
+				Weight:   sdk.F(float64(in.SRVData.Weight)),
+				Port:     sdk.F(float64(in.SRVData.Port)),
+				Target:   sdk.F(in.SRVData.Target),
+			}),
+			Comment: sdk.F(in.Comment),
+		}, nil
+	default:
+		return nil, &Error{Status: 400}
+	}
+}
+
+func (c *Client) CreateDNSRecord(ctx context.Context, zone string, in DNSRecordWrite) (DNSRecord, error) {
+	if !identifier.MatchString(zone) {
+		return DNSRecord{}, &Error{Status: 400}
+	}
+	body, err := buildRecordBody(in)
+	if err != nil {
+		return DNSRecord{}, err
+	}
+	return parseDNSRecord(c.records.New(ctx, dns.RecordNewParams{ZoneID: sdk.F(zone), Body: body}))
+}
+
+func (c *Client) UpdateDNSRecord(ctx context.Context, zone, id string, in DNSRecordWrite) (DNSRecord, error) {
+	if !identifier.MatchString(zone) || !identifier.MatchString(id) {
+		return DNSRecord{}, &Error{Status: 400}
+	}
+	body, err := buildRecordBody(in)
+	if err != nil {
+		return DNSRecord{}, err
+	}
+	updateBody, ok := body.(dns.RecordUpdateParamsBodyUnion)
+	if !ok {
+		return DNSRecord{}, &Error{Status: 400}
+	}
+	return parseDNSRecord(c.records.Update(ctx, id, dns.RecordUpdateParams{ZoneID: sdk.F(zone), Body: updateBody}))
+}
+
+func (c *Client) DeleteDNSRecord(ctx context.Context, zone, id string) error {
+	if !identifier.MatchString(zone) || !identifier.MatchString(id) {
+		return &Error{Status: 400}
+	}
+	res, err := c.records.Delete(ctx, id, dns.RecordDeleteParams{ZoneID: sdk.F(zone)})
+	if err != nil || res == nil || res.ID != id {
+		return providerError(err)
+	}
+	return nil
+}
+
+func ValidIdentifier(id string) bool {
+	return identifier.MatchString(id)
 }

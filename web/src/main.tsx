@@ -22,6 +22,9 @@ import { VolumesPage } from "./volumes";
 const CertificatesPage = lazy(() => import("./certificates")
   .then(m => ({ default: m.CertificatesPage }))
   .catch(() => ({ default: () => <p role="alert">无法加载证书管理，请检查网络并重新加载页面。</p> })));
+const DNSPage = lazy(() => import("./dns")
+  .then(m => ({ default: m.DNSPage }))
+  .catch(() => ({ default: () => <p role="alert">无法加载 DNS 管理，请检查网络并重新加载页面。</p> })));
 
 // Keep the sample dataset outside the embedded production bundle.
 const devDemoApi: Api | undefined = import.meta.env.STACKPIER_DEV_DEMO
@@ -35,6 +38,7 @@ const pages = {
   "project-templates": { title: "项目模板", detail: "工作目录", icon: "package" },
   volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
   certificates: { title: "证书管理", detail: "证书管理", icon: "shield" },
+  dns: { title: "DNS 管理", detail: "DNS 管理", icon: "globe" },
   backups: { title: "备份管理", detail: "备份管理", icon: "file-archive" },
   "system-settings": { title: "系统设置", detail: "系统设置", icon: "settings" },
   "system-update": { title: "系统更新", detail: "系统更新", icon: "arrow-down-to-line" },
@@ -48,7 +52,7 @@ type Theme = "light" | "dark";
 
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
-  { label: "资源与任务", pages: ["project-templates", "volumes", "backups", "certificates", "tasks"] },
+  { label: "资源与任务", pages: ["project-templates", "volumes", "backups", "certificates", "dns", "tasks"] },
   { label: "系统", pages: ["system-settings", "system-update"] },
 ];
 
@@ -283,7 +287,7 @@ function App() {
     setRestoreError(undefined);
   }
 
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, certificates: CertificatesPage, tasks: TasksPage, "system-settings": SystemSettingsPage, "system-update": SystemUpdatePage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, certificates: CertificatesPage, dns: DNSPage, tasks: TasksPage, "system-settings": SystemSettingsPage, "system-update": SystemUpdatePage };
   const View = views[route.page];
 
   if (!api) return <main className="access-screen">
@@ -311,7 +315,7 @@ function App() {
           <button className="icon-button menu-toggle" aria-label="打开导航" onClick={() => sidebar.current?.showModal()}><Icon name="menu" size={21} /></button>
           <button className="icon-button sidebar-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon name="panel" size={19} /></button>
           <span className="crumb-group">{navigation.find(group => group.pages.includes(route.page))?.label}</span>
-          {route.id && route.page !== "volumes" && route.page !== "backups" && route.page !== "certificates" && <a href={"#/" + route.page}>{current.title}</a>}
+          {route.id && route.page !== "volumes" && route.page !== "backups" && route.page !== "certificates" && route.page !== "dns" && <a href={"#/" + route.page}>{current.title}</a>}
           <h1 ref={heading} tabIndex={-1}>{title}</h1>
         </div>
         <div className="top-actions">

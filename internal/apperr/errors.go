@@ -5,6 +5,8 @@ const (
 	CodeCertificateInvalid        = "CERTIFICATE_INVALID"
 	CodeCertificateUnavailable    = "CERTIFICATE_UNAVAILABLE"
 	CodeCertificateProviderFailed = "CERTIFICATE_PROVIDER_FAILED"
+	CodeCloudflareAPIFailed       = "CLOUDFLARE_API_FAILED"
+	CodeRateLimited               = "RATE_LIMITED"
 
 	CodeUpdateUnavailable      = "UPDATE_UNAVAILABLE"
 	CodeUpdateCheckFailed      = "UPDATE_CHECK_FAILED"

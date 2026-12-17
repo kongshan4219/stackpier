@@ -3,7 +3,7 @@ import {
   ArrowUp, ArrowUpRight, Box, ChartNoAxesCombined, Check, ChevronsUpDown, ChevronDown,
   ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, ClipboardList, Clock3,
   Cloud, CodeXml, Copy, Cpu, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff,
-  FileArchive, FileText, HardDrive, KeyRound, Layers3, LayoutDashboard, Link2, ListTodo,
+  FileArchive, FileText, Globe, HardDrive, KeyRound, Layers3, LayoutDashboard, Link2, ListTodo,
   LoaderCircle, LockKeyhole, LogIn, LogOut, Maximize, MemoryStick, Menu, Minimize, Monitor, Moon, Network, Package, PanelLeft,
   Pause, Pencil, Play, PlugZap, Plus, Radio, RefreshCw, Replace, Search, Server, Settings, ShieldCheck,
   SquareTerminal, Sun, Terminal, Trash2, Upload, UploadCloud, Wifi, WifiOff, X, Zap,
@@ -22,7 +22,7 @@ const icons: Record<string, LucideIcon> = {
   "clipboard-list": ClipboardList, cloud: Cloud, code: CodeXml, copy: Copy, cpu: Cpu,
   dashboard: LayoutDashboard, database: Database, download: Download, ellipsis: Ellipsis,
   "external-link": ExternalLink, eye: Eye, "eye-off": EyeOff, "file-archive": FileArchive,
-  "file-text": FileText, "hard-drive": HardDrive, key: KeyRound, layers: Layers3, link: Link2,
+  "file-text": FileText, globe: Globe, "hard-drive": HardDrive, key: KeyRound, layers: Layers3, link: Link2,
   loader: LoaderCircle, lock: LockKeyhole, "log-in": LogIn, "log-out": LogOut, memory: MemoryStick,
   panel: PanelLeft, menu: Menu, monitor: Monitor, moon: Moon, network: Network, package: Package, pause: Pause, pencil: Pencil,
   maximize: Maximize, minimize: Minimize, play: Play, plug: PlugZap, plus: Plus, radio: Radio,
@@ -114,6 +114,8 @@ const errorLabels: Record<string, string> = {
   ARTIFACT_IN_USE: "该成品仍被工作负载或任务引用。",
   SERVER_HAS_WORKLOADS: "该服务器仍关联工作负载。",
   PAYLOAD_TOO_LARGE: "文件或请求超出后端大小限制。",
+  RATE_LIMITED: "Cloudflare 请求频率受限，请稍后重试。",
+  CLOUDFLARE_API_FAILED: "Cloudflare API 请求失败，请核对凭据权限或稍后重试。",
 };
 
 const mappingErrors: Record<string, string> = {
@@ -143,6 +145,15 @@ const mappingErrors: Record<string, string> = {
   restart_unsupported: "当前运行模式不支持在线重启服务，请仅保存后在主机手动重启。",
   config_readonly: "当前环境不支持在线修改配置文件。",
   sync_targets_exist: "存在关联的服务器证书同步关系，请先解除关系后再继续。",
+  acme_challenge_active: "该记录正在用于证书 DNS 验证，禁止编辑或删除。",
+  record_changed: "该 DNS 记录已被其他操作更新，请刷新列表后重试。",
+  record_conflict: "DNS 记录与现有解析冲突或已存在重复记录。",
+  unsupported_record_type: "该记录类型仅支持只读展示，禁止编辑或删除。",
+  not_proxiable: "该记录不允许开启 Cloudflare 代理。",
+  type_immutable: "不支持修改已有 DNS 记录的类型。",
+  system_busy: "系统正在执行更新或恢复，暂时禁止修改 DNS 记录。",
+  provider_rejected: "Cloudflare 拒绝了该记录参数，请核对名称、内容或字段配置。",
+  credential_denied: "Cloudflare 凭据已停用或缺少所需 Zone / DNS 权限。",
 };
 
 export function ErrorNotice({ error }: { error: unknown }) {

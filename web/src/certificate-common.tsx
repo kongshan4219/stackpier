@@ -8,7 +8,7 @@ export type Reference = { id: string; name: string };
 type Identity = Reference & { revision: number; reference_count: number; references: Reference[] };
 export type Credential = Identity & { enabled: boolean; note: string; verified_at: string | null; valid: boolean; visible: boolean; writable: boolean };
 export type Account = Identity & { status: string; email: string; environment: string; terms_url: string; terms_accepted_at: string };
-export type Zone = { id: string; name: string; status: string };
+export type Zone = { id: string; name: string; status: string; name_servers?: string[] };
 export type Binding = { zone_id: string; zone_name: string; credential_id: string; domains: string[] };
 export type Version = {
   id: string; number: number; source: string; domains: string[]; issuer: string; serial: string; fingerprint_sha256: string;

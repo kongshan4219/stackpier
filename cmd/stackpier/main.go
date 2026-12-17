@@ -17,8 +17,12 @@ import (
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/certificate"
+	"github.com/kongshan4219/stackpier/internal/certificate/material"
 	certsync "github.com/kongshan4219/stackpier/internal/certificate/sync"
+	"github.com/kongshan4219/stackpier/internal/clock"
+	"github.com/kongshan4219/stackpier/internal/cloudflare"
 	"github.com/kongshan4219/stackpier/internal/config"
+	"github.com/kongshan4219/stackpier/internal/dns"
 	"github.com/kongshan4219/stackpier/internal/monitor"
 	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
 	"github.com/kongshan4219/stackpier/internal/server"
@@ -228,7 +232,20 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	backups.EnterBackup = updates.EnterBackup
 	certOpts := certificateOptions(cfg, opts.certificateOptions)
 	certOpts.Enter = updates.EnterBackup
+	if certOpts.Now == nil {
+		certOpts.Now = clock.Now
+	}
+	if certOpts.Issuance.Now == nil {
+		certOpts.Issuance.Now = certOpts.Now
+	}
+	if certOpts.Material == nil {
+		certOpts.Material = material.New(db, cfg.DataDir)
+	}
+	if certOpts.Issuance.Credentials == nil {
+		certOpts.Issuance.Credentials = cloudflare.NewCredentials(db, certOpts.Material, certOpts.Issuance.Transport, certOpts.Issuance.Now)
+	}
 	certificates := certificate.New(db, cfg.DataDir, certOpts)
+	dnsSvc := dns.New(db, certOpts.Issuance.Credentials, dns.Options{Enter: updates.EnterBackup})
 	syncOpts := opts.certSyncOptions
 	if syncOpts.Now == nil {
 		syncOpts.Now = certOpts.Now
@@ -285,6 +302,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		api.RegisterSystemSettingsRoutes(mux, systemSettings)
 		api.RegisterCertificateRoutes(mux, certificates)
 		api.RegisterCertificateSyncRoutes(mux, certSync)
+		api.RegisterDNSRoutes(mux, dnsSvc)
 		api.RegisterServerRoutes(mux, serverSvc)
 		api.RegisterMetricsRoutes(mux, monitorSvc)
 		api.RegisterSystemdRoutes(mux, workloads)

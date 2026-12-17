@@ -20,6 +20,7 @@ import (
 
 type Options struct {
 	Roots       *x509.CertPool
+	Material    *material.Store
 	Issuance    issuance.Options
 	Now         func() time.Time
 	WebhookIDs  []string
@@ -48,9 +49,16 @@ func New(db *sql.DB, dir string, opts Options) *Service {
 	if opts.Concurrency < 1 {
 		opts.Concurrency = 4
 	}
-	m := material.New(db, dir)
-	m.Roots = opts.Roots
-	m.Now = opts.Now
+	m := opts.Material
+	if m == nil {
+		m = material.New(db, dir)
+	}
+	if m.Roots == nil {
+		m.Roots = opts.Roots
+	}
+	if m.Now == nil {
+		m.Now = opts.Now
+	}
 	return &Service{db: db, files: m, issuer: issuance.New(db, m, opts.Issuance), opts: opts, wake: make(chan struct{}, 1)}
 }
 

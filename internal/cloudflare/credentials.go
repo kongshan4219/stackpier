@@ -139,13 +139,13 @@ func (s *Credentials) Get(ctx context.Context, id string) (Credential, error) {
 	return c, rows.Err()
 }
 
-func (s *Credentials) Client(ctx context.Context, id string) (*Client, int64, error) {
+func (s *Credentials) OpenClient(ctx context.Context, id string) (*Client, int64, error) {
 	c, cipher, err := s.load(ctx, id)
 	if err != nil {
 		return nil, 0, err
 	}
 	if !c.Enabled {
-		return nil, 0, ProviderError(&Error{Status: 403})
+		return nil, 0, &Error{Status: 403}
 	}
 	raw, err := s.vault.Open("cloudflare", id, cipher)
 	if err != nil {
@@ -156,6 +156,18 @@ func (s *Credentials) Client(ctx context.Context, id string) (*Client, int64, er
 		return nil, 0, unavailable()
 	}
 	return client, c.Revision, nil
+}
+
+func (s *Credentials) Client(ctx context.Context, id string) (*Client, int64, error) {
+	client, rev, err := s.OpenClient(ctx, id)
+	if err != nil {
+		var problem *Error
+		if errors.As(err, &problem) {
+			return nil, 0, ProviderError(problem)
+		}
+		return nil, 0, err
+	}
+	return client, rev, nil
 }
 
 func (s *Credentials) Zones(ctx context.Context, id string) ([]Zone, error) {

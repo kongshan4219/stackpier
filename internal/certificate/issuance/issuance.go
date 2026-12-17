@@ -30,6 +30,7 @@ type Options struct {
 	Now          func() time.Time
 	Wait         func(context.Context, time.Duration) error
 	AllowStaging bool
+	Credentials  *cloudflare.Credentials
 }
 type Engine struct {
 	Credentials *cloudflare.Credentials
@@ -56,7 +57,11 @@ func New(db *sql.DB, vault Vault, opts Options) *Engine {
 	if opts.Wait == nil {
 		opts.Wait = wait
 	}
-	return &Engine{db: db, vault: vault, opts: opts, doh: doh, Credentials: cloudflare.NewCredentials(db, vault, opts.Transport, opts.Now)}
+	creds := opts.Credentials
+	if creds == nil {
+		creds = cloudflare.NewCredentials(db, vault, opts.Transport, opts.Now)
+	}
+	return &Engine{db: db, vault: vault, opts: opts, doh: doh, Credentials: creds}
 }
 
 type Binding struct {
