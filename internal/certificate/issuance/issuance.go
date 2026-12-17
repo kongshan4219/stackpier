@@ -37,19 +37,26 @@ type Engine struct {
 	db          *sql.DB
 	vault       Vault
 	opts        Options
+	doh         *http.Client
 }
 
 func New(db *sql.DB, vault Vault, opts Options) *Engine {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	var doh *http.Client
 	if opts.DNS == nil {
 		opts.DNS = authority{net.DefaultResolver}
+		doh = &http.Client{
+			Transport:     opts.Transport,
+			Timeout:       5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	if opts.Wait == nil {
 		opts.Wait = wait
 	}
-	return &Engine{db: db, vault: vault, opts: opts, Credentials: cloudflare.NewCredentials(db, vault, opts.Transport, opts.Now)}
+	return &Engine{db: db, vault: vault, opts: opts, doh: doh, Credentials: cloudflare.NewCredentials(db, vault, opts.Transport, opts.Now)}
 }
 
 type Binding struct {

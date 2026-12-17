@@ -496,7 +496,7 @@ Webhook 仅允许管理员在主机配置中登记的 HTTPS 目的地。计划�
 ##### 创建、检测和清理
 
 - **先记意图。** 持久化执行 ID、Zone、名称、值摘要、凭据引用及短随机操作标识。[创建记录](https://developers.cloudflare.com/api/dns/records/methods/create/)时用 `comment` 携带不含敏感信息的标识，收到响应后保存记录 ID。外部创建请求禁用会重复写入的盲目重试。
-- **等到可见。** API 回读只确认 Cloudflare 已接受。按组轮询实际 DNS，优先核对权威服务器返回的 TXT 集合，必要时对照递归解析结果。按值判断包含关系，不能只检查名称存在或只读第一条。首次等待 3 秒，随后逐步延长检查间隔至最多 15 秒。生效检测最多等待 5 分钟，受整次签发截止时间和取消信号约束。最终以 CA 授权结果为准。
+- **等到可见。** API 回读只确认 Cloudflare 已接受。每轮按组先查 [Cloudflare DoH](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/)，查询失败或 TXT 不齐时再查 [Google DoH](https://developers.google.com/speed/public-dns/docs/doh/json)，仍未确认时直查权威 DNS。DoH 仅向固定 HTTPS 端点发送验证名称和查询类型，不跟随重定向，每次最多 5 秒。同一响应必须包含本组全部必需值，不跨来源或轮次拼接。预检仍独立核实 Zone 与委派。首次等待 3 秒，随后逐步延长检查间隔至最多 15 秒。生效检测最多等待 5 分钟，受整次签发截止时间和取消信号约束。最终以 CA 授权结果为准。
 - **清理有据可查。** 成功、失败、取消、超时及重启均保留清理责任。先核实授权是否仍需该值。结束后按原 Zone 和记录 ID 回读，核对类型、名称、值及归属标识，最后[按记录 ID 删除](https://developers.cloudflare.com/api/dns/records/methods/delete/)。不覆盖整组 TXT，不按名称批量清理。
 - **结果未知。** 创建超时后用原 Zone、名称、类型、值和操作标识核查，唯一匹配才补记 ID。多条、归属变化或暂时无法证明结果时保留现场并提示核实。删除超时后在确认原 Zone 和查询权限正常的前提下复查，确认已不存在才记完成。外部并发修改导致判断不可靠时停止自动清理。
 - **清理独立收尾。** 挑战已验证即可推进订单。残留记录单独提醒和重试，不使已签发证书失效，也不触发新订单。

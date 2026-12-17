@@ -188,6 +188,12 @@ func (e *Engine) propagate(parent context.Context, g []*pending, r route) error 
 			return reason
 		}
 		left -= d
+		if e.doh != nil && e.visibleOverHTTPS(ctx, g) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return reason
+		}
 		values, err := e.opts.DNS.TXT(ctx, g[0].name, r.zone)
 		reason = errTimeout
 		if err != nil {
@@ -202,14 +208,7 @@ func (e *Engine) propagate(parent context.Context, g []*pending, r route) error 
 			}
 			continue
 		}
-		ready := true
-		for _, p := range g {
-			if !slices.Contains(values, p.value) {
-				ready = false
-				break
-			}
-		}
-		if ready {
+		if containsGroup(values, g) {
 			return nil
 		}
 	}
