@@ -303,6 +303,7 @@ run_case backup-upgrade-notes upgrade_notes v0.7.0 '不能手动回滚到 v0.6.0
 run_case directory-browser-notes upgrade_notes v0.7.1 '点击面包屑可直接返回任意上级目录'
 run_case template-workspace-notes upgrade_notes v0.7.2 '点击模板名称直接进入工作目录'
 run_case certificate-management-notes upgrade_notes v0.8.0 '恢复历史版本会暂停自动续签'
+run_case system-settings-notes upgrade_notes v0.8.1 '在侧边栏「系统 → 系统设置」中直接查看与修改'
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
 run_case missing-committed-lockfile missing_lockfile

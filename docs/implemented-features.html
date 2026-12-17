@@ -435,6 +435,10 @@
                 <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/restore/verification</code></th><td class="http-status">200</td><td>提交业务验证结果和核验项</td></tr>
                 <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/restore/cleanup-preview</code></th><td class="http-status">200</td><td>预览已验证的 MySQL 初始化文件清理范围</td></tr>
                 <tr data-domain="业务备份 M7 恢复"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/restore/cleanup</code></th><td class="http-status">200</td><td>核对文件身份与摘要后清理初始化 SQL</td></tr>
+                <tr data-domain="系统设置 配置管理"><td><span class="method get">GET</span></td><th scope="row"><code>/system/settings</code></th><td class="http-status">200</td><td>读取受管系统配置、修订号、待生效项与运行能力（不回显密钥）</td></tr>
+                <tr data-domain="系统设置 配置管理"><td><span class="method put">PUT</span></td><th scope="row"><code>/system/settings</code></th><td class="http-status">200/202</td><td>按修订号校验并更新可编辑配置，托管模式可选保存并重启生效</td></tr>
+                <tr data-domain="系统设置 配置管理"><td><span class="method post">POST</span></td><th scope="row"><code>/system/settings/master-key</code></th><td class="http-status">200/202</td><td>独立更换访问密钥，可选立即重启并验证</td></tr>
+                <tr data-domain="系统设置 配置管理"><td><span class="method post">POST</span></td><th scope="row"><code>/system/settings/restart</code></th><td class="http-status">202</td><td>托管安装模式下校验配置并重启服务</td></tr>
                 <tr data-domain="系统更新 平台快照"><td><span class="method get">GET</span></td><th scope="row"><code>/system/update</code></th><td class="http-status">200</td><td>查看当前版本、更新能力和最近操作</td></tr>
                 <tr data-domain="系统更新 平台快照"><td><span class="method get">GET</span></td><th scope="row"><code>/system/update/latest</code></th><td class="http-status">200</td><td>查询最新正式版、发行说明和可安装性</td></tr>
                 <tr data-domain="系统更新 平台快照"><td><span class="method post">POST</span></td><th scope="row"><code>/system/update</code></th><td class="http-status">202</td><td>按版本号提交管理机升级</td></tr>
