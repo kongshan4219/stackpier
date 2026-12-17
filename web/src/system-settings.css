@@ -160,17 +160,15 @@
   border-color: var(--red);
 }
 
-.settings-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.settings-size-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  gap: 8px;
+  align-items: center;
 }
 
-.settings-preset {
-  min-height: 26px;
-  padding: 2px 8px;
-  font-size: 12px;
-  font-weight: 500;
+.settings-size-input input {
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-readonly-box {

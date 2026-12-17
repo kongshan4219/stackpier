@@ -212,3 +212,63 @@ it("支持动态增删 Webhook 并将逗号分隔的 CIDR 拆分为数组提交"
     allowed_cidrs: ["198.51.100.0/24", "203.0.113.0/24"],
   }]);
 });
+
+it("所有大小字段拆分数值与单位下拉框展示，并在修改数值或切换单位后换算为字节提交", async () => {
+  const puts: unknown[] = [];
+  const api = mockApi((path, options) => {
+    expect(path).toBe("/system/settings");
+    if (options.method === "PUT") {
+      const parsed = JSON.parse(String(options.body));
+      puts.push(parsed);
+      return makePayload({ mode: "standalone", can_restart: false, revision: "rev-002", settings: parsed.settings });
+    }
+    return makePayload({ mode: "standalone", can_restart: false });
+  });
+
+  render(<SystemSettingsPage api={api} refresh={0} />);
+  const artifactNum = await screen.findByLabelText(/单次模板上传大小上限/, { selector: "input" }) as HTMLInputElement;
+  const artifactUnit = screen.getByLabelText("单次模板上传大小上限单位") as HTMLSelectElement;
+  expect(artifactNum.value).toBe("1");
+  expect(artifactUnit.value).toBe("GiB");
+
+  const outputNum = screen.getByLabelText(/任务输出尾部保留上限/, { selector: "input" }) as HTMLInputElement;
+  const outputUnit = screen.getByLabelText("任务输出尾部保留上限单位") as HTMLSelectElement;
+  expect(outputNum.value).toBe("512");
+  expect(outputUnit.value).toBe("KiB");
+
+  const maxItemNum = screen.getByLabelText(/单项归档大小上限/, { selector: "input" }) as HTMLInputElement;
+  const maxItemUnit = screen.getByLabelText("单项归档大小上限单位") as HTMLSelectElement;
+  expect(maxItemNum.value).toBe("4");
+  expect(maxItemUnit.value).toBe("GiB");
+
+  // 改为 512 MiB 与 2 MiB
+  fireEvent.change(artifactNum, { target: { value: "512" } });
+  fireEvent.change(artifactUnit, { target: { value: "MiB" } });
+  fireEvent.change(outputNum, { target: { value: "2" } });
+  fireEvent.change(outputUnit, { target: { value: "MiB" } });
+
+  // 新增目的地并改为 20 GiB
+  fireEvent.click(screen.getByRole("button", { name: "添加目的地" }));
+  fireEvent.change(screen.getByLabelText("目的地 ID"), { target: { value: "nas-1" } });
+  fireEvent.change(screen.getByLabelText(/目标路径/), { target: { value: "/mnt/nas/backup" } });
+  const destNum = screen.getByLabelText(/^最低保留空间/, { selector: "input" }) as HTMLInputElement;
+  const destUnit = screen.getByLabelText("目的地 #1 最低保留空间单位") as HTMLSelectElement;
+  expect(destNum.value).toBe("1");
+  expect(destUnit.value).toBe("GiB");
+  fireEvent.change(destNum, { target: { value: "20" } });
+
+  fireEvent.click(await screen.findByRole("button", { name: "保存设置" }));
+  await screen.findByText(/请在主机手动重启/);
+
+  expect(puts).toHaveLength(1);
+  expect((puts[0] as { settings: Record<string, unknown> }).settings).toMatchObject({
+    max_artifact_size_bytes: 512 * 1024 ** 2,
+    task_output_max_bytes: 2 * 1024 ** 2,
+    backup_destinations: [{
+      id: "nas-1",
+      kind: "directory",
+      path: "/mnt/nas/backup",
+      min_free_bytes: 20 * 1024 ** 3,
+    }],
+  });
+});

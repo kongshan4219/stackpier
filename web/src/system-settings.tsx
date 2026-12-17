@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { Dialog } from "./projects";
 import { useQuery } from "./query";
@@ -220,6 +220,102 @@ function parseIntInput(value: string, fallback: number): number {
   if (!value.trim()) return 0;
   const n = Number(value);
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+const byteUnits = [
+  { label: "B", factor: 1 },
+  { label: "KiB", factor: 1024 },
+  { label: "MiB", factor: 1024 ** 2 },
+  { label: "GiB", factor: 1024 ** 3 },
+  { label: "TiB", factor: 1024 ** 4 },
+] as const;
+
+type ByteUnitLabel = (typeof byteUnits)[number]["label"];
+
+function splitByteSize(bytes: number, defaultUnit: ByteUnitLabel): { amount: string; unit: ByteUnitLabel } {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return { amount: bytes === 0 ? "0" : "", unit: defaultUnit };
+  }
+  for (let i = byteUnits.length - 1; i >= 0; i--) {
+    const u = byteUnits[i];
+    if (bytes % u.factor === 0) {
+      return { amount: String(bytes / u.factor), unit: u.label };
+    }
+  }
+  return { amount: String(bytes), unit: "B" };
+}
+
+function unitFactor(unit: ByteUnitLabel): number {
+  return byteUnits.find(u => u.label === unit)?.factor ?? 1;
+}
+
+function ByteSizeInput({ id, label, value, disabled, defaultUnit = "MiB", onChange }: {
+  id: string;
+  label: string;
+  value: number;
+  disabled: boolean;
+  defaultUnit?: ByteUnitLabel;
+  onChange: (bytes: number) => void;
+}) {
+  const [unit, setUnit] = useState<ByteUnitLabel>(() => splitByteSize(value, defaultUnit).unit);
+  const [text, setText] = useState<string>(() => splitByteSize(value, defaultUnit).amount);
+  const lastEmitted = useRef<number>(value);
+
+  useEffect(() => {
+    if (value !== lastEmitted.current) {
+      const next = splitByteSize(value, defaultUnit);
+      setUnit(next.unit);
+      setText(next.amount);
+      lastEmitted.current = value;
+    }
+  }, [value, defaultUnit]);
+
+  function emit(rawText: string, nextUnit: ByteUnitLabel) {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      lastEmitted.current = 0;
+      onChange(0);
+      return;
+    }
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) {
+      lastEmitted.current = 0;
+      onChange(0);
+      return;
+    }
+    const bytes = Math.round(num * unitFactor(nextUnit));
+    const safeBytes = Number.isSafeInteger(bytes) ? bytes : Number.MAX_SAFE_INTEGER;
+    lastEmitted.current = safeBytes;
+    onChange(safeBytes);
+  }
+
+  return <div className="settings-size-input">
+    <input
+      id={id}
+      type="number"
+      min={0}
+      step="any"
+      value={text}
+      disabled={disabled}
+      onChange={e => {
+        const nextText = e.target.value;
+        setText(nextText);
+        emit(nextText, unit);
+      }}
+    />
+    <select
+      aria-label={label + "单位"}
+      value={unit}
+      disabled={disabled}
+      onChange={e => {
+        const nextUnit = e.target.value as ByteUnitLabel;
+        setUnit(nextUnit);
+        emit(text, nextUnit);
+      }}
+    >
+      {byteUnits.map(u => <option key={u.label} value={u.label}>{u.label}</option>)}
+    </select>
+  </div>;
 }
 
 function fieldErrorOf(err: unknown, field: string): string | undefined {
@@ -628,17 +724,10 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "max_artifact_size_bytes"))}>
           <label className="settings-field-label" htmlFor="setting-max-artifact">
             <span>单次模板上传大小上限</span>
-            <span className="settings-unit">字节 · 当前 {formatSize(draft.max_artifact_size_bytes)}</span>
+            <span className="settings-unit">最小 {formatSize(server.defaults.min_max_artifact_size_bytes)} · {draft.max_artifact_size_bytes.toLocaleString("zh-CN")} 字节</span>
           </label>
-          <input id="setting-max-artifact" type="number" min={server.defaults.min_max_artifact_size_bytes} step={1024}
-            value={draft.max_artifact_size_bytes} disabled={!editable}
-            onChange={e => updateDraft("max_artifact_size_bytes", parseIntInput(e.target.value, draft.max_artifact_size_bytes))} />
-          <div className="settings-presets">
-            {([["256 MiB", 256 * 1024 ** 2], ["512 MiB", 512 * 1024 ** 2], ["1 GiB", 1024 ** 3], ["2 GiB", 2 * 1024 ** 3]] as const).map(([label, bytes]) =>
-              <button key={label} type="button" className="button settings-preset" disabled={!editable}
-                onClick={() => updateDraft("max_artifact_size_bytes", bytes)}>{label}</button>
-            )}
-          </div>
+          <ByteSizeInput id="setting-max-artifact" label="单次模板上传大小上限" value={draft.max_artifact_size_bytes}
+            disabled={!editable} defaultUnit="GiB" onChange={bytes => updateDraft("max_artifact_size_bytes", bytes)} />
           <span className="settings-hint">限制通过 Web 单次上传项目模板目录的文件总字节数（不限制主机本地扫描）。</span>
           {fieldErrorOf(error, "max_artifact_size_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "max_artifact_size_bytes")}</span>}
         </div>
@@ -682,11 +771,10 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "task_output_max_bytes"))}>
           <label className="settings-field-label" htmlFor="setting-task-output">
             <span>任务输出尾部保留上限</span>
-            <span className="settings-unit">字节 · 当前 {formatSize(draft.task_output_max_bytes)}</span>
+            <span className="settings-unit">{draft.task_output_max_bytes.toLocaleString("zh-CN")} 字节</span>
           </label>
-          <input id="setting-task-output" type="number" min={server.defaults.min_task_output_max_bytes} step={4096}
-            value={draft.task_output_max_bytes} disabled={!editable}
-            onChange={e => updateDraft("task_output_max_bytes", parseIntInput(e.target.value, draft.task_output_max_bytes))} />
+          <ByteSizeInput id="setting-task-output" label="任务输出尾部保留上限" value={draft.task_output_max_bytes}
+            disabled={!editable} defaultUnit="KiB" onChange={bytes => updateDraft("task_output_max_bytes", bytes)} />
           <span className="settings-hint">单个任务日志在数据库保留的最大尾部字节数（最小 {formatSize(server.defaults.min_task_output_max_bytes)}）。</span>
           {fieldErrorOf(error, "task_output_max_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "task_output_max_bytes")}</span>}
         </div>
@@ -772,19 +860,19 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.min_free_bytes"))}>
           <label className="settings-field-label" htmlFor="setting-bl-minfree">
-            <span>主库最低保留空间</span><span className="settings-unit">{formatSize(draft.backup_limits.min_free_bytes)}</span>
+            <span>主库最低保留空间</span><span className="settings-unit">{draft.backup_limits.min_free_bytes.toLocaleString("zh-CN")} 字节</span>
           </label>
-          <input id="setting-bl-minfree" type="number" min={1} step={1048576} value={draft.backup_limits.min_free_bytes} disabled={!editable}
-            onChange={e => updateLimit("min_free_bytes", parseIntInput(e.target.value, draft.backup_limits.min_free_bytes))} />
+          <ByteSizeInput id="setting-bl-minfree" label="主库最低保留空间" value={draft.backup_limits.min_free_bytes}
+            disabled={!editable} defaultUnit="GiB" onChange={bytes => updateLimit("min_free_bytes", bytes)} />
           {fieldErrorOf(error, "backup_limits.min_free_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.min_free_bytes")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.max_item_bytes"))}>
           <label className="settings-field-label" htmlFor="setting-bl-maxitem">
-            <span>单项归档大小上限</span><span className="settings-unit">{formatSize(draft.backup_limits.max_item_bytes)}</span>
+            <span>单项归档大小上限</span><span className="settings-unit">{draft.backup_limits.max_item_bytes.toLocaleString("zh-CN")} 字节</span>
           </label>
-          <input id="setting-bl-maxitem" type="number" min={1} step={1048576} value={draft.backup_limits.max_item_bytes} disabled={!editable}
-            onChange={e => updateLimit("max_item_bytes", parseIntInput(e.target.value, draft.backup_limits.max_item_bytes))} />
+          <ByteSizeInput id="setting-bl-maxitem" label="单项归档大小上限" value={draft.backup_limits.max_item_bytes}
+            disabled={!editable} defaultUnit="GiB" onChange={bytes => updateLimit("max_item_bytes", bytes)} />
           {fieldErrorOf(error, "backup_limits.max_item_bytes") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.max_item_bytes")}</span>}
         </div>
 
@@ -867,10 +955,10 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
 
               <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, `${p}.min_free_bytes`))}>
                 <label className="settings-field-label" htmlFor={`dest-minfree-${index}`}>
-                  <span>最低保留空间</span><span className="settings-unit">{formatSize(dest.min_free_bytes)}</span>
+                  <span>最低保留空间</span><span className="settings-unit">{dest.min_free_bytes.toLocaleString("zh-CN")} 字节</span>
                 </label>
-                <input id={`dest-minfree-${index}`} type="number" min={1} step={1048576} value={dest.min_free_bytes} disabled={!editable}
-                  onChange={e => updateDestination(index, { min_free_bytes: parseIntInput(e.target.value, dest.min_free_bytes) })} />
+                <ByteSizeInput id={`dest-minfree-${index}`} label={`目的地 #${index + 1} 最低保留空间`} value={dest.min_free_bytes}
+                  disabled={!editable} defaultUnit="GiB" onChange={bytes => updateDestination(index, { min_free_bytes: bytes })} />
                 {fieldErrorOf(error, `${p}.min_free_bytes`) && <span className="settings-field-error">{fieldErrorOf(error, `${p}.min_free_bytes`)}</span>}
               </div>
 
