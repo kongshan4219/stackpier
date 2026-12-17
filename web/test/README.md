@@ -2,6 +2,10 @@
 
 前端、后端和跨端测试的命令与适用范围见[统一测试指南](../../docs/testing.md)。本页是双机浏览器验收手册，开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
 
+## 服务器证书同步双机检查
+
+[M9 双机复验](../../docs/acceptance/m9-linux-verification.md#复跑与清理)说明了 `live-certificate-sync.py` 的环境、命令及清理范围。仅在两台测试机均获授权时使用。脚本为目标机建立独立的临时 SSH 服务，在 A 上运行隔离管理实例，使用合成材料验证同步，不操作工作负载。
+
 ## 证书管理回环检查
 
 在 `web/` 下运行。参数指定已授权的 Debian 测试机和本地 Linux amd64 打包程序。使用现有测试凭据及已核实的 SSH 主机密钥，可另选 `213`。使用本机 Chrome 时设置 `STACKPIER_BROWSER=chrome`。

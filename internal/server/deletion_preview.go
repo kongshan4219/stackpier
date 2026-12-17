@@ -43,9 +43,9 @@ type DeletePreview struct {
 	Templates []string            `json:"template_names"`
 	Data      []string            `json:"data_to_delete"`
 	Retained  []string            `json:"retained_resources"`
-	Active    []string            `json:"active_tasks"`
-	Blockers  []map[string]string `json:"blockers"`
-	Token     string              `json:"delete_token,omitempty"`
+	Active    []string         `json:"active_tasks"`
+	Blockers  []map[string]any `json:"blockers"`
+	Token     string           `json:"delete_token,omitempty"`
 }
 
 const busyMessage = "服务器正在执行其他操作，请稍后重新预览"
@@ -122,12 +122,12 @@ func (d *Deletions) Preview(ctx context.Context, id string) (DeletePreview, erro
 	g.mu.Unlock()
 	if busy {
 		p.Token = ""
-		p.Blockers = append(p.Blockers, map[string]string{"reason": "server_busy", "message": busyMessage})
+		p.Blockers = append(p.Blockers, map[string]any{"reason": "server_busy", "message": busyMessage})
 	}
 	return p, nil
 }
 func (d *Deletions) preview(ctx context.Context, tx *sql.Tx, id string) (DeletePreview, error) {
-	p := DeletePreview{ID: id, Workloads: []deletionWorkload{}, Source: "records", Templates: []string{}, Active: []string{}, Blockers: []map[string]string{},
+	p := DeletePreview{ID: id, Workloads: []deletionWorkload{}, Source: "records", Templates: []string{}, Active: []string{}, Blockers: []map[string]any{},
 		Data:     []string{"服务器信息和凭据", "工作负载、实例目录和运行数据", "部署记录和任务历史", "监控样本和卷记录"},
 		Retained: []string{"项目模板及其历史版本", "所有 Docker 卷", "外部挂载来源", "Docker 镜像"}}
 	var endpoint, history string
@@ -185,10 +185,21 @@ func (d *Deletions) preview(ctx context.Context, tx *sql.Tx, id string) (DeleteP
 		return p, err
 	}
 	if running {
-		p.Blockers = append(p.Blockers, map[string]string{"reason": "deletion_running", "message": "正在彻底删除服务器"})
+		p.Blockers = append(p.Blockers, map[string]any{"reason": "deletion_running", "message": "正在彻底删除服务器"})
 	}
 	if len(p.Active) > 0 {
-		p.Blockers = append(p.Blockers, map[string]string{"reason": "active_tasks", "message": "请等待所有排队及执行中的任务结束"})
+		p.Blockers = append(p.Blockers, map[string]any{"reason": "active_tasks", "message": "请等待所有排队及执行中的任务结束"})
+	}
+	syncTargetIDs, err := certificateSyncTargetIDs(ctx, tx, id)
+	if err != nil {
+		return p, err
+	}
+	if len(syncTargetIDs) > 0 {
+		p.Blockers = append(p.Blockers, map[string]any{
+			"reason":     "sync_targets_exist",
+			"message":    "请先解除该服务器的证书同步关系",
+			"target_ids": syncTargetIDs,
+		})
 	}
 	impact, proof, err := serverBackups(ctx, tx, id)
 	if err != nil {
@@ -221,6 +232,13 @@ func (d *Deletions) confirm(ctx context.Context, tx *sql.Tx, id string, in Delet
 		return p, err
 	}
 	if len(p.Blockers) > 0 {
+		for _, b := range p.Blockers {
+			if b["reason"] == "sync_targets_exist" {
+				if ids, ok := b["target_ids"].([]string); ok {
+					return p, syncTargetsExistError(id, ids)
+				}
+			}
+		}
 		return p, deletionBusy()
 	}
 	if in.Token != p.Token {

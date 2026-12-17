@@ -5,6 +5,11 @@
 - 本说明供 `web/` 的 API 客户端、状态管理、表单和前后端联调共用。前端命令见 [Web README](../web/README.md)。当前工作负载使用项目模板版本、部署预览和实例目录模型。历史版本的验收结果见 [M5 Linux 验收记录](../docs/acceptance/m5-linux-verification.md)。
 - 按目标后端版本核对 [HTTP 协议](../docs/spec/api-protocol-spec.md)、[配置与状态](../docs/spec/data-model-spec.md)、[负载字段与远端限制](../docs/spec/remote-runtime-spec.md)、[验收场景](../docs/acceptance/acceptance-spec.md)及 [API 实现](../internal/api/)。遇到未提供的能力，将其列为待确认项，避免用模拟成功代替后端结果。
 
+## M9 服务器证书同步
+
+- 入口与行为见[产品 §4.11](../docs/product/product-design.md#411-m9-服务器证书同步)，按[HTTP §4.12](../docs/spec/api-protocol-spec.md#412-m9-服务器证书同步)和[数据 §5.6](../docs/spec/data-model-spec.md#56-m9-服务器证书同步)区分本地执行、远端任务和自动开关。前端从关系响应复制目标路径，不自行拼接。任务详情不假定有工作负载。
+- 预览逐台展示私钥接收范围，回执丢失按同步请求键查询。受理后按任务 ID 跟踪，未决只允许核实或明确放弃跟踪。服务器详情只读，删除保护给出关联入口。打包版按[验收 §4.8](../docs/acceptance/acceptance-spec.md#48-m9-服务器证书同步)验证。
+
 ## M8 证书管理
 
 - DNS 生效阶段按最后一次检查区分查询超时（`dns_query_timeout`）、查询失败（`dns_query_failed`）和未确认全部 TXT（`dns_timeout`，兼容旧记录）。仅展示固定提示，不回显原始错误。签发中的临时 TXT 可显示清理待处理，是否告警以 `needs_attention` 为准。

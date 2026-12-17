@@ -33,7 +33,7 @@ export type Certificate = Definition & {
   next_check_at: string | null; renew_at: string | null;
 };
 export type Preview = {
-  scope: Definition & { environment?: string; candidate?: Version; versions?: Version[]; pending_materials: boolean };
+  scope: Definition & { environment?: string; candidate?: Version; versions?: Version[]; pending_materials: boolean; sync_target_ids?: string[] };
   warnings: string[]; blockers: string[]; expires_at: string; confirm_token?: string;
 };
 export type Settings = {
@@ -71,12 +71,33 @@ const labels: Record<string, string> = {
   retry_pending: "存在待重试的申请，请先核实原执行。", public_roots_unavailable: "本机缺少可信公开根证书。",
   file_cleanup_failed: "证书已发布，旧暂存文件待清理。", sent: "已送达",
   terms_changed: "条款已更新，请重新读取并确认。", zone_mismatch: "无法核实权威 Zone，请检查 DNS 委派和凭据权限。",
+  syncing: "同步中", waiting: "等待发布", synced: "已同步", unchanged: "已同步（无变化）", rolled_back: "已回滚", superseded: "已由新发布替代",
+  transfer: "传输", verify: "校验", switch: "切换", readback: "回读核验", rollback: "回滚",
+  authorization_frozen: "平台恢复后授权已冻结，请解除关系后重新添加。",
+  server_offline: "目标服务器离线或连接超时。",
+  permission_denied: "目标机权限不足或未配置免密 sudo。",
+  source_invalid: "管理机当前证书或目录状态异常，无法下发。",
+  transfer_failed: "远端传输失败。",
+  verification_failed: "目标机文件或权限核验未通过。",
+  switch_failed: "远端目录切换失败。",
+  rollback_failed: "远端回滚失败，请先只读核实目标机现场。",
+  target_exists: "所选服务器已存在该证书的同步关系。",
+  no_current_version: "当前证书尚未发布可用版本，无法立即同步。",
+  no_eligible_targets: "当前没有可受理同步的服务器关系。",
+  sync_targets_exist: "存在服务器证书同步关系，请先解除所有同步关系后再继续。",
+  version_changed: "证书当前版本已变化，请刷新后重新操作。",
+  revision_changed: "配置修订已变化，请刷新后重新操作。",
+  not_requested: "仅保存关系，未请求立即同步",
+  not_reconcilable: "当前状态无需核实。",
+  not_retryable: "原任务当前不可重试。",
 };
 export const label = (s?: string) => s ? labels[s] ?? s : "—";
 export function State({ value }: { value: string }) {
   const tone = ["expired", "invalid", "missing", "mismatch"].includes(value) ? "failed"
-    : ["valid", "completed", "consistent", "active"].includes(value) ? "succeeded"
-    : value === "expiring" ? "needs_review" : value;
+    : ["valid", "completed", "consistent", "active", "synced", "unchanged"].includes(value) ? "succeeded"
+    : ["expiring", "rolled_back"].includes(value) ? "needs_review"
+    : value === "syncing" ? "deploying"
+    : value;
   return <Badge value={tone} label={labels[value]} />;
 }
 export function VersionFacts({ version: v }: { version: Version }) {
@@ -130,6 +151,60 @@ export function useWrite(api: Api) {
     } finally { setBusy(false); }
   }
   return { submit, busy, error, pending, setError };
+}
+
+async function checkSyncReceipt<T>(api: Api, key: string): Promise<T> {
+  const reply = await api<{ status: number; data?: T }>("/certificate-sync-requests/" + key).catch(() => undefined);
+  if (reply?.data.status && reply.data.data !== undefined) return reply.data.data;
+  throw new Unconfirmed(key);
+}
+
+export function useSyncWrite(api: Api) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [pending, setPending] = useState<{ key: string; resolve: () => Promise<void> }>();
+  async function retryReceipt() {
+    if (!pending || busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await pending.resolve();
+      setPending(undefined);
+    } catch (e) {
+      setError(e);
+    } finally { setBusy(false); }
+  }
+  async function submit<T>(path: string, body: object | undefined, done: (r: T) => void, method = "POST") {
+    if (busy) return;
+    if (pending) return retryReceipt();
+    setBusy(true);
+    setError(undefined);
+    try {
+      const key = requestKey();
+      const request = body ? jsonBody(body) : {};
+      const headers = new Headers(request.headers);
+      headers.set("Idempotency-Key", key);
+      let result: T;
+      try {
+        result = (await api<T>(path, { ...request, method, headers })).data;
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 0 && e.code !== "INVALID_RESPONSE") throw e;
+        result = await checkSyncReceipt<T>(api, key);
+      }
+      done(result);
+    } catch (e) {
+      if (e instanceof Unconfirmed) {
+        // Only the original operation may interpret its receipt.
+        setPending({ key: e.key, resolve: async () => done(await checkSyncReceipt<T>(api, e.key)) });
+      }
+      setError(e);
+    } finally { setBusy(false); }
+  }
+  function resetPending() {
+    setPending(undefined);
+    setError(undefined);
+  }
+  return { submit, busy, error, pending: pending?.key, retryReceipt, setError, resetPending };
 }
 
 export function Problem({ error }: { error: unknown }) {

@@ -79,6 +79,17 @@ func verify(ctx context.Context, db *sql.DB, dataDir string, live bool) (snapsho
 		if err != nil || busy {
 			return out, ErrUnknown
 		}
+		var syncSupported bool
+		if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='certificate_sync_tasks')`).Scan(&syncSupported); err != nil {
+			return out, err
+		}
+		if syncSupported {
+			var syncBusy bool
+			if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificate_sync_tasks WHERE active=1)
+ OR EXISTS(SELECT 1 FROM tasks WHERE action='certificate_sync' AND status IN ('pending','running'))`).Scan(&syncBusy); err != nil || syncBusy {
+				return out, ErrUnknown
+			}
+		}
 	}
 	if s.keyID == "" {
 		if out.used {

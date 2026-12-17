@@ -14,8 +14,9 @@ const (
 	ActionStop    = "stop"
 	ActionRestart = "restart"
 	ActionRemove  = "remove"
-	ActionTrigger = "trigger"
-	ActionBackup  = "backup"
+	ActionTrigger         = "trigger"
+	ActionBackup          = "backup"
+	ActionCertificateSync = "certificate_sync"
 )
 
 // Task lifecycle statuses locked by docs/spec/data-model-spec.md §4.3.
@@ -59,11 +60,33 @@ const RedactedPlaceholder = "[REDACTED]"
 // IsValidAction reports whether action is a valid task action enum value.
 func IsValidAction(action string) bool {
 	switch action {
-	case ActionDeploy, ActionStart, ActionStop, ActionRestart, ActionRemove, ActionTrigger, ActionBackup:
+	case ActionDeploy, ActionStart, ActionStop, ActionRestart, ActionRemove, ActionTrigger, ActionBackup, ActionCertificateSync:
 		return true
 	default:
 		return false
 	}
+}
+
+// CertificateSyncDetail is the sanitized M9 task metadata attached to tasks with
+// action="certificate_sync". It never contains private keys, internal checklists,
+// or raw SSH output.
+type CertificateSyncDetail struct {
+	TargetID          string  `json:"target_id"`
+	CertificateID     string  `json:"certificate_id"`
+	CertificateName   string  `json:"certificate_name"`
+	ServerID          string  `json:"server_id"`
+	ServerName        string  `json:"server_name"`
+	Directory         string  `json:"directory"`
+	Trigger           string  `json:"trigger"`
+	PublicationID     string  `json:"publication_id,omitempty"`
+	VersionID         *string `json:"version_id"`
+	BeforeVersionID   *string `json:"before_version_id"`
+	VerifiedVersionID *string `json:"verified_version_id"`
+	RetryOf           *string `json:"retry_of"`
+	Stage             string  `json:"stage"`
+	Result            string  `json:"result"`
+	Reason            *string `json:"reason"`
+	NotificationState string  `json:"notification_state"`
 }
 
 // IsValidStatus reports whether status is a valid task status enum value.
@@ -98,9 +121,10 @@ type Task struct {
 	Output           string          `json:"output"`
 	ErrorCode        string          `json:"error_code"`
 	ErrorMessage     string          `json:"error_message"`
-	SyncFailureStage string          `json:"sync_failure_stage,omitempty"`
-	MappingResults   []MappingResult `json:"mapping_results,omitempty"`
-	StartedAt        *string         `json:"started_at"`
+	SyncFailureStage string                 `json:"sync_failure_stage,omitempty"`
+	MappingResults   []MappingResult        `json:"mapping_results,omitempty"`
+	CertificateSync  *CertificateSyncDetail `json:"certificate_sync,omitempty"`
+	StartedAt        *string                `json:"started_at"`
 	FinishedAt       *string         `json:"finished_at"`
 	CreatedAt        string          `json:"created_at"`
 }

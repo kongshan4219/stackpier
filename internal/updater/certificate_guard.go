@@ -12,9 +12,10 @@ import (
 const CertificateSnapshotInvalid = "certificate_snapshot_invalid"
 
 type certificateState struct {
-	schema int
-	used   bool
-	keyID  string
+	schema   int
+	used     bool
+	syncUsed bool
+	keyID    string
 }
 
 func inspectCertificates(data, dbFile string, live bool) (certificateState, error) {
@@ -32,7 +33,17 @@ func inspectCertificates(data, dbFile string, live bool) (certificateState, erro
 			return err
 		}
 		if schema >= 7 {
-			return db.QueryRowContext(ctx, "SELECT key_id FROM certificate_settings WHERE id=1").Scan(&state.keyID)
+			if err = db.QueryRowContext(ctx, "SELECT key_id FROM certificate_settings WHERE id=1").Scan(&state.keyID); err != nil {
+				return err
+			}
+		}
+		if schema >= 8 {
+			if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificate_sync_targets)
+ OR EXISTS(SELECT 1 FROM certificate_sync_pending)
+ OR EXISTS(SELECT 1 FROM certificate_sync_tasks)
+ OR EXISTS(SELECT 1 FROM certificate_sync_requests)`).Scan(&state.syncUsed); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -41,6 +52,9 @@ func inspectCertificates(data, dbFile string, live bool) (certificateState, erro
 
 func (current certificateState) permits(target certificateState) bool {
 	if current.used && (target.schema < 7 || target.keyID == "") {
+		return false
+	}
+	if current.syncUsed && target.schema < 8 {
 		return false
 	}
 	return current.keyID == "" || target.keyID == "" || current.keyID == target.keyID

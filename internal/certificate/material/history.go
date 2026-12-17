@@ -327,7 +327,9 @@ func (s *Store) Versions(ctx context.Context, id string, required []string) ([]V
 		}
 		var active bool
 		if err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificate_runs WHERE certificate_id=? AND status IN ('pending','running','needs_review') AND ? IN (before_version_id,after_version_id))
- OR EXISTS(SELECT 1 FROM certificate_file_operations WHERE certificate_id=? AND stage<>'done' AND ? IN (before_version_id,after_version_id))`, id, r.ID, id, r.ID).Scan(&active); err != nil {
+ OR EXISTS(SELECT 1 FROM certificate_file_operations WHERE certificate_id=? AND stage<>'done' AND ? IN (before_version_id,after_version_id))
+ OR EXISTS(SELECT 1 FROM certificate_sync_tasks WHERE certificate_id=? AND active=1 AND ? IN (version_id,before_version_id))
+ OR EXISTS(SELECT 1 FROM certificate_sync_pending WHERE certificate_id=? AND version_id=?)`, id, r.ID, id, r.ID, id, r.ID, id, r.ID).Scan(&active); err != nil {
 			return nil, err
 		}
 		if active {

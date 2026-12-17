@@ -96,6 +96,7 @@ type Scope struct {
 	Versions         []material.Version `json:"versions,omitempty"`
 	PendingMaterials bool               `json:"pending_materials"`
 	DirectoryState   string             `json:"directory_state"`
+	SyncTargetIDs    []string           `json:"sync_target_ids,omitempty"`
 }
 
 type Preview struct {

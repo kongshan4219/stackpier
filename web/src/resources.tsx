@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ApiError } from "./api";
 import type { Api, Envelope } from "./api";
 import type { Task } from "./types";
+import { label as certLabel, route as certRoute, State as CertState } from "./certificate-common";
 import { TimerShutdown, actionLabels, Badge, Empty, ErrorNotice, formatDate, Icon, syncFailureStageLabels } from "./ui";
 import "./resources.css";
 
@@ -119,6 +120,15 @@ function hasActiveTasks(tasks: Task[]) {
 
 function taskTarget(task: Task) {
   const payload = task.payload_json ?? task.payload;
+  if (task.action === "certificate_sync") {
+    const certName = task.certificate_sync?.certificate_name || (typeof payload?.certificate_name === "string" ? payload.certificate_name : "");
+    const srvName = task.certificate_sync?.server_name || (typeof payload?.server_name === "string" ? payload.server_name : "");
+    return {
+      name: [certName, srvName].filter(Boolean).join(" → "),
+      slug: "",
+      revision: undefined,
+    };
+  }
   return {
     name: typeof payload?.workload_name === "string" ? payload.workload_name : "",
     slug: typeof payload?.workload_slug === "string" ? payload.workload_slug : "",
@@ -168,7 +178,7 @@ function TasksList({ api, refresh, filter, onFilter }: ResourcePageProps & { fil
       {tasks && total === undefined && <p role="alert">服务端未返回任务总数，暂时无法翻页。</p>}
       {((query.pending && !tasks) || outsideRange) && <p className="muted" role="status">正在读取任务…</p>}
       {tasks && !outsideRange && (tasks.length > 0 ? (
-        <ResourceTable label="任务列表" columns={["操作", "目标工作负载", "状态", "创建时间"]}>
+        <ResourceTable label="任务列表" columns={["操作", "目标对象", "状态", "创建时间"]}>
           {tasks.map((task) => {
             const { name, slug } = taskTarget(task);
             return (
@@ -231,10 +241,37 @@ function TaskDetail({ api, id, refresh }: { api: Api; id: string; refresh: numbe
             </DetailField>}
             {task.backup_item_id && <DetailField label="备份项"><code className="mono">{task.backup_item_id}</code></DetailField>}
             <DetailField label="服务器 ID"><code className="mono">{task.server_id}</code></DetailField>
-            <DetailField label="目标工作负载">{target?.name || target?.slug || "—"}</DetailField>
-            <DetailField label="工作负载 ID"><code className="mono">{task.workload_id ?? "—"}</code></DetailField>
-            {target?.slug && <DetailField label="工作负载标识"><code className="mono">{target.slug}</code></DetailField>}
-            {target?.revision !== undefined && <DetailField label="配置修订">{target.revision}</DetailField>}
+            {task.action === "certificate_sync" && task.certificate_sync ? <>
+              <DetailField label="关联证书">
+                <a className="resources-link" href={certRoute("list", task.certificate_sync.certificate_id)}>
+                  {task.certificate_sync.certificate_name || task.certificate_sync.certificate_id}
+                </a>
+              </DetailField>
+              <DetailField label="目标服务器">
+                <a className="resources-link" href={"#/servers/" + encodeURIComponent(task.certificate_sync.server_id)}>
+                  {task.certificate_sync.server_name || task.certificate_sync.server_id}
+                </a>
+              </DetailField>
+              <DetailField label="目标目录" wide><code className="mono">{task.certificate_sync.directory}</code></DetailField>
+              <DetailField label="触发方式">{certLabel(task.certificate_sync.trigger)}</DetailField>
+              <DetailField label="执行阶段">{certLabel(task.certificate_sync.stage)}</DetailField>
+              <DetailField label="同步结果">{task.certificate_sync.result ? <CertState value={task.certificate_sync.result} /> : "—"}</DetailField>
+              <DetailField label="目标版本"><code className="mono">{task.certificate_sync.version_id ?? "—"}</code></DetailField>
+              <DetailField label="变更前版本"><code className="mono">{task.certificate_sync.before_version_id ?? "—"}</code></DetailField>
+              <DetailField label="已核验版本"><code className="mono">{task.certificate_sync.verified_version_id ?? "—"}</code></DetailField>
+              <DetailField label="通知状态">{certLabel(task.certificate_sync.notification_state)}</DetailField>
+              {task.certificate_sync.reason && <DetailField label="脱敏原因" wide>{certLabel(task.certificate_sync.reason)}</DetailField>}
+              {task.certificate_sync.retry_of && <DetailField label="重试来源任务">
+                <a className="resources-link" href={`#${resourcePath("tasks", task.certificate_sync.retry_of)}`}>
+                  <code className="mono">{task.certificate_sync.retry_of}</code>
+                </a>
+              </DetailField>}
+            </> : <>
+              <DetailField label="目标工作负载">{target?.name || target?.slug || "—"}</DetailField>
+              <DetailField label="工作负载 ID"><code className="mono">{task.workload_id ?? "—"}</code></DetailField>
+              {target?.slug && <DetailField label="工作负载标识"><code className="mono">{target.slug}</code></DetailField>}
+              {target?.revision !== undefined && <DetailField label="配置修订">{target.revision}</DetailField>}
+            </>}
             <DetailField label="创建时间" startRow><DateValue value={task.created_at} /></DetailField>
             <DetailField label="开始时间"><DateValue value={task.started_at} /></DetailField>
             <DetailField label="结束时间"><DateValue value={task.finished_at} /></DetailField>

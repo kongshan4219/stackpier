@@ -105,8 +105,10 @@ type Service struct {
 	pollInterval   time.Duration
 	logger         *slog.Logger
 
-	runnerMu sync.RWMutex
-	runner   Runner
+	runnerMu      sync.RWMutex
+	runner        Runner
+	recoverHooks  []RecoverFunc
+	extraComplete []func()
 
 	// Lifecycle coordination for Start/Stop.
 	lifeMu sync.Mutex
@@ -153,6 +155,32 @@ func (s *Service) SetRunner(runner Runner) {
 	s.runnerMu.Unlock()
 }
 
+// AddRecoveryHook registers a hook executed transactionally inside RecoverInterrupted.
+func (s *Service) AddRecoveryHook(fn RecoverFunc) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.runnerMu.Lock()
+	s.recoverHooks = append(s.recoverHooks, fn)
+	s.runnerMu.Unlock()
+}
+
+// AddCompletionListener registers a non-blocking callback invoked after a task
+// persists terminal state.
+func (s *Service) AddCompletionListener(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.runnerMu.Lock()
+	s.extraComplete = append(s.extraComplete, fn)
+	s.runnerMu.Unlock()
+}
+
+// NotifyPending wakes an idle worker to claim newly inserted pending tasks.
+func (s *Service) NotifyPending() {
+	s.notifyPending()
+}
+
 func (s *Service) getRunner() Runner {
 	if s == nil {
 		return nil
@@ -175,7 +203,7 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 	if s == nil || s.db == nil {
 		return Task{}, errors.New("task service db is not configured")
 	}
-	if !IsValidAction(req.Action) || req.Action == ActionBackup && !s.projects {
+	if !IsValidAction(req.Action) || (req.Action == ActionBackup || req.Action == ActionCertificateSync) && !s.projects {
 		return Task{}, validationError("action", "invalid_value", fmt.Sprintf("unsupported task action %q", req.Action))
 	}
 
@@ -228,11 +256,11 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 	if serverID == "" {
 		return Task{}, validationError("server_id", "required", "server_id is required")
 	}
-	if workloadID == "" {
+	if workloadID == "" && req.Action != ActionCertificateSync {
 		return Task{}, validationError("workload_id", "required", "workload_id is required")
 	}
 
-	if workloadID != strings.TrimSpace(req.WorkloadID) {
+	if workloadID != "" && workloadID != strings.TrimSpace(req.WorkloadID) {
 		activeID, err := s.ActiveTaskIDTx(ctx, tx, workloadID)
 		if err != nil {
 			return Task{}, err
@@ -244,13 +272,20 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 
 	if s.projects {
 		var owner string
-		err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT operation_id FROM backup_claims WHERE workload_id=?),
-		(SELECT id FROM server_deletions WHERE server_id=? AND status='running'),'')`, workloadID, serverID).Scan(&owner)
+		if workloadID != "" {
+			err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT operation_id FROM backup_claims WHERE workload_id=?),
+			(SELECT id FROM server_deletions WHERE server_id=? AND status='running'),'')`, workloadID, serverID).Scan(&owner)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT id FROM server_deletions WHERE server_id=? AND status='running'),'')`, serverID).Scan(&owner)
+		}
 		if err != nil {
 			return Task{}, err
 		}
 		if owner != "" && (req.Action != ActionBackup || req.ResumeAttemptID != owner) {
-			return Task{}, workloadBusyError(workloadID, owner)
+			if workloadID != "" {
+				return Task{}, workloadBusyError(workloadID, owner)
+			}
+			return Task{}, apperr.New(http.StatusConflict, apperr.CodeConflict, "server is currently busy", map[string]any{"reason": "busy", "active_task_id": owner})
 		}
 	}
 	normalizedPayload, err := normalizeObjectJSON(payload, "payload")
@@ -265,15 +300,19 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 	now := clock.FormatRFC3339(clock.Now())
 	taskID := uuid.NewString()
 
+	var workloadArg any
+	if workloadID != "" {
+		workloadArg = workloadID
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO tasks (
 			id, server_id, workload_id, action, status,
 			payload_json, output, error_code, error_message,
 			started_at, finished_at, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, '', '', '', NULL, NULL, ?)`,
-		taskID, serverID, workloadID, req.Action, StatusPending, string(normalizedPayload), now,
+		taskID, serverID, workloadArg, req.Action, StatusPending, string(normalizedPayload), now,
 	); err != nil {
-		if isUniqueConstraintError(err) {
+		if isUniqueConstraintError(err) && workloadID != "" {
 			activeID, _ := s.ActiveTaskIDTx(ctx, tx, workloadID)
 			return Task{}, workloadBusyError(workloadID, activeID)
 		}
@@ -287,8 +326,10 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 		if err = req.BindTx(ctx, tx, taskID); err != nil {
 			return Task{}, err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO task_executions(task_id,workload_id,input_json,created_at) VALUES(?,?,?,?)", taskID, workloadID, string(normalizedInput), now); err != nil {
-			return Task{}, err
+		if req.Action != ActionCertificateSync {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO task_executions(task_id,workload_id,input_json,created_at) VALUES(?,?,?,?)", taskID, workloadID, string(normalizedInput), now); err != nil {
+				return Task{}, err
+			}
 		}
 	} else {
 		nullArtifact := sql.NullString{String: artifactID, Valid: artifactID != ""}
@@ -307,11 +348,15 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 
 	s.notifyPending()
 
-	wid := workloadID
+	var widPtr *string
+	if workloadID != "" {
+		wid := workloadID
+		widPtr = &wid
+	}
 	created := Task{
 		ID:           taskID,
 		ServerID:     serverID,
-		WorkloadID:   &wid,
+		WorkloadID:   widPtr,
 		Action:       req.Action,
 		Status:       StatusPending,
 		Payload:      normalizedPayload,
@@ -445,6 +490,15 @@ func (s *Service) Get(ctx context.Context, id string) (Task, error) {
 		return Task{}, fmt.Errorf("query task %s: %w", id, err)
 	}
 	if s.projects {
+		if t.Action == ActionCertificateSync {
+			details, err := loadCertificateSyncDetailsTx(ctx, tx, []string{t.ID})
+			if err != nil {
+				return Task{}, err
+			}
+			if d, ok := details[t.ID]; ok {
+				t.CertificateSync = d
+			}
+		}
 		return t, nil
 	}
 	resultsByTask, err := loadTaskMappingResultsTx(ctx, tx, []string{t.ID})
@@ -541,6 +595,25 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Task, int, err
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate task rows: %w", err)
 	}
+	if len(items) > 0 && s.projects {
+		var syncIDs []string
+		for i := range items {
+			if items[i].Action == ActionCertificateSync {
+				syncIDs = append(syncIDs, items[i].ID)
+			}
+		}
+		if len(syncIDs) > 0 {
+			details, err := loadCertificateSyncDetailsTx(ctx, tx, syncIDs)
+			if err != nil {
+				return nil, 0, err
+			}
+			for i := range items {
+				if d, ok := details[items[i].ID]; ok {
+					items[i].CertificateSync = d
+				}
+			}
+		}
+	}
 	if len(items) > 0 && !s.projects {
 		taskIDs := make([]string, len(items))
 		for i := range items {
@@ -634,7 +707,10 @@ func (s *Service) RecoverInterrupted(ctx context.Context, onRecoverTx ...Recover
 		interrupted[i].FinishedAt = &ts
 	}
 
-	for _, cb := range onRecoverTx {
+	s.runnerMu.RLock()
+	hooks := append([]RecoverFunc(nil), s.recoverHooks...)
+	s.runnerMu.RUnlock()
+	for _, cb := range append(onRecoverTx, hooks...) {
 		if cb == nil {
 			continue
 		}
@@ -775,6 +851,57 @@ func loadTaskMappingResultsTx(ctx context.Context, tx *sql.Tx, taskIDs []string)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate task mapping results: %w", err)
+	}
+	return out, nil
+}
+
+func loadCertificateSyncDetailsTx(ctx context.Context, tx *sql.Tx, taskIDs []string) (map[string]*CertificateSyncDetail, error) {
+	out := make(map[string]*CertificateSyncDetail, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	placeholders := strings.Repeat("?,", len(taskIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(taskIDs))
+	for i, id := range taskIDs {
+		args[i] = id
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT task_id, target_id, certificate_id, certificate_name, server_id, server_name,
+			directory, trigger, publication_id, version_id, before_version_id, verified_version_id,
+			retry_of, stage, result, reason, notification_state
+		FROM certificate_sync_tasks
+		WHERE task_id IN (`+placeholders+`)`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query certificate sync task details: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	for rows.Next() {
+		var (
+			taskID string
+			d      CertificateSyncDetail
+			reason string
+		)
+		if err := rows.Scan(
+			&taskID, &d.TargetID, &d.CertificateID, &d.CertificateName, &d.ServerID, &d.ServerName,
+			&d.Directory, &d.Trigger, &d.PublicationID, &d.VersionID, &d.BeforeVersionID, &d.VerifiedVersionID,
+			&d.RetryOf, &d.Stage, &d.Result, &reason, &d.NotificationState,
+		); err != nil {
+			return nil, fmt.Errorf("scan certificate sync task detail: %w", err)
+		}
+		if reason != "" {
+			r := reason
+			d.Reason = &r
+		}
+		copyDetail := d
+		out[taskID] = &copyDetail
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate certificate sync task details: %w", err)
 	}
 	return out, nil
 }

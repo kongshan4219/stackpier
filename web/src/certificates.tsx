@@ -6,6 +6,7 @@ import {
 import { CertificateEditor, type Change } from "./certificate-editor";
 import { Identities } from "./certificate-identities";
 import { CheckSettings, RunDetail, Runs } from "./certificate-runs";
+import { CertificateSyncSection } from "./certificate-sync";
 import { ResourceTable, useResource } from "./resources";
 import { Empty, ErrorNotice, FilterToggle, formatDate, Icon, SearchField } from "./ui";
 import "./certificates.css";
@@ -200,6 +201,7 @@ function Detail(props: Props) {
         </dl>
       </section>
       <Paths cert={c} />
+      <CertificateSyncSection props={props} cert={c} />
       <History key={c.current_version_id} props={props} c={c} edit={edit} />
       <div className="resources-toolbar"><p className="muted">暂停会保留证书。彻底删除会移除当前目录及所有历史材料。</p>
         <button className="button danger" disabled={blocked} onClick={() => edit({ kind: "delete" })}>彻底删除</button>

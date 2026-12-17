@@ -14,6 +14,7 @@
   - [5.3 M6 项目与版本](#53-m6-项目与版本)
   - [5.4 M7 业务备份](#54-m7-业务备份)
   - [5.5 M8 证书与凭据](#55-m8-证书与凭据)
+  - [5.6 M9 服务器证书同步](#56-m9-服务器证书同步)
 - [6. 待评审事项](#6-待评审事项)
 
 ---
@@ -233,7 +234,7 @@ M0–M5 的迁移脚本与连接标记仅适用于原有数据库。M6 使用独
 | `id` | `TEXT PRIMARY KEY` | 任务唯一标识 |
 | `server_id` | `TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE` | 关联服务器 |
 | `workload_id` | `TEXT REFERENCES workloads(id) ON DELETE SET NULL` | 关联工作负载（可空；`remove` 成功删除工作负载后置为 `NULL`，任务记录与 `payload_json` 中的 `workload_slug`/`workload_name` 快照保留可查） |
-| `action` | `TEXT NOT NULL CHECK(action IN ('deploy','start','stop','restart','remove','trigger','backup'))` | 结构版本 6 增加内部备份动作，见 [§5.4](#54-m7-业务备份) |
+| `action` | `TEXT NOT NULL CHECK(action IN ('deploy','start','stop','restart','remove','trigger','backup','certificate_sync'))` | 结构版本 6 增加内部备份动作，见 [§5.4](#54-m7-业务备份)，版本 8 增加内部证书同步动作，见 [§5.6](#56-m9-服务器证书同步) |
 | `status` | `TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed'))` | 见 §4.3 |
 | `payload_json` | `TEXT NOT NULL DEFAULT '{}'` | 动作快照及兼容参数（`remove` 可省略 `purge_volumes` 或传 `false`，不再受理 `true`） |
 | `output` | `TEXT NOT NULL DEFAULT ''` | 远端命令输出日志（受最大长度上限截断保护） |
@@ -635,7 +636,7 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 | `certificate_requests` | 请求键、动作、资源、规范请求的受保护摘要、首次受理状态和结果引用，唯一键阻止重复受理。不保存明文敏感输入 |
 | `certificate_notifications` | 事件、证书及版本、阈值、目的地 ID、状态和重试时刻。每个事件向同一目的地只登记一次，首次发布前以证书和故障事件识别 |
 
-证书业务表不引用服务器、工作负载或远端任务。清理受保护版本前复核当前指针、待发布引用及所有在途操作。彻底删除完成后，相关记录只留审计与请求去重所需的最少脱敏信息，不保留可恢复私钥的副本或重新执行的授权。未决挑战不能因删除执行历史而免除清理责任。
+M8 本地证书业务表不引用服务器、工作负载或远端任务。清理受保护版本前复核当前指针、待发布引用及所有在途操作。彻底删除完成后，相关记录只留审计与请求去重所需的最少脱敏信息，不保留可恢复私钥的副本或重新执行的授权。未决挑战不能因删除执行历史而免除清理责任。
 
 #### 状态与恢复依据
 
@@ -692,6 +693,23 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 
 ---
 
+### 5.6 M9 服务器证书同步
+
+沿用 `format_generation='M6'`，`schema_version=8`。从 7 事务迁移，保留原任务、外键、索引和组合唯一键，扩展 §3.6 的动作约束。新库与逐级升级库结构一致。旧证书默认无同步关系，不扫描或下发。未知版本与残缺结构拒绝启动。不得让不识别同步状态的程序直接打开新库；平台恢复预检须防止静默丢失关系和未决操作。恢复时适用[架构 §9.5](../architecture/architecture-design.md#95-m9-服务器证书同步)。
+
+| 持久对象 | 最小字段与约束 |
+| --- | --- |
+| `certificate_sync_targets` | UUID 主键，`certificate_id/server_id` 外键限制删除，二者联合唯一。配置修订 `revision`、`auto_sync`、目标身份快照、受管目录身份、`verified_version_id/verified_at`、最后任务及尝试时间、未决标识、创建与更新时间。配置变化递增修订。 |
+| `certificate_sync_pending` | 每关系至多一个待办，持久保存来源发布 ID、版本 ID、授权修订。首次发布、恢复与补记按原发布操作 ID 去重。接收顺序以本地提交顺序为准。旧完成回执不得复活已消费的待办。 |
+| `tasks` 与 `certificate_sync_tasks` | `action=certificate_sync`，工作负载及模板字段为空，不写工作负载执行快照。扩展表以任务 ID 为主键关联任务，保存 `target_id,certificate_id,server_id,trigger,publication_id,version_id,before_version_id,verified_version_id,retry_of,stage,result,reason,notification_state` 及内部操作标识、授权和切换证据。每关系最多一个在途任务，任务受理与领取待办同事务。 |
+| 请求与通知 | 同步写请求持久保存 UUID 键、操作与作用域、请求摘要、受理回执。复用 §5.5 的去重与通知语义，按实际任务 ID 独立索引，不伪造本地证书执行。 |
+
+- 关系 `state` 优先级依次为未决或恢复冻结 `needs_review`、在途 `syncing`、无发布 `waiting`、最近一次当前发布尝试失败 `failed`、当前版本核验一致 `synced`、其余 `pending`。自动开关独立。过去成功的 ID 和时间不表示当前远端仍一致，失败或检测到偏差后不得仅凭旧 ID 显示已同步。只读核实确认未落盘或仍是已知旧代时，以 `failed` 或 `rolled_back` 结束，解除未决并允许重新同步。未决结果由核实任务消解，冻结授权不得靠核实自动恢复。
+- 任务沿用 §4.3。`trigger` 为 `publish/manual/retry/reconcile`，阶段 `preflight/transfer/verify/switch/readback/rollback/reconcile`。终态 `succeeded` 对应 `synced/unchanged`；`failed` 对应 `failed/rolled_back/needs_review/superseded`。`superseded` 表示旧意图被替代，不计入新发布故障。中断任务保留原始证据和后续核实关联，不能只标记普通中断并重写。通知状态沿用 M8。
+- 原因使用固定安全分类，如 `server_offline, identity_changed, permission_denied, path_conflict, source_invalid, transfer_failed, verification_failed, switch_failed, rollback_failed, outcome_unknown`。任务时间沿用 §3.6。历史版本 ID 仅作追溯，活动任务结束后不无限阻止 M8 历史清理。解除关系保留脱敏任务历史，整机删除沿用任务级联规则。禁止持久化私钥副本、可重放凭据及未过滤的远端输出。
+
+---
+
 ## 6. 待评审事项
 
 当前一期（`P0`）数据模型与配置规范待评审事项已全部确认并整合至上述对应章节。
@@ -701,3 +719,5 @@ M6 数据模型待评审事项已全部确认，见 [§5.3 M6 项目与版本](#
 M7 业务备份的配置、存储、状态与回滚边界已确认，见 [§5.4](#54-m7-业务备份)。
 
 M8 证书、凭据及本地文件格式见 [§5.5](#55-m8-证书与凭据)。
+
+M9 结构和状态见 [§5.6](#56-m9-服务器证书同步)。

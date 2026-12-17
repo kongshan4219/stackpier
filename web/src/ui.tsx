@@ -67,6 +67,7 @@ const states: Record<string, [label: string, tone: string]> = {
   needs_review: ["待核实", "amber"], queued: ["排队中", "amber"], waiting: ["等待中", "neutral"],
   cancelled: ["已取消", "neutral"], partial: ["部分成功", "amber"], skipped: ["已跳过", "neutral"],
   uploading: ["上传中", "blue"], sent: ["已发送", "green"], passed: ["已通过", "green"], unverified: ["未验证", "neutral"],
+  syncing: ["同步中", "blue"], unchanged: ["无变化", "green"], rolled_back: ["已回滚", "amber"], superseded: ["已替代", "neutral"],
 };
 
 export function Badge({ value, label }: { value: string; label?: string }) {
@@ -141,6 +142,7 @@ const mappingErrors: Record<string, string> = {
   mapping_target_check_unconfirmed: "无法确认目标路径的占用情况。",
   restart_unsupported: "当前运行模式不支持在线重启服务，请仅保存后在主机手动重启。",
   config_readonly: "当前环境不支持在线修改配置文件。",
+  sync_targets_exist: "存在关联的服务器证书同步关系，请先解除关系后再继续。",
 };
 
 export function ErrorNotice({ error }: { error: unknown }) {
@@ -194,6 +196,7 @@ export function TimerShutdown({ result }: { result: string }) {
 
 export const actionLabels: Record<string, string> = {
   backup: "备份",
+  certificate_sync: "证书同步",
   deploy: "部署", start: "启动", stop: "停止", restart: "重启", remove: "卸载", trigger: "立即触发",
 };
 

@@ -196,7 +196,32 @@ func pending(j *intent) string {
 	return j.After
 }
 
+// AcquireSwitch serializes a local publication and the final remote decision for
+// one certificate. Never hold a database transaction while waiting on the peer.
+func (s *Store) AcquireSwitch(ctx context.Context, certID string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		active, loaded := s.publications.LoadOrStore(certID, done)
+		if !loaded {
+			return func() { s.publications.Delete(certID); close(done) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-active.(chan struct{}):
+		}
+	}
+}
+
 func (s *Store) exchange(ctx context.Context, root *directory, j *intent) error {
+	release, err := s.AcquireSwitch(ctx, j.CertificateID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	parent, err := s.dir(false, staging)
 	if err != nil {
 		return err
@@ -262,11 +287,18 @@ func (s *Store) exchange(ctx context.Context, root *directory, j *intent) error 
 	if err = affected(tx.ExecContext(ctx, "UPDATE certificate_runs SET after_version_id=?, sealed_input=NULL WHERE id=?", j.After, j.RunID)); err != nil {
 		return ErrUnknown
 	}
+	publishedNew, err := recordPublicationTx(ctx, tx, j.CertificateID, j.After, j.ID, s.timestamp())
+	if err != nil {
+		return ErrUnknown
+	}
 	if err = s.advance(ctx, tx, j, "cleanup"); err != nil {
 		return ErrUnknown
 	}
 	if err = tx.Commit(); err != nil {
 		return ErrUnknown
+	}
+	if publishedNew && s.OnPublish != nil {
+		s.OnPublish()
 	}
 	return s.boundary("committed")
 }

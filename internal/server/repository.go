@@ -182,7 +182,9 @@ func (r *Repository) Update(ctx context.Context, srv Server) error {
 	}
 	defer tx.Rollback()
 	var existing Server
-	err = tx.QueryRowContext(ctx, `SELECT host,port,managed_root FROM servers WHERE id=?`, srv.ID).Scan(&existing.Host, &existing.Port, &existing.ManagedRoot)
+	var existingSudo int
+	err = tx.QueryRowContext(ctx, `SELECT host,port,username,use_sudo,managed_root,host_key_fingerprint FROM servers WHERE id=?`, srv.ID).Scan(&existing.Host, &existing.Port, &existing.Username, &existingSudo, &existing.ManagedRoot, &existing.HostKeyFingerprint)
+	existing.UseSudo = existingSudo != 0
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -239,7 +241,56 @@ func (r *Repository) Update(ctx context.Context, srv Server) error {
 	return tx.Commit()
 }
 
+func certificateSyncTargetIDs(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, serverID string) ([]string, error) {
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='certificate_sync_targets')`).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id FROM certificate_sync_targets WHERE server_id=? ORDER BY id`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var tid string
+		if err := rows.Scan(&tid); err != nil {
+			return nil, err
+		}
+		ids = append(ids, tid)
+	}
+	return ids, rows.Err()
+}
+
+func syncTargetsExistError(serverID string, targetIDs []string) error {
+	return apperr.New(
+		http.StatusConflict,
+		apperr.CodeConflict,
+		"服务器存在证书同步关系，请先解除关系后再变更目标身份或删除服务器",
+		map[string]any{"reason": "sync_targets_exist", "server_id": serverID, "target_ids": targetIDs},
+	)
+}
+
 func checkDeploymentDestination(ctx context.Context, tx *sql.Tx, id string, existing, next Server) error {
+	identityChanged := existing.Host != next.Host || existing.Port != next.Port ||
+		existing.Username != next.Username || existing.UseSudo != next.UseSudo ||
+		existing.ManagedRoot != next.ManagedRoot ||
+		(existing.HostKeyFingerprint != "" && next.HostKeyFingerprint != "" && existing.HostKeyFingerprint != next.HostKeyFingerprint)
+	if identityChanged {
+		targetIDs, err := certificateSyncTargetIDs(ctx, tx, id)
+		if err != nil {
+			return fmt.Errorf("check certificate sync targets: %w", err)
+		}
+		if len(targetIDs) > 0 {
+			return syncTargetsExistError(id, targetIDs)
+		}
+	}
 	if existing.Host == next.Host && existing.Port == next.Port && existing.ManagedRoot == next.ManagedRoot {
 		return nil
 	}
@@ -481,6 +532,11 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 }
 
 func (r *Repository) deleteLocked(ctx context.Context, id string) error {
+	if targetIDs, err := certificateSyncTargetIDs(ctx, r.db, id); err != nil {
+		return fmt.Errorf("check certificate sync targets: %w", err)
+	} else if len(targetIDs) > 0 {
+		return syncTargetsExistError(id, targetIDs)
+	}
 	res, err := r.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
 	if err != nil {
 		if isForeignKeyConstraintError(err) {
@@ -672,14 +728,26 @@ func (r *Repository) LearnHostKeyFingerprint(
 }
 
 // TrustHostKeyFingerprint overwrites a server's host key fingerprint only if the
-// server still points to (expectedHost, expectedPort).
+// server still points to (expectedHost, expectedPort) and has no certificate sync targets.
 func (r *Repository) TrustHostKeyFingerprint(
 	ctx context.Context,
 	id, expectedHost string,
 	expectedPort int,
 	fingerprint, updatedAt string,
 ) error {
-	res, err := r.db.ExecContext(ctx, `
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin trust host key tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	targetIDs, err := certificateSyncTargetIDs(ctx, tx, id)
+	if err != nil {
+		return fmt.Errorf("check certificate sync targets: %w", err)
+	}
+	if len(targetIDs) > 0 {
+		return syncTargetsExistError(id, targetIDs)
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE servers
 		SET host_key_fingerprint = ?,
 			updated_at = ?
@@ -693,7 +761,21 @@ func (r *Repository) TrustHostKeyFingerprint(
 	if err != nil {
 		return fmt.Errorf("trust server host key fingerprint: %w", err)
 	}
-	return r.requireEndpointMatch(ctx, id, res)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check updated server rows: %w", err)
+	}
+	if n == 0 {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM servers WHERE id = ?)`, id).Scan(&exists); err != nil {
+			return fmt.Errorf("check server existence: %w", err)
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		return ErrEndpointChanged
+	}
+	return tx.Commit()
 }
 
 // UpdateProbeResultForEndpoint persists probe metadata and marks the server online only

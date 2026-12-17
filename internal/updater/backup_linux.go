@@ -253,7 +253,7 @@ func (i installation) compatibility(dir, version string, verify bool) string {
 	if err != nil || !live.permits(target) {
 		return CertificateSnapshotInvalid
 	}
-	if supportsBackups(version) && target.schema != 6 && target.schema != 7 || !supportsBackups(version) && target.schema != 5 {
+	if supportsBackups(version) && target.schema != 6 && target.schema != 7 && target.schema != 8 || !supportsBackups(version) && target.schema != 5 {
 		return incompatible
 	}
 	required := target.schema >= 7 || live.used

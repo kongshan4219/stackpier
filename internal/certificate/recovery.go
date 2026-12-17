@@ -66,7 +66,31 @@ func PauseRestored(ctx context.Context, db *sql.DB, dir string) error {
 		if _, e = tx.ExecContext(ctx, `UPDATE certificate_notifications SET status='failed',next_retry_at=NULL WHERE status='pending'`); e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE certificates SET auto_renew=0,revision=revision+1 WHERE auto_renew=1`)
-		return e
+		if _, e = tx.ExecContext(ctx, `UPDATE certificates SET auto_renew=0,revision=revision+1 WHERE auto_renew=1`); e != nil {
+			return e
+		}
+		now := stamp(s.now())
+		var hasSync bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='certificate_sync_targets')`).Scan(&hasSync); e != nil {
+			return e
+		}
+		if hasSync {
+			if _, e = tx.ExecContext(ctx, `DELETE FROM certificate_sync_pending`); e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, `UPDATE certificate_sync_targets SET frozen=1,needs_review=1,auto_sync=0,reason='authorization_frozen',revision=revision+1,updated_at=?`, now); e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, `UPDATE certificate_sync_tasks SET active=0,result='needs_review',reason='outcome_unknown',updated_at=? WHERE active=1`, now); e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, `UPDATE tasks SET status='failed',error_code='TASK_INTERRUPTED',error_message='task interrupted by platform restore',finished_at=? WHERE action='certificate_sync' AND status IN ('pending','running')`, now); e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, `UPDATE certificate_sync_notifications SET status='failed',next_retry_at=NULL,updated_at=? WHERE status='pending'`, now); e != nil {
+				return e
+			}
+		}
+		return nil
 	})
 }

@@ -17,12 +17,14 @@ import (
 	"github.com/kongshan4219/stackpier/internal/api"
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/certificate"
+	certsync "github.com/kongshan4219/stackpier/internal/certificate/sync"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/monitor"
 	remotessh "github.com/kongshan4219/stackpier/internal/remote/ssh"
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/systemd"
+	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/updater"
 	"github.com/kongshan4219/stackpier/internal/webui"
 )
@@ -35,6 +37,7 @@ const (
 
 type runOptions struct {
 	certificateOptions certificate.Options
+	certSyncOptions    certsync.Options
 	configPath         string
 	listenAddrOverride string
 	onListen           func(addr string)
@@ -226,6 +229,24 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	certOpts := certificateOptions(cfg, opts.certificateOptions)
 	certOpts.Enter = updates.EnterBackup
 	certificates := certificate.New(db, cfg.DataDir, certOpts)
+	syncOpts := opts.certSyncOptions
+	if syncOpts.Now == nil {
+		syncOpts.Now = certOpts.Now
+	}
+	if len(syncOpts.WebhookIDs) == 0 {
+		syncOpts.WebhookIDs = certOpts.WebhookIDs
+	}
+	if syncOpts.Send == nil {
+		syncOpts.Send = certOpts.Send
+	}
+	syncOpts.Enter = updates.EnterBackup
+	certSync := certsync.New(db, certificates.Material(), serverRepo, workloads.Tasks, sshClient, syncOpts)
+	workloads.Tasks.SetRunner(task.RunnerFunc(func(ctx context.Context, exec *task.Execution) (task.ExecutionResult, error) {
+		if exec.Task.Action == task.ActionCertificateSync {
+			return certSync.RunTask(ctx, exec)
+		}
+		return workloads.Operations.Run(ctx, exec)
+	}))
 	initializeCertificates := func() {
 		if err := certificates.Initialize(); err != nil {
 			logger.Warn("证书密钥或存储不可用，请核实本机证书目录")
@@ -263,6 +284,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	handler := api.NewManagementRouter(db, cfg.MasterKey, logger, func(mux *http.ServeMux) {
 		api.RegisterSystemSettingsRoutes(mux, systemSettings)
 		api.RegisterCertificateRoutes(mux, certificates)
+		api.RegisterCertificateSyncRoutes(mux, certSync)
 		api.RegisterServerRoutes(mux, serverSvc)
 		api.RegisterMetricsRoutes(mux, monitorSvc)
 		api.RegisterSystemdRoutes(mux, workloads)
@@ -295,6 +317,15 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		case <-bgCtx.Done():
 		}
 	}()
+	certSyncDone := make(chan struct{})
+	go func() {
+		defer close(certSyncDone)
+		select {
+		case <-ready:
+			certSync.Run(bgCtx)
+		case <-bgCtx.Done():
+		}
+	}()
 	backupDone := make(chan struct{})
 	go func() {
 		defer close(backupDone)
@@ -324,6 +355,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		<-monitorDone
 		<-refreshDone
 		<-backupDone
+		<-certSyncDone
 		<-certDone
 	}
 	go func() {
@@ -384,6 +416,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	}
 	stopAdmission := func() {
 		certificates.StopAdmission()
+		certSync.StopAdmission()
 		bgCancel()
 		serverSvc.StopProbes()
 		workloads.Tasks.Pause()

@@ -161,6 +161,31 @@ interface TaskPayload {
   workload_name?: string;
   config_revision?: number;
   artifact_id?: string;
+  certificate_id?: string;
+  certificate_name?: string;
+  server_name?: string;
+  directory?: string;
+  trigger?: string;
+  version_id?: string | null;
+}
+
+export interface CertificateSyncTaskDetail {
+  target_id: string;
+  certificate_id: string;
+  certificate_name: string;
+  server_id: string;
+  server_name: string;
+  directory: string;
+  trigger: string;
+  publication_id?: string;
+  version_id: string | null;
+  before_version_id: string | null;
+  verified_version_id: string | null;
+  retry_of: string | null;
+  stage: string;
+  result: string;
+  reason: string | null;
+  notification_state: string;
 }
 
 export interface Task {
@@ -169,6 +194,7 @@ export interface Task {
   template_name?: string;
   target_version?: number;
   error_details?: { service?: string; timer_shutdown?: "disabled" | "unconfirmed"; stage?: string; reason?: string; version?: number; path?: string };
+  certificate_sync?: CertificateSyncTaskDetail;
   id: string;
   task_id?: string;
   action: string;

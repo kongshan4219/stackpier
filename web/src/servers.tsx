@@ -10,6 +10,7 @@ import type { Metric, Server } from "./types";
 import { Badge, Empty, ErrorNotice, formatDate, formatSize, hostAddress, Icon, SearchField, useModal } from "./ui";
 import { StorageInventories } from "./volumes";
 import { DeletionPanel, deletionSummary } from "./server-deletion";
+import { ServerCertificateSyncSection } from "./certificate-sync";
 import "./servers.css";
 
 interface ServersPageProps {
@@ -249,6 +250,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
       {server && (
         <>
           <ServerMonitoring api={api} path={path} server={server} refresh={refresh} />
+          <ServerCertificateSyncSection api={api} serverId={server.id} refresh={refresh} />
           <StorageInventories api={api} server={server} refresh={`${refresh}:${server.updated_at}`} readOnly={readOnly || busy || !!detail.error} linked />
         </>
       )}

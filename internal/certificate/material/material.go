@@ -23,17 +23,21 @@ var (
 )
 
 type Store struct {
-	db         *sql.DB
-	data       string
-	snapshot   bool
-	once       sync.Once
-	keyMu      sync.Mutex
-	keyID      string
-	initErr    error
-	supportErr error
-	switchDir  func(*directory, string, *directory, string, bool) error
-	checkpoint func(string) error
-	Now        func() time.Time
+	db           *sql.DB
+	data         string
+	snapshot     bool
+	once         sync.Once
+	keyMu        sync.Mutex
+	publications sync.Map // certificate ID -> channel closed when final switch completes
+	keyID        string
+	initErr      error
+	supportErr   error
+	switchDir    func(*directory, string, *directory, string, bool) error
+	checkpoint   func(string) error
+	Now          func() time.Time
+	// OnPublish is an optional non-blocking wake signal invoked after a local
+	// publication commits to SQLite. Durability relies on certificate_sync_pending.
+	OnPublish func()
 	// Roots is reserved for an isolated test instance.
 	Roots *x509.CertPool
 }

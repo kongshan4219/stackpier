@@ -76,6 +76,9 @@ func (s *Service) Submit(ctx context.Context, key, action, id string, in Input) 
 			if slices.Contains(p.Blockers, "publish_unsupported") {
 				return change{}, unavailable("publish_unsupported")
 			}
+			if slices.Contains(p.Blockers, "sync_targets_exist") {
+				return change{}, apperr.New(409, apperr.CodeConflict, "存在服务器证书同步关系，请先解除后再删除证书", map[string]any{"reason": "sync_targets_exist", "target_ids": p.Scope.SyncTargetIDs})
+			}
 			return change{}, conflict(p.Blockers[0])
 		}
 		if action == "delete" && in.ConfirmDirectoryName != p.Scope.DirectoryName {
@@ -193,6 +196,14 @@ func (s *Service) propose(ctx context.Context, action, id string, in Input) (pro
 			}
 			if state == "pending" || state == "needs_review" {
 				p.Blockers = append(p.Blockers, "cleanup_pending")
+			}
+			targetIDs, e := syncTargetIDs(ctx, s.db, id)
+			if e != nil {
+				return p, e
+			}
+			if len(targetIDs) > 0 {
+				scope.SyncTargetIDs = targetIDs
+				p.Blockers = append(p.Blockers, "sync_targets_exist")
 			}
 			p.Warnings = append(p.Warnings, "无法枚举外部使用者。彻底删除后它们将无法再从该路径获取证书，已有外部副本不会删除。")
 		case "restore", "delete_version":
@@ -424,6 +435,13 @@ func (s *Service) accept(ctx context.Context, p proposal, action string, in Inpu
 				}
 				if state == "pending" || state == "needs_review" {
 					return conflict("cleanup_pending")
+				}
+				targetIDs, e := syncTargetIDs(ctx, tx, d.ID)
+				if e != nil {
+					return e
+				}
+				if len(targetIDs) > 0 {
+					return apperr.New(409, apperr.CodeConflict, "存在服务器证书同步关系，请先解除后再删除证书", map[string]any{"reason": "sync_targets_exist", "target_ids": targetIDs})
 				}
 			}
 		}

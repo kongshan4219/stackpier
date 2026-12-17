@@ -57,6 +57,8 @@ func New(db *sql.DB, dir string, opts Options) *Service {
 func (s *Service) Initialize() error        { return s.files.Initialize() }
 func (s *Service) StopAdmission()           { s.gate.Lock(); s.stopped = true; s.gate.Unlock() }
 func (s *Service) Issuer() *issuance.Engine { return s.issuer }
+func (s *Service) Material() *material.Store { return s.files }
+func (s *Service) SyncOptions() Options     { return s.opts }
 func (s *Service) now() time.Time           { return s.opts.Now().In(clock.Location()) }
 func stamp(t time.Time) string              { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
 func optional(v string) *string {

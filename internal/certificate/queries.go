@@ -81,6 +81,25 @@ func cleanupState(ctx context.Context, q queryer, id string) (string, error) {
 	return state, err
 }
 
+func syncTargetIDs(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, certID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM certificate_sync_targets WHERE certificate_id=? ORDER BY id`, certID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (s *Service) Detail(ctx context.Context, id string) (Certificate, error) {
 	c, err := readRecord(ctx, s.db, id)
 	if err != nil {

@@ -15,6 +15,7 @@
   - [4.9 M7 备份管理接口](#49-m7-备份管理接口)
   - [4.10 M8 证书管理接口](#410-m8-证书管理接口)
   - [4.11 系统设置接口](#411-系统设置接口)
+  - [4.12 M9 服务器证书同步](#412-m9-服务器证书同步)
 - [5. 待评审事项](#5-待评审事项)
 
 ---
@@ -133,7 +134,7 @@
 **服务器请求/响应约定**：
 - 创建请求体：`name`、`host`、`port`（默认 `22`）、`username`、`auth_type`（`password` | `private_key`）、`ssh_secret`、`ssh_passphrase`（可选）、`use_sudo`（默认 `false`）、`managed_root`（默认 `/opt/stackpier`）、`monitor_enabled`（默认 `true`）、`monitor_interval_sec`（默认沿用配置 `30`）。
 - `PATCH` 保留省略字段。有已部署或已触及远端的工作负载，或有 `pending` / `running` 任务时，更改 `host`、`port` 或 `managed_root` 返回 `409 CONFLICT`。获准变更 `host` 或 `port` 后，服务器指纹清空，状态重置为 `unknown`，下次连接重新学习指纹。
-- 仅有未触及远端的草稿且无活跃任务时，可修改 `managed_root`。草稿的有效映射引用随新根重新解析，旧绝对路径保留为历史。无工作负载且无活跃任务时，独立卷或映射历史不阻止修改根目录或删除服务器。删除服务器会级联清理本地历史，远端卷及映射内容保留。
+- 仅有未触及远端的草稿且无活跃任务时，可修改 `managed_root`。草稿的有效映射引用随新根重新解析，旧绝对路径保留为历史。无工作负载且无活跃任务时，独立卷或映射历史不阻止修改根目录或删除服务器。删除服务器会级联清理本地历史，远端卷及映射内容保留。 有[证书同步关系](#412-m9-服务器证书同步)时另受身份和删除保护，覆盖修改 `managed_root`、SSH 地址、端口、登录用户、提权方式及重新信任主机密钥。
 - 响应 DTO 明文回显：鉴权通过后的服务器查询接口全部明文返回 `ssh_secret`、`ssh_passphrase` 及完整元数据与 `capabilities`（但运行日志与错误详情仍严禁打印明文）。
 
 #### 4.2.1 独立 Docker 卷（里程碑 `M4`）
@@ -362,7 +363,7 @@
 | `active_tasks`、`blockers` | 排队或执行中的任务 ID 数组及整机删除的[阻止项](#结构化错误与预览阻止项)。即使只有草稿或仅剩历史记录也要检查。 |
 | `delete_token` | 仅满足受理条件时发放，绑定整机删除操作、服务器 ID、名称、地址和本次工作负载、模板引用及清理范围。不得跨服务器使用或与模板删除凭据混用。 |
 
-预览时若后台观测或其他操作已占用服务器，无法受理整机删除，返回 `200`，在 `blockers` 中说明 `server_busy` 并省略凭据。预览不占用服务器。提交时再次检查互斥状态，预览后才发生的占用仍会导致 `409 CONFLICT`，原因是 `server_busy`。
+预览时若后台观测或其他操作已占用服务器，无法受理整机删除，返回 `200`，在 `blockers` 中说明 `server_busy` 并省略凭据。预览不占用服务器。提交时再次检查互斥状态，预览后才发生的占用仍会导致 `409 CONFLICT`，原因是 `server_busy`。 存在证书同步关系时按相同流程报告 `sync_targets_exist`，附关系 ID。
 
 **提交确认（已确认）。** M6 的 `DELETE /api/v1/servers/{id}` 按[产品设计 §4.7](../product/product-design.md#47-m6-目录成品部署)处理，取代 §4.2 中存在工作负载即返回 `SERVER_HAS_WORKLOADS` 的规则。用户手动输入完整服务器名称。正常删除请求示例如下。
 
@@ -811,7 +812,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 ### 4.10 M8 证书管理接口
 
-对应[产品 §4.10](../product/product-design.md#410-m8-证书管理)、[执行与恢复 §9.4](../architecture/architecture-design.md#94-m8-证书管理)及[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。路径省略 `/api/v1`，包括文件下载在内均执行 §2 鉴权。下文 `{id}` 为相应资源 ID，版本必须属于路径中的证书。无服务器、工作负载、部署、服务重载或通用 DNS 写入端点。
+对应[产品 §4.10](../product/product-design.md#410-m8-证书管理)、[执行与恢复 §9.4](../architecture/architecture-design.md#94-m8-证书管理)及[数据模型 §5.5](data-model-spec.md#55-m8-证书与凭据)。路径省略 `/api/v1`，包括文件下载在内均执行 §2 鉴权。下文 `{id}` 为相应资源 ID，版本必须属于路径中的证书。本节只处理管理机证书。可选服务器同步见 [§4.12](#412-m9-服务器证书同步)，不提供工作负载绑定、服务重载或通用 DNS 写入端点。
 
 #### 受理、预览与查询
 
@@ -887,6 +888,29 @@ DNS 生效等待结束时，按最后一次检查区分查询超时 `dns_query_t
 
 ---
 
+### 4.12 M9 服务器证书同步
+
+路径省略 `/api/v1`。继承 §1–3 与 §4.10 的鉴权、严格 JSON、禁止缓存、时间、UUID 幂等键和预览确认规则。下表 `C` 表示 `/certificates/{id}/sync-targets`，`T` 表示 `C/{target_id}`。只在管理机保存关系，关系查询不发起 SSH。
+
+| 接口 | 请求与行为 | 结果 |
+| --- | --- | --- |
+| `GET C`、`GET /servers/{id}/certificate-sync-targets` | 按证书或服务器列出全部关系，按服务器名、证书名、关系 ID 排序 | 200，关系数组 |
+| `POST C` | 预览后批量添加。`{revision,server_ids,auto_sync,sync_now}`，证书修订、非空去重 ID 数组和两个必填布尔值 | 201，`{targets,items}` |
+| `PATCH T` | `{revision,auto_sync}`，仅修改关系的自动开关，开启需预览确认 | 200，更新后关系 |
+| `DELETE T?revision=…` | 确认保留副本后解除。未决另须 `acknowledge_unknown=true` | 200，`{deleted:true}` |
+| `POST T/sync` | `{revision,version_id}`，同步当前版本。重试另带 `retry_of` 关联原失败任务 | 202，`{task_id}` |
+| `POST C/sync` | 预览后全部同步。`{revision,version_id}`，证书修订与当前版本 ID | 202，`{items}`，无可受理项在预览时阻止 |
+| `POST T/reconcile` | `{revision}`，针对未决结果按原目标只读核实 | 202，`{task_id}` |
+| `GET /certificate-sync-requests/{key}` | 断线查原受理结果。无记录返回 `{status:0}` | 200，`{status,data}`，data 为原业务回执，无记录时省略 |
+
+**确认和范围。** 预览为对应路径加 `/preview` 的 POST，不带确认字段。提交时附 `confirm_token`，绑定操作、原输入、证书及当前发布标识、各目标身份、关系修订、开关及跳过集合。预览 `scope` 返回 `certificate_id,version_id,targets[]`，各项含 `server_id,server_name,host_key_fingerprint,directory,auto_sync` 及适用的 `target_id,reason`，不传材料。批量添加中任一目标重复、身份未确认或无发布版本却要求立即同步时整批拒绝，不留部分关系。多台受理在本地一次提交，远端逐台结算。批量 `items[]` 每项含 `server_id,target_id` 和 `task_id` 或跳过 `reason`（`disabled/busy/needs_review/not_requested`）。立即同步与单台手动同步不受自动开关限制。每次写请求（预览除外）独立使用 `Idempotency-Key`，回执和任务不得因刷新重复创建。
+
+**关系字段。** `id, revision, certificate_id, certificate_name, server_id, server_name, directory, auto_sync, current_version_id, not_after, verified_version_id, verified_at, state, last_task_id, last_attempt_at, reason`。无版本、时间、任务或原因时对应值为 null。`directory` 为只读绝对路径，`not_after` 属于管理机当前版本。`reason=authorization_frozen` 时提示解除并重新添加。枚举见[数据 §5.6](data-model-spec.md#56-m9-服务器证书同步)。沿用 `GET /tasks` 及详情，`action=certificate_sync`、`workload_id=null`。详情增加 `certificate_sync` 对象，返回该节任务的业务标识、版本、阶段、结果、通知状态及脱敏原因，禁止返回内部校验清单或原始 SSH 输出。
+
+**错误。** 非法输入 400；不存在或跨证书、跨关系引用 404。409 `CONFLICT` 按 `details.reason` 区分 `revision_changed/version_changed/preview_changed/preview_expired/target_exists/no_current_version/no_eligible_targets/identity_changed/busy/needs_review/sync_targets_exist`。忙时附 `active_task_id`（若有）。存在关系时证书彻底删除、两种整机删除及端点身份变更均须阻止。预览返回 200，列入 `blockers` 且不发确认凭据，提交返回 409。均附 `target_ids`。恢复后冻结的关系须解除再重新添加。异步失败只查任务，不得重发本地签发或工作负载动作。
+
+---
+
 ## 5. 待评审事项
 
 系统更新、更新服务自更新与本机备份管理已确认，见 §4.8。
@@ -898,3 +922,5 @@ M6 HTTP API 待评审事项已全部确认，见 [§4.7](#47-m6-接口协议)。
 M7 备份管理接口及确认范围已确定，见 [§4.9](#49-m7-备份管理接口)。
 
 M8 证书管理接口范围已确认，见 [§4.10](#410-m8-证书管理接口)。
+
+M9 同步接口见 [§4.12](#412-m9-服务器证书同步)。

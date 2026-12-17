@@ -35,6 +35,8 @@
 | 证书版本 | `Certificate Version` | 一次签发或导入形成的不可变证书链及配对密钥。当前版本决定固定目录应提供的材料。 | 版本的来源可与下一次申请配置不同。 |
 | 证书发布 | `Certificate Publication` | 将一套已校验的证书文件切换到管理机固定目录并核实结果。 | 不表示服务已复制、重载或正在使用。 |
 | 证书执行记录 | `Certificate Run` | 一次本地证书操作及各阶段的结果，可以追溯原尝试和未完成的清理。 | 独立于有服务器归属的任务。 |
+| 证书同步关系 | `Certificate Sync Target` | 授权将一张证书的当前版本同步到一台已登记服务器，包含自动同步选择。 | 不指代工作负载或证书使用方。 |
+| 证书同步任务 | `Certificate Sync Task` | 针对一条关系的一次远端同步或只读核实，关联服务器任务记录。 | 与管理机的证书执行记录分开。 |
 | ACME 账户 | `ACME Account` | 在指定 CA 环境登记、用于授权签发请求的身份。 | 账户私钥与每个订单的证书私钥分开。 |
 | Cloudflare 凭据 | `Cloudflare Credential` | 由管理机保管、可独立引用和轮换的 Cloudflare API Token。 | 与 ACME 账户、StackPier 登录主密钥区分。 |
 | DNS 绑定 | `DNS Binding` | 一张证书对一个权威区域（Zone）及其 Cloudflare 凭据的明确选择。 | 与临时 DNS-01 挑战记录区分。 |

@@ -578,6 +578,12 @@ func (s *Service) completeTask(
 	case s.completed <- struct{}{}:
 	default:
 	}
+	s.runnerMu.RLock()
+	listeners := append([]func(){}, s.extraComplete...)
+	s.runnerMu.RUnlock()
+	for _, fn := range listeners {
+		fn()
+	}
 	return nil
 }
 

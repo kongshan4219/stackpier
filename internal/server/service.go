@@ -650,6 +650,11 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 	if err != nil {
 		return Server{}, err
 	}
+	if targetIDs, err := certificateSyncTargetIDs(ctx, s.repo.db, id); err != nil {
+		return Server{}, err
+	} else if len(targetIDs) > 0 {
+		return Server{}, syncTargetsExistError(id, targetIDs)
+	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, time.Duration(s.probeTimeoutSec)*time.Second)
 	defer cancel()
