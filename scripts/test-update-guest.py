@@ -345,6 +345,101 @@ def installed_files():
     return {name: (root / name).read_bytes() for name in ('stackpier', 'VERSION', 'stackpier-update', *units)}
 
 
+def settings_req(method, path='/api/v1/system/settings', status=200, body=None, token=None, addr=None, timeout=15):
+    cfg = json.loads((root / 'config.json').read_text())
+    client = http.client.HTTPConnection(addr or cfg['listen_addr'], timeout=timeout)
+    headers = {}
+    key = cfg['master_key'] if token is None else token
+    if key:
+        headers['Authorization'] = 'Bearer ' + key
+    raw = None
+    if body is not None:
+        headers['Content-Type'] = 'application/json'
+        raw = json.dumps(body).encode()
+    try:
+        client.request(method, path, raw, headers)
+        response = client.getresponse()
+        payload = response.read()
+        assert response.status == status, (method, path, response.status, status, payload[:300])
+        return json.loads(payload)['data'] if status < 300 else payload
+    finally:
+        client.close()
+
+
+def wait_settings_op(expected_status, timeout=60, token=None):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            d = settings_req('GET', token=token)
+            op = d.get('last_operation')
+            if op and op['status'] != 'restarting':
+                assert op['status'] == expected_status, op
+                return d
+        except Exception:
+            pass
+        time.sleep(0.5)
+    raise TimeoutError(f'Timed out waiting for config operation status={expected_status}')
+
+
+def check_config_perm():
+    st = (root / 'config.json').stat()
+    assert st.st_uid == 0 and grp.getgrgid(st.st_gid).gr_name == 'stackpier'
+    assert stat.S_IMODE(st.st_mode) == 0o640
+
+
+def exercise_system_settings():
+    settings_req('GET', token='', status=401)
+    d = settings_req('GET')
+    assert d['mode'] == 'managed' and d['can_write'] and d['can_restart'] and not d['restart_required']
+    cfg_before = json.loads((root / 'config.json').read_text())
+    assert cfg_before['master_key'] not in json.dumps(d)
+
+    # 1. Save without restart (writes 0640 root:stackpier via updater)
+    edit = dict(d['settings'], monitor_retention_days=14)
+    d1 = settings_req('PUT', body={'revision': d['revision'], 'restart': False, 'settings': edit})
+    assert d1['restart_required'] and 'monitor_retention_days' in d1['pending_fields']
+    check_config_perm()
+    # Stale revision rejected
+    settings_req('PUT', status=409, body={'revision': d['revision'], 'restart': False, 'settings': edit})
+
+    # 2. Save with restart -> applies and passes health+auth check
+    pid_before = subprocess.check_output(['systemctl', 'show', 'stackpier.service', '-p', 'MainPID', '--value'], text=True).strip()
+    edit2 = dict(d1['settings'], monitor_default_interval_sec=45)
+    settings_req('PUT', status=202, body={'revision': d1['revision'], 'restart': True, 'settings': edit2})
+    d2 = wait_settings_op('succeeded', timeout=45)
+    pid_after = subprocess.check_output(['systemctl', 'show', 'stackpier.service', '-p', 'MainPID', '--value'], text=True).strip()
+    assert pid_after != pid_before and not d2['restart_required']
+    assert d2['settings']['monitor_retention_days'] == 14 and d2['settings']['monitor_default_interval_sec'] == 45
+    check_config_perm()
+
+    # 3. Unbindable listen_addr with restart -> automatic rollback to previous valid config
+    bad_edit = dict(d2['settings'], listen_addr='203.0.113.1:8089')
+    settings_req('PUT', status=202, body={'revision': d2['revision'], 'restart': True, 'settings': bad_edit})
+    d3 = wait_settings_op('rolled_back', timeout=60)
+    assert d3['settings']['listen_addr'] == d2['settings']['listen_addr']
+    assert not d3['restart_required']
+    check_config_perm()
+
+    # 4. Master key rotation with restart -> old key rejected, new key active
+    old_key = cfg_before['master_key']
+    new_key = hashlib.sha256(b'guest-rotated-master-key-0.8.1').hexdigest()
+    settings_req('POST', '/api/v1/system/settings/master-key', status=202,
+                 body={'revision': d3['revision'], 'new_master_key': new_key, 'restart': True})
+    d4 = wait_settings_op('succeeded', timeout=45, token=new_key)
+    assert not d4['restart_required'] and not d4['master_key_changed_pending']
+    settings_req('GET', '/api/v1/auth/verify', status=401, token=old_key)
+    settings_req('GET', '/api/v1/auth/verify', status=200, token=new_key)
+    check_config_perm()
+
+    # 5. Standalone restart endpoint
+    pid_r1 = subprocess.check_output(['systemctl', 'show', 'stackpier.service', '-p', 'MainPID', '--value'], text=True).strip()
+    settings_req('POST', '/api/v1/system/settings/restart', status=202, token=new_key)
+    wait_settings_op('succeeded', timeout=45, token=new_key)
+    pid_r2 = subprocess.check_output(['systemctl', 'show', 'stackpier.service', '-p', 'MainPID', '--value'], text=True).strip()
+    assert pid_r2 != pid_r1
+    print('Managed system settings, restart, master_key rotation and auto-rollback passed')
+
+
 def check_units(version):
     pid = subprocess.check_output(['systemctl', 'show', 'stackpier.service', '-p', 'MainPID', '--value'], text=True).strip()
     assert Path('/proc', pid).owner() == 'stackpier'
@@ -422,4 +517,5 @@ if __name__ == '__main__':
     finally:
         invalid.unlink()
     print('Consecutive updater upgrades and failed activation rollback passed')
+    exercise_system_settings()
     print('System update guest tests passed')
