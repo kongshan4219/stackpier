@@ -25,7 +25,7 @@ npm run build
 
 ## 后端测试
 
-使用 Go 1.26.0 或更高版本。可先针对受影响的包复现问题，例如 `go test ./internal/api -count=1`。以下三条命令验证常规后端基线。
+使用 Go 1.26.12 或更高版本。在仓库根目录运行 `go version` 确认实际工具链。可先针对受影响的包复现问题，例如 `go test ./internal/api -count=1`。以下三条命令验证常规后端基线。
 
 ```bash
 go test ./... -count=1

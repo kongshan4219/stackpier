@@ -27,7 +27,7 @@
 
 ## 1. 总体架构与模块职责边界
 
-技术栈：Go（模块要求 1.26.0）、标准库 `net/http` / `database/sql` / `log/slog` / `crypto/subtle` / `embed`、`modernc.org/sqlite`、`golang.org/x/crypto/ssh`。
+技术栈：Go（[模块](../../go.mod)要求 1.26.12）、标准库 `net/http` / `database/sql` / `log/slog` / `crypto/subtle` / `embed`、`modernc.org/sqlite`、`golang.org/x/crypto/ssh`。
 
 ```text
 HTTP 客户端（包括仓库 web/ 下的 Web 控制台）
