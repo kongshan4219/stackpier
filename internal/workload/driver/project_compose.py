@@ -54,7 +54,8 @@ def engine(q):
 def bind_paths(root, plan, create=False):
     missing = set()
     managed = root.parent.parent
-    mounts = None
+    cert_root = managed / 'cert'
+    cert_mounts = None
     for bind in plan.get('Binds') or []:
         rel = bind['Source']
         if bind['Managed']:
@@ -66,14 +67,13 @@ def bind_paths(root, plan, create=False):
             if dest.anchor != managed.anchor or dest == managed or dest in managed.parents:
                 raise Refused('invalid_bind', rel)
             if managed in dest.parents:
-                if (dest.parent != managed / 'cert' or bind.get('ReadOnly') is not True
-                        or not re.fullmatch(r'[a-z0-9_][a-z0-9._-]{0,254}', dest.name)
-                        or dest.name.endswith('.') or re.match(r'(con|aux|prn|nul|com[1-9]|lpt[1-9])($|\.)', dest.name)):
+                if bind.get('ReadOnly') is not True or (dest != cert_root and cert_root not in dest.parents):
                     raise Refused('invalid_bind', rel)
                 certificate = True
-                if mounts is None:
-                    mounts = set(host_mounts())
-                if dest.parent in mounts or dest in mounts or any(dest in m.parents for m in mounts):
+                # Reject mounts on the path from cert/ and inside the selected subtree.
+                if cert_mounts is None:
+                    cert_mounts = {m for m in host_mounts() if m == cert_root or cert_root in m.parents}
+                if any(m == dest or m in dest.parents or dest in m.parents for m in cert_mounts):
                     raise Refused('mount_boundary', rel)
         else:
             base, dest = root / 'project', root / 'project' / rel

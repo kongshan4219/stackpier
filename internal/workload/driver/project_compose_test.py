@@ -36,14 +36,14 @@ class CertificateBind(unittest.TestCase):
         self.assertFalse(self.cert.exists())
 
     def test_protected_sources(self):
-        versions = self.cert / '.versions'
-        versions.mkdir()
+        sibling = self.base / 'cert-backup'
+        sibling.mkdir()
         key = self.cert / 'key.pem'
         key.touch()
         file = self.cert.parent / 'file'
         file.touch()
         for source in (self.base.parent, self.base, self.root.parent, self.root,
-                       self.cert.parent, versions, key, file):
+                       sibling, key, file, self.cert.parent / '..' / 'workloads'):
             with self.subTest(source=source), self.assertRaisesRegex(self.refused, 'invalid_bind'):
                 self.bind['Source'] = str(source)
                 self.check()
@@ -55,13 +55,36 @@ class CertificateBind(unittest.TestCase):
         self.bind['Source'] = str(outside)
         self.assertEqual(self.check(), [])
 
-    def test_invalid_certificate_names(self):
-        for name in ('.stage-temp', 'bad name', 'unregistered!'):
-            source = self.cert.parent / name
-            source.mkdir()
+    def test_cert_root_and_subdirectories_are_read_only(self):
+        nested = self.cert / '.versions' / 'release-1'
+        nested.mkdir(parents=True)
+        self.mounts = {self.base}
+        for source in (self.cert.parent, self.cert, nested.parent, nested):
+            for create in (False, True):
+                with self.subTest(source=source, create=create):
+                    self.bind.update(Source=str(source), ReadOnly=True)
+                    self.assertEqual(self.check(create), [])
+                    self.bind['ReadOnly'] = False
+                    with self.assertRaisesRegex(self.refused, 'invalid_bind'):
+                        self.check(create)
+
+    def test_missing_cert_root_is_not_created(self):
+        self.cert.rmdir()
+        self.cert.parent.rmdir()
+        self.bind['Source'] = str(self.cert.parent)
+        with self.assertRaisesRegex(self.refused, 'invalid_bind'):
+            self.check(True)
+        self.assertFalse(self.cert.parent.exists())
+
+    def test_nested_mount_boundaries(self):
+        nested = self.cert / '.versions' / 'release-1'
+        nested.mkdir(parents=True)
+        for source, mount in ((self.cert.parent, nested), (nested, self.cert.parent),
+                              (nested, self.cert), (nested, nested.parent), (nested, nested)):
             self.bind['Source'] = str(source)
-            with self.subTest(name=name), self.assertRaisesRegex(self.refused, 'invalid_bind'):
-                self.check()
+            self.mounts = {mount}
+            with self.subTest(source=source, mount=mount), self.assertRaisesRegex(self.refused, 'mount_boundary'):
+                self.check(True)
 
     def test_replaced_by_symlink_after_preview(self):
         self.assertEqual(self.check(), [])
@@ -72,8 +95,10 @@ class CertificateBind(unittest.TestCase):
             if getattr(err, 'winerror', None) == 1314:
                 self.skipTest('Windows symlink privilege unavailable')
             raise
-        with self.assertRaisesRegex(self.refused, 'unsafe_entry'):
-            self.check(True)
+        for source in (self.cert, self.cert / 'state'):
+            self.bind['Source'] = str(source)
+            with self.subTest(source=source), self.assertRaisesRegex(self.refused, 'unsafe_entry'):
+                self.check(True)
 
     def test_mount_boundaries(self):
         for mount in (self.cert.parent, self.cert, self.cert / 'nested'):
@@ -84,14 +109,18 @@ class CertificateBind(unittest.TestCase):
     def test_resolved_config_must_stay_read_only(self):
         (self.root / 'compose.yaml').touch()
         request = dict(Compose=dict(Candidate=self.plan), Identity=dict(slug='nginx'))
-        mount = dict(type='bind', source=str(self.cert), target='/tls', read_only=True)
+        mount = dict(type='bind', target='/tls')
         model = dict(name='stackpier-nginx', services=dict(edge=dict(volumes=[mount])))
         self.remote['docker'] = lambda *args: json.dumps(model)
         config = self.remote['compose_config']
-        config(request, self.root, self.root / '.env')
-        del mount['read_only']
-        with self.assertRaisesRegex(self.refused, 'invalid_bind'):
-            config(request, self.root, self.root / '.env')
+        for source in (self.cert.parent, self.cert, self.cert / '.versions'):
+            with self.subTest(source=source):
+                self.bind['Source'] = str(source)
+                mount.update(source=str(source), read_only=True)
+                config(request, self.root, self.root / '.env')
+                del mount['read_only']
+                with self.assertRaisesRegex(self.refused, 'invalid_bind'):
+                    config(request, self.root, self.root / '.env')
 
 
 class PublishState(unittest.TestCase):
