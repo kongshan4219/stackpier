@@ -53,14 +53,18 @@ def check_host(root, unit):
                 raise Refused('unsafe_entry', p.name)
             if p.exists() and (p.stat().st_uid != 0 or p.stat().st_mode & 0o022):
                 raise Refused('unsafe_parent', p.name)
+    for mount in host_mounts():
+        if mount in (root, unit) or root in mount.parents:
+            raise Refused('mount_boundary', mount.name)
+
+
+def host_mounts():
     # Include bind mounts, even when they have the same device number.
     mounts = Path('/proc/self/mountinfo').read_text().splitlines()
     if not mounts:
         raise Refused('mount_check_failed')
     for line in mounts:
-        mount = Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[4]))
-        if mount in (root, unit) or root in mount.parents:
-            raise Refused('mount_boundary', mount.name)
+        yield Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[4]))
 
 
 def rename_new(src, dst):

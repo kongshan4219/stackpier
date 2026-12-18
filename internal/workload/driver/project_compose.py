@@ -53,15 +53,28 @@ def engine(q):
 
 def bind_paths(root, plan, create=False):
     missing = set()
+    managed = root.parent.parent
+    mounts = None
     for bind in plan.get('Binds') or []:
         rel = bind['Source']
         if bind['Managed']:
             continue
+        certificate = False
         if bind['External']:
-            base, dest = Path('/'), Path(rel)
-            managed = root.parent.parent
-            if not dest.is_absolute() or dest == managed or dest in managed.parents or managed in dest.parents:
+            dest = Path(rel)
+            base = Path(managed.anchor)
+            if dest.anchor != managed.anchor or dest == managed or dest in managed.parents:
                 raise Refused('invalid_bind', rel)
+            if managed in dest.parents:
+                if (dest.parent != managed / 'cert' or bind.get('ReadOnly') is not True
+                        or not re.fullmatch(r'[a-z0-9_][a-z0-9._-]{0,254}', dest.name)
+                        or dest.name.endswith('.') or re.match(r'(con|aux|prn|nul|com[1-9]|lpt[1-9])($|\.)', dest.name)):
+                    raise Refused('invalid_bind', rel)
+                certificate = True
+                if mounts is None:
+                    mounts = set(host_mounts())
+                if dest.parent in mounts or dest in mounts or any(dest in m.parents for m in mounts):
+                    raise Refused('mount_boundary', rel)
         else:
             base, dest = root / 'project', root / 'project' / rel
         here = base
@@ -70,7 +83,7 @@ def bind_paths(root, plan, create=False):
                 raise Refused('invalid_bind', rel)
             here = here / part
             typ = kind(here)
-            if typ == 'file' and here != dest:
+            if typ == 'file' and (here != dest or certificate):
                 raise Refused('invalid_bind', rel)
             if typ is None:
                 if bind['External'] or not bind['Create']:
@@ -237,6 +250,8 @@ def compose_config(q, directory, env):
             if mount['type'] == 'bind':
                 b = expected.pop((name, mount['target']), None)
                 if not b or Path(mount['source']) != directory / b['Source']:
+                    raise Refused('invalid_bind', service=name)
+                if b['ReadOnly'] and mount.get('read_only') is not True:
                     raise Refused('invalid_bind', service=name)
                 if b['Create'] and (mount.get('bind') or {}).get('create_host_path') is False:
                     raise Refused('invalid_bind', service=name)
