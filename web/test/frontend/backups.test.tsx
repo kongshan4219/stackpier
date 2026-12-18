@@ -323,7 +323,7 @@ it("控制台显示失败项、缺失副本与独立通知告警", async () => {
   const api = mockApi(path => {
     if (path.startsWith("/backup-batches?")) return [{ id: "batch", status: "partial", items: [], counts: { succeeded: 2, failed: 1 },
       archives: [{ copies: [{ status: "failed" }] }], notifications: [{ status: "failed" }] }];
-    if (path === "/backup-storage") return { primary: { status: "ready", free_bytes: 200, min_free_bytes: 500 }, destinations: [] };
+    if (path === "/backup-storage") return { primary: { id: "primary", status: "ready", free_bytes: 200, min_free_bytes: 500 }, destinations: [] };
     return [];
   });
   render(<BackupsPage api={api} selectedId="plans" refresh={0} />);
