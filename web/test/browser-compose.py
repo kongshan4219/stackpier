@@ -215,6 +215,10 @@ class Target(projects.Target):
                         HostConfig=dict(RestartPolicy=dict(Name=s.get('restart', 'no'), MaximumRetryCount=0)),
                         State=dict(Status=state if active else 'created', ExitCode=0))
             first = next(c for c in self.containers.values() if c['Name'] == '/api-1')
+            if self.fault == 'restarting':
+                # Compose --wait succeeds, then one replica restarts before inspect.
+                first['State']['Status'] = 'restarting'
+                self.fault = None
             if self.fault == 'bad_policy':
                 first['HostConfig']['RestartPolicy']['Name'] = 'no'
                 self.fault = None
@@ -387,6 +391,7 @@ async def exercise(root, target, api, page, url, key):
     await page.locator('a[href="#/' + path + '"]').first.click()
     await expect(page.get_by_text('api-2', exact=True)).to_be_visible()
     await expect(page.get_by_text('已完成', exact=True)).to_be_visible()
+    await expect(page.get_by_text('期望状态', exact=True).locator('..').locator('dd')).to_have_text('运行')
     observed = await page.get_by_text('最近观测', exact=True).locator('..').locator('dd').inner_text()
     with closing(sqlite3.connect(root / 'data/trust.db')) as db:
         previous, = db.execute('SELECT status FROM servers WHERE id=?', (server['id'],)).fetchone()
@@ -560,6 +565,15 @@ async def exercise(root, target, api, page, url, key):
     states = {v['name']: v['state'] for v in await call(volumes, method='GET')}
     assert states == {PROJECT + '_store': 'in_use', 'a' * 64: 'unused'}, states
     target.shared = False
+    target.fault = 'restarting'
+    failed = await deploy(False)
+    assert failed['error_details']['stage'] == 'readiness'
+    assert receipt.read_bytes() == before
+    state = await call(path + '/sync')
+    assert state['deployed_version'] == p['deployed_version']
+    assert state['observed_state'] == 'failed'
+    assert state['compose_services'][0]['containers'][0]['state'] == 'restarting'
+    print('M6 restarting replica after Compose wait rejected without advancing release')
     await deploy()
     released = await call(volumes, method='GET')
     assert len(released) == 2 and all(v['state'] == 'unused' for v in released), released

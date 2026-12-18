@@ -61,9 +61,26 @@ func verifiedState(w Workload, s driver.Site) bool {
 	if w.Type != TypeDockerCompose {
 		return s.Unit == w.Runtime.PendingDesired && s.Enabled == (s.Unit == "running" || s.Unit == "enabled")
 	}
-	// Compose --wait decides readiness. A completed dependency can legitimately
-	// have exited by the time this independent observation is collected.
-	return composeIntact(w, s) && (w.Runtime.PendingDesired == "running" || s.Unit == "stopped")
+	if s.Unit != w.Runtime.PendingDesired || !composeIntact(w, s) {
+		return false
+	}
+	if s.Unit != "running" {
+		return s.Unit == "stopped"
+	}
+	// Recheck the observation even when recovering a lost publish reply.
+	live := false
+	for _, svc := range s.Compose.Services {
+		for _, c := range svc.Containers {
+			if c.Completed && c.State == "exited" && c.Exit != nil && *c.Exit == 0 && slices.Contains(w.Runtime.Compose.Completed, svc.Service) {
+				continue
+			}
+			if c.State != "running" || c.Health == nil || (*c.Health != "healthy" && *c.Health != "none") {
+				return false
+			}
+			live = true
+		}
+	}
+	return live
 }
 
 func composeIntact(w Workload, s driver.Site) bool {

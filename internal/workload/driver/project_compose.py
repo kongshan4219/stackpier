@@ -401,6 +401,14 @@ def publish_compose(q, root, unit, site):
         docker([*args, '-f', str(override), 'up', *opts], 'compose_up', output=False)
     q['_verify'] = model
     ready = compose_view(q, root, inspect(root, unit, q['Identity']))
+    # A replica can exit or restart between Compose --wait and inspection.
+    if active:
+        for service in ready['compose']['Services']:
+            for item in service['containers']:
+                if not item.get('completed') and (item['state'] != 'running' or item['health'] not in ('healthy', 'none')):
+                    raise Refused('compose_up', service=service['service'])
+    if ready['unit_state'] != q['Desired']:
+        raise Refused('compose_up')
     if ({s['service'] for s in ready['compose']['Services'] if s['containers']} != set(model['services'])
             or ready['env_sha'] != hashlib.sha256(q['Env'].encode()).hexdigest()
             or not matches(project, ready['manifest']['entries'])):

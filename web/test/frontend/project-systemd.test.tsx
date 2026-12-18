@@ -29,8 +29,8 @@ it("switches configuration shape, preserves disabled and explicitly turns off pe
   change("工作负载类型", "systemd_timer");
   expect(screen.queryByLabelText("程序文件")).toBeNull();
   expect(screen.queryByLabelText("重启策略")).toBeNull();
-  expect((screen.getByLabelText("部署后状态") as HTMLSelectElement).value).toBe("enabled");
-  change("项目模板", "reports"); change("部署后状态", "disabled");
+  expect((screen.getByLabelText("期望状态") as HTMLSelectElement).value).toBe("enabled");
+  change("项目模板", "reports"); change("期望状态", "disabled");
   change("执行命令", timer.spec_json.exec_start); change("定时规则", "cron"); change("定时表达式", "0 8 * * *");
   fireEvent.click(screen.getByLabelText("错过后补跑"));
   const save = screen.getByRole("button", { name: "保存草稿" }) as HTMLButtonElement;

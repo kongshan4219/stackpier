@@ -39,6 +39,7 @@ it("keeps controls project-wide, shows both replicas and resets the log filter",
   const api = mockApi(path => path.includes("/logs") ? { content: path } : app);
   render(<WorkloadsPage selectedId="stack" api={api} refresh={0} />);
   await screen.findByText("api-1");
+  expect(screen.getByText("期望状态").nextElementSibling?.textContent).toBe("运行");
   for (const label of ["api-2", "未配置", "已完成", "0"]) expect(screen.getByText(label)).toBeTruthy();
   expect(screen.getAllByText("重启")).toHaveLength(1);
   fireEvent.click(screen.getByText("查看日志"));

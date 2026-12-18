@@ -251,7 +251,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       <Versions item={w} />
       <dl className="instance-summary">
         <div><dt>配置修订</dt><dd>{w.config_revision} · 已发布 {w.deployed_revision || "—"} {w.has_pending_changes && <Badge value="pending" label="配置待部署" />}</dd></div>
-        <div><dt>部署后状态</dt><dd>{timer ? w.desired_state === "enabled" ? "启用计划" : "停用计划" : w.desired_state === "running" ? "运行" : "停止"}</dd></div>
+        <div><dt>期望状态</dt><dd>{timer ? w.desired_state === "enabled" ? "启用计划" : "停用计划" : w.desired_state === "running" ? "运行" : "停止"}</dd></div>
         <div><dt>最近观测</dt><dd>{formatDate(w.last_synced_at)}</dd></div>
         {compose ? <div><dt>Compose 文件</dt><dd><code>{w.spec_json.compose_file}</code> · 操作应用于整个项目</dd></div> : <>
           <div><dt>{w.type === "binary" ? "程序" : "命令"}</dt><dd><code>{w.spec_json.executable ?? w.spec_json.exec_start}</code></dd></div>

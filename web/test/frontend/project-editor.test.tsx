@@ -212,7 +212,7 @@ it.each(["binary", "systemd_service", "systemd_timer", "docker_compose"] as cons
     click("确认更换");
     await screen.findByLabelText("搜索相对路径");
     expect(screen.queryByLabelText("变量名")).toBeNull();
-    expect([value("备注"), value("部署后状态")]).toEqual(["edited", item.desired_state]);
+    expect([value("备注"), value("期望状态")]).toEqual(["edited", item.desired_state]);
     if (type !== "docker_compose") expect([value("运行用户"), value("工作目录")]).toEqual(["", "."]);
     if (type === "binary") {
       expect(screen.queryByLabelText("参数 1")).toBeNull();

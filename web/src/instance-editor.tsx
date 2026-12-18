@@ -163,7 +163,7 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
         </select></label>
         <label className="field">实例标识<input name="slug" required disabled={!!item} defaultValue={item?.slug} placeholder="例如 web-api" /></label>
         <label className="field">显示名称<input name="name" required defaultValue={item?.name} /></label>
-        <label className="field">部署后状态<select key={kind} name="desired_state" defaultValue={item?.desired_state ?? (timer ? "enabled" : "running")}>
+        <label className="field">期望状态<select key={kind} name="desired_state" defaultValue={item?.desired_state ?? (timer ? "enabled" : "running")}>
           {timer ? <><option value="enabled">启用计划</option><option value="disabled">停用计划</option></>
             : <><option value="running">运行中</option><option value="stopped">已停止</option></>}
         </select></label>

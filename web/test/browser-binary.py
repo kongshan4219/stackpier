@@ -611,7 +611,7 @@ async def exercise(root, target, api, page, url, key):
         await page.get_by_label("实例标识").fill("demo")
         await page.get_by_label("显示名称").fill("Systemd Demo")
         await page.get_by_role("combobox", name="项目模板", exact=True).select_option(value=template.name)
-        await page.get_by_role("combobox", name="部署后状态").select_option(desired)
+        await page.get_by_role("combobox", name="期望状态").select_option(desired)
         timer = kind == "systemd_timer"
         await page.get_by_label("执行命令" if timer else "启动命令").fill(command)
         if timer:
@@ -672,7 +672,7 @@ async def exercise(root, target, api, page, url, key):
     await expect(page.get_by_text("停用计划成功", exact=True)).to_be_visible(timeout=15000)
     assert not target.scheduled
     await button("编辑配置").click()
-    await page.get_by_role("combobox", name="部署后状态").select_option("enabled")
+    await page.get_by_role("combobox", name="期望状态").select_option("enabled")
     await button("保存配置").click()
     await button("预览部署").click()
     stop_count = target.stop_job

@@ -94,5 +94,46 @@ class CertificateBind(unittest.TestCase):
             config(request, self.root, self.root / '.env')
 
 
+class PublishState(unittest.TestCase):
+    def test_final_inspection_before_receipt(self):
+        remote = {'__name__': 'test'}
+        for script in ('project_compose.py', 'project_remote.py'):
+            exec(Path(__file__).with_name(script).read_text(encoding='utf-8'), remote)
+        root = Path('/opt/stackpier/workloads/nginx')
+        plan = dict(Services=['edge'], Binds=[], Create=[], Remove=[])
+        q = dict(Compose=dict(Candidate=plan, Volumes=[], Wait=30), Desired='running',
+                 Identity=dict(workload_id='id'), Env='',
+                 Release=dict(task_id='task', service_image_ids={'edge': 'image'}))
+        model = dict(services={'edge': {}})
+        site = dict(plan=None, manifest=dict(entries=[]), env_sha=remote['hashlib'].sha256(b'').hexdigest())
+        writes = []
+        remote.update(publish_file=lambda path, *args: writes.append(path.name),
+                      atomic=lambda *args: None, matches=lambda *args: True,
+                      image_id=lambda *args: 'image', inspect=lambda *args: site.copy(),
+                      compose_config=lambda *args: ([], model), docker=lambda *args, **kwargs: '')
+
+        def view(request, root, result):
+            result['compose'] = dict(Services=[dict(service='edge', containers=[container])])
+            result['unit_state'] = state
+            return result
+
+        remote['compose_view'] = view
+        for state, status, health, ok in [
+                ('failed', 'restarting', 'none', False), ('stopped', 'exited', 'none', False),
+                ('running', 'running', 'starting', False), ('running', 'running', None, False),
+                ('failed', 'running', 'unhealthy', False), ('running', 'running', 'healthy', True),
+                ('running', 'running', 'none', True)]:
+            with self.subTest(status=status, health=health):
+                container = dict(id='cid', state=status, health=health)
+                writes.clear()
+                q.pop('_verify', None)
+                if ok:
+                    remote['publish_compose'](q, root, None, site.copy())
+                else:
+                    with self.assertRaisesRegex(remote['Refused'], 'compose_up'):
+                        remote['publish_compose'](q, root, None, site.copy())
+                self.assertEqual('release.json' in writes, ok)
+
+
 if __name__ == '__main__':
     unittest.main()
