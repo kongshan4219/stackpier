@@ -310,6 +310,7 @@ run_case cloudflare-dns-notes upgrade_notes v0.10.0 '无状态直连管理托管
 run_case credential-notes upgrade_notes v0.10.1 '服务器接口不再返回 SSH 凭据'
 run_case compose-cert-notes upgrade_notes v0.10.2 '只读挂载单张证书目录'
 run_case compose-state-notes upgrade_notes v0.10.3 '部署完成前再次检查每个容器'
+run_case compose-cert-tree-notes upgrade_notes v0.10.4 '只读挂载整个证书根目录或其中任意层级的子目录'
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
 run_case missing-committed-lockfile missing_lockfile
