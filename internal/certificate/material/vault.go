@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -105,7 +106,7 @@ func (s *Store) Supported() error {
 	if s.supportErr != nil {
 		return ErrUnsupported
 	}
-	if s.Roots == nil && len(publicRoots().Subjects()) == 0 {
+	if s.Roots == nil && publicRoots().Equal(x509.NewCertPool()) {
 		return ErrTrust
 	}
 	return nil

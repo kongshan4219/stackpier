@@ -2,17 +2,34 @@ package updater
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
 )
+
+func officialRelease(version string, prepare func(func() error) error) error {
+	var meta bytes.Buffer
+	client := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx := context.Background()
+	if err := fetch(ctx, client, "https://api.github.com/repos/kongshan4219/stackpier/releases/latest", 2<<20, &meta); err != nil {
+		return err
+	}
+	digest, err := manifestDigest(meta.Bytes(), version)
+	if err != nil {
+		return err
+	}
+	return run(ctx, &http.Client{Timeout: 180 * time.Second, CheckRedirect: checkRedirect}, rootDir, version, digest, prepare, "/bin/bash")
+}
 
 type operation struct {
 	Kind     string `json:"kind"`

@@ -105,11 +105,11 @@ func backupGuard(db *sql.DB, next http.Handler) http.Handler {
 		}
 		limit := MaxJSONBodyBytes
 		if strings.HasPrefix(r.URL.Path, "/api/v1/backup-imports") {
-			limit = 64 << 20
+			limit = maxImportBodyBytes
 		}
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
-			WriteError(w, payloadTooLargeError())
+			WriteError(w, mapDecodeError(err))
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))

@@ -109,7 +109,7 @@ func TestPublicRootSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool := mozillaRoots(dir, []byte("#test\n!mozilla/test.crt\nmozilla/../mozilla/test.crt\n"))
-	if len(pool.Subjects()) != 0 {
+	if !pool.Equal(x509.NewCertPool()) {
 		t.Fatal("disabled roots")
 	}
 	pool = mozillaRoots(dir, []byte("mozilla/test.crt\n"))

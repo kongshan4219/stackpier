@@ -36,9 +36,7 @@ import (
 )
 
 var (
-	m5StageDirRe      = regexp.MustCompile(`/tmp/stackpier-stage-[A-Za-z0-9._-]+`)
 	m5ApplyDstRe      = regexp.MustCompile(`DST='\\''([^']+)`)
-	m5ApplyRunUserRe  = regexp.MustCompile(`RUN_USER='\\''([^']*)`)
 	m5CheckTargetRe   = regexp.MustCompile(`sh '(/[^']+)' '(/[^']+)' '(/[^']+)' '(file|directory)'$`)
 	m5DeleteTargetRe  = regexp.MustCompile(`sh '(/[^']+)' '(/[^']+)' '(file|directory)'$`)
 	m5CheckDirEmptyRe = regexp.MustCompile(`sh '(/[^']+)'$`)

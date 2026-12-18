@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -121,6 +122,9 @@ func doHTTPJSONRequest(t *testing.T, client *http.Client, method, url, bearerTok
 		_ = resp.Body.Close()
 	}()
 
+	if strings.HasSuffix(url, "/api/v1/servers") && resp.Header.Get("Cache-Control") != "no-store" {
+		t.Error("server list may be cached")
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read response body for %s %s: %v", method, url, err)
@@ -199,6 +203,37 @@ func readSyncedMasterKey(t *testing.T, dbPath string) string {
 		t.Fatalf("store.GetSetting(%q) failed: %v", store.SettingKeyMasterKey, err)
 	}
 	return got
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *deadlineRecorder) SetReadDeadline(at time.Time) error {
+	w.deadlines = append(w.deadlines, at)
+	return nil
+}
+
+func TestUploadDeadlineProgress(t *testing.T) {
+	for _, size := range []int{64, 2 << 20} {
+		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		req := httptest.NewRequest("PUT", "/api/v1/backup-imports/id/files/0", strings.NewReader(strings.Repeat("a", size)))
+		start := time.Now()
+		secureHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if n, err := io.Copy(io.Discard, r.Body); err != nil || n != int64(size) {
+				t.Fatalf("read %d: %v", n, err)
+			}
+		})).ServeHTTP(w, req)
+		if len(w.deadlines) != size>>20 {
+			t.Fatalf("unexpected deadline renewals: %v", w.deadlines)
+		}
+		for _, at := range w.deadlines {
+			if at.Before(start.Add(bodyReadTimeout)) {
+				t.Fatal("premature deadline")
+			}
+		}
+	}
 }
 
 func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T) {
@@ -302,6 +337,20 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 		t.Fatalf("health data.status = %q, want %q", healthResp.Data.Status, "ok")
 	}
 
+	for _, path := range []string{"/", "/api/v1/servers"} {
+		res, err := client.Get(baseURL1 + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		h := res.Header
+		if h.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") || h.Get("X-Frame-Options") != "DENY" || h.Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("missing security headers on %s", path)
+		}
+		if path != "/" && (h.Get("Cache-Control") != "no-store" || h.Get("WWW-Authenticate") != "Bearer") {
+			t.Error("missing API cache protection or Bearer challenge")
+		}
+	}
 	// GET /api/v1/auth/verify without token -> 401
 	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL1+"/api/v1/auth/verify", "")
 	assertUnauthorizedResponse(t, status, ct, body, firstMasterKey)
@@ -425,7 +474,7 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	}
 
 	// --- Second boot: rotate master_key in config.json and verify one-way sync ---
-	rotatedMasterKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	rotatedMasterKey := "legacy-key"
 	if rotatedMasterKey == firstMasterKey {
 		rotatedMasterKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	}
@@ -449,6 +498,9 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	}, logger2)
 	baseURL2 := "http://" + addr2
 
+	if !strings.Contains(logBuf2.String(), "short master_key") {
+		t.Error("missing short key warning")
+	}
 	// Old token must now be rejected with 401
 	status, ct, body = doHTTPRequest(t, client, http.MethodGet, baseURL2+"/api/v1/auth/verify", firstMasterKey)
 	assertUnauthorizedResponse(t, status, ct, body, firstMasterKey, rotatedMasterKey)

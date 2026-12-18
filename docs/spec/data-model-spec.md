@@ -33,7 +33,7 @@
 | `listen_addr` | `string` | 否 | `":8080"` | TCP 监听地址，支持 `host:port`、`:port` 和 `[IPv6]:port`。修改后重启生效。Linux 安装器首次配置从 `127.0.0.1:8080` 起选择可用端口，安装器健康检查使用固定端口（1–65535） |
 | `data_dir` | `string` | 否 | `"./data"` | 非空目录路径，启动按需创建 |
 | `db_path` | `string` | 否 | `<data_dir>/stackpier.db` | 非空 SQLite 文件路径 |
-| `master_key` | `string` | **是** | 首次自动生成 32 字节随机 hex | 去首尾空白后必须非空（人工清空或置为空白时拒绝启动；启动时单向同步到 SQLite） |
+| `master_key` | `string` | **是** | 首次自动生成 32 字节随机 hex | 去首尾空白后必须非空（人工清空或置为空白时拒绝启动；不足 16 个 Unicode 码点的既有密钥仍可启动，记录不含密钥内容的轮换警告；启动时单向同步到 SQLite） |
 | `artifact_dir` | `string` | 否 | M6 为 `<data_dir>/artifacts/` | M6 新增，可独立设置项目模板存储根目录。存储与备份见 §5.3 |
 | `max_artifact_size_bytes` | `int64` | 否 | M0–M5 为 `268435456`，M6 为 `1073741824`（1 GiB） | `>= 1024`。M6 限制单次 Web 上传的文件内容总字节数，无额外单文件上限，不计历史快照，不限制管理机扫描 |
 | `monitor_default_interval_sec` | `int` | 否 | `30`（已确认） | `>= 5` |

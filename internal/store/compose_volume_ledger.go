@@ -48,7 +48,7 @@ type ComposeVolumeSnapshot struct {
 }
 
 // ErrComposeBindConflict means the workload is no longer an unbound, untouched Compose draft.
-var ErrComposeBindConflict = errors.New("Compose deployment ownership changed")
+var ErrComposeBindConflict = errors.New("compose deployment ownership changed")
 
 func (l *ComposeVolumeLedger) transaction(ctx context.Context, f func(*sql.Tx) error) error {
 	if l == nil || l.db == nil || strings.TrimSpace(l.workloadID) == "" || strings.TrimSpace(l.endpoint) == "" || strings.TrimSpace(l.engineID) == "" {

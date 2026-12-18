@@ -25,10 +25,6 @@ func cleanHostPath(p string) bool {
 	return path.IsAbs(p) && path.Clean(p) == p && !containsControlChar(p) && utf8.ValidString(p) && !strings.ContainsRune(p, utf8.RuneError)
 }
 
-func noteDirectorySource(dir, source string, sources map[string]bool) error {
-	return noteDirectorySourceForPaths([]string{dir}, source, sources)
-}
-
 func noteDirectorySourceForPaths(dirs []string, source string, sources map[string]bool) error {
 	if !cleanHostPath(source) {
 		return directoryReferencesUnknown()
@@ -44,10 +40,6 @@ func noteDirectorySourceForPaths(dirs []string, source string, sources map[strin
 
 // Keep private paths out of SSH command strings. Do not normalize a symlink
 // lexically: even an intermediate link in a path can be broken by deletion.
-func (d *DockerComposeDriver) checkPhysicalDirectoryPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dir string, sources []string) error {
-	return d.checkPhysicalDirectoryPathsForPaths(ctx, target, priv, []string{dir}, sources)
-}
-
 func (d *DockerComposeDriver) checkPhysicalDirectoryPathsForPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, sources []string) error {
 	if len(dirs) == 0 || len(sources) == 0 {
 		return nil
@@ -98,10 +90,6 @@ var (
 	mountPathUnescape = strings.NewReplacer(`\040`, " ", `\134`, `\`)
 	knownMountEscapes = strings.NewReplacer(`\040`, "", `\134`, "")
 )
-
-func checkDirectoryMountTable(dir string, sources []string, table string) error {
-	return checkDirectoryMountTableForPaths([]string{dir}, sources, table)
-}
 
 func checkDirectoryMountTableForPaths(dirs []string, sources []string, table string) error {
 	if len(dirs) == 0 || len(sources) == 0 {

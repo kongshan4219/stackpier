@@ -90,7 +90,6 @@ func TestSnapshotPublishedBeforeIndexCommit(t *testing.T) {
 						return nil
 					}))
 					if edit {
-						app = filepath.Join(p.dir("demo"), "app")
 						count++
 					}
 					checkRows(count + 1)

@@ -86,10 +86,7 @@ func buildRemoteCommand(target remote.Target) (string, error) {
 	return pyCmd, nil
 }
 
-var (
-	errPermissionDenied = errors.New("remote permission denied")
-	errSuperseded       = errors.New("sync superseded before upload")
-)
+var errPermissionDenied = errors.New("remote permission denied")
 
 func (d *sshRemoteDriver) Sync(ctx context.Context, target remote.Target, req RemoteSyncRequest) (RemoteSyncResult, error) {
 	var out RemoteSyncResult

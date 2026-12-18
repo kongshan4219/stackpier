@@ -104,6 +104,9 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	if config.MasterKeyTooShort(cfg.MasterKey) {
+		logger.Warn("short master_key: rotate the access key in system settings", slog.Int("min_characters", config.MinMasterKeyLength))
+	}
 	if created {
 		logger.Info("auto-created default config file", slog.String("config_path", opts.configPath))
 	}
@@ -383,7 +386,7 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	defer stopMonitor()
 
 	srv := &http.Server{
-		Handler: webui.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: secureHTTP(webui.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-ready:
 			default:
@@ -393,8 +396,10 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 				}
 			}
 			handler.ServeHTTP(w, r)
-		})),
+		}))),
 		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       bodyReadTimeout,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	serveErrCh := make(chan error, 1)

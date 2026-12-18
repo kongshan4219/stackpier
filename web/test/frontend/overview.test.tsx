@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { Overview } from "../../src/overview";
 import { WorkloadsPage } from "../../src/instance-workloads";
@@ -27,7 +27,7 @@ it("总览按主机和时间范围切换采样，丢弃旧结果，保留异常�
   render(<Overview api={api} refresh={0} />);
   const selection = await screen.findByRole<HTMLSelectElement>("combobox", { name: "监控服务器" });
   expect(selection.value).toBe("edge/eu");
-  expect(requests[0]).toMatch(/^\/servers\/edge%2Feu\/metrics\?/);
+  await waitFor(() => expect(requests[0]).toMatch(/^\/servers\/edge%2Feu\/metrics\?/));
   fireEvent.change(selection, { target: { value: "legacy" } });
   expect(await screen.findByText("38%")).toBeTruthy();
   await act(async () => late.resolve([]));

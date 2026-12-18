@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const MinMasterKeyLength = 16
@@ -245,10 +246,15 @@ func BuildUpdatedConfig(current FileSnapshot, edit EditableSettings, configDir s
 	return encodeAndValidate(next, configDir, managedMode)
 }
 
+// MasterKeyTooShort counts Unicode code points, including non-BMP characters.
+func MasterKeyTooShort(key string) bool {
+	return utf8.RuneCountInString(strings.TrimSpace(key)) < MinMasterKeyLength
+}
+
 // BuildUpdatedMasterKey validates and applies a new master_key while preserving all other fields.
 func BuildUpdatedMasterKey(current FileSnapshot, newKey string, configDir string, managedMode bool) (FileSnapshot, []byte, error) {
 	trimmed := strings.TrimSpace(newKey)
-	if len(trimmed) < MinMasterKeyLength {
+	if MasterKeyTooShort(trimmed) {
 		return FileSnapshot{}, nil, &ValidationError{
 			Field:   "new_master_key",
 			Reason:  "master_key_too_short",

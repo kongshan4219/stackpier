@@ -136,7 +136,7 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return payloadTooLargeError()
+			return payloadTooLargeError(maxBytesErr.Limit)
 		}
 		return apperr.New(
 			http.StatusBadRequest,
@@ -172,7 +172,7 @@ func mapDecodeError(err error) error {
 
 	var maxBytesErr *http.MaxBytesError
 	if errors.As(err, &maxBytesErr) {
-		return payloadTooLargeError()
+		return payloadTooLargeError(maxBytesErr.Limit)
 	}
 
 	var invalidUnmarshalErr *json.InvalidUnmarshalError
@@ -236,12 +236,12 @@ func mapDecodeError(err error) error {
 	)
 }
 
-func payloadTooLargeError() *apperr.AppError {
+func payloadTooLargeError(limit int64) *apperr.AppError {
 	return apperr.New(
 		http.StatusRequestEntityTooLarge,
 		apperr.CodePayloadTooLarge,
 		"request body exceeds maximum allowed size",
-		map[string]any{"max_bytes": MaxJSONBodyBytes},
+		map[string]any{"max_bytes": limit},
 	)
 }
 

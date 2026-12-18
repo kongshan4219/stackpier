@@ -17,10 +17,6 @@ import (
 // Before down, check the last attached project volumes. After down, inventory
 // all surviving references and require project absence. In each case every
 // Engine read, including identity, uses one channel with no replay or CLI fallback.
-func (d *DockerComposeDriver) checkDirectoryInventory(ctx context.Context, target remote.Target, priv dockerPrivilege, dir string, volumes map[string]bool, project string) error {
-	return d.checkDirectoryInventoryForPaths(ctx, target, priv, []string{dir}, volumes, project)
-}
-
 func (d *DockerComposeDriver) checkDirectoryInventoryForPaths(ctx context.Context, target remote.Target, priv dockerPrivilege, dirs []string, volumes map[string]bool, project string) error {
 	return d.checkDirectoryInventoryWithScope(ctx, target, priv, dirs, volumes, project, project != "")
 }

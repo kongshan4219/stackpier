@@ -54,7 +54,7 @@ type BackupResult struct {
 //go:embed backup_remote.py
 var backupPython string
 
-var invalidBackupFrame = errors.New("invalid backup response")
+var errInvalidBackupFrame = errors.New("invalid backup response")
 
 func backupDigest(value string) bool {
 	if len(value) != 64 || strings.ToLower(value) != value {
@@ -73,26 +73,26 @@ func (c BackupCommand) prepare(ref WorkloadRef) (BackupCommand, error) {
 	if ref.Target.HostKeyFingerprint == "" || id.Server == "" || id.Server != ref.Target.ServerID || id.Slug != ref.Slug ||
 		id.ID == "" || (id.Template == "") == (id.TemplateID == "") || c.ReleaseTask == "" || c.Revision <= 0 || c.Version <= 0 ||
 		c.RequestID == "" || c.AttemptID == "" || !backupDigest(c.ApprovalDigest) {
-		return c, invalidBackupFrame
+		return c, errInvalidBackupFrame
 	}
 	if c.Action == "begin" {
 		r := c.Release
 		if r == nil || r.Task != c.ReleaseTask || r.ID != id.ID || r.Version != c.Version || r.Revision != c.Revision ||
 			c.Method == nil || !backupDigest(c.EnvSHA) || c.ComposeProject != "" && (id.Type != "docker_compose" || c.ComposeProject != ManagedComposeProjectName(id.Slug)) {
-			return c, invalidBackupFrame
+			return c, errInvalidBackupFrame
 		}
 	} else {
 		if c.Release != nil || c.Method != nil || c.EnvSHA != "" || c.ComposeProject != "" || len(c.Env) != 0 {
-			return c, invalidBackupFrame
+			return c, errInvalidBackupFrame
 		}
 		switch c.Action {
 		case "manifest", "fetch":
 			if !backupDigest(c.ManifestDigest) || c.Action == "fetch" && (c.Index < 0 || c.Size < 0 || !backupDigest(c.SHA)) {
-				return c, invalidBackupFrame
+				return c, errInvalidBackupFrame
 			}
 		case "status", "ack", "discard":
 		default:
-			return c, invalidBackupFrame
+			return c, errInvalidBackupFrame
 		}
 	}
 	c.Dir, c.Protocol = ns.WorkloadDir, 1
@@ -108,7 +108,7 @@ func (c BackupCommand) Validate(ref WorkloadRef) error {
 	}
 	raw, err := json.Marshal(c)
 	if err != nil || len(raw) > 65536 {
-		return invalidBackupFrame
+		return errInvalidBackupFrame
 	}
 	return nil
 }
@@ -116,28 +116,28 @@ func (c BackupCommand) Validate(ref WorkloadRef) error {
 func backupHeader(data []byte, res *BackupResult) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return invalidBackupFrame
+		return errInvalidBackupFrame
 	}
 	seen := map[string]bool{}
 	for dec.More() {
 		token, err := dec.Token()
 		key, ok := token.(string)
 		if err != nil || !ok || seen[key] || strings.ToLower(key) != key {
-			return invalidBackupFrame
+			return errInvalidBackupFrame
 		}
 		seen[key] = true
 		var value json.RawMessage
 		if dec.Decode(&value) != nil || string(value) == "null" {
-			return invalidBackupFrame
+			return errInvalidBackupFrame
 		}
 	}
 	if !seen["length"] || !seen["sha256"] || !json.Valid(data) {
-		return invalidBackupFrame
+		return errInvalidBackupFrame
 	}
 	dec = json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if dec.Decode(res) != nil {
-		return invalidBackupFrame
+		return errInvalidBackupFrame
 	}
 	return nil
 }
@@ -146,62 +146,62 @@ func backupExchange(rw io.ReadWriter, c BackupCommand, output io.Writer) (Backup
 	var res BackupResult
 	raw, err := json.Marshal(c)
 	if err != nil || len(raw) > 65536 {
-		return res, invalidBackupFrame
+		return res, errInvalidBackupFrame
 	}
 	if _, err = io.Copy(rw, bytes.NewReader(append(binary.BigEndian.AppendUint32(nil, uint32(len(raw))), raw...))); err != nil {
 		return res, err
 	}
 	var size uint32
 	if err = binary.Read(rw, binary.BigEndian, &size); err != nil || size < 2 || size > 65536 {
-		return res, invalidBackupFrame
+		return res, errInvalidBackupFrame
 	}
 	b := make([]byte, size)
 	if _, err = io.ReadFull(rw, b); err != nil || backupHeader(b, &res) != nil || res.Protocol != 1 || res.AttemptID != c.AttemptID || res.Action != c.Action || res.RequestID != c.RequestID || res.Length < 0 {
-		return res, invalidBackupFrame
+		return res, errInvalidBackupFrame
 	}
 	switch c.Action {
 	case "manifest", "fetch":
 		if res.Status != "sealed" || res.ManifestDigest != c.ManifestDigest {
-			return res, invalidBackupFrame
+			return res, errInvalidBackupFrame
 		}
 		if c.Action == "manifest" && (res.Length > 64<<20 || res.Length == 0 || res.SHA != c.ManifestDigest) || c.Action == "fetch" && (res.Length != c.Size || res.SHA != c.SHA) {
-			return res, invalidBackupFrame
+			return res, errInvalidBackupFrame
 		}
 		hash := sha256.New()
 		if _, err = io.CopyN(io.MultiWriter(output, hash), rw, res.Length); err != nil {
 			return res, err
 		}
 		if hex.EncodeToString(hash.Sum(nil)) != res.SHA {
-			return res, invalidBackupFrame
+			return res, errInvalidBackupFrame
 		}
 	case "begin", "status", "ack", "discard":
 		if res.Length != 0 || res.SHA != "" || res.Status != "sealed" && res.ManifestDigest != "" {
-			return res, invalidBackupFrame
+			return res, errInvalidBackupFrame
 		}
 		if c.Action == "ack" || c.Action == "discard" {
 			if res.Status != "acknowledged" {
-				return res, invalidBackupFrame
+				return res, errInvalidBackupFrame
 			}
 			break
 		}
 		switch res.Status {
 		case "sealed":
 			if !backupDigest(res.ManifestDigest) {
-				return res, invalidBackupFrame
+				return res, errInvalidBackupFrame
 			}
 		case "not_started":
 			if c.Action != "begin" {
-				return res, invalidBackupFrame
+				return res, errInvalidBackupFrame
 			}
 		case "running", "unknown", "failed":
 		default:
-			return res, invalidBackupFrame
+			return res, errInvalidBackupFrame
 		}
 	default:
-		return res, invalidBackupFrame
+		return res, errInvalidBackupFrame
 	}
 	if n, err := rw.Read(make([]byte, 1)); n != 0 || err != io.EOF {
-		return res, invalidBackupFrame
+		return res, errInvalidBackupFrame
 	}
 	return res, nil
 }
@@ -230,7 +230,7 @@ func (d *SystemdDriver) Backup(ctx context.Context, ref WorkloadRef, c BackupCom
 	}
 	transport, ok := d.exec.(remote.DuplexExecutor)
 	if !ok {
-		return res, invalidBackupFrame
+		return res, errInvalidBackupFrame
 	}
 	script, _, _ := strings.Cut(projectScript, "if __name__ == '__main__':")
 	cmd := sudoPrefix(ref.Target.UseSudo && ref.Target.Username != "root") + "python3 -I -c " + ShellQuote(script+"\n"+backupPython)

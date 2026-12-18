@@ -1154,7 +1154,7 @@ function MasterKeyDialog({ api, revision, canRestart, minLength, close, onSaved 
 
   async function submit() {
     const trimmed = newKey.trim();
-    if (trimmed.length < minLength) {
+    if (Array.from(trimmed).length < minLength) {
       setError(new Error(`新访问密钥至少需要 ${minLength} 个字符。`));
       return;
     }

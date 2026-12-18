@@ -31,12 +31,12 @@ const (
 	DefaultTaskMaxConcurrency          = 4
 	DefaultTaskOutputMaxBytes          = 512 * 1024 // 524288 (512 KiB)
 
-	MinMaxArtifactSizeBytes int64 = 1024
-	MinMonitorIntervalSec         = 5
-	MinMonitorRetentionDays       = 1
-	MinProbeTimeoutSec            = 1
-	MinTaskMaxConcurrency         = 1
-	MinTaskOutputMaxBytes         = 4096
+	MinMaxArtifactSizeBytes = int64(1024)
+	MinMonitorIntervalSec   = 5
+	MinMonitorRetentionDays = 1
+	MinProbeTimeoutSec      = 1
+	MinTaskMaxConcurrency   = 1
+	MinTaskOutputMaxBytes   = 4096
 
 	masterKeyByteLength = 32
 	configFilePerm      = 0o600

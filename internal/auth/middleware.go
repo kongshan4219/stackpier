@@ -112,6 +112,7 @@ func rejectUnauthorized(w http.ResponseWriter, r *http.Request, logger *slog.Log
 		)
 	}
 
+	w.Header().Set("WWW-Authenticate", "Bearer")
 	appErr := apperr.New(http.StatusUnauthorized, apperr.CodeUnauthorized, unauthorizedMessage, nil)
 	writeJSON(w, appErr.Status, errorEnvelope{
 		Error: errorPayload{

@@ -173,6 +173,12 @@ it("支持通过独立弹窗生成随机密钥并更换访问密钥", async () =
   fireEvent.click(screen.getByLabelText(/我已妥善记录新的访问密钥/));
   expect(submitBtn.disabled).toBe(false);
 
+  const generated = keyInput.value;
+  fireEvent.change(keyInput, { target: { value: "🔐".repeat(15) } });
+  fireEvent.click(submitBtn);
+  await screen.findByText(/新访问密钥至少需要 16 个字符/);
+  expect(posts).toHaveLength(0);
+  fireEvent.change(keyInput, { target: { value: generated } });
   fireEvent.click(submitBtn);
   await screen.findByText("新密钥待重启生效");
   expect(posts).toHaveLength(1);

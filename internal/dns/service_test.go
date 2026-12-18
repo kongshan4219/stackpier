@@ -399,7 +399,7 @@ func TestDNSProtectionAndConflicts(t *testing.T) {
 	}
 	fake.records["zone1"]["rec_a"] = fakeRecord{
 		ID: "rec_a", Type: "A", Name: "app.example.com", Content: "1.1.1.1", TTL: 300, Proxiable: false,
-		CreatedOn: "2026-12-01T00:00:00Z", ModifiedOn: "2026-12-02T00:00:00Z",
+		CreatedOn: "2026-12-01T00:00:00Z", ModifiedOn: "2026-12-02T00:00:00.765432Z",
 	}
 
 	db, _, svc, credA, credB := setupDNSService(t, fake, nil)
@@ -456,6 +456,15 @@ func TestDNSProtectionAndConflicts(t *testing.T) {
 		_, err := svc.PatchRecord(t.Context(), credA, "zone1", "rec_a", dns.PatchInput{Proxied: ptr(true)})
 		return err
 	}(), 400, apperr.CodeValidationError)
+
+	// A stale edit within the same second must not reach Cloudflare.
+	if stamp := byID["rec_a"].ModifiedOn; stamp == nil || !strings.Contains(*stamp, ".765432") {
+		t.Error("lost subsecond precision")
+	}
+	const stale = "2026-12-02T00:00:00.123456Z"
+	_, err = svc.PatchRecord(t.Context(), credA, "zone1", "rec_a", dns.PatchInput{Comment: ptr("stale"), ExpectedModifiedOn: ptr(stale)})
+	assertAppErr(t, err, 409, apperr.CodeConflict)
+	assertAppErr(t, svc.DeleteRecord(t.Context(), credA, "zone1", "rec_a", stale), 409, apperr.CodeConflict)
 
 	// Optimistic concurrency check.
 	assertAppErr(t, func() error {

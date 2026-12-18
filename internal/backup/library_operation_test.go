@@ -72,6 +72,9 @@ func TestLibraryRecoversAllInterruptedOperations(t *testing.T) {
 				}
 			}
 			l, err = OpenLibrary(ctx, db, cfg)
+			if l == nil {
+				t.Fatalf("OpenLibrary returned no diagnostic handle: %v", err)
+			}
 			defer l.Close()
 			if (err != nil) != (test == "journal_gap") {
 				t.Fatal(err)

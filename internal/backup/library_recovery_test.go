@@ -38,6 +38,9 @@ func TestLibraryRollbackRequiresPlanReapprovalAfterReconciliation(t *testing.T) 
 				t.Fatal(err)
 			}
 			l, err := OpenLibrary(ctx, c.db, c.cfg)
+			if l == nil {
+				t.Fatalf("OpenLibrary returned no diagnostic handle: %v", err)
+			}
 			defer l.Close()
 			if err == nil || libraryReason(err) != "reconciliation_required" {
 				t.Fatal(err)
@@ -208,6 +211,9 @@ func TestLibraryRollbackWithPendingDeletionOfMissingBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, err = OpenLibrary(ctx, db, cfg)
+	if l == nil {
+		t.Fatalf("OpenLibrary returned no diagnostic handle: %v", err)
+	}
 	defer l.Close()
 	if err == nil || libraryReason(err) != "reconciliation_required" {
 		t.Fatal(err)

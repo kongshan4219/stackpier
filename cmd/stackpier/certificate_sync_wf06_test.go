@@ -402,7 +402,7 @@ func TestWF06WildcardCertificateSyncTwoServers(t *testing.T) {
 	fakeRem.mu.Unlock()
 	v3 := publishWF06("wf06-v3")
 
-	targets = waitTargets(func(list []certsync.Target) bool {
+	waitTargets(func(list []certsync.Target) bool {
 		var aOK, bOK bool
 		for _, tg := range list {
 			if tg.ServerID == srvA && tg.State == certsync.StateSynced && tg.VerifiedVersionID != nil && *tg.VerifiedVersionID == v3 {

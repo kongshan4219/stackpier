@@ -1,7 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { SystemUpdatePage } from "../../src/system-update";
 import { deferred, mockApi } from "./component-api";
+
+// Keep markdown module initialization out of the request lifecycle assertions.
+beforeAll(async () => { await import("../../src/release-notes"); });
 
 const status = { current_version: "v0.3.0", enabled: true, self_update: true, operation: null };
 const release = { version: "v0.4.0", newer: true, installable: true, notes: "<img src=x onerror=alert(1)>", published_at: "2026-12-01T12:00:00Z" };

@@ -26,7 +26,7 @@ func TestWebhookPolicyAndBoundedResponses(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/redirect":
-			http.Redirect(w, r, "/elsewhere", 302)
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
 		case "/large":
 			io.WriteString(w, strings.Repeat("x", 65537))
 		default:

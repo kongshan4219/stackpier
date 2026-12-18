@@ -72,6 +72,9 @@ func TestLibraryTerminalEventsCannotResurrectAbandonedWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			l, err = OpenLibrary(ctx, db, cfg)
+			if l == nil {
+				t.Fatalf("OpenLibrary returned no diagnostic handle: %v", err)
+			}
 			defer l.Close()
 			if err == nil || libraryReason(err) != "reconciliation_required" {
 				t.Fatal(err)
@@ -141,6 +144,9 @@ func TestLibraryAbandonmentAndCursorAdvanceTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, err = OpenLibrary(ctx, db, cfg)
+	if l == nil {
+		t.Fatalf("OpenLibrary returned no diagnostic handle: %v", err)
+	}
 	defer l.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -175,6 +181,9 @@ func TestLibrarySettledExportDoesNotDisplaceUnverifiedRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, err = OpenLibrary(ctx, db, cfg)
+	if l == nil {
+		t.Fatalf("OpenLibrary returned no diagnostic handle: %v", err)
+	}
 	defer l.Close()
 	if err == nil || libraryReason(err) != "reconciliation_required" {
 		t.Fatal(err)

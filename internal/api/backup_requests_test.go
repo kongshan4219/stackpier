@@ -17,6 +17,22 @@ import (
 	"github.com/kongshan4219/stackpier/internal/systemd"
 )
 
+type importLimitReader struct{}
+
+func (importLimitReader) Read([]byte) (int, error) { return 0, &http.MaxBytesError{Limit: 64 << 20} }
+
+func TestImportBodyLimitDetails(t *testing.T) {
+	for _, path := range []string{"/api/v1/backup-imports", "/api/v1/backup-imports/preview"} {
+		req := httptest.NewRequest(http.MethodPost, path, importLimitReader{})
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		w := httptest.NewRecorder()
+		backupGuard(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { libraryBody(w, r, &backup.ImportInput{}) })).ServeHTTP(w, req)
+		if w.Code != 413 || !strings.Contains(w.Body.String(), `"max_bytes":67108864`) {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestBackupRequestAdmission(t *testing.T) {
 	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {

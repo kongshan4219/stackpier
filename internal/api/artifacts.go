@@ -144,7 +144,7 @@ func uploadArtifact(r *http.Request, svc *artifact.Service) (artifact.Artifact, 
 				return zero, invalidUpload(field, "read_failed")
 			}
 			if int64(len(value)) > MaxJSONBodyBytes {
-				return zero, payloadTooLargeError()
+				return zero, payloadTooLargeError(MaxJSONBodyBytes)
 			}
 			rawVal := string(value)
 			if containsControlChar(rawVal) {

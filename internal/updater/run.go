@@ -30,7 +30,7 @@ const (
 )
 
 var validVersion = regexp.MustCompile("^v(0|[1-9][0-9]{0,8})([.](0|[1-9][0-9]{0,8})){2}$")
-var stamp = regexp.MustCompile("(?m)^release_version='([^'\\n]*)'$")
+var stamp = regexp.MustCompile(`(?m)^release_version='([^'\n]*)'$`)
 
 var versionPattern = regexp.MustCompile(`^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-pre)?$`)
 
@@ -80,20 +80,6 @@ func manifestDigest(raw []byte, version string) (string, error) {
 		return "", invalid
 	}
 	return digest, nil
-}
-
-func officialRelease(version string, prepare func(func() error) error) error {
-	var meta bytes.Buffer
-	client := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	ctx := context.Background()
-	if err := fetch(ctx, client, "https://api.github.com/repos/kongshan4219/stackpier/releases/latest", 2<<20, &meta); err != nil {
-		return err
-	}
-	digest, err := manifestDigest(meta.Bytes(), version)
-	if err != nil {
-		return err
-	}
-	return run(ctx, &http.Client{Timeout: 180 * time.Second, CheckRedirect: checkRedirect}, rootDir, version, digest, prepare, "/bin/bash")
 }
 
 func checkRedirect(req *http.Request, via []*http.Request) error {

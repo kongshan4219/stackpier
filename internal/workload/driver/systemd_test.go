@@ -142,10 +142,9 @@ func (m *mockStreamRemote) snapshotCmds() []recordedCmd {
 
 // execOnlyRemote implements ONLY remote.Executor (not remote.StreamExecutor).
 type execOnlyRemote struct {
-	mu      sync.Mutex
-	execFn  func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error)
-	cmds    []string
-	uploads []recordedUpload
+	mu     sync.Mutex
+	execFn func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error)
+	cmds   []string
 }
 
 func (e *execOnlyRemote) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {

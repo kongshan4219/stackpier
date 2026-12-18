@@ -171,7 +171,7 @@ func formatTime(t *time.Time) *string {
 	if t == nil || t.IsZero() {
 		return nil
 	}
-	s := t.In(clock.Location()).Format(time.RFC3339)
+	s := t.In(clock.Location()).Format(time.RFC3339Nano)
 	return &s
 }
 
@@ -358,7 +358,7 @@ func checkExpectedModifiedOn(expected *string, actual *time.Time) error {
 	if err != nil {
 		return err
 	}
-	if actual == nil || !actual.Truncate(time.Second).Equal(want.Truncate(time.Second)) {
+	if actual == nil || !actual.Equal(want) {
 		return apperr.New(409, apperr.CodeConflict, "DNS 记录已被其他操作修改，请刷新后重试", map[string]string{"reason": "record_changed"})
 	}
 	return nil

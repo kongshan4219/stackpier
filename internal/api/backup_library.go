@@ -104,6 +104,8 @@ func RegisterBackupLibraryRoutes(mux *http.ServeMux, l *backup.Library) {
 
 type libraryHandlers struct{ l *backup.Library }
 
+const maxImportBodyBytes int64 = 64 << 20
+
 func libraryBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := requireEmptyQuery(r); err != nil {
 		WriteError(w, err)
@@ -119,13 +121,17 @@ func libraryBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	if _, ok := dst.(*backup.ImportInput); ok {
 		// Metadata for a 100,000-entry tree can exceed the usual 1 MiB.
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxImportBodyBytes))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(dst); err != nil {
 			WriteError(w, mapDecodeError(err))
 			return false
 		}
 		if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+			if _, ok := err.(*http.MaxBytesError); ok {
+				WriteError(w, mapDecodeError(err))
+				return false
+			}
 			WriteError(w, invalidParameter("body"))
 			return false
 		}

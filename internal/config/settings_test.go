@@ -125,13 +125,17 @@ func TestBuildUpdatedConfigValidationErrors(t *testing.T) {
 			wantField: "artifact_dir",
 		},
 		{
-			name:      "webhook rejects http scheme",
-			mutate:    func(e *config.EditableSettings) { e.BackupWebhooks = []config.BackupWebhook{{ID: "h1", URL: "http://example.com", AllowedCIDRs: []string{"1.1.1.0/24"}}} },
+			name: "webhook rejects http scheme",
+			mutate: func(e *config.EditableSettings) {
+				e.BackupWebhooks = []config.BackupWebhook{{ID: "h1", URL: "http://example.com", AllowedCIDRs: []string{"1.1.1.0/24"}}}
+			},
 			wantField: "backup_webhooks[0].url",
 		},
 		{
-			name:      "mount destination requires expected_device",
-			mutate:    func(e *config.EditableSettings) { e.BackupDestinations = []config.BackupDestination{{ID: "d1", Kind: "mount", Path: filepath.Join(t.TempDir(), "sub"), MinFreeBytes: 1024}} },
+			name: "mount destination requires expected_device",
+			mutate: func(e *config.EditableSettings) {
+				e.BackupDestinations = []config.BackupDestination{{ID: "d1", Kind: "mount", Path: filepath.Join(t.TempDir(), "sub"), MinFreeBytes: 1024}}
+			},
 			wantField: "backup_destinations[0].expected_device",
 		},
 	}
@@ -167,6 +171,12 @@ func TestBuildUpdatedMasterKeyValidationAndDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, _, err := config.BuildUpdatedMasterKey(snap, strings.Repeat("密", 15), dir, false); err == nil {
+		t.Fatal("accepted fewer than 16 Unicode characters")
+	}
+	if _, _, err := config.BuildUpdatedMasterKey(snap, strings.Repeat("密", 16), dir, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := config.BuildUpdatedMasterKey(snap, "short", dir, false); err == nil {
 		t.Fatalf("expected short key error")
 	}

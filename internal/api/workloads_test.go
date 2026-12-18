@@ -235,13 +235,13 @@ func TestWorkloads_CreateSlugUniquenessListFilterAndServerDeleteGuard(t *testing
 	art := env.uploadArtifact(t, "binary-payload-v1")
 
 	// Nonexistent server -> 404 NOT_FOUND.
-	recMissingSrv := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, fmt.Sprintf(`{
+	recMissingSrv := doJSONRequest(t, env.handler, http.MethodPost, workloadsURL, workloadAPIKey, `{
 		"server_id": "missing-server",
 		"slug": "api-srv",
 		"name": "API Server",
 		"type": "systemd_service",
 		"spec": {"exec_start": "/usr/bin/api"}
-	}`))
+	}`)
 	missingSrvDetails := decodeAPIError(t, recMissingSrv, http.StatusNotFound, apperr.CodeNotFound)
 	if missingSrvDetails["resource"] != "server" {
 		t.Fatalf("missing server details = %#v, want resource=server", missingSrvDetails)

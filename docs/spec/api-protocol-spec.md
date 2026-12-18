@@ -24,10 +24,12 @@
 ## 1. 协议基础
 
 - **基础路径**：所有端点统一挂载在 `/api/v1` 前缀下。
+- API 响应统一设置 `Cache-Control: no-store`，鉴权失败的 401 响应附带 `WWW-Authenticate: Bearer`。控制台禁止页面嵌套。
+- HTTP 请求头限时 10 秒，连接空闲和请求读取限时均为 2 分钟。大文件上传每累计读取至少 1 MiB 后，读取期限延长至当前时间后 2 分钟。
 - **编码与内容类型**：带正文的业务请求使用 UTF-8 `application/json`，成品上传使用 `multipart/form-data`。业务响应使用 JSON 封包。鉴权通过后，路由层可直接返回带 `Allow` 的 `405` 或路径规范化产生的 `3xx`，正文可能为非 JSON。
 - **时间格式**：所有时间戳字段统一采用上海时区（`Asia/Shanghai`）的 RFC 3339 字符串（例如 `2026-11-30T13:30:00+08:00`）。
 - **字段命名**：平台定义的 JSON 字段和枚举值使用英文 `snake_case`，错误码使用 `UPPER_SNAKE_CASE`。环境变量键保留原名，systemd 指令和策略沿用原生拼写，如 `RestartSec`、`on-failure`。
-- **JSON 严格解码**：普通 JSON 请求体上限为 1 MiB，超限返回 `413 PAYLOAD_TOO_LARGE`。格式错误或含未知输入字段返回 `400 VALIDATION_ERROR`。
+- **JSON 严格解码**：普通 JSON 请求体上限为 1 MiB，备份导入预览和创建的元数据上限为 64 MiB。超限返回 `413 PAYLOAD_TOO_LARGE`，`details.max_bytes` 表示该请求实际适用的字节上限。格式错误或含未知输入字段返回 `400 VALIDATION_ERROR`。
 
 ---
 
@@ -879,7 +881,7 @@ DNS 生效等待结束时，按最后一次检查区分查询超时 `dns_query_t
 | --- | --- |
 | GET `/system/settings` | 200，返回配置路径、运行模式与权限能力、只读字段、可编辑字段当前磁盘值、`revision`、`restart_required`、`pending_fields`、`master_key_configured`、`master_key_changed_pending`、`last_operation` 与默认值说明。绝不返回 `master_key` 明文。 |
 | PUT `/system/settings` | 接收 `{"revision":"...","restart":false\|true,"settings":{...}}`。仅修改非密钥可编辑字段（拒绝 `master_key`、`data_dir`、`db_path`）。`restart=false` 返回 200 及最新状态；`restart=true` 返回 202 及重启受理状态。 |
-| POST `/system/settings/master-key` | 独立更换访问密钥，接收 `{"revision":"...","new_master_key":"...","restart":false\|true}`。`new_master_key` 去首尾空白后至少 16 个字符且不含空白字符。响应与日志均不回显明文密钥。仅保存返回 200，保存并重启返回 202。 |
+| POST `/system/settings/master-key` | 独立更换访问密钥，接收 `{"revision":"...","new_master_key":"...","restart":false\|true}`。`new_master_key` 去首尾空白后至少 16 个 Unicode 码点且不含空白或控制字符。响应与日志均不回显明文密钥。仅保存返回 200，保存并重启返回 202。 |
 | POST `/system/settings/restart` | 空正文，仅在支持在线重启的托管安装模式下可用。校验当前磁盘 `config.json` 后重启服务并执行健康与鉴权检查，返回 202。 |
 
 **字段范围与权限模型。**
@@ -945,7 +947,7 @@ DNS 生效等待结束时，按最后一次检查区分查询超时 `dns_query_t
 | `protected` | `bool` | 是否受本地保护（如正在进行证书 DNS-01 验证的记录） |
 | `protected_reason` | `string` | 受保护原因（如 `acme_challenge_active`），无保护时省略 |
 | `created_on` | `string \| null` | 创建时间（上海时区 RFC 3339） |
-| `modified_on` | `string \| null` | 最近修改时间（上海时区 RFC 3339） |
+| `modified_on` | `string \| null` | 最近修改时间（上海时区 RFC 3339），保留上游小数秒。更新和删除时按原值回传 `expected_modified_on`，时间点不一致时返回 409 |
 
 **可编辑记录输入与校验规则**
 

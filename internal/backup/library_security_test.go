@@ -78,6 +78,9 @@ func TestLibraryJournalGapFreezesAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, err = OpenLibrary(ctx, db, cfg)
+	if l == nil {
+		t.Fatalf("OpenLibrary returned no diagnostic handle: %v", err)
+	}
 	defer l.Close()
 	if err == nil || l.Ready() == nil || libraryReason(err) != "reconciliation_required" {
 		t.Fatal("missing journal entry did not restrict writes")
