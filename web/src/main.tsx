@@ -155,7 +155,7 @@ function AccessKeyDialog({ onDemo, onConnected, sessionExpired }: {
       <ErrorNotice error={error} />
       <button type="submit" className="button primary" disabled={busy}>{busy ? "正在验证…" : "验证密钥"}<Icon name={busy ? "loader" : "arrow-right"} size={17} /></button>
       {devDemoApi && <button type="button" className="button demo-button" disabled={busy} onClick={onDemo}><Icon name="monitor" size={16} />浏览只读演示</button>}
-      <small><Icon name="lock" size={14} />验证后密钥将保存在此浏览器，退出会话时清除。</small>
+      <small><Icon name="lock" size={14} />密钥仅保存在当前标签页，刷新后自动验证，退出会话时清除。</small>
     </form>
   </dialog>;
 }

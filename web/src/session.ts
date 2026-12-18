@@ -2,19 +2,23 @@ import { makeApi } from "./api";
 
 const storageKey = "stackpier-master-key";
 
+// Never restore or copy the persistent credential from older consoles.
+try { localStorage.removeItem(storageKey); }
+catch { /* Persistent storage may be disabled independently of session storage. */ }
+
 export function readSavedKey() {
-  try { return localStorage.getItem(storageKey) || undefined; }
+  try { return sessionStorage.getItem(storageKey) || undefined; }
   catch { return undefined; }
 }
 
 export function saveKey(key: string) {
-  try { localStorage.setItem(storageKey, key); }
+  try { sessionStorage.setItem(storageKey, key); }
   catch { /* The current page can still use the verified key. */ }
 }
 
 export function clearSavedKey(key?: string) {
   try {
-    if (key === undefined || localStorage.getItem(storageKey) === key) localStorage.removeItem(storageKey);
+    if (key === undefined || sessionStorage.getItem(storageKey) === key) sessionStorage.removeItem(storageKey);
   } catch { /* Storage may be unavailable. */ }
 }
 

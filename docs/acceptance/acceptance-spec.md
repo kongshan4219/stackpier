@@ -59,7 +59,7 @@
 ### 3.1 阻断级缺陷（任意里程碑出现即判定不通过）
 
 - 受管命名空间越界：任意代码路径可修改、停用或删除受管目录范围外的文件、非 `stackpier-` 前缀的单元或项目，或卸载时直接/间接删卷、独立入口越过实际挂载/角色/现场复查而删卷、越过路径复述确认/`synced` 凭据/有效引用或冲突复查而执行映射目标远端删除，或删除仍被引用的卷、受保护映射目标与待删占用的目录；
-- 凭据泄露：`master_key`、`ssh_secret`、`ssh_passphrase` 或 `env_json` 原文进入运行日志、任务输出或未授权响应（鉴权通过后的查询 API 按已确认策略允许明文回显）；
+- 凭据泄露：`master_key`、`ssh_secret`、`ssh_passphrase` 或 `env_json` 原文进入运行日志、任务输出或未授权响应（仅鉴权通过后的工作负载查询允许返回环境变量，服务器响应不得包含 SSH 凭据）；
 - M8 证书越界或泄密。包括误删非本次创建的 DNS 记录、覆盖其他目录、将测试材料发布到正式实例，或在任何响应、日志、页面和通知中泄露 Cloudflare Token、私钥或挑战正文。
 - M9 私钥泄露、向未授权主机发送材料、越界写入或删除、旧任务覆盖新版本、未经核验报告成功，或触发工作负载与服务操作。
 - M10 DNS 越界或泄密：修改或删除活跃 ACME 挑战 TXT 记录、修改或删除非支持类型记录、在响应/日志/前端状态中泄露 Cloudflare API Token 或上游敏感错误文本，或因上游 `401/403` 误发管理端 `401 UNAUTHORIZED`。
@@ -105,7 +105,7 @@ M5 已在 `d28c0b0` 合入。第一轮四类负载、映射同步与清理的实
 | --- | --- | --- | --- | --- |
 | `AT-01` | `M0` | `SYS-01`, `SYS-02`, `SYS-04` | 缺省 `config.json` 启动、以合法/非法 `config.json` 启动；修改配置文件 `master_key` 重启；发送退出信号 | 二进制同目录缺失 `config.json` 时自动创建默认配置（权限 `0600`）并自动生成 32 字节随机 hex `master_key` 同步入库直接启动，日志仅提示配置路径不打印明文；显式非法数值或手动置空主密钥拒绝启动；首次启动写入 `system_settings.master_key`，值相同时不误改，值不同时以配置文件覆盖 SQLite；重新打开库迁移幂等；收到退出信号优雅关闭无错误 |
 | `AT-02` | `M0` | `SYS-03` | 不带 Token、带错 Token、带正确 `Bearer <master_key>` 分别请求 `/api/v1/health`、`/api/v1/auth/verify` 与任意业务路径 | `/api/v1/health` 恒返回 `200`；其余路径缺失或错 Token 返回 `401 UNAUTHORIZED`；正确 Token 访问 `/api/v1/auth/verify` 返回 `200` |
-| `AT-03` | `M1` | `SRV-01`, `SRV-04` | 创建、列出、查询、局部 `PATCH` 更新、删除服务器（含存在工作负载的服务器） | 鉴权通过后的详情/列表响应明文返回凭据，运行日志不含凭据原文；仅改 `name` 时保留已有 `ssh_secret`/`ssh_passphrase` 与指纹；允许修改 `host`/`port` 时自动清空 `host_key_fingerprint` 并将 `status` 重置为 `unknown`；存在关联工作负载时删除返回 `409 SERVER_HAS_WORKLOADS`，无工作负载删除成功返回 `200 {"data":{"deleted":true}}` |
+| `AT-03` | `M1` | `SRV-01`, `SRV-04` | 创建、列出、查询、局部 `PATCH` 更新、删除服务器（含存在工作负载的服务器） | 创建、列表、详情、更新、探测和信任主机密钥的响应均不含 SSH 凭据字段及原文，运行日志不含凭据原文；仅改 `name` 时保留已有 `ssh_secret`/`ssh_passphrase` 与指纹；允许修改 `host`/`port` 时自动清空 `host_key_fingerprint` 并将 `status` 重置为 `unknown`；存在关联工作负载时删除返回 `409 SERVER_HAS_WORKLOADS`，无工作负载删除成功返回 `200 {"data":{"deleted":true}}` |
 | `AT-04` | `M1` | `SRV-02` | 对目标服务器调用 `POST /api/v1/servers/{id}/probe`，分别覆盖完整权限、缺 `sudo`、缺 `docker compose` 与响应超时 | 正常与缺部分权限均返回 `200` 并准确更新 `os_info`/`arch`/`cpu_cores`/`memory_total_bytes` 与能力标记（HTTP 响应字段 `capabilities`，SQLite 列 `capabilities_json`）；超过 10 秒硬超时返回 `504 SSH_TIMEOUT` |
 | `AT-05` | `M1` | `SRV-03` | 进程内真 SSH Server 首次连接、二次正常连接、服务端更换 HostKey 后重连、调用 `trust-host-key`（`confirm_change: false` vs `confirm_change: true`） | 首次连接成功并持久化 `SHA256:...` 指纹；二次连接通过；换密钥后拒绝并返回 `409 SSH_HOSTKEY_MISMATCH`（`details` 含期望与观测指纹）；`confirm_change: false` 返回 `400 VALIDATION_ERROR`，`confirm_change: true` 重新抓取当前远端指纹更新并恢复连通 |
 | `AT-06` | `M2` | `MON-01`, `MON-02` | 无样本时查询 `/metrics/latest`；启用监控的服务器按调度运行采集后，查询 `/metrics/latest` 与 `/metrics?from=&to=&step=` | 无样本时 `/metrics/latest` 返回 `200 {"data": null}`；采集后准确解析 `/proc/stat`、`/proc/meminfo`、`/proc/loadavg`、`/proc/uptime`、`/proc/net/dev` 与 `df`（过滤虚拟文件系统），入库并可通过最新与上海时区历史接口查回 |

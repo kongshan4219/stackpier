@@ -81,6 +81,50 @@ func TestBackupRequestAdmission(t *testing.T) {
 	}
 }
 
+// Keep the M7 admission matrix tied to actual ServeMux registrations. Preview
+// requests are read-only and file uploads use their own digest-based deduplication.
+func TestBackupRouteIdempotency(t *testing.T) {
+	mux := http.NewServeMux()
+	lib := &backup.Library{}
+	RegisterBackupLibraryRoutes(mux, lib)
+	RegisterBackupWorkloadRoutes(mux, &systemd.Runtime{}, lib)
+	RegisterBackupPlanRoutes(mux, &backup.Controller{})
+	for _, group := range []struct {
+		method   string
+		required bool
+		paths    []string
+	}{
+		{"POST", true, []string{
+			"backup-storage/reconcile", "backup-imports", "backup-imports/i/commit",
+			"backup-plans", "backup-plans/p/enable", "backup-plans/p/disable", "backup-plans/p/run", "backup-plans/p/delete", "backup-plans/p/cleanup",
+			"backup-batches/b/cancel", "backup-batches/b/retry", "backup-attempts/a/reconcile", "backup-attempts/a/resolve",
+			"workload-backups/b/verify", "workload-backups/b/download", "workload-backups/b/delete", "workload-backups/b/recover-template",
+			"workloads/w/backups", "workloads/w/restore/verification", "workloads/w/restore/reconcile", "workloads/w/restore/cleanup",
+			"project-templates/t/backup-definition/enable",
+		}},
+		{"PUT", true, []string{"backup-plans/p", "workload-backups/b/protection"}},
+		{"DELETE", true, []string{"backup-imports/i"}},
+		{"GET", false, []string{"backup-plans", "backup-imports/i", "workload-backups/b", "workloads/w/restore"}},
+		{"PUT", false, []string{"backup-imports/i/files/0"}},
+		{"POST", false, []string{
+			"backup-storage/reconcile-preview", "backup-imports/preview", "backup-plans/p/preview", "backup-plans/p/cleanup-preview",
+			"backup-batches/b/retry-preview", "backup-attempts/a/resolve-preview", "workload-backups/b/template-preview",
+			"workload-backups/b/download-preview", "workload-backups/b/delete-preview", "workloads/w/backup-preview",
+			"workloads/w/restore/cleanup-preview", "workloads/w/remove-preview", "project-templates/t/backup-definition/preview",
+		}},
+	} {
+		for _, path := range group.paths {
+			req := httptest.NewRequest(group.method, "/api/v1/"+path, nil)
+			if _, pattern := mux.Handler(req); pattern == "" {
+				t.Errorf("unregistered route: %s %s", group.method, path)
+			}
+			if requiresKey(req) != group.required {
+				t.Errorf("%s %s: expected key required=%t", group.method, path, group.required)
+			}
+		}
+	}
+}
+
 func TestM7RequiresAuthenticationBeforeRequestAdmission(t *testing.T) {
 	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {

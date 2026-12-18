@@ -21,6 +21,7 @@ beforeEach(() => {
   document.body.innerHTML = '<div id="root"></div>';
   history.replaceState(null, "", "/");
   localStorage.clear();
+  sessionStorage.clear();
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("scrollTo", vi.fn());
 });
@@ -29,12 +30,25 @@ afterEach(() => {
   const root = vi.mocked(createRoot).mock.results.at(-1)?.value;
   act(() => root?.unmount());
   localStorage.clear();
+  sessionStorage.clear();
   document.body.replaceChildren();
+});
+
+it("启动时只删除旧版长期密钥，不用它验证或恢复会话", async () => {
+  localStorage.setItem(saved, "legacy");
+  localStorage.setItem("unrelated", "keep");
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ data: { valid: true } }));
+  await loadApp(fetch);
+  await screen.findByRole("dialog", { name: "输入访问密钥" });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(localStorage.getItem(saved)).toBeNull();
+  expect(sessionStorage.getItem(saved)).toBeNull();
+  expect(localStorage.getItem("unrelated")).toBe("keep");
 });
 
 it("从备份管理查看挂载状态，仅在核对范围并确认后发起操作", async () => {
   history.replaceState(null, "", "/#/backups/storage");
-  localStorage.setItem(saved, "session-key");
+  sessionStorage.setItem(saved, "session-key");
   const requests: string[] = [];
   await loadApp(async (path, options) => {
     if (path === "/api/v1/auth/verify") return Response.json({ data: { valid: true } });
@@ -67,7 +81,7 @@ it("从备份管理查看挂载状态，仅在核对范围并确认后发起操�
 });
 
 it("恢复已保存的密钥，退出会话后关闭在途请求并清除密钥", async () => {
-  localStorage.setItem(saved, "session-key");
+  sessionStorage.setItem(saved, "session-key");
   const fetch = vi.fn<typeof globalThis.fetch>(async (path, options) => {
     if (path === "/api/v1/servers") return new Promise<Response>((_resolve, reject) => {
       options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true });
@@ -83,12 +97,12 @@ it("恢复已保存的密钥，退出会话后关闭在途请求并清除密钥"
   fireEvent.click(logout);
   const dialog = await screen.findByRole("dialog", { name: "输入访问密钥" });
   expect(within(dialog).getByPlaceholderText<HTMLInputElement>("输入 master_key").value).toBe("");
-  expect(localStorage.getItem(saved)).toBeNull();
+  expect(sessionStorage.getItem(saved)).toBeNull();
   expect(options?.signal?.aborted).toBe(true);
 });
 
 it("恢复收到 401 时显示失效提示，清除旧值并接受新的密钥", async () => {
-  localStorage.setItem(saved, "revoked");
+  sessionStorage.setItem(saved, "revoked");
   await loadApp(async (path, options) => {
     if (path !== "/api/v1/auth/verify") return Response.json({ data: [] });
     return new Headers(options?.headers).get("Authorization") === "Bearer new-key"
@@ -97,42 +111,43 @@ it("恢复收到 401 时显示失效提示，清除旧值并接受新的密钥",
   });
   const dialog = await screen.findByRole("dialog", { name: "输入访问密钥" });
   expect(within(dialog).getByText("当前密钥已失效。请输入新的访问密钥。")).toBeTruthy();
-  expect(localStorage.getItem(saved)).toBeNull();
+  expect(sessionStorage.getItem(saved)).toBeNull();
   fireEvent.change(within(dialog).getByPlaceholderText("输入 master_key"), { target: { value: " new-key " } });
   fireEvent.click(within(dialog).getByRole("button", { name: "验证密钥" }));
   await screen.findByRole("button", { name: "退出会话" });
-  expect(localStorage.getItem(saved)).toBe("new-key");
+  expect(sessionStorage.getItem(saved)).toBe("new-key");
+  expect(localStorage.getItem(saved)).toBeNull();
 });
 
 it("网络中断时保留密钥，在页面重试后恢复会话", async () => {
-  localStorage.setItem(saved, "remembered");
+  sessionStorage.setItem(saved, "remembered");
   let offline = true;
   await loadApp(async (path) => {
     if (offline) throw new TypeError("offline");
     return Response.json({ data: path === "/api/v1/auth/verify" ? { valid: true } : [] });
   });
   expect((await screen.findByRole("alert")).textContent).toContain("无法访问 StackPier 服务");
-  expect(localStorage.getItem(saved)).toBe("remembered");
+  expect(sessionStorage.getItem(saved)).toBe("remembered");
   offline = false;
   fireEvent.click(screen.getByRole("button", { name: "重试验证" }));
   await screen.findByRole("button", { name: "退出会话" });
 });
 
-it("先前页面迟到的 401 不会清除其他页面刚保存的密钥", async () => {
-  localStorage.setItem(saved, "old-key");
+it("先前页面迟到的 401 不会清除当前标签页刚保存的密钥", async () => {
+  sessionStorage.setItem(saved, "old-key");
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });
   await loadApp(() => pending);
   expect(screen.getByRole("status").textContent).toContain("正在验证已保存的访问密钥");
-  localStorage.setItem(saved, "other-tab-key");
+  sessionStorage.setItem(saved, "replacement-key");
   await act(async () => finish(Response.json({}, { status: 401 })));
   await screen.findByRole("dialog", { name: "输入访问密钥" });
-  expect(localStorage.getItem(saved)).toBe("other-tab-key");
+  expect(sessionStorage.getItem(saved)).toBe("replacement-key");
   expect(screen.queryByRole("button", { name: "退出会话" })).toBeNull();
 });
 
 it("快速跳转仅在已接入时可用，按名称查找资源并通过键盘打开详情", async () => {
-  localStorage.setItem(saved, "session-key");
+  sessionStorage.setItem(saved, "session-key");
   await loadApp(async path => {
     if (path === "/api/v1/auth/verify") return Response.json({ data: { valid: true } });
     if (path === "/api/v1/project-templates") return Response.json({ data: [{ template_name: "web #1" }] });

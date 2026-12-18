@@ -216,7 +216,16 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	}`)
 	decodeAPIError(t, rec, http.StatusBadRequest, apperr.CodeValidationError)
 
-	// 4. POST /api/v1/servers valid -> 201 Created, response contains plaintext ssh_secret & ssh_passphrase.
+	assertNoCredentials := func(body string) {
+		t.Helper()
+		for _, forbidden := range []string{"ssh_secret", "ssh_passphrase", sshSecret, sshPassphrase} {
+			if strings.Contains(body, forbidden) {
+				t.Error("server response exposed an SSH credential field or value")
+			}
+		}
+	}
+
+	// 4. POST /api/v1/servers valid -> 201 Created, credentials are write-only.
 	createBody := `{
 		"name": "edge-01",
 		"host": "192.0.2.10",
@@ -237,6 +246,7 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	var singleResp struct {
 		Data server.Server `json:"data"`
 	}
+	assertNoCredentials(rec.Body.String())
 	if err := json.Unmarshal(rec.Body.Bytes(), &singleResp); err != nil {
 		t.Fatalf("unmarshal create response: %v (body=%s)", err, rec.Body.String())
 	}
@@ -244,14 +254,11 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	if srv.ID == "" || srv.Name != "edge-01" || srv.Port != 2222 || srv.ManagedRoot != "/opt/stackpier" {
 		t.Fatalf("unexpected created server: %+v", srv)
 	}
-	if srv.SSHSecret != sshSecret || srv.SSHPassphrase != sshPassphrase {
-		t.Fatalf("create response did not return plaintext credentials: secret=%q passphrase=%q", srv.SSHSecret, srv.SSHPassphrase)
-	}
 	if !strings.HasSuffix(srv.CreatedAt, "+08:00") || !strings.HasSuffix(srv.UpdatedAt, "+08:00") {
 		t.Fatalf("timestamps missing +08:00: created=%q updated=%q", srv.CreatedAt, srv.UpdatedAt)
 	}
 
-	// 5. GET /api/v1/servers -> 200 with meta.total=1 and plaintext credentials.
+	// 5. GET /api/v1/servers -> 200 with meta.total=1.
 	rec = doJSONRequest(t, router, http.MethodGet, "/api/v1/servers", masterKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/servers status = %d, want 200", rec.Code)
@@ -262,26 +269,22 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 			Total int `json:"total"`
 		} `json:"meta"`
 	}
+	assertNoCredentials(rec.Body.String())
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("unmarshal list response: %v", err)
 	}
 	if listResp.Meta.Total != 1 || len(listResp.Data) != 1 {
 		t.Fatalf("list response count=%d total=%d, want 1", len(listResp.Data), listResp.Meta.Total)
 	}
-	if listResp.Data[0].SSHSecret != sshSecret || listResp.Data[0].SSHPassphrase != sshPassphrase {
-		t.Fatalf("list response did not echo plaintext credentials")
-	}
 
-	// 6. GET /api/v1/servers/{id} -> 200 with plaintext credentials; missing ID -> 404 NOT_FOUND.
+	// 6. GET /api/v1/servers/{id} -> 200; missing ID -> 404 NOT_FOUND.
 	rec = doJSONRequest(t, router, http.MethodGet, "/api/v1/servers/"+srv.ID, masterKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/servers/{id} status = %d, want 200", rec.Code)
 	}
+	assertNoCredentials(rec.Body.String())
 	if err := json.Unmarshal(rec.Body.Bytes(), &singleResp); err != nil {
 		t.Fatalf("unmarshal get response: %v", err)
-	}
-	if singleResp.Data.SSHSecret != sshSecret || singleResp.Data.SSHPassphrase != sshPassphrase {
-		t.Fatalf("GET /{id} response did not echo plaintext credentials")
 	}
 
 	rec = doJSONRequest(t, router, http.MethodGet, "/api/v1/servers/nonexistent-id", masterKey, "")
@@ -309,6 +312,7 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /probe status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
+	assertNoCredentials(rec.Body.String())
 	if err := json.Unmarshal(rec.Body.Bytes(), &singleResp); err != nil {
 		t.Fatalf("unmarshal probe response: %v", err)
 	}
@@ -326,15 +330,19 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH name status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
+	assertNoCredentials(rec.Body.String())
 	if err := json.Unmarshal(rec.Body.Bytes(), &singleResp); err != nil {
 		t.Fatalf("unmarshal patch name response: %v", err)
 	}
 	if singleResp.Data.Name != "edge-01-prod" ||
-		singleResp.Data.SSHSecret != sshSecret ||
-		singleResp.Data.SSHPassphrase != sshPassphrase ||
 		singleResp.Data.HostKeyFingerprint != "SHA256:learned-1" ||
 		singleResp.Data.Status != server.StatusOnline {
 		t.Fatalf("PATCH name did not preserve fields: %+v", singleResp.Data)
+	}
+
+	stored, err := svc.Get(ctx, srv.ID)
+	if err != nil || stored.SSHSecret != sshSecret || stored.SSHPassphrase != sshPassphrase {
+		t.Fatal("name-only PATCH did not preserve stored credentials")
 	}
 
 	// 9. Probe with host key mismatch -> 409 SSH_HOSTKEY_MISMATCH with expected/observed fingerprints.
@@ -379,6 +387,7 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /trust-host-key status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
+	assertNoCredentials(rec.Body.String())
 	if err := json.Unmarshal(rec.Body.Bytes(), &singleResp); err != nil {
 		t.Fatalf("unmarshal trust-host-key response: %v", err)
 	}
@@ -391,6 +400,7 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH host status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
+	assertNoCredentials(rec.Body.String())
 	if err := json.Unmarshal(rec.Body.Bytes(), &singleResp); err != nil {
 		t.Fatalf("unmarshal patch host response: %v", err)
 	}

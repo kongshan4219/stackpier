@@ -41,6 +41,7 @@
   - 服务端必须使用常量时间比较校验 Token；
   - 仅 `GET /api/v1/health` 免鉴权；其余所有 `/api/v1/*` 端点均强制校验 Token；
   - 缺少、格式错误或值不匹配的请求返回 `401 Unauthorized`（`UNAUTHORIZED`），且日志与响应中不得包含客户端提交的 Token 原文。
+- 控制台仅向当前标签页的 `sessionStorage` 保存已验证的主密钥，刷新时重新验证，退出或鉴权失效时清除。升级后删除旧版 `localStorage` 中的 `stackpier-master-key`，不自动迁移。
 - **Token 核验端点**：提供 `GET /api/v1/auth/verify`，用于客户端快速检查主密钥是否有效。
 
 ---
@@ -140,7 +141,7 @@
 - 创建请求体：`name`、`host`、`port`（默认 `22`）、`username`、`auth_type`（`password` | `private_key`）、`ssh_secret`、`ssh_passphrase`（可选）、`use_sudo`（默认 `false`）、`managed_root`（默认 `/opt/stackpier`）、`monitor_enabled`（默认 `true`）、`monitor_interval_sec`（默认沿用配置 `30`）。
 - `PATCH` 保留省略字段。有已部署或已触及远端的工作负载，或有 `pending` / `running` 任务时，更改 `host`、`port` 或 `managed_root` 返回 `409 CONFLICT`。获准变更 `host` 或 `port` 后，服务器指纹清空，状态重置为 `unknown`，下次连接重新学习指纹。
 - 仅有未触及远端的草稿且无活跃任务时，可修改 `managed_root`。草稿的有效映射引用随新根重新解析，旧绝对路径保留为历史。无工作负载且无活跃任务时，独立卷或映射历史不阻止修改根目录或删除服务器。删除服务器会级联清理本地历史，远端卷及映射内容保留。 有[证书同步关系](#412-m9-服务器证书同步)时另受身份和删除保护，覆盖修改 `managed_root`、SSH 地址、端口、登录用户、提权方式及重新信任主机密钥。
-- 响应 DTO 明文回显：鉴权通过后的服务器查询接口全部明文返回 `ssh_secret`、`ssh_passphrase` 及完整元数据与 `capabilities`（但运行日志与错误详情仍严禁打印明文）。
+- **凭据只写**：创建、列表、详情、更新、探测及信任主机密钥等所有服务器响应均省略 `ssh_secret`、`ssh_passphrase`，保留认证类型、指纹、元数据和 `capabilities`。客户端不得依赖凭据回填。编辑时留空应在 PATCH 中省略对应字段以保留原值。
 
 #### 4.2.1 独立 Docker 卷（里程碑 `M4`）
 

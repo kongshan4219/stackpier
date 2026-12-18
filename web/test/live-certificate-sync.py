@@ -339,8 +339,8 @@ async def exercise(hosts, url, work, data, pw):
     async with page.expect_response(url + "/api/v1/servers") as response:
         await button("添加服务器").click()
     received = (await (await response.value).json())["data"]
-    echoed = sum(bool(s.get("ssh_secret") or s.get("ssh_passphrase")) for s in received)
-    print("legacy server selector responses with SSH credentials", echoed, flush=True)
+    if any("ssh_secret" in s or "ssh_passphrase" in s for s in received):
+        raise AssertionError("server selector response exposed SSH credential fields")
     del received
     for k in hosts:
         await page.get_by_role("checkbox", name=re.compile("M9-" + k)).check()

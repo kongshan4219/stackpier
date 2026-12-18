@@ -33,9 +33,8 @@ type Capabilities struct {
 }
 
 // Server represents a managed Linux server record and its API DTO representation.
-// Per product specification, SSHSecret and SSHPassphrase are stored in plaintext
-// and returned on authenticated API responses, but must never be written to logs
-// or error details.
+// SSH credentials are accepted through CreateInput and PatchInput only.
+// Keep them available for remote operations but out of all server responses.
 type Server struct {
 	Deletion              *DeletionProgress `json:"deletion,omitempty"`
 	observationGeneration int64
@@ -45,8 +44,8 @@ type Server struct {
 	Port                  int          `json:"port"`
 	Username              string       `json:"username"`
 	AuthType              string       `json:"auth_type"`
-	SSHSecret             string       `json:"ssh_secret"`
-	SSHPassphrase         string       `json:"ssh_passphrase"`
+	SSHSecret             string       `json:"-"`
+	SSHPassphrase         string       `json:"-"`
 	HostKeyFingerprint    string       `json:"host_key_fingerprint"`
 	UseSudo               bool         `json:"use_sudo"`
 	ManagedRoot           string       `json:"managed_root"`
