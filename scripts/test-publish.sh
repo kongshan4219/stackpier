@@ -307,6 +307,7 @@ run_case system-settings-notes upgrade_notes v0.8.1 '在侧边栏「系统 → �
 run_case certificate-dns-notes upgrade_notes v0.8.2 '优先通过 Cloudflare DoH'
 run_case certificate-sync-notes upgrade_notes v0.9.0 '不会重载或重启服务'
 run_case cloudflare-dns-notes upgrade_notes v0.10.0 '无状态直连管理托管在 Cloudflare 的域名解析记录'
+run_case credential-notes upgrade_notes v0.10.1 '服务器接口不再返回 SSH 凭据'
 run_case stable-then-pre publish_pair "$version" "$version-pre"
 run_case pre-then-stable publish_pair "$version-pre" "$version"
 run_case missing-committed-lockfile missing_lockfile
