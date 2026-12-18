@@ -7,6 +7,10 @@ export default defineConfig(({ command, mode, isPreview }) => {
 
   return {
     plugins: [react()],
+    build: {
+      // The console CSP allows same-origin fonts only, even for small subsets.
+      assetsInlineLimit: (path) => /\.woff2?$/i.test(path) ? false : undefined,
+    },
     // Use the Vite command, not NODE_ENV: no build should embed the demo dataset.
     define: { "import.meta.env.STACKPIER_DEV_DEMO": command === "serve" && !isPreview },
     server: {
