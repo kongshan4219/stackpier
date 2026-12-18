@@ -565,11 +565,16 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	fp := srv.fingerprint()
 	client := remotessh.NewClient()
 	t.Cleanup(func() { _ = client.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	// Give each authentication attempt its own deadline so key decryption
+	// cannot consume the time available to later attempts.
+	exec := func(target remote.Target) (remote.CommandResult, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		return client.Exec(ctx, target, "echo hello")
+	}
 
 	// 1. Encrypted private key with correct passphrase succeeds.
-	res, err := client.Exec(ctx, remote.Target{
+	res, err := exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
 		Username:           "deploy",
@@ -577,7 +582,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 		Secret:             encPEM,
 		Passphrase:         goodPassphrase,
 		HostKeyFingerprint: fp,
-	}, "echo hello")
+	})
 	if err != nil {
 		t.Fatalf("Exec with encrypted private key failed: %v", err)
 	}
@@ -586,14 +591,14 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	}
 
 	// 2. Unencrypted private key without passphrase succeeds.
-	res, err = client.Exec(ctx, remote.Target{
+	res, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
 		Username:           "deploy",
 		AuthType:           remote.AuthTypePrivateKey,
 		Secret:             plainPEM,
 		HostKeyFingerprint: fp,
-	}, "echo hello")
+	})
 	if err != nil {
 		t.Fatalf("Exec with unencrypted private key failed: %v", err)
 	}
@@ -602,7 +607,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	}
 
 	// 3. Encrypted private key with wrong passphrase returns *remote.AuthError without leaking PEM or passphrase.
-	_, err = client.Exec(ctx, remote.Target{
+	_, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
 		Username:           "deploy",
@@ -610,7 +615,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 		Secret:             encPEM,
 		Passphrase:         wrongPassphrase,
 		HostKeyFingerprint: fp,
-	}, "echo hello")
+	})
 	var authErr *remote.AuthError
 	if !errors.As(err, &authErr) {
 		t.Fatalf("wrong passphrase error = %T (%v), want *remote.AuthError", err, err)
@@ -618,28 +623,28 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	assertNoCredentialLeak(t, err.Error(), encPEM, goodPassphrase, wrongPassphrase, "OPENSSH PRIVATE KEY")
 
 	// 4. Encrypted private key with missing passphrase returns *remote.AuthError without leaking PEM.
-	_, err = client.Exec(ctx, remote.Target{
+	_, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
 		Username:           "deploy",
 		AuthType:           remote.AuthTypePrivateKey,
 		Secret:             encPEM,
 		HostKeyFingerprint: fp,
-	}, "echo hello")
+	})
 	if !errors.As(err, &authErr) {
 		t.Fatalf("missing passphrase error = %T (%v), want *remote.AuthError", err, err)
 	}
 	assertNoCredentialLeak(t, err.Error(), encPEM, goodPassphrase, "OPENSSH PRIVATE KEY")
 
 	// 5. Wrong password returns *remote.AuthError without leaking password.
-	_, err = client.Exec(ctx, remote.Target{
+	_, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
 		Username:           "deploy",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             wrongPassword,
 		HostKeyFingerprint: fp,
-	}, "echo hello")
+	})
 	if !errors.As(err, &authErr) {
 		t.Fatalf("wrong password error = %T (%v), want *remote.AuthError", err, err)
 	}
