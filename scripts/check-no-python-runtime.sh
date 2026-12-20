@@ -8,6 +8,8 @@ cd "$root"
 
 allowed_test_prefixes=(
   "internal/certificate/sync/remote_sync_test.py"
+  "internal/certificate/sync/remote_sync.py"
+  "internal/certificate/sync/remote_sync_test.py"
   "internal/certificate/sync/remote_fault_test.py"
   "web/test/"
 )
@@ -28,7 +30,7 @@ while IFS= read -r -d '' path; do
   fi
 done < <(find cmd internal scripts -type f -name '*.py' -print0)
 
-for file in README.md AGENTS.md Makefile scripts/install.sh scripts/release.sh; do
+for file in README.md AGENTS.md Makefile scripts/install.sh scripts/release.sh internal/certificate/sync/remote.go; do
   [[ -f "$file" ]] || continue
   while IFS= read -r line; do
     if [[ "$line" =~ (^|[^[:alnum:]_])(python3|python)([[:space:]]|$) ]]; then
