@@ -1,7 +1,6 @@
 """Guest-only helpers for live-certificate-sync.py. All files live under its unique scratch root."""
 
 from pathlib import Path
-import hashlib
 import json
 import os
 import runpy
@@ -24,7 +23,7 @@ def target(user):
     if user != "root":
         policy = BASE / "sudoers"
         policy.write_text(
-            f"Defaults !use_pty\n{user} ALL=(root) NOPASSWD: /usr/bin/true, /usr/bin/python3 -I -c *\n"
+            f"Defaults !use_pty\n{user} ALL=(root) NOPASSWD: /usr/bin/id -u, /bin/sh -c *, /usr/bin/sh -c *\n"
         )
         policy.chmod(0o440)
         subprocess.run(["visudo", "-qcf", policy], check=True)
@@ -46,6 +45,7 @@ PermitTTY no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitUserRC no
+Subsystem sftp internal-sftp
 ForceCommand /usr/bin/python3 -I {BASE}/m9_guest.py command
 """)
     proc = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", conf], stderr=subprocess.DEVNULL)
@@ -64,21 +64,26 @@ ForceCommand /usr/bin/python3 -I {BASE}/m9_guest.py command
 
 
 def command():
-    # Accept only the exact embedded sync script. The test can drop a response
-    # after the real program has finished its atomic switch, without editing it.
-    cmd = os.environ["SSH_ORIGINAL_COMMAND"]
-    if hashlib.sha256(cmd.encode()).hexdigest() != (BASE / "command.sha256").read_text().strip():
+    # Accept only Go cert-sync POSIX/sudo commands and the SFTP subsystem.
+    cmd = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    if cmd == "internal-sftp":
+        for srv in ("/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server"):
+            if os.path.exists(srv):
+                os.execl(srv, "sftp-server")
+        sys.exit(127)
+    allowed_prefixes = (
+        "LC_ALL=C id -u",
+        "LC_ALL=C sudo -n id -u",
+        "LC_ALL=C sh -c ",
+        "LC_ALL=C sudo -n -- sh -c ",
+    )
+    if not cmd.startswith(allowed_prefixes) or "python" in cmd.lower():
         sys.exit(126)
-    if not (BASE / "drop-receipt").exists():
+    if not (BASE / "drop-receipt").exists() or ("mv -T --" not in cmd and "mv -Tf --" not in cmd):
         os.execl("/bin/sh", "sh", "-c", cmd)
     proc = subprocess.Popen(["/bin/sh", "-c", cmd], stdout=subprocess.PIPE)
-    for line in proc.stdout:
-        if json.loads(line).get("status") == "synced":
-            proc.wait(timeout=10)
-            sys.exit(75)
-        sys.stdout.buffer.write(line)
-        sys.stdout.buffer.flush()
-    sys.exit(proc.wait())
+    proc.communicate(timeout=10)
+    sys.exit(75)
 
 
 def relay(name, conn):
