@@ -43,6 +43,45 @@ type exportReply struct {
 	host *exportHost
 }
 
+func (h *exportHost) Exec(ctx context.Context, t remote.Target, cmd string) (remote.CommandResult, error) {
+	fs := h.ensureFS()
+	fs.onWrite = func(filePath string, data []byte) error {
+		if strings.HasSuffix(filePath, "/.env") {
+			h.site.EnvSHA = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		if strings.HasSuffix(filePath, "/state/restore.json") {
+			var rec driver.RestoreReceipt
+			if json.Unmarshal(data, &rec) == nil {
+				if rec.Phase == "write_intent" {
+					h.writes.Add(1)
+				}
+				if rec.Phase == "written" {
+					h.receipt = &rec
+					if h.loseWrite.Swap(false) {
+						// Persist the file on the remote host, then simulate a lost SSH response.
+						fs.ensureParents(filepath.Dir(filePath))
+						fs.files[filePath] = fakeFile{data: append([]byte(nil), data...), mode: 0o600}
+						fs.ino(filePath)
+						return io.ErrUnexpectedEOF
+					}
+				} else {
+					h.receipt = &rec
+				}
+			}
+		}
+		return nil
+	}
+	script := strings.TrimSpace(extractShellScript(cmd))
+	if script == "id -u" && h.probing != nil {
+		select {
+		case h.probing <- struct{}{}:
+			<-h.finishProbe
+		default:
+		}
+	}
+	return h.deadlineHost.Exec(ctx, t, cmd)
+}
+
 func (h *exportHost) ExecDuplex(ctx context.Context, t remote.Target, cmd string, exchange func(io.ReadWriter) error) error {
 	if !strings.Contains(cmd, "do_export") {
 		return h.deadlineHost.ExecDuplex(ctx, t, cmd, func(rw io.ReadWriter) error {
@@ -459,7 +498,28 @@ func TestBackupExportReconcileDoesNotStartTwice(t *testing.T) {
 	}
 	b.call("POST", path+"/restore/verification", fmt.Sprintf(`{"passed":true,"checks":["login","records"],"revision":%v}`, status["revision"]), 409)
 	host.site.Unit, host.site.Enabled = "running", true
-	host.receipt.AwaitingStart = false
+	if host.receipt != nil {
+		host.receipt.AwaitingStart = false
+	}
+	fs := host.ensureFS()
+	fs.mu.Lock()
+	for _, u := range fs.units {
+		u.active = "active"
+		u.enabled = true
+	}
+	for fp, fl := range fs.files {
+		if strings.HasSuffix(fp, "/state/restore.json") {
+			var rec driver.RestoreReceipt
+			if json.Unmarshal(fl.data, &rec) == nil {
+				rec.AwaitingStart = false
+				if b, err := json.Marshal(rec); err == nil {
+					fl.data = b
+					fs.files[fp] = fl
+				}
+			}
+		}
+	}
+	fs.mu.Unlock()
 	status = b.call("POST", path+"/restore/reconcile", "{}", 200)
 	if status["awaiting_start"] != false || status["verification"] != "unverified" || host.writes.Load() != 2 {
 		t.Fatal(status)

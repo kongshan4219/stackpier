@@ -30,21 +30,47 @@ type deadlineHost struct {
 }
 
 func (h *deadlineHost) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-	if strings.Contains(cmd, "stackpier-stage-") {
-		return remote.CommandResult{}, nil
+	script := strings.TrimSpace(extractShellScript(cmd))
+	if script == "id -u" {
+		if h.deadline != nil {
+			h.deadline["inspect"], _ = ctx.Deadline()
+		}
+		if h.attempts != nil {
+			h.attempts["inspect"]++
+		}
+		if h.stall == "inspect" {
+			<-ctx.Done()
+			return remote.CommandResult{}, &remote.TimeoutError{Err: ctx.Err()}
+		}
+	}
+	if script == "systemctl daemon-reload" {
+		if h.deadline != nil {
+			h.deadline["publish"], _ = ctx.Deadline()
+		}
+		if h.attempts != nil {
+			h.attempts["publish"]++
+		}
 	}
 	return h.binaryHost.Exec(ctx, target, cmd)
 }
 
-func (h *deadlineHost) Upload(ctx context.Context, _ remote.Target, _ string, src io.Reader) error {
-	h.deadline["transfer"], _ = ctx.Deadline()
-	h.attempts["transfer"]++
-	time.Sleep(h.transfer)
-	if ctx.Err() != nil {
-		return ctx.Err()
+func (h *deadlineHost) Upload(ctx context.Context, _ remote.Target, remotePath string, src io.Reader) error {
+	if strings.Contains(remotePath, "stackpier-stage-") {
+		h.deadline["transfer"], _ = ctx.Deadline()
+		h.attempts["transfer"]++
+		time.Sleep(h.transfer)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
-	_, err := io.Copy(io.Discard, src)
-	return err
+	data, err := io.ReadAll(src)
+	if err != nil {
+		return err
+	}
+	fs := h.ensureFS()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return fs.putFile(remotePath, data, 0o600)
 }
 
 type projectReply struct {
