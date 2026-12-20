@@ -25,7 +25,7 @@ type queryer interface {
 }
 
 // RemoteDriver abstracts the controlled target-side sync & read-only reconcile
-// operations. Production uses sshRemoteDriver over remote.DuplexExecutor.
+// operations. Production uses sshRemoteDriver over remote.Executor and remote.Uploader.
 type RemoteDriver interface {
 	Sync(ctx context.Context, target remote.Target, req RemoteSyncRequest) (RemoteSyncResult, error)
 	Reconcile(ctx context.Context, target remote.Target, req RemoteReconcileRequest) (RemoteReconcileResult, error)
