@@ -97,3 +97,4 @@ publish:
 	cmp SHA256SUMS "$$verify/SHA256SUMS"
 	(cd "$$verify" && sha256sum -c SHA256SUMS)
 	gh release edit "$$tag" --repo $(RELEASE_REPO) --draft=false --prerelease=$$PRERELEASE --latest=$$latest
+\n.PHONY: check-no-python-runtime\ncheck-no-python-runtime:\n\t@bash scripts/check-no-python-runtime.sh\n
