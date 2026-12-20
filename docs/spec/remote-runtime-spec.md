@@ -201,7 +201,7 @@
 
 四类工作负载共用 §2 的受管根目录、实例命名、身份和占用检查。M6 的正式目录布局、实例身份、同步与发布记录、卸载保留范围及各驱动发布失败时的处理已确认。
 
-**三类 systemd 工作负载执行条件。** 当前通过 SSH 在 Linux 目标机运行随管理程序嵌入的一次性 Python 3.8+ 标准库脚本。项目文件由 SFTP 暂存，操作参数和平台环境通过标准输入传递。目标机需要 root 或免密 sudo、systemd、可读的 `/proc/self/mountinfo`，首次建立目录需要 libc 和文件系统支持 `renameat2(RENAME_NOREPLACE)`。受管目录及其祖先要求 root 所有，禁止组或其他用户写入。核验失败时不接管现场。
+**三类 systemd 工作负载执行条件。** `binary`、`systemd_service`、`systemd_timer` 由控制端 Go 通过现有纯 Go SSH/SFTP 通道直接编排，目标机仅需基础 Linux/POSIX 命令、systemd、root 或免密 sudo 以及可读的 `/proc/self/mountinfo`，**不再依赖目标机 Python、rsync 或额外远端二进制**。项目文件先经 SFTP 上传到独立暂存目录并校验 SHA-256，校验与同步完成后再写入/切换 systemd unit 并执行 `daemon-reload`/启停；上传、校验或 unit 生成失败时不改动旧版本与运行中服务，切换失败时保留现场供重试或卸载收敛。首次建立实例目录采用控制端并发控制与目标机原子 `mkdir` 碰撞防护（不再依赖 `renameat2(RENAME_NOREPLACE)`）；写入/更新/删除前执行静态符号链接与受管目录祖先权限检查（受管目录及其祖先要求 root 所有且禁止组/其他用户写入），该安全简化仅适用于 StackPier 专用受管目录，明确不提供内核级毫秒竞态（TOCTOU）防护，也不对单文件/目录强制 `fsync`（异常断电或中断后通过重试按目标机实际状态收敛）。核验失败时不接管现场。（注：`docker_compose` 仍沿用既有 Python 执行路径，不在本次迁移范围内。）
 
 #### 目标机工作负载目录
 

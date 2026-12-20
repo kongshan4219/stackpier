@@ -22,7 +22,17 @@ import (
 	"github.com/kongshan4219/stackpier/internal/systemd"
 )
 
-type binaryHost struct{}
+type binaryHost struct {
+	fs *fakeLinuxFS
+}
+
+func (h *binaryHost) ensureFS() *fakeLinuxFS {
+	if h.fs == nil {
+		h.fs = newFakeLinuxFS()
+	}
+	return h.fs
+}
+
 type fixturePipes struct {
 	io.Reader
 	io.Writer
@@ -32,11 +42,8 @@ func (*binaryHost) ExecDuplex(_ context.Context, _ remote.Target, _ string, exch
 	return exchange(fixturePipes{strings.NewReader(`{"exists":false,"entries":[],"unit_state":"absent"}`), new(bytes.Buffer)})
 }
 
-func (*binaryHost) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
-	if strings.Contains(cmd, "STACKPIER_CHECK_DIR_ABSENT") {
-		return remote.CommandResult{Stdout: "STACKPIER_DIR_ABSENT\n"}, nil
-	}
-	return remote.CommandResult{ExitCode: 1}, nil
+func (h *binaryHost) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
+	return h.ensureFS().exec(cmd)
 }
 func (*binaryHost) FetchHostKey(context.Context, remote.Target) (string, error) { return "", nil }
 
