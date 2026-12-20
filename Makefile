@@ -10,6 +10,7 @@ override cli_vars := $(strip $(foreach v,$(.VARIABLES),$(if $(findstring command
 ifneq ($(cli_vars),)
 $(error $(usage) (unknown argument: $(cli_vars)))
 endif
+ifneq ($(MAKECMDGOALS),check-no-python-runtime)
 override BASE_VERSION := $(word 2,$(MAKECMDGOALS))
 ifeq ($(filter v%,$(BASE_VERSION)),)
 $(error $(usage))
@@ -20,6 +21,7 @@ else ifeq ($(MAKECMDGOALS),publish $(BASE_VERSION))
 override PRERELEASE := false
 else
 $(error $(usage))
+endif
 endif
 v%: ; @:
 .PHONY: test
