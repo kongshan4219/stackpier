@@ -122,19 +122,22 @@ func (d *remoteDriver) Project(ctx context.Context, ref WorkloadRef, c ProjectCo
 	if c.Stage != "" && !isSafeStageDir(c.Stage) {
 		return result, validationError("stage", "invalid_path", "暂存路径无效")
 	}
+	// Systemd workload types (binary, systemd_service, systemd_timer) run on the
+	// control plane in pure Go over existing SSH/SFTP + lightweight native Linux
+	// commands with zero target-host Python requirement.
+	if c.Identity.Type != "docker_compose" {
+		return d.projectSystemdGo(ctx, ref, c)
+	}
 	transport, ok := d.exec.(remote.DuplexExecutor)
 	if !ok {
 		return result, errors.New("remote command channel unavailable")
 	}
 	// No inputs or credentials in argv. Duplex never replays a started command.
-	script := projectRestoreScript + "\n" + projectScript
-	if c.Identity.Type == "docker_compose" {
-		if ref.ComposeEngine == nil || c.Compose == nil {
-			return result, dockerUnavailableError("engine_unverified", "无法核实 Docker Engine 绑定")
-		}
-		c.Compose.Engine = *ref.ComposeEngine
-		script = composeProjectScript + "\n" + script
+	if ref.ComposeEngine == nil || c.Compose == nil {
+		return result, dockerUnavailableError("engine_unverified", "无法核实 Docker Engine 绑定")
 	}
+	c.Compose.Engine = *ref.ComposeEngine
+	script := composeProjectScript + "\n" + projectRestoreScript + "\n" + projectScript
 	// Staging belongs to the SSH login, including on sudo targets.
 	loginOnly := c.Op == "discard_stage" || c.Op == "check_stage"
 	cmd := sudoPrefix(!loginOnly && ref.Target.UseSudo && ref.Target.Username != "root") + "python3 -I -c " + ShellQuote(script)
@@ -150,58 +153,62 @@ func (d *remoteDriver) Project(ctx context.Context, ref WorkloadRef, c ProjectCo
 		return Site{}, mapRemoteError(err)
 	}
 	if result.Error != "" {
-		code, status := apperr.CodeConflict, 409
-		if result.Error == "permission_denied" {
-			code, status = apperr.CodeRemotePermissionDenied, 422
-		}
-		message := "目标机检查或执行失败"
-		switch result.Error {
-		case "docker_unavailable":
-			status, code, message = 422, apperr.CodeDockerUnavailable, "无法核实目标机 Docker Engine 或 Compose v2"
-		case "invalid_service":
-			status, code, message = 400, apperr.CodeValidationError, "请选择本项目内的服务"
-		case "build_failed":
-			message = "目标机构建失败，正式目录未变更"
-		case "pull_failed":
-			message = "准备服务镜像失败，正式目录未变更"
-		case "invalid_bind":
-			message = "挂载来源缺失或超出允许范围"
-		case "compose_config":
-			message = "无法核实 Compose 配置和路径，请检查登记版本"
-		case "unverified_ownership":
-			message = "无法核实 Compose 项目资源归属"
-		case "compose_up":
-			message = "Compose 发布或等待就绪失败，请检查服务状态和日志"
-		case "image_mismatch":
-			message = "服务实际镜像与准备结果不一致"
-		case "volume_mismatch":
-			message = "服务实际挂载与声明不一致"
-		case "preview_stale":
-			message = "目标资源发生变化，请重新预览"
-		case "invalid_stage":
-			message = "无法核实上次传输的暂存目录，请检查目录归属与内容"
-		case "env_write_failed":
-			message = "写入服务环境文件失败"
-		case "unit_write_failed", "timer_write_failed":
-			message = "安装 systemd 单元失败"
-		case "reload_failed":
-			message = "重载 systemd 单元失败"
-		case "start_failed":
-			message = "systemd 启动失败，请查看任务输出"
-		case "receipt_write_failed":
-			message = "写入发布记录失败"
-		case "invalid_calendar":
-			status, code, message = 400, apperr.CodeValidationError, "目标机无法解析定时规则，请检查日历表达式"
-		case "calendar_unavailable":
-			message = "无法在目标机运行 systemd-analyze calendar"
-		case "timer_running":
-			message = "定时任务正在执行，请在结束后重新操作"
-		case "timer_restore_failed":
-			message = "未能恢复原定时计划，请核对定时器状态"
-		}
-		return result, apperr.New(status, code, message, map[string]any{"reason": result.Error, "path": result.Path, "service": result.Service})
+		return result, projectSiteError(result)
 	}
 	return result, nil
+}
+
+func projectSiteError(result Site) error {
+	code, status := apperr.CodeConflict, 409
+	if result.Error == "permission_denied" {
+		code, status = apperr.CodeRemotePermissionDenied, 422
+	}
+	message := "目标机检查或执行失败"
+	switch result.Error {
+	case "docker_unavailable":
+		status, code, message = 422, apperr.CodeDockerUnavailable, "无法核实目标机 Docker Engine 或 Compose v2"
+	case "invalid_service":
+		status, code, message = 400, apperr.CodeValidationError, "请选择本项目内的服务"
+	case "build_failed":
+		message = "目标机构建失败，正式目录未变更"
+	case "pull_failed":
+		message = "准备服务镜像失败，正式目录未变更"
+	case "invalid_bind":
+		message = "挂载来源缺失或超出允许范围"
+	case "compose_config":
+		message = "无法核实 Compose 配置和路径，请检查登记版本"
+	case "unverified_ownership":
+		message = "无法核实 Compose 项目资源归属"
+	case "compose_up":
+		message = "Compose 发布或等待就绪失败，请检查服务状态和日志"
+	case "image_mismatch":
+		message = "服务实际镜像与准备结果不一致"
+	case "volume_mismatch":
+		message = "服务实际挂载与声明不一致"
+	case "preview_stale":
+		message = "目标资源发生变化，请重新预览"
+	case "invalid_stage":
+		message = "无法核实上次传输的暂存目录，请检查目录归属与内容"
+	case "env_write_failed":
+		message = "写入服务环境文件失败"
+	case "unit_write_failed", "timer_write_failed":
+		message = "安装 systemd 单元失败"
+	case "reload_failed":
+		message = "重载 systemd 单元失败"
+	case "start_failed":
+		message = "systemd 启动失败，请查看任务输出"
+	case "receipt_write_failed":
+		message = "写入发布记录失败"
+	case "invalid_calendar":
+		status, code, message = 400, apperr.CodeValidationError, "目标机无法解析定时规则，请检查日历表达式"
+	case "calendar_unavailable":
+		message = "无法在目标机运行 systemd-analyze calendar"
+	case "timer_running":
+		message = "定时任务正在执行，请在结束后重新操作"
+	case "timer_restore_failed":
+		message = "未能恢复原定时计划，请核对定时器状态"
+	}
+	return apperr.New(status, code, message, map[string]any{"reason": result.Error, "path": result.Path, "service": result.Service})
 }
 
 type ProjectStage struct {
