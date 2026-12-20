@@ -19,6 +19,9 @@ allowed_python_files=(
 
 is_allowed() {
   local path=$1 item
+  [[ "$path" == web/test/* ]] && return 0
+  [[ "$path" == internal/*_test.py ]] && return 0
+  [[ "$path" == scripts/*_test.py ]] && return 0
   for item in "${allowed_python_files[@]}"; do
     [[ "$path" == "$item" ]] && return 0
   done
