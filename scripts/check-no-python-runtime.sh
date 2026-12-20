@@ -7,7 +7,6 @@ cd "$root"
 # This task removes obsolete Python residue, not functional Python executors.
 # Keep a checked-in inventory so new Python files cannot silently appear.
 allowed_python_files=(
-  "internal/certificate/sync/remote_sync.py"
   "internal/workload/driver/backup_remote.py"
   "internal/workload/driver/project_compose.py"
   "internal/workload/driver/project_remote.py"
