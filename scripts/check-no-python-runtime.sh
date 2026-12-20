@@ -7,7 +7,6 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
 allowed_test_prefixes=(
-  "internal/certificate/sync/remote_sync_test.py"
   "internal/certificate/sync/remote_sync.py"
   "internal/certificate/sync/remote_sync_test.py"
   "internal/certificate/sync/remote_fault_test.py"
