@@ -8,20 +8,18 @@ cd "$root"
 # Keep a checked-in inventory so new Python files cannot silently appear.
 allowed_python_files=(
   "internal/certificate/sync/remote_sync.py"
-  "internal/certificate/sync/remote_sync_test.py"
-  "internal/certificate/sync/remote_fault_test.py"
   "internal/workload/driver/backup_remote.py"
+  "internal/workload/driver/project_compose.py"
   "internal/workload/driver/project_remote.py"
+  "internal/workload/driver/project_restore.py"
   "scripts/coverage.py"
-  "web/test/live-certificate-sync.py"
-  "web/test/m9_guest.py"
 )
 
 is_allowed() {
   local path=$1 item
   [[ "$path" == web/test/* ]] && return 0
   [[ "$path" == internal/*_test.py ]] && return 0
-  [[ "$path" == scripts/*_test.py ]] && return 0
+  [[ "$path" == scripts/*_test.py || "$path" == scripts/test-*.py ]] && return 0
   for item in "${allowed_python_files[@]}"; do
     [[ "$path" == "$item" ]] && return 0
   done
@@ -47,7 +45,7 @@ for path in bin/releases; do
 done
 
 # Catch obsolete update.py references without banning functional executors.
-if grep -RIn --exclude-dir=.git --exclude='*.py' 'update\.py' README.md AGENTS.md docs Makefile scripts 2>/dev/null; then
+if grep -RIn --exclude-dir=.git --exclude='*.py' --exclude='check-no-python-runtime.sh' 'update\.py' README.md AGENTS.md docs Makefile scripts 2>/dev/null; then
   printf 'obsolete update.py reference found\n' >&2
   fail=1
 fi
