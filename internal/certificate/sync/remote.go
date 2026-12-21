@@ -622,6 +622,21 @@ func (r *certRunner) handleExistingDelivery(ctx context.Context, req RemoteSyncR
 		return RemoteSyncResult{PreviousDeliveryID: previous, DirectoryIdentity: owner}, err
 	}
 	if err := r.switchCurrent(ctx, req, req.DeliveryID, req.ExpectedHashes, certDev); err != nil {
+		// The remote command may lose its receipt after the atomic switch has
+		// already taken effect. Re-read the target before classifying the
+		// outcome, so a dropped acknowledgement becomes needs_review rather
+		// than a misleading transfer failure.
+		if uncertain, inspectErr := r.inspectCertState(ctx, req.ManagedRoot, req.DirectoryName, false); inspectErr == nil &&
+			!uncertain.dirAbsent && uncertain.links[".current"].target == ".versions/"+req.DeliveryID {
+			*switched = true
+			// The switch took effect, so finish the durable intent and trim only
+			// generations which are no longer needed. Keep the outcome unknown
+			// for the control plane even when this cleanup succeeds.
+			if after, verifyErr := r.verifyFreshFromRoot(ctx, req, certDev, dirIno, req.DeliveryID, req.ExpectedHashes); verifyErr == nil {
+				_ = r.finishIntent(ctx, req, after, certDev, req.DeliveryID, intent)
+			}
+			return RemoteSyncResult{DeliveryID: req.DeliveryID, PreviousDeliveryID: previous, DirectoryIdentity: owner}, syncErr(ReasonOutcomeUnknown)
+		}
 		return RemoteSyncResult{PreviousDeliveryID: previous, DirectoryIdentity: owner}, err
 	}
 	*switched = true
