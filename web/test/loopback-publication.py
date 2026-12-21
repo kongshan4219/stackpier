@@ -102,7 +102,9 @@ async def publication(lab):
         calls.clear()
         for fault, reason in (("env", "env_write_failed"), ("unit", "unit_write_failed"), ("reload", "reload_failed"),
                               ("publish", "start_failed"), ("status", "release_unverified")):
-            app.fault = fault
+            # daemon-reload is host-wide and has no workload argument.
+            owner = host if fault == "reload" else app
+            owner.fault = fault
             task = await lab.action(app, status="failed")
             error = task["error_details"]
             assert error["stage"] == "publish" and error["reason"] == reason, error

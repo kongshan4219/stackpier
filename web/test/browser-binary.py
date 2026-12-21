@@ -435,6 +435,11 @@ async def exercise(root, target, api, page, url, key):
     assert target.scheduled and target.autostart
     await action('trigger')
     assert target.triggers == 2 and (await call(path + '/sync'))['observed_state'] == 'enabled'
+    # An enabled schedule alone must not block deployment while the job is idle.
+    await call(path, {'desired_state': 'enabled'}, 'PATCH')
+    await deploy()
+    assert target.scheduled and target.autostart and not target.running and target.triggers == 2
+    await call(path, {'desired_state': 'disabled'}, 'PATCH')
     assert 'hidden-value' not in (await call(path + '/logs', method='GET'))['content']
     target.running = True
     assert (await preview())['conflicts'][0]['reason'] == 'timer_running'

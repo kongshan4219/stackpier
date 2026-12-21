@@ -282,6 +282,73 @@ func TestSystemdInstallConsumesOnlyPrivateUpload(t *testing.T) {
 	}
 }
 
+func TestSystemdInstallChecksumFailure(t *testing.T) {
+	for _, consume := range []bool{true, false} {
+		t.Run(fmt.Sprintf("consume=%t", consume), func(t *testing.T) {
+			ex := newLocalNoPythonExec(t)
+			runner := &systemdProjectRunner{d: &NewSystemdDriver(ex, ex).remoteDriver}
+			dir := t.TempDir()
+			src, dest := filepath.Join(dir, "source"), filepath.Join(dir, "record")
+			for name, data := range map[string]string{src: "corrupt", dest: "original"} {
+				if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := runner.installFile(t.Context(), src, dest, 0600, shaHex([]byte("expected")), consume)
+			var refused *projectRefused
+			if !errors.As(err, &refused) || refused.reason != "transfer_mismatch" {
+				t.Fatalf("checksum error: %v", err)
+			}
+			if got, err := os.ReadFile(dest); err != nil || string(got) != "original" {
+				t.Fatalf("destination changed: %q, %v", got, err)
+			}
+			if got, err := os.ReadFile(src); consume && !os.IsNotExist(err) || !consume && (err != nil || string(got) != "corrupt") {
+				t.Fatalf("unexpected source: %q, %v", got, err)
+			}
+			if tmp, _ := filepath.Glob(filepath.Join(dir, ".stackpier.tmp.*")); len(tmp) != 0 {
+				t.Fatalf("leftover files: %v", tmp)
+			}
+			if !strings.Contains(ex.commands[len(ex.commands)-1], "install -m") {
+				t.Fatal("expected remote cleanup without another SSH command")
+			}
+		})
+	}
+}
+
+type cancelAfterUpload struct {
+	*localNoPythonExec
+	cancel context.CancelFunc
+	source string
+}
+
+func (e *cancelAfterUpload) Upload(ctx context.Context, target remote.Target, name string, src io.Reader) error {
+	e.source = name
+	err := e.localNoPythonExec.Upload(ctx, target, name, src)
+	e.cancel()
+	return err
+}
+
+func TestSystemdInstallCanceledAfterUpload(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ex := &cancelAfterUpload{localNoPythonExec: newLocalNoPythonExec(t), cancel: cancel}
+	runner := &systemdProjectRunner{d: &NewSystemdDriver(ex, ex).remoteDriver}
+	dest := filepath.Join(t.TempDir(), "record")
+	err := runner.writeFileAtomic(ctx, dest, []byte("private"), 0600)
+	if ex.source == "" {
+		t.Fatalf("upload not reached: %v", err)
+	}
+	defer os.Remove(ex.source)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	for _, name := range []string{dest, ex.source} {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Fatalf("%s left after cancellation: %v", name, err)
+		}
+	}
+}
+
 func TestParseMountInfoPointsAndBoundary(t *testing.T) {
 	sample := strings.Join([]string{
 		"22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw",

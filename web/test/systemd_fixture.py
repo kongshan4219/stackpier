@@ -16,14 +16,13 @@ class SystemdHost:
         self.host = host
         self.modes = {}
         self.verified = set()
-        self.current = host
 
     def target(self, text):
         apps = getattr(self.host, 'apps', None)
         if not apps:
             return self.host
         for slug, app in apps.items():
-            if re.search(r'(?:/workloads/|stackpier-)' + re.escape(slug) + r'(?:\b|$)', text):
+            if re.search(r'(?:/workloads/|stackpier-)' + re.escape(slug) + r'(?![A-Za-z0-9_-])', text):
                 return app
         return self.host
 
@@ -46,8 +45,6 @@ class SystemdHost:
         assert args[-3:-1] == ['sh', '-c']
         script = args[-1]
         app = self.target(script)
-        if script == 'systemctl daemon-reload':
-            app = self.current
         if getattr(self.host, 'username', 'root') != 'root':
             login = script.startswith(('stage=', 'rm -f -- /tmp/', "rm -f -- '/tmp/"))
             assert ('sudo' in args[:-3]) != login
@@ -72,7 +69,6 @@ class SystemdHost:
             return '1 0 8:1 / / rw - ext4 /dev/test rw'
         if script.startswith('for p in '):
             if '/workloads/' in first:
-                self.current = app
                 await self.inspect(app)
             return '\n'.join('DIR|' + p + '|0|755' for p in shlex.split(first.split(';')[0])[3:])
         if op.startswith('p='):
@@ -144,7 +140,7 @@ class SystemdHost:
         if op == 'sha256sum':
             if args[-1].startswith('/tmp/') and p not in self.verified:
                 self.verified.add(p)
-                await self.current.verify_file(p)
+                await self.host.verify_file(p)
             return hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + args[-1]
         if op == 'chmod':
             self.modes[p] = args[1].lstrip('0')

@@ -409,7 +409,8 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
                 after = await logs(path, "smoke-v1")
                 assert after.count("smoke-v1") > before.count("smoke-v1")
                 await action(path, "start")
-                # Avoid racing the ten-second sample schedule during SSH preflight.
+                # Running jobs must reject deployment. Keep this happy path clear
+                # of the ten-second tick. browser-binary covers idle and busy timers.
                 # Deployment must restore the enabled desired state and emit v2.
                 await action(path, "stop")
             await register(name, 2)

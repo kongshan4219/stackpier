@@ -20,8 +20,9 @@ spec.loader.exec_module(binary)
 
 class Fleet(binary.Target):
     """One SSH/SFTP endpoint and stage namespace, independent units per slug."""
-    def __init__(self, root, count):
+    def __init__(self, root, count, db=None):
         super().__init__(root)
+        self.db = db
         self.apps = {s: binary.Target(root / s, s) for s in (f"app{i+1}" for i in range(count))}
         self.third = asyncio.Event()
         self.release = asyncio.Event()
@@ -33,6 +34,19 @@ class Fleet(binary.Target):
         if count >= 3:
             self.apps['app3'].before_inventory = self.check_removal
         self.prechecked = False
+
+    async def verify_file(self, path):
+        if len(self.apps) == 1:
+            app = next(iter(self.apps.values()))
+        else:
+            # The stage name carries the task ID, independent of concurrent inspections.
+            task = path.parent.name.removeprefix("stackpier-stage-").rsplit("-", 1)[0]
+            with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT w.slug FROM tasks t JOIN workloads w ON w.id=t.workload_id "
+                                 "WHERE t.id=?", (task,)).fetchone()
+            assert row, task
+            app = self.apps[row[0]]
+        await app.verify_file(path)
 
     async def check_removal(self):
         # The manager inventories once during preflight and again before stop.
@@ -48,7 +62,7 @@ class Fleet(binary.Target):
 async def exercise(root, manager, pw, browser, stack, concurrency):
     key = secrets.token_hex(32)
     limit = concurrency or 4
-    a, b = Fleet(root / "alpha", 5), Fleet(root / "beta", 1)
+    a, b = Fleet(root / "alpha", 5, root / "data/trust.db"), Fleet(root / "beta", 1)
     for host in (a, b):
         await host.launch()
         stack.push_async_callback(host.stop_listening)

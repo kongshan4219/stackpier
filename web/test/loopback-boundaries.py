@@ -445,6 +445,7 @@ async def namespace(lab):
     def occupy():
         app.dir.mkdir()
         (app.dir / "foreign").write_bytes(b"owner")
+        # The driver loses the mkdir race to the foreign owner above.
         app.dir.mkdir()
 
     app.make_root = occupy

@@ -42,6 +42,7 @@ func TestCertificateSettingsReplayAndRestart(t *testing.T) {
 	}
 	// Parallel PUTs can leave unused connections in StateNew until shutdown.
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
 	key := uuid.NewString()
 	for boot := 0; boot < 2; boot++ {
 		ctx, cancel := context.WithCancel(t.Context())

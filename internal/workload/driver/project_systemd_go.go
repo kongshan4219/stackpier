@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kongshan4219/stackpier/internal/artifact"
 	"github.com/kongshan4219/stackpier/internal/remote"
@@ -1575,11 +1576,7 @@ func (r *systemdProjectRunner) writeFileAtomic(ctx context.Context, dest string,
 		if err := r.d.uploadFile(ctx, r.target, stageFile, bytes.NewReader(data)); err != nil {
 			return err
 		}
-		err := r.installFile(ctx, stageFile, dest, mode, expectedSHA, true)
-		if err != nil {
-			_, _ = r.execLoginSh(ctx, "rm -f -- "+ShellQuote(stageFile))
-		}
-		return err
+		return r.installFile(ctx, stageFile, dest, mode, expectedSHA, true)
 	}
 
 	b64 := base64.StdEncoding.EncodeToString(data)
@@ -1606,6 +1603,19 @@ func (r *systemdProjectRunner) installFromStagedPath(ctx context.Context, srcPat
 }
 
 func (r *systemdProjectRunner) installFile(ctx context.Context, srcPath, dest string, mode os.FileMode, expectedSHA string, consumeUpload bool) error {
+	// Only our shell can confirm cleanup. A preflight error, SSH failure or
+	// rejected sudo may prevent the remote cleanup block from running.
+	const failedButCleaned = 73
+	cleanupPending := consumeUpload
+	if consumeUpload {
+		defer func() {
+			if cleanupPending {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				_, _ = r.execLoginSh(cleanupCtx, "rm -f -- "+ShellQuote(srcPath))
+			}
+		}()
+	}
 	k, err := r.pathKind(ctx, dest)
 	if err != nil {
 		return err
@@ -1621,18 +1631,23 @@ func (r *systemdProjectRunner) installFile(ctx context.Context, srcPath, dest st
 	// Remove the one-use SFTP copy before publishing. A manager crash after
 	// rename must not leave the upload behind. Shared stage files stay intact.
 	cleanup := ""
+	onFailure := "rm -f -- " + ShellQuote(destTmp)
 	if consumeUpload {
 		cleanup = "rm -f -- " + ShellQuote(srcPath) + " && "
+		onFailure += fmt.Sprintf(" %s && exit %d", ShellQuote(srcPath), failedButCleaned)
 	}
 	script := fmt.Sprintf(
-		"install -m %04o -T -- %s %s && got=$(sha256sum -- %s | awk '{print $1}') && [ \"$got\" = %s ] && %smv -Tf -- %s %s || { rm -f -- %s; exit 1; }",
+		"install -m %04o -T -- %s %s && got=$(sha256sum -- %s | awk '{print $1}') && [ \"$got\" = %s ] && %smv -Tf -- %s %s || { %s; exit 1; }",
 		mode&0o777, ShellQuote(srcPath), ShellQuote(destTmp),
 		ShellQuote(destTmp), ShellQuote(expectedSHA), cleanup,
-		ShellQuote(destTmp), ShellQuote(dest), ShellQuote(destTmp),
+		ShellQuote(destTmp), ShellQuote(dest), onFailure,
 	)
 	res, err := r.execPrivSh(ctx, script)
 	if err != nil {
 		return err
+	}
+	if res.ExitCode == 0 || res.ExitCode == failedButCleaned {
+		cleanupPending = false
 	}
 	if res.ExitCode != 0 {
 		if isPermissionDeniedOutput(res.Stdout + "\n" + res.Stderr) {
