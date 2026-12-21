@@ -94,6 +94,8 @@ func TestAcceptanceSnapshotChange(t *testing.T) {
 					if name != "demo" || owner != p {
 						return
 					}
+					// Import may have moved the named directory into UUID storage.
+					root := owner.dir(name)
 					var err error
 					switch fault {
 					case "same-size":

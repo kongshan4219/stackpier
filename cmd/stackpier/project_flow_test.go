@@ -68,14 +68,17 @@ func (p projectClient) request(method, path string, body any, want int) map[stri
 }
 func (p projectClient) scan(name string) string {
 	op := p.request("POST", "project-templates/"+name+"/scan", nil, 202)["data"].(map[string]any)
-	for range 150 {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		r := p.request("GET", "template-operations/"+op["operation_id"].(string), nil, 200)["data"].(map[string]any)
 		if r["status"] == "completed" {
 			return r["items"].([]any)[0].(map[string]any)["result"].(string)
 		}
+		if r["status"] != "pending" && r["status"] != "running" {
+			p.t.Fatalf("scan %s failed: %+v", name, r)
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	p.t.Fatal("scan timed out")
+	p.t.Fatalf("scan %s timed out: %s", name, op["operation_id"])
 	return ""
 }
 func TestM6ProjectLifecycle(t *testing.T) {

@@ -284,7 +284,7 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	}
 	assertNoSecrets(t, "first startup logs", startupLogs1, firstMasterKey)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
 	baseURL1 := "http://" + addr1
 	t.Run("frontend", func(t *testing.T) { testFrontend(t, client, baseURL1) })
@@ -342,7 +342,11 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
+		_, err = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
 		h := res.Header
 		if h.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") || h.Get("X-Frame-Options") != "DENY" || h.Get("Referrer-Policy") != "no-referrer" {
 			t.Errorf("missing security headers on %s", path)
@@ -463,6 +467,7 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	}
 
 	// Graceful shutdown on context cancel -> HTTP, monitor scheduler, SSH pool, and SQLite all close cleanly without error
+	client.CloseIdleConnections()
 	cancel1()
 	if err := waitRunExit(t, errCh1); err != nil {
 		t.Fatalf("first run graceful shutdown returned error: %v", err)
@@ -515,6 +520,7 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 	}
 
 	// Graceful shutdown on second run
+	client.CloseIdleConnections()
 	cancel2()
 	if err := waitRunExit(t, errCh2); err != nil {
 		t.Fatalf("second run graceful shutdown returned error: %v", err)

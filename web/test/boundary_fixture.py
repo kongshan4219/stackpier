@@ -86,7 +86,7 @@ class Lab:
         return (await self.get(f"project-templates/{name}/versions"))[0]["version"]
 
     async def host(self, name, count=1):
-        host = concurrency.Fleet(self.root / name, count)
+        host = concurrency.Fleet(self.root / name, count, self.db)
         host.third.set()
         await host.launch()
         self.stack.push_async_callback(host.stop_listening)

@@ -380,7 +380,12 @@ func (f *fakeLinuxFS) exec(cmd string) (remote.CommandResult, error) {
 		}
 		srcPath := path.Clean(args[0])
 		expectedSHA := args[4]
-		dest := path.Clean(args[6])
+		_, move, ok := strings.Cut(trimmed, "&& mv -Tf -- ")
+		moveArgs := extractQuotedArgs(move)
+		if !ok || len(moveArgs) < 2 {
+			return remote.CommandResult{ExitCode: 1}, nil
+		}
+		dest := path.Clean(moveArgs[1])
 		fl, ok := f.files[srcPath]
 		if !ok {
 			return remote.CommandResult{ExitCode: 1}, nil
@@ -390,6 +395,9 @@ func (f *fakeLinuxFS) exec(cmd string) (remote.CommandResult, error) {
 			return remote.CommandResult{ExitCode: 1}, nil
 		}
 		mode := parseModePrefix(trimmed, "install -m ")
+		if strings.Contains(trimmed, "&& rm -f -- ") {
+			delete(f.files, srcPath)
+		}
 		if err := f.putFile(dest, fl.data, mode); err != nil {
 			return remote.CommandResult{}, err
 		}
