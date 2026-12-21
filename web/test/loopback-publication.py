@@ -3,7 +3,6 @@ import asyncio
 from contextlib import closing
 import json
 import os
-from pathlib import Path
 import sqlite3
 
 from playwright.async_api import expect
@@ -82,7 +81,7 @@ async def publication(lab):
         actual = app.system
         calls = []
 
-        def system(action, unit):
+        def system(action, unit, app=app, actual=actual, calls=calls):
             calls.append(action)
             if app.fault == "stop" and action == "stop":
                 app.fault = None
@@ -96,19 +95,7 @@ async def publication(lab):
         app.runtime.system = system
         for fault in ("verify", "stop"):
             app.fault = fault
-            normal = app.project_request
-
-            async def damaged(process, q):
-                if app.fault == "verify" and q["Op"] == "verify":
-                    app.fault = None
-                    (Path(q["Stage"]) / q["Hashes"][0]).write_bytes(b"broken")
-                await normal(process, q)
-
-            app.project_request = damaged
-            try:
-                failure = await lab.action(app, status="failed")
-            finally:
-                app.project_request = normal
+            failure = await lab.action(app, status="failed")
             assert failure["error_details"]["stage"] and app.fault is None
             assert app.running and (app.dir / "project/app").read_bytes() == original
             assert not (await lab.get(app.path))["start_block_reason"]
@@ -332,7 +319,8 @@ async def compose(lab):
     (folder / "ops/.env").write_bytes(b"TAG=default")
     source = dict(context="../backend", dockerfile="Custom")
     bind = dict(type="bind", source="../data/cache", target="/cache", bind=dict(create_host_path=True))
-    model = dict(services=dict(api=dict(image="local:$TAG", build=source, restart="always", volumes=[bind]),
+    model = dict(services=dict(api=dict(image="local:$TAG", build=source, restart="always", volumes=[bind],
+                                        depends_on=dict(migrate=dict(condition="service_completed_successfully"))),
                                 migrate=dict(build=source), db=dict(image="db")))
 
     async def scan():
@@ -470,21 +458,14 @@ async def interruption(lab):
     v1 = await lab.scan("one")
     host = await lab.host("alpha")
     app = await lab.draft(host)
-    original = app.project_request
     done = asyncio.Event()
     release = asyncio.Event()
 
-    async def lost(process, q):
-        if q["Op"] == "publish":
-            result = app.runtime.reply(q, app.dir, app.unit)
-            assert not result.get("error")
-            app.calls.append("publish")
-            done.set()
-            await asyncio.wait_for(release.wait(), 20)
-            return
-        await original(process, q)
+    async def lost():
+        done.set()
+        await asyncio.wait_for(release.wait(), 20)
 
-    app.project_request = lost
+    app.after_release = lost
     plan = await lab.preview(app)
     job = await lab.call(app.path + "/actions/deploy", dict(deploy_token=plan["deploy_token"]), want=202)
     try:
@@ -493,7 +474,7 @@ async def interruption(lab):
         await lab.session.aclose()
     finally:
         release.set()
-        app.project_request = original
+        del app.after_release
     await lab.start()
     task = "tasks/" + job["task_id"]
     interrupted = await lab.get(task)
@@ -503,14 +484,13 @@ async def interruption(lab):
     print("315: manager killed after remote release, TASK_INTERRUPTED unchanged after reconciliation")
 
     v2, v3 = await lab.scan("two"), await lab.scan("three")
-    async def fail_third(process, q):
-        if q["Op"] == "sync" and q["Manifest"]["version"] == v3:
+    async def fail_third(plan):
+        if plan["to_version"] == v3:
             app.fault = "sync"
-        await original(process, q)
 
-    app.project_request = fail_third
+    app.before_plan = fail_third
     await lab.action(app, status="failed")
-    app.project_request = original
+    del app.before_plan
     w = await lab.get(app.path)
     assert w["synced_version"] == v2 and w["deployed_version"] == v1 and w["sync_target_version"] == v3
     await restricted(lab, app, "sync_incomplete")
@@ -546,16 +526,15 @@ async def sequence(lab):
     await lab.call(a.path + "?force_local=true", method="DELETE", want=400)
 
     pins, transfers = [], []
-    original = a.project_request
-    async def observe(process, q):
-        if q["Op"] == "verify":
-            transfers.extend((Path(q["Stage"]) / h).read_bytes() for h in q["Hashes"])
-        if q["Op"] == "sync":
-            with closing(sqlite3.connect(lab.db)) as db:
-                pins.append([v for v, in db.execute("SELECT version FROM task_version_refs ORDER BY version")])
-        await original(process, q)
+    async def observe_transfer(path):
+        transfers.append(path.read_bytes())
 
-    a.project_request = observe
+    async def observe_plan(plan):
+        with closing(sqlite3.connect(lab.db)) as db:
+            pins.append([v for v, in db.execute("SELECT version FROM task_version_refs ORDER BY version")])
+
+    a.verify_file = observe_transfer
+    a.before_plan = observe_plan
     await lab.action(a, data=dict(deploy_token=right))
     assert pins == [[v1]] and transfers == [b"1"]
     await lab.call(a.path + "?force_local=true", method="DELETE", want=400)

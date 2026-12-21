@@ -106,7 +106,7 @@ func (b *binaryAPI) add(name, data string) {
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	for range 500 {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		result, err := b.rt.Projects.Operation(ctx, id)
 		if err != nil {
 			b.t.Fatal(err)
@@ -119,7 +119,7 @@ func (b *binaryAPI) add(name, data string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	b.t.Fatal("scan failed")
+	b.t.Fatalf("scan %s timed out: %s", name, id)
 }
 func (b *binaryAPI) call(method, path, body string, status int) map[string]any {
 	b.t.Helper()

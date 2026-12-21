@@ -30,21 +30,19 @@ class Fleet(binary.Target):
         self.resume = asyncio.Event()
         self.trace = []
 
-    async def project_request(self, process, q):
-        slug = q["Identity"]["slug"]
-        app = self.apps[slug]
-        op = q["Op"]
-        self.trace.append((slug, op))
-        if op == "inspect" and self.hold_check:
-            self.hold_check = False
-            self.checking.set()
-            await asyncio.wait_for(self.resume.wait(), 15)
-        if (slug, op) == ("app3", "remove") and not self.third.is_set():
+        if count >= 3:
+            self.apps['app3'].before_inventory = self.check_removal
+        self.prechecked = False
+
+    async def check_removal(self):
+        # The manager inventories once during preflight and again before stop.
+        if self.third.is_set():
+            self.prechecked = False
+        elif not self.prechecked:
+            self.prechecked = True
+        else:
             self.third.set()
             await asyncio.wait_for(self.release.wait(), 30)
-            if process.stdout.is_closing():
-                return
-        await app.project_request(process, q)
 
 
 async def exercise(root, manager, pw, browser, stack, concurrency):

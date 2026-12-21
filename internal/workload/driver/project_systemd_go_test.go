@@ -260,6 +260,28 @@ func shaHex(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
+func TestSystemdInstallConsumesOnlyPrivateUpload(t *testing.T) {
+	ex := newLocalNoPythonExec(t)
+	runner := &systemdProjectRunner{d: &NewSystemdDriver(ex, ex).remoteDriver}
+	dir := t.TempDir()
+	data := []byte("identity")
+	for _, consume := range []bool{true, false} {
+		src, dest := filepath.Join(dir, "source"), filepath.Join(dir, "record")
+		if err := os.WriteFile(src, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.installFile(t.Context(), src, dest, 0600, shaHex(data), consume); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("installed file: %q, %v", got, err)
+		}
+		if _, err := os.Stat(src); consume && !os.IsNotExist(err) || !consume && err != nil {
+			t.Fatalf("consume=%t: source stat: %v", consume, err)
+		}
+	}
+}
+
 func TestParseMountInfoPointsAndBoundary(t *testing.T) {
 	sample := strings.Join([]string{
 		"22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw",

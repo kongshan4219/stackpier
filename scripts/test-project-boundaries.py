@@ -18,7 +18,8 @@ def main():
     defer func() {
         if acquired && gateHook != nil { gateHook(p, name) }
     }()"""),
-                ("p.busy[k] = true", "p.busy[k] = true\n\tacquired = true"),
+                ("p.busy[id], p.busy[label] = true, true",
+                 "p.busy[id], p.busy[label] = true, true\n\tacquired = true"),
             ],
             "history.go": [
                 ("current, err := p.inspect(ctx, name)",

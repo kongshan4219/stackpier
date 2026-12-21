@@ -423,32 +423,33 @@ async def namespace(lab):
 
     await lab.scan("1")
     host = await lab.host("alpha", 3)
-    for i, reason in enumerate(("atomic", "rename_new"), 1):
-        app = await lab.draft(host, i)
-        original = getattr(app.runtime, reason)
-        seen = []
+    app = await lab.draft(host, 1)
+    original = app.runtime.atomic
+    seen = []
 
-        def fault(path, *args, **kwargs):
-            if reason == "atomic" and path.name == "identity.json":
-                seen.append(path)
-                raise OSError("identity failure")
-            if reason == "rename_new":
-                seen.append(path)
-                assert args[0] == app.dir
-                app.dir.mkdir()
-                (app.dir / "foreign").write_bytes(b"owner")
-            return original(path, *args, **kwargs)
+    def fail_identity(path, *args, **kwargs):
+        if path.name == "identity.json":
+            seen.append(path)
+            raise OSError("identity failure")
+        return original(path, *args, **kwargs)
 
-        setattr(app.runtime, reason, fault)
-        try:
-            await lab.action(app, status="failed")
-        finally:
-            setattr(app.runtime, reason, original)
-        assert len(seen) == 1 and not seen[0].exists() and not app.running
-        if reason == "atomic":
-            assert not app.dir.exists()
-        else:
-            assert templates.inventory(app.dir) == {"foreign": b"owner"}
+    app.runtime.atomic = fail_identity
+    try:
+        await lab.action(app, status="failed")
+    finally:
+        app.runtime.atomic = original
+    assert len(seen) == 1 and not seen[0].exists()
+    assert not app.dir.exists() and not app.running
+    app = await lab.draft(host, 2)
+
+    def occupy():
+        app.dir.mkdir()
+        (app.dir / "foreign").write_bytes(b"owner")
+        app.dir.mkdir()
+
+    app.make_root = occupy
+    await lab.action(app, status="failed")
+    assert templates.inventory(app.dir) == {"foreign": b"owner"} and not app.running
     print("471: identity preparation error and last-moment namespace collision preserved destination")
     live = await lab.draft(host, 3)
     await lab.action(live)

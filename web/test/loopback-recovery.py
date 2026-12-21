@@ -52,23 +52,19 @@ class Target(binary.Target):
             self.change_at = None
             self.change()
 
-    async def project_request(self, process, q):
-        self.inject(q["Op"])
-        if q["Op"] == "establish" and self.fault in ("before_move", "after_move"):
-            self.calls.append("establish")
-            if self.fault == "after_move":
-                result = self.runtime.reply(q, self.dir, self.unit)
-                assert result["exists"] and not result["entries"]
-            self.fault = None
-            self.sync_started.set()
-            await asyncio.wait_for(self.allow_sync.wait(), 15)
-            return
-        await super().project_request(process, q)
+    async def before_stop(self):
+        self.inject("pause")
 
     def system(self, action, unit):
         result = super().system(action, unit)
         if action == "stop":
             self.inject("stop")
+            self.stopped_checks = 0
+        elif action == "status" and self.change_at == "sync" and not self.running:
+            # The pause readback precedes the sync precondition check.
+            self.stopped_checks += 1
+            if self.stopped_checks == 2:
+                self.inject("sync")
         return result
 
     def record(self, name):
@@ -344,7 +340,7 @@ async def exercise(root, pw, targets, initial):
         retained = a.project / "data"
         retained.mkdir()
         (retained / "local").write_bytes(b"preserve")
-        a.fault = "lost_remove"
+        a.fault = "lost_keep"
         lost = await run(path, "remove", {"remove_mode": "keep_data"}, failed=True)
         assert a.record("identity") == identity and not a.record("version")
         await api.dispose()
@@ -363,7 +359,7 @@ async def exercise(root, pw, targets, initial):
         assert (await poll("tasks/" + lost["id"]))["status"] == "failed"
         await run(path)
         assert (retained / "local").read_bytes() == b"preserve"
-        a.fault = "lost_remove"
+        a.fault = "lost_keep"
         await run(path, "remove", {"remove_mode": "keep_data"}, failed=True)
         before = contents(a.dir)
         preview = await call(path + "/deploy-preview")
@@ -371,7 +367,7 @@ async def exercise(root, pw, targets, initial):
         assert contents(a.dir) == before and not (await call(path, method="GET"))["uninstalled"]
         await run(path)
         assert (retained / "local").read_bytes() == b"preserve"
-        a.fault = "lost_remove"
+        a.fault = "lost_keep"
         await run(path, "remove", {"remove_mode": "keep_data"}, failed=True)
         await run(path, "remove", {"remove_mode": "full"})
         assert not a.dir.exists()
@@ -386,22 +382,17 @@ async def exercise(root, pw, targets, initial):
                          template_name="demo", desired_state="running", spec_json=dict(executable="app")), want=201)
         path = "workloads/" + new["id"]
         await run(path)
-        a.fault = "lost_remove"
+        a.fault = "lost_keep"
         await run(path, "remove", {"remove_mode": "keep_data"}, failed=True)
         result = await delete_server("servers/" + server_id)
         assert result["status"] == "succeeded" and not a.dir.exists(), result
         print("Server deletion reconciled a lost keep-data receipt")
 
         endpoint = "servers/" + b.record("identity")["server_id"]
-        original = b.project_request
+        async def drop_removal():
+            raise ConnectionAbortedError
 
-        async def drop_removal(process, q):
-            if q["Op"] == "remove":
-                process.exit(1)
-                return
-            await original(process, q)
-
-        b.project_request = drop_removal
+        b.before_stop = drop_removal
         first = await delete_server(endpoint)
         assert first["status"] == "failed" and first["items"][0]["result"] == "unknown"
         assert b.running and b.dir.exists()
@@ -419,7 +410,7 @@ async def exercise(root, pw, targets, initial):
         assert (await call(paths[1], method="GET"))["deployed_version"] == versions[-1]
         assert b.running and contents(b.dir) == before
         print("An empty replacement host cannot acknowledge the original host's removal")
-        # Interrupt before and after the initial atomic directory move.
+        # Interrupt before mkdir and after the identity is installed.
         pending = []
         for target, fault in zip(initial, ("before_move", "after_move")):
             server = await call("servers", dict(name=target.root.name, host=LOOPBACK, port=target.port,
@@ -455,7 +446,7 @@ async def exercise(root, pw, targets, initial):
                 await run(path)
                 target.verify_files(versions[-1])
                 assert target.calls.count("establish") == 1 and not any((target.root / "tmp").iterdir())
-        print("First establishment preserved an unknown binding and resumed a proven atomic move exactly once")
+        print("First establishment preserved an unknown binding and resumed a verified identity exactly once")
         await api.dispose()
 
 

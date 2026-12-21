@@ -40,7 +40,8 @@ func TestCertificateSettingsReplayAndRestart(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"listen_addr":"127.0.0.1:0","master_key":"fixture"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	// Parallel PUTs can leave unused connections in StateNew until shutdown.
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 	key := uuid.NewString()
 	for boot := 0; boot < 2; boot++ {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -88,6 +89,7 @@ func TestCertificateSettingsReplayAndRestart(t *testing.T) {
 				t.Fatalf("request lookup %d %s", st, b)
 			}
 		}
+		client.CloseIdleConnections()
 		cancel()
 		if err := waitRunExit(t, exit); err != nil {
 			t.Fatal(err)

@@ -409,9 +409,14 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
                 after = await logs(path, "smoke-v1")
                 assert after.count("smoke-v1") > before.count("smoke-v1")
                 await action(path, "start")
+                # Avoid racing the ten-second sample schedule during SSH preflight.
+                # Deployment must restore the enabled desired state and emit v2.
+                await action(path, "stop")
             await register(name, 2)
             await action(path, "deploy")
             await logs(path, "smoke-v2")
+            if name == "systemd-timer":
+                await action(path, "stop")
             await action(path, "deploy")
             check = instance + "/project/runtime-proof"
             await ssh[1].run(f"echo retained > {check}", check=True)

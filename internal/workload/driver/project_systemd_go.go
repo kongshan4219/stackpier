@@ -1575,10 +1575,11 @@ func (r *systemdProjectRunner) writeFileAtomic(ctx context.Context, dest string,
 		if err := r.d.uploadFile(ctx, r.target, stageFile, bytes.NewReader(data)); err != nil {
 			return err
 		}
-		defer func() {
+		err := r.installFile(ctx, stageFile, dest, mode, expectedSHA, true)
+		if err != nil {
 			_, _ = r.execLoginSh(ctx, "rm -f -- "+ShellQuote(stageFile))
-		}()
-		return r.installFromStagedPath(ctx, stageFile, dest, mode, expectedSHA)
+		}
+		return err
 	}
 
 	b64 := base64.StdEncoding.EncodeToString(data)
@@ -1601,6 +1602,10 @@ func (r *systemdProjectRunner) writeFileAtomic(ctx context.Context, dest string,
 }
 
 func (r *systemdProjectRunner) installFromStagedPath(ctx context.Context, srcPath, dest string, mode os.FileMode, expectedSHA string) error {
+	return r.installFile(ctx, srcPath, dest, mode, expectedSHA, false)
+}
+
+func (r *systemdProjectRunner) installFile(ctx context.Context, srcPath, dest string, mode os.FileMode, expectedSHA string, consumeUpload bool) error {
 	k, err := r.pathKind(ctx, dest)
 	if err != nil {
 		return err
@@ -1613,10 +1618,16 @@ func (r *systemdProjectRunner) installFromStagedPath(ctx context.Context, srcPat
 		return err
 	}
 	destTmp := path.Join(path.Dir(dest), ".stackpier.tmp."+suffix)
+	// Remove the one-use SFTP copy before publishing. A manager crash after
+	// rename must not leave the upload behind. Shared stage files stay intact.
+	cleanup := ""
+	if consumeUpload {
+		cleanup = "rm -f -- " + ShellQuote(srcPath) + " && "
+	}
 	script := fmt.Sprintf(
-		"install -m %04o -T -- %s %s && got=$(sha256sum -- %s | awk '{print $1}') && [ \"$got\" = %s ] && mv -Tf -- %s %s || { rm -f -- %s; exit 1; }",
+		"install -m %04o -T -- %s %s && got=$(sha256sum -- %s | awk '{print $1}') && [ \"$got\" = %s ] && %smv -Tf -- %s %s || { rm -f -- %s; exit 1; }",
 		mode&0o777, ShellQuote(srcPath), ShellQuote(destTmp),
-		ShellQuote(destTmp), ShellQuote(expectedSHA),
+		ShellQuote(destTmp), ShellQuote(expectedSHA), cleanup,
 		ShellQuote(destTmp), ShellQuote(dest), ShellQuote(destTmp),
 	)
 	res, err := r.execPrivSh(ctx, script)

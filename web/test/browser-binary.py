@@ -14,6 +14,7 @@ import asyncssh
 from playwright.async_api import async_playwright, expect
 from browser_trust_fixture import BACKEND, LOOPBACK, Host, ProbeSSH, backend, template_dir
 from deletion_fixture import open_deletion, submit_deletion
+from systemd_fixture import SystemdHost
 
 
 class BinaryServer(ProbeSSH):
@@ -40,6 +41,7 @@ class Target(Host):
         self.log_started = asyncio.Event()
         self.allow_logs = asyncio.Event()
         self.calls = []
+        self.shell = SystemdHost(self)
         self.fault = None
         spec = importlib.util.spec_from_file_location('remote_project', BACKEND / 'internal/workload/driver/project_remote.py')
         self.runtime = importlib.util.module_from_spec(spec)
@@ -127,6 +129,32 @@ class Target(Host):
         if action in ('disable', 'enable'):
             self.enabled = action == 'enable'
 
+    def make_root(self):
+        self.dir.mkdir()
+
+    async def before_inventory(self):
+        pass
+
+    async def before_stop(self):
+        pass
+
+    async def before_plan(self, plan):
+        pass
+
+    async def after_release(self):
+        pass
+
+    async def verify_file(self, path):
+        if self.fault == 'verify':
+            path.write_bytes(b'broken')
+        elif self.fault == 'late':
+            (self.dir / 'project/bin/new-after-preview').write_bytes(b'new')
+        elif self.fault == 'during_transfer':
+            self.running = True
+        else:
+            return
+        self.fault = None
+
     async def respond(self, process):
         cmd = process.command or ''
         try:
@@ -135,6 +163,8 @@ class Target(Host):
             elif 'OS_PRETTY_NAME=' in cmd:
                 process.stdout.write('OS_PRETTY_NAME=Linux\nARCH=x86_64\nCPU_CORES=2\nMEM_TOTAL_BYTES=1024\n'
                                      'CAP_SUDO=false\nCAP_SYSTEMD=true\nCAP_DOCKER_COMPOSE=false\n')
+            elif cmd.startswith(('LC_ALL=C sh -c ', 'LC_ALL=C sudo -n sh -c ')):
+                return await self.shell.respond(process, cmd)
             elif 'python3 -I -c' in cmd:
                 q = json.loads(await process.stdin.readline())
                 if getattr(self, 'username', 'root') != 'root':
@@ -165,31 +195,12 @@ class Target(Host):
     async def project_request(self, process, q):
         assert q['Identity']['slug'] == self.dir.name
         self.calls.append(q['Op'])
-        if q['Op'] == 'logs' and self.fault == 'hold_logs':
-            self.fault = None
-            self.log_started.set()
-            await asyncio.wait_for(self.allow_logs.wait(), 10)
         if q['Op'] == 'inspect' and self.fault in ('disconnected', 'refresh_offline'):
             if self.fault == 'refresh_offline':
                 self.refresh_failed.set()
             self.fault = 'refresh_offline'
             process.exit(1)
             return
-        if q['Op'] == 'verify' and self.fault == 'late':
-            self.fault = None
-            (self.dir / 'project/bin/new-after-preview').write_bytes(b'new')
-        if q['Op'] == 'verify' and self.fault == 'during_transfer':
-            self.fault = None
-            self.running = True
-        if q['Op'] == 'sync' and self.fault == 'paused_change':
-            self.fault = None
-            (self.dir / 'project/bin/new-after-pause').write_bytes(b'new')
-        if q['Op'] == 'sync' and self.fault == 'hold':
-            self.fault = None
-            self.sync_started.set()
-            await asyncio.wait_for(self.allow_sync.wait(), 12)
-            if process.stdout.is_closing():
-                return
         if q['Op'] == 'sync' and self.fault == 'sync':
             self.fault = None
             original = self.runtime.apply_files
