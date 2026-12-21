@@ -18,18 +18,7 @@ from playwright.async_api import async_playwright, expect
 HERE = Path(__file__).resolve().parent
 PASSWORD = runpy.run_path(str(HERE / "live-lifecycle.py"))["password"]
 LO = "127.0.0.1"
-SCRIPT = (HERE.parents[1] / "internal/certificate/sync/remote_sync.py").read_bytes().decode()
 FILES = ("cert.pem", "chain.pem", "fullchain.pem", "privkey.pem")
-
-
-def safe_command(user):
-    cmd = "python3 -I -c '" + SCRIPT.replace("'", "'\"'\"'") + "'"
-    if user != "root":
-        cmd = (
-            'sudo -n true >/dev/null 2>&1 || { printf \'{"error":"permission_denied"}\\n\'; exit 0; }; exec sudo -n -- '
-            + cmd
-        )
-    return hashlib.sha256(cmd.encode()).hexdigest()
 
 
 async def write(ftp, path, data, mode=0o600):
@@ -69,7 +58,6 @@ async def guest(letter):
                 auth = asyncssh.generate_private_key("ssh-ed25519")
                 await write(ftp, root + "/host", hostkey.export_private_key())
                 await write(ftp, root + "/login.pub", b"restrict " + auth.export_public_key(), 0o644)
-                await write(ftp, root + "/command.sha256", safe_command(user).encode(), 0o644)
                 await ftp.chmod(root, 0o755)
                 cmd = f"cd {root} && exec unshare --mount --propagation private python3 -B m9_guest.py target {user}"
                 async with conn.create_process(cmd) as proc:
