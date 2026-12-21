@@ -37,17 +37,18 @@ func makeTestCertFiles(tag string) (map[string][]byte, map[string]string) {
 type mockCertHost struct {
 	t *testing.T
 
-	sudoAllowed    bool
-	uid            int
-	mountErr       bool
-	extraMounts    []string
-	createLockBusy bool
-	dirLockBusy    bool
-	ancestorBad    string // optional ancestor path to mark as symlink
-	failNextSwitch bool
-	failReadback   bool
-	failRollback   bool
-	stageRemoved   bool
+	sudoAllowed       bool
+	uid               int
+	mountErr          bool
+	extraMounts       []string
+	createLockBusy    bool
+	dirLockBusy       bool
+	ancestorBad       string // optional ancestor path to mark as symlink
+	failNextSwitch    bool
+	dropSwitchReceipt bool
+	failReadback      bool
+	failRollback      bool
+	stageRemoved      bool
 
 	certBaseCreated bool
 	dirExists       bool
@@ -489,6 +490,10 @@ func (m *mockCertHost) handleSwitchCurrent(cmd string) remote.CommandResult {
 		return remote.CommandResult{Stdout: "ERR|switch_failed\n"}
 	}
 	m.currentTarget = target
+	if m.dropSwitchReceipt {
+		m.dropSwitchReceipt = false
+		return remote.CommandResult{ExitCode: 75}
+	}
 	return remote.CommandResult{Stdout: "OK\n"}
 }
 
@@ -835,6 +840,48 @@ func TestGoCertSyncFaultsAndSecurityBoundaries(t *testing.T) {
 		res, err := drv.Sync(t.Context(), target, req1)
 		if err != nil || res.Status != ResultNeedsReview || res.Error != ReasonVerificationFailed {
 			t.Fatalf("first delivery readback failure must be needs_review: res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("dropped_switch_receipt_marks_needs_review_and_reconciles", func(t *testing.T) {
+		host := newMockCertHost(t)
+		drv := newSSHRemoteDriver(host)
+		req1 := baseSyncReq("op-1", "del-1", h1)
+		req1.PrepareUpload = func(context.Context, bool, string, string) (map[string][]byte, bool, error) { return f1, true, nil }
+		req1.AuthorizeSwitch = func(context.Context) (bool, error) { return true, nil }
+		if res, err := drv.Sync(t.Context(), target, req1); err != nil || res.Status != ResultSynced {
+			t.Fatalf("seed failed: res=%+v err=%v", res, err)
+		}
+
+		host.dropSwitchReceipt = true
+		req2 := baseSyncReq("op-2", "del-2", h2)
+		req2.DirectoryIdentity = "dir-id-1"
+		req2.PrepareUpload = func(context.Context, bool, string, string) (map[string][]byte, bool, error) { return f2, true, nil }
+		req2.AuthorizeSwitch = func(context.Context) (bool, error) { return true, nil }
+		res, err := drv.Sync(t.Context(), target, req2)
+		if err != nil || res.Status != ResultNeedsReview || res.Error != ReasonOutcomeUnknown || res.DeliveryID != "del-2" || res.PreviousDeliveryID != "del-1" {
+			t.Fatalf("expected needs_review/outcome_unknown: res=%+v err=%v", res, err)
+		}
+		if host.currentTarget != ".versions/del-2" || len(host.intentRaw) != 0 {
+			t.Fatalf("expected switched target and finished intent: cur=%s intent=%d", host.currentTarget, len(host.intentRaw))
+		}
+
+		recRes, err := drv.Reconcile(t.Context(), target, RemoteReconcileRequest{
+			OperationID:        "op-2",
+			DeliveryID:         "del-2",
+			PreviousDeliveryID: "del-1",
+			ManagerID:          "mgr-1",
+			CertificateID:      "cert-1",
+			ServerID:           "srv-1",
+			ManagedRoot:        "/opt/stackpier",
+			DirectoryName:      "example.com",
+			Directory:          "/opt/stackpier/cert/example.com",
+			DirectoryIdentity:  "dir-id-1",
+			ExpectedHashes:     h2,
+			PreviousHashes:     h1,
+		})
+		if err != nil || recRes.Status != "matched_expected" || recRes.DeliveryID != "del-2" {
+			t.Fatalf("reconcile after dropped switch receipt: res=%+v err=%v", recRes, err)
 		}
 	})
 
