@@ -67,20 +67,14 @@ func (c *Controller) previewPlan(ctx context.Context, p *Plan, action string) (m
 	sizes := map[string]int64{}
 	dests := map[string]int64{"": 0}
 	for _, m := range p.members() {
-		if m.Reason == "" && previous[m.ID] != m.Approved {
-			m.Reason = "approval_required"
-		}
+		// A plan confirmation cannot substitute for template approval.
 		if m.Reason != "" {
-			issue := map[string]any{"member_id": m.ID, "reason": m.Reason}
-			if m.Reason == "approval_required" {
-				warnings = append(warnings, issue)
-				m.Reason = ""
-			} else {
-				blockers = append(blockers, issue)
-				continue
-			}
+			blockers = append(blockers, map[string]any{"member_id": m.ID, "reason": m.Reason})
+			continue
 		}
-		m.Approved = c.approval(p, m)
+		if previous[m.ID] != m.Approved {
+			warnings = append(warnings, map[string]any{"member_id": m.ID, "reason": "approval_required"})
+		}
 		size := m.Source.MaxBytes
 		if size <= 0 {
 			size = c.cfg.BackupLimits.MaxItemBytes
@@ -214,6 +208,9 @@ func (c *Controller) Single(ctx context.Context, id string, preview bool, a Acti
 	view, err := c.previewPlan(ctx, &p, "single")
 	if err != nil || preview {
 		return view, err
+	}
+	if reason := p.Groups[0].Members[0].Reason; reason == "approval_required" || reason == "approval_stale" {
+		return nil, planConflict(reason)
 	}
 	if err = confirmView("single", view, a.Token); err != nil {
 		return nil, err

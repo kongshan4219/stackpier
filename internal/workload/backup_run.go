@@ -203,6 +203,9 @@ func (o *Operations) runBackup(ctx context.Context, e *task.Execution) (task.Exe
 	result.OnCompleteTx = func(ctx context.Context, tx *sql.Tx) error {
 		return completeAttempt(ctx, tx, a.Run.AttemptID, a.stage, a.reason)
 	}
+	if a.reason == "empty_backup" {
+		return result, incompatible(a.reason)
+	}
 	if err != nil {
 		return result, projectConflict(a.reason)
 	}
@@ -416,7 +419,7 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		if !errors.Is(err, sql.ErrNoRows) || a.stage == "indexed" {
 			return projectConflict("result_unknown")
 		}
-		if a.evidence.FailureReason != "" && a.evidence.ArchiveSHA == "" {
+		if a.evidence.FailureReason != "" {
 			return a.ackFailure(ctx)
 		}
 		result, err = a.o.systemd.QueryBackupStatus(ctx, p.ref, a.statusRequest())
@@ -505,6 +508,14 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 			_, _ = a.o.workloads.db.ExecContext(ctx, "UPDATE backup_attempts SET bytes_done=min(bytes_total,bytes_done+?) WHERE id=?", delta, a.Run.AttemptID)
 		})
 	})
+	if backup.IsEmptyBackup(err) {
+		// Persist the terminal rejection before cleanup so a retry only repeats ACK.
+		a.evidence.FailureReason = "empty_backup"
+		if err := a.advance(ctx, "fetching"); err != nil {
+			return err
+		}
+		return a.ackFailure(ctx)
+	}
 	if err != nil {
 		return err
 	}

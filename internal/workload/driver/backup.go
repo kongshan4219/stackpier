@@ -57,7 +57,7 @@ var (
 
 	allowedBackupFailReasons = []string{
 		"export_failed",
-		"empty_output",
+		"empty_backup",
 		"unsafe_entry",
 		"entry_limit",
 		"size_limit",
@@ -401,7 +401,7 @@ fi
 
 entry_count=$(find "$EXPORT_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 if [ -z "$entry_count" ] || [ "$entry_count" -eq 0 ]; then
-  write_fail "empty_output"
+  write_fail "empty_backup"
 fi
 if [ "$entry_count" -gt "$MAX_ENTRIES" ]; then
   write_fail "entry_limit"
@@ -422,7 +422,7 @@ fi
 archive_size=$(stat -c '%%s' -- "$tmp_archive" 2>/dev/null || echo "")
 if [ -z "$archive_size" ] || [ "$archive_size" -le 0 ]; then
   rm -f -- "$tmp_archive"
-  write_fail "empty_output"
+  write_fail "empty_backup"
 fi
 if [ "$archive_size" -gt "$MAX_BYTES" ]; then
   rm -f -- "$tmp_archive"
@@ -597,10 +597,10 @@ func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, 
 	}
 
 	// Launch system-level transient unit (no --wait so SSH disconnect never kills it).
-	// --collect=no retains terminal state until QueryBackupStatus observes it and
-	// AckBackupCleanup explicitly resets the unit.
+	// A successful unit may unload before polling. Query its receipt and leave
+	// failed units available for status checks until AckBackupCleanup.
 	launchCmd := fmt.Sprintf(
-		"systemd-run --unit=%s --collect=no --property=User=%s --property=WorkingDirectory=%s --property=RuntimeMaxSec=%d --property=KillMode=control-group --property=TimeoutStopSec=15 --property=EnvironmentFile=%s -- /bin/sh %s",
+		"systemd-run --unit=%s --property=User=%s --property=WorkingDirectory=%s --property=RuntimeMaxSec=%d --property=KillMode=control-group --property=TimeoutStopSec=15 --property=EnvironmentFile=%s -- /bin/sh %s",
 		ShellQuote(unitName),
 		ShellQuote(req.RunAs),
 		ShellQuote(projectDir),
@@ -1040,7 +1040,7 @@ func (r *systemdProjectRunner) cleanupBackupAttempt(ctx context.Context, backupB
 }
 
 // AckBackupCleanup executes idempotent step 3 cleanup: stops and resets the
-// transient systemd unit (--collect=no), removes env.file, deletes the exact
+// transient systemd unit, removes env.file, deletes the exact
 // per-attempt staging directory (never wildcard/prefix matching), and removes
 // backup/ if empty.
 func (d *SystemdDriver) AckBackupCleanup(ctx context.Context, ref WorkloadRef, req BackupAckRequest) error {

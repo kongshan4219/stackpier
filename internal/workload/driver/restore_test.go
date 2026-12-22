@@ -173,7 +173,10 @@ func TestExecuteRestoreScriptDualIdentityAndCleanup(t *testing.T) {
 				}
 				if strings.Contains(c, "systemd-run") && strings.Contains(c, RestoreSystemdUnitName(req.RestoreID)) {
 					sawLaunch = true
-					for _, want := range []string{"--collect=no", "--property=User=", "--property=RuntimeMaxSec=120", "--property=KillMode=control-group", "--property=EnvironmentFile="} {
+					if strings.Contains(c, "--collect") {
+						t.Errorf("unexpected --collect in launch command: %s", c)
+					}
+					for _, want := range []string{"--property=User=", "--property=RuntimeMaxSec=120", "--property=KillMode=control-group", "--property=EnvironmentFile="} {
 						if !strings.Contains(c, want) {
 							t.Errorf("launch cmd missing %q: %s", want, c)
 						}

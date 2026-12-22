@@ -4,8 +4,14 @@ import { ApiError, makeApi } from "../../src/api";
 import { BackupsPage } from "../../src/backups";
 import { WorkloadsPage } from "../../src/instance-workloads";
 import { ProjectsPage } from "../../src/projects";
-import { mutate, PreviewSummary } from "../../src/backup-common";
+import { describe as describeBackup, mutate, PreviewSummary } from "../../src/backup-common";
 import { mockApi } from "./component-api";
+
+it("区分空备份、尚未审批和审批失效", () => {
+  expect(describeBackup("empty_backup")).toBe("备份输出为空");
+  expect(describeBackup("approval_required")).toBe("需要审批");
+  expect(describeBackup("approval_stale")).toBe("审批已失效，请重新审批");
+});
 
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 const preview = { confirm_token: "ticket", scope: { store_id: "store" }, warnings: [], blockers: [] };

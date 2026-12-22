@@ -22,6 +22,10 @@ func archiveReasonErr(status int, code, msg, reason string) error {
 	return apperr.New(status, code, msg, map[string]any{"reason": reason})
 }
 
+func IsEmptyBackup(err error) bool {
+	return libraryReason(err) == "empty_backup"
+}
+
 func normalizeTarPath(raw string) (string, bool) {
 	if raw == "" || strings.Contains(raw, "\\") || strings.ContainsRune(raw, 0) {
 		return "", false
@@ -289,7 +293,7 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 	}
 
 	if len(entries) == 0 {
-		return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档为空", "empty_output")
+		return nil, incompatibleLibrary("empty_backup")
 	}
 	return entries, nil
 }

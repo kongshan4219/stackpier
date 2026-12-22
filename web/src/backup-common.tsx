@@ -62,7 +62,8 @@ export async function mutate<T = Receipt>(api: Api, path: string, body?: object,
 
 const labels: Record<string, string> = {
   mount_changed: "挂载身份已变化，请核实设备和挂载点。", store_unavailable: "存储不可用，请检查权限与挂载。",
-  insufficient_space: "剩余空间不足", reconciliation_required: "请核对索引和待处理操作", approval_required: "需要重新批准",
+  insufficient_space: "剩余空间不足", reconciliation_required: "请核对索引和待处理操作",
+  approval_required: "需要审批", approval_stale: "审批已失效，请重新审批",
   backup_protected: "手动保护中", backup_in_use: "存在活动引用", source_unavailable: "来源不可用",
   source_unverified: "无法核实发布信息", snapshot_missing: "缺少版本快照",
   unsafe_target: "不安全的恢复目标", result_unknown: "结果未知，请先核实", method_changed: "备份配置已变化",

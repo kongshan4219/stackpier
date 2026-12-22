@@ -20,19 +20,7 @@ func (o *Operations) SetBackupLibrary(lib *backup.Library) {
 		}
 		return o.cfg.MarkBackupUsed(lib.StoreID())
 	}
-	o.workloads.backupCheck = func(ctx context.Context, id string) error {
-		if err := lib.Ready(); err != nil {
-			return err
-		}
-		r, err := lib.Record(ctx, id)
-		if err != nil {
-			return err
-		}
-		if r.Status != "available" || len(r.Objects) == 0 {
-			return incompatible("source_unverified")
-		}
-		return nil
-	}
+	o.workloads.backupLibrary = lib
 }
 
 // recordPublication persists the exact published runtime spec/env/desired state
@@ -125,6 +113,9 @@ func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs
 	}
 	if !st.HasBackupScript {
 		return p, cfg, st, incompatible("script_missing")
+	}
+	if st.Status == "stale" {
+		return p, cfg, st, projectConflict("approval_stale")
 	}
 	if st.Status != "approved" {
 		return p, cfg, st, projectConflict("approval_required")
@@ -299,6 +290,8 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 		switch {
 		case cfgErr != nil || stErr != nil || !cfg.Enabled || !st.HasBackupScript || ref.Target.HostKeyFingerprint == "":
 			plan.Reason = "source_unverified"
+		case st.Status == "stale":
+			plan.Reason = "approval_stale"
 		case cfg.ContainerAccess && w.Type != TypeDockerCompose:
 			plan.Reason = "method_changed"
 		case slices.ContainsFunc(cfg.EnvNames, func(k string) bool { _, ok := w.Env[k]; return !ok }):
@@ -345,7 +338,9 @@ func (o *Operations) BackupOptions(ctx context.Context, id string) (map[string]a
 		data["config"] = cfg
 		data["approval"] = st
 		data["reason"] = "source_unverified"
-		if len(st.Reasons) > 0 {
+		if st.Status == "stale" {
+			data["reason"] = "approval_stale"
+		} else if len(st.Reasons) > 0 {
 			data["reason"] = st.Reasons[0]
 		}
 		return data, nil

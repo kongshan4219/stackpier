@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/config"
@@ -141,7 +142,7 @@ func (f *fakeBackupRunExec) Exec(_ context.Context, _ remote.Target, cmd string)
 			ApprovalDigest: f.approvalDig, ReleaseTask: f.releaseTask,
 			Version: f.version, Revision: f.revision, RunAs: f.runAs,
 			SystemdUnit: driver.BackupSystemdUnitName(f.attemptID),
-			MaxBytes: f.maxBytes, MaxEntries: f.maxEntries,
+			MaxBytes:    f.maxBytes, MaxEntries: f.maxEntries,
 		})
 		return remote.CommandResult{Stdout: string(raw)}, nil
 	case strings.Contains(norm, "cat -- ") && strings.Contains(norm, "receipt.json"):
@@ -549,6 +550,58 @@ func (e *backupRunEnv) runTaskDirectly(t *testing.T, taskID string, resume bool)
 	}
 	_, _ = e.db.Exec("UPDATE tasks SET status=? WHERE id=?", status, taskID)
 	return err
+}
+
+func TestBackupRunEmptyBackup(t *testing.T) {
+	for _, source := range []string{"remote", "ingest", "ingest_ack_retry"} {
+		t.Run(source, func(t *testing.T) {
+			env := setupBackupRunEnv(t, true)
+			f := env.fake
+			if source == "remote" {
+				f.receiptJSON = `{"status":"failed","reason":"empty_backup"}`
+			} else {
+				f.archive, f.archiveSHA = makeBackupRunArchive(t, nil)
+				raw, err := json.Marshal(map[string]any{
+					"status": "sealed", "archive_sha256": f.archiveSHA, "archive_size": len(f.archive),
+					"uncompressed_size": 0, "entry_count": 1,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.receiptJSON = string(raw)
+			}
+			taskID, err := env.ops.EnqueueBackup(t.Context(), env.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantACKs := 1
+			if source == "ingest_ack_retry" {
+				f.ackErr = errors.New("cleanup interrupted")
+				if err := env.runTaskDirectly(t, taskID, false); err == nil {
+					t.Fatal("expected cleanup failure")
+				}
+				f.ackErr = nil
+				f.archive = nil // Any repeated fetch must fail verification.
+				taskID, err = env.ops.ReconcileBackup(t.Context(), env.run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantACKs++
+			}
+			err = env.runTaskDirectly(t, taskID, source == "ingest_ack_retry")
+			var app *apperr.AppError
+			if !errors.As(err, &app) || app.Status != 422 || app.Code != "BACKUP_INCOMPATIBLE" || app.Details.(map[string]any)["reason"] != "empty_backup" {
+				t.Fatalf("unexpected error: %#v", err)
+			}
+			var stage, reason string
+			if err := env.db.QueryRow("SELECT stage,reason FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&stage, &reason); err != nil {
+				t.Fatal(err)
+			}
+			if stage != "failed" || reason != "empty_backup" || f.ackCount != wantACKs || f.launchCount != 1 {
+				t.Fatalf("stage=%s reason=%s ack=%d", stage, reason, f.ackCount)
+			}
+		})
+	}
 }
 
 func TestBackupRunThreeStepHappyPath(t *testing.T) {

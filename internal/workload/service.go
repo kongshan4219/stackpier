@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
@@ -37,7 +38,7 @@ type DraftDirectoryCheck func(ctx context.Context, workloadType string, ref driv
 // Service manages workload configuration persistence, validation, and artifact references.
 type Service struct {
 	backupMark     func() error
-	backupCheck    func(context.Context, string) error
+	backupLibrary  *backup.Library
 	projects       bool
 	templates      *artifact.Projects
 	db             *sql.DB

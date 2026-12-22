@@ -82,6 +82,40 @@ type draftBinding struct {
 	approvalDigest string
 }
 
+func (s *Service) backupCheck(ctx context.Context, id string) error {
+	if s.backupLibrary == nil {
+		return incompatible("source_unverified")
+	}
+	if err := s.backupLibrary.Ready(); err != nil {
+		return err
+	}
+	r, err := s.backupLibrary.Record(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.Status != "available" || len(r.Objects) == 0 {
+		return incompatible("source_unverified")
+	}
+	return nil
+}
+
+func (s *Service) restoreApproval(ctx context.Context, templateID string, version int64, boundDigest *string) (string, error) {
+	st, err := s.backupLibrary.CheckTemplateApproval(ctx, templateID, version)
+	if err != nil {
+		return "", err
+	}
+	if !st.HasRestoreScript {
+		return "", incompatible("restore_script_missing")
+	}
+	if st.Status == "stale" || (st.Status == "approved" && boundDigest != nil && st.SecurityConfigDigest != *boundDigest) {
+		return "", projectConflict("approval_stale")
+	}
+	if st.Status != "approved" {
+		return "", projectConflict("approval_required")
+	}
+	return st.SecurityConfigDigest, nil
+}
+
 func (s *Service) planDraftBinding(ctx context.Context, w Workload, chain []artifact.Version, changed bool) (draftBinding, error) {
 	b := draftBinding{changed: changed, versions: chain}
 	if w.restoreTarget() > 0 && w.InitialBackup.Phase != "" && w.InitialBackup.Phase != "bound" {
@@ -102,10 +136,8 @@ func (s *Service) planDraftBinding(ctx context.Context, w Workload, chain []arti
 	if tmplID != w.TemplateID {
 		return b, incompatible("template_mismatch")
 	}
-	if s.backupCheck != nil {
-		if err = s.backupCheck(ctx, in.BackupID); err != nil {
-			return b, err
-		}
+	if err = s.backupCheck(ctx, in.BackupID); err != nil {
+		return b, err
 	}
 	mode := strings.TrimSpace(in.RestoreMode)
 	if mode == "" {
@@ -128,23 +160,8 @@ func (s *Service) planDraftBinding(ctx context.Context, w Workload, chain []arti
 		b.extractSubdir = in.ExtractSubdir
 		return b, nil
 	}
-	// Script mode requires template snapshot with restore.sh and valid approval.
-	hasRestore := false
-	for _, e := range chain[len(chain)-1].Entries {
-		if e.Path == backup.RestoreScriptFile && e.Type == "file" && e.Mode&0o022 == 0 {
-			hasRestore = true
-			break
-		}
-	}
-	if !hasRestore {
-		return b, incompatible("restore_script_missing")
-	}
-	var approvedDigest string
-	if err := s.db.QueryRowContext(ctx, `SELECT security_config_digest FROM backup_template_approvals WHERE template_id=? AND template_version=? AND has_restore_script=1`, w.TemplateID, in.Target).Scan(&approvedDigest); err != nil {
-		return b, projectConflict("approval_required")
-	}
-	b.approvalDigest = approvedDigest
-	return b, nil
+	b.approvalDigest, err = s.restoreApproval(ctx, w.TemplateID, in.Target, nil)
+	return b, err
 }
 
 func (b draftBinding) save(ctx context.Context, tx *sql.Tx, w Workload, now string) error {
@@ -228,10 +245,12 @@ func (s *Service) restorePreview(ctx context.Context, w Workload, p *syncPlan, s
 	if p.Preview.Target != in.Target {
 		return stalePreview()
 	}
-	if s.backupCheck != nil {
-		if err = s.backupCheck(ctx, in.BackupID); err != nil {
-			return err
-		}
+	if err = s.backupCheck(ctx, in.BackupID); err != nil {
+		return err
+	}
+	if v.RestoreMode == "script" {
+		_, err = s.restoreApproval(ctx, w.TemplateID, in.Target, &v.ApprovalDigest)
+		return err
 	}
 	if v.RestoreMode == "extract" {
 		if !validExtractSubdir(v.ExtractSubdir) {
@@ -265,11 +284,11 @@ func (o *Operations) RestoreOptions(ctx context.Context, id string) (map[string]
 	}
 	candidates := []restoreCandidate{}
 	options := map[string]any{
-		"template_id":           record.TemplateID,
-		"version":               record.Version,
-		"snapshot_available":    false,
-		"candidates":            candidates,
-		"missing_dependencies":  []string{},
+		"template_id":          record.TemplateID,
+		"version":              record.Version,
+		"snapshot_available":   false,
+		"candidates":           candidates,
+		"missing_dependencies": []string{},
 	}
 	if record.Status != "available" || len(record.Objects) == 0 {
 		options["reason"] = "source_unverified"

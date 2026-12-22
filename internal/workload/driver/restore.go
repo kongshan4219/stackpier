@@ -365,7 +365,7 @@ if find "$DATA_DIR" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null | g
 fi
 entry_count=$(find "$DATA_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 if [ -z "$entry_count" ] || [ "$entry_count" -eq 0 ]; then
-  write_result "failed" "empty_output"
+  write_result "failed" "empty_backup"
   exit 1
 fi
 if [ "$entry_count" -gt "$MAX_ENTRIES" ]; then
@@ -549,7 +549,7 @@ func (d *SystemdDriver) ExecuteRestoreScript(ctx context.Context, ref WorkloadRe
 	}
 
 	launchCmd := fmt.Sprintf(
-		"systemd-run --unit=%s --collect=no --property=User=%s --property=WorkingDirectory=%s --property=RuntimeMaxSec=%d --property=KillMode=control-group --property=TimeoutStopSec=15 --property=EnvironmentFile=%s -- /bin/sh %s",
+		"systemd-run --unit=%s --property=User=%s --property=WorkingDirectory=%s --property=RuntimeMaxSec=%d --property=KillMode=control-group --property=TimeoutStopSec=15 --property=EnvironmentFile=%s -- /bin/sh %s",
 		ShellQuote(unitName),
 		ShellQuote(req.RunAs),
 		ShellQuote(projectDir),
@@ -731,7 +731,7 @@ mv -T -- "$STAGE" "$DEST"
 		case 43:
 			return &projectRefused{reason: "unsafe_entry"}
 		case 44:
-			return &projectRefused{reason: "empty_output"}
+			return &projectRefused{reason: "empty_backup"}
 		case 45:
 			return &projectRefused{reason: "entry_limit"}
 		case 46:

@@ -109,15 +109,8 @@ func (r *projectRun) restoreData(ctx context.Context, site driver.Site, v *resto
 		if err != nil {
 			return site, err
 		}
-		st, err := r.o.library.CheckTemplateApproval(ctx, r.w.TemplateID, in.Target)
-		if err != nil {
+		if _, err := r.o.workloads.restoreApproval(ctx, r.w.TemplateID, in.Target, &v.ApprovalDigest); err != nil {
 			return site, err
-		}
-		if !st.HasRestoreScript {
-			return site, incompatible("restore_script_missing")
-		}
-		if st.Status != "approved" || st.SecurityConfigDigest != v.ApprovalDigest {
-			return site, projectConflict("approval_required")
 		}
 		chain, err := r.o.workloads.templates.Chain(ctx, r.w.TemplateID, in.Target, in.Target)
 		if err != nil || len(chain) == 0 {

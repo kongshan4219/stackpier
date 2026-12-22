@@ -826,6 +826,8 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 #### 错误与前端行为
 
+模板版本从未审批时返回 `approval_required`，已有审批因安全配置变化失效时返回 `approval_stale`。单实例备份预览在 `blockers` 中给出原因且不签发确认令牌，提交时返回 `409`。备份任务异步执行，受理后发现空产物时，在 `GET /backup-batches/{id}` 的 `items[].reason` 和对应 `attempts[].reason` 中返回 `empty_backup`。
+
 | 状态 | `error.code` 与 `details.reason` | 处置 |
 | --- | --- | --- |
 | `400`、`401`、`404`、`413` | 沿用参数校验、未授权、资源不存在及超限错误；`env_forbidden` 标记命中高危环境变量黑名单。 | 修正输入、重新认证或缩小上传/归档范围。 |

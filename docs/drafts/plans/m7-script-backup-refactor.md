@@ -86,7 +86,7 @@
   - `internal/workload/driver/backup_remote.py`
   - `internal/workload/driver/backup_remote_test.py`
 - **修改文件**：
-  - `internal/workload/driver/backup.go`：彻底移除 `//go:embed backup_remote.py`、`ExecDuplex` 六步协议与 Python 依赖；改用控制端 Go + SSH/SFTP + 系统级 `systemd-run`（`root` 或 `sudo -n` 发起，`User=<run_as>`、`WorkingDirectory=<STACKPIER_PROJECT_DIR>`、`RuntimeMaxSec=<timeout_sec>`、`KillMode=control-group`、`TimeoutStopSec=15`、`EnvironmentFile=<0600 文件>`、`--collect=no`），实现三类远端能力：
+  - `internal/workload/driver/backup.go`：彻底移除 `//go:embed backup_remote.py`、`ExecDuplex` 六步协议与 Python 依赖；改用控制端 Go + SSH/SFTP + 系统级 `systemd-run`（`root` 或 `sudo -n` 发起，`User=<run_as>`、`WorkingDirectory=<STACKPIER_PROJECT_DIR>`、`RuntimeMaxSec=<timeout_sec>`、`KillMode=control-group`、`TimeoutStopSec=15`、`EnvironmentFile=<0600 文件>`，不传 `--collect`），实现三类远端能力：
     1. `StartAndSealExport`（导出并封存）：预检身份/`release.json`/模板摘要/`backup.sh` 权限/`requires_running`/Timer 互斥/空间 → 写意图与 `0600` 环境文件 → 在 `run_as` 上下文运行 `backup.sh` 并检查导出目录非空、拦截路径穿越/软硬链/设备/FIFO/套接字/超限后打包生成 `archive.tar.gz` 与 `receipt.json`。
     2. `QueryAndFetchExport`（查询与取回）：查询瞬态 unit 状态与 `receipt.json`（`running`/`sealed`/`failed`/`unknown`），`sealed` 时经 SFTP/受控流取回并支持断线续取，不重跑脚本；管理机侧二次全量安全校验（路径穿越、绝对路径、软硬链、特殊文件、大小、解压膨胀、条目数、SHA-256）。
     3. `AckAndCleanupExport`（确认清理）：仅在入库成功（或失败确认进程停止且无封存）后 `systemctl stop/reset-failed` 并删除 `<attempt_id>` 目录与空 `backup/` 父目录。

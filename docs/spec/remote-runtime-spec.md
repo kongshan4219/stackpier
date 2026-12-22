@@ -440,7 +440,7 @@
 备份与恢复脚本均由控制端 Go 通过 SSH 以 `root` 或 `sudo -n` 调用目标机**系统级 `systemd-run`** 启动受管瞬态单元，不依赖 `systemd --user` 或 `lingering`：
 
 - 单元名：备份使用 `stackpier-bk-<attempt_id>.service`，恢复使用 `stackpier-rs-<restore_id>.service`。
-- 核心属性：`--unit=<name>`、`--property=User=<run_as>`、`--property=WorkingDirectory=<STACKPIER_PROJECT_DIR>`、`--property=RuntimeMaxSec=<timeout_sec>`、`--property=KillMode=control-group`、`--property=TimeoutStopSec=15`、`--property=EnvironmentFile=<0600 临时文件>`、`--collect=no`（保留终态供断线查询，由确认清理步骤显式回收）。
+- 核心属性：`--unit=<name>`、`--property=User=<run_as>`、`--property=WorkingDirectory=<STACKPIER_PROJECT_DIR>`、`--property=RuntimeMaxSec=<timeout_sec>`、`--property=KillMode=control-group`、`--property=TimeoutStopSec=15`、`--property=EnvironmentFile=<0600 临时文件>`。不传 `--collect`，保留失败单元供终态查询。成功单元可能已由 systemd 自动回收，查询时结合落盘回执判断结果，确认清理时显式停止并重置残留单元。
 - 导出执行与产物打包均在 **`run_as` 身份上下文**内完成，防止非 `root` 脚本通过软链接诱使高权限进程越权打包。
 - 保障断线存活（SSH 断开不影响正在运行的瞬态单元）与超时整树强杀（`RuntimeMaxSec` + `KillMode=control-group`）。
 - 退出码非 `0` 或 `$STACKPIER_BACKUP_DIR` 为空（没有任何常规文件或目录）一律判定失败拒收。

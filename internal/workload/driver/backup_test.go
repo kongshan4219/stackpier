@@ -274,8 +274,10 @@ func TestStartBackupExportUsesSystemdRunNoPythonAndDualIdentity(t *testing.T) {
 				}
 				if strings.Contains(c, "systemd-run") && strings.Contains(c, "--unit=") {
 					sawLaunch = true
+					if strings.Contains(c, "--collect") {
+						t.Errorf("unexpected --collect in launch command: %s", c)
+					}
 					for _, want := range []string{
-						"--collect=no",
 						"--property=User=",
 						"--property=WorkingDirectory=",
 						"--property=RuntimeMaxSec=120",
@@ -337,7 +339,7 @@ func TestBuildBackupRunnerScriptGuardsUnsafeEntries(t *testing.T) {
 		"-type p",
 		"-type s",
 		"-links +1",
-		"empty_output",
+		"empty_backup",
 		"unsafe_entry",
 		"entry_limit",
 		"size_limit",
@@ -377,7 +379,7 @@ func TestQueryBackupStatusStatesAndEnvRemoval(t *testing.T) {
 	}{
 		{"running", "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n", "", "running", "", false},
 		{"sealed", "LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\n", string(sealedReceipt), "sealed", "", true},
-		{"failed_empty", "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n", `{"status":"failed","reason":"empty_output"}`, "failed", "empty_output", true},
+		{"failed_empty", "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n", `{"status":"failed","reason":"empty_backup"}`, "failed", "empty_backup", true},
 		{"failed_unsafe", "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n", `{"status":"failed","reason":"unsafe_entry"}`, "failed", "unsafe_entry", true},
 		{"timeout_no_receipt", "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=timeout\n", "", "failed", "timeout", true},
 		{"unknown_stopped", "LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\n", "", "unknown", "stopped_no_output", true},

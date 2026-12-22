@@ -103,17 +103,36 @@ func TestBackupOptionsReflectTemplateApprovalAndLimits(t *testing.T) {
 		t.Fatalf("expected unsupported before template config+approval: %v", opts)
 	}
 
+	checkApproval := func(reason string) {
+		t.Helper()
+		options := b.call("GET", path+"/backup-options", "", 200)
+		if options["reason"] != reason {
+			t.Errorf("options reason=%v, want %s", options["reason"], reason)
+		}
+		view := b.call("POST", path+"/backup-preview", "{}", 200)
+		blockers := view["blockers"].([]any)
+		if len(blockers) == 0 || blockers[0].(map[string]any)["reason"] != reason || view["confirm_token"] != nil {
+			t.Errorf("expected blocker %s, got %v", reason, blockers)
+		}
+		failure := b.call("POST", path+"/backups", "{}", 409)
+		if failure["code"] != "CONFLICT" || failure["details"].(map[string]any)["reason"] != reason {
+			t.Errorf("expected %s, got %v", reason, failure)
+		}
+	}
+	b.call("PUT", "project-templates/"+tplID+"/backup-config", `{"revision":0,"enabled":true,"run_as":"root","env_names":[],"timeout_sec":300,"max_bytes":1048576}`, 200)
+	checkApproval("approval_required")
 	b.enableAndApproveTemplate(t, tplID, ver, "root", false, nil)
 	opts = b.call("GET", path+"/backup-options", "", 200)
 	if opts["supported"] != true || opts["source"] == nil {
 		t.Fatalf("expected supported after approval: %v", opts)
 	}
 	// Changing run_as invalidates approval and disables backup-options until re-approved.
-	b.call("PUT", "project-templates/"+tplID+"/backup-config", `{"revision":1,"enabled":true,"run_as":"nobody","env_names":[],"timeout_sec":300,"max_bytes":1048576}`, 200)
+	b.call("PUT", "project-templates/"+tplID+"/backup-config", `{"revision":2,"enabled":true,"run_as":"nobody","env_names":[],"timeout_sec":300,"max_bytes":1048576}`, 200)
 	opts = b.call("GET", path+"/backup-options", "", 200)
 	if opts["supported"] != false {
 		t.Fatalf("expected unsupported after run_as change: %v", opts)
 	}
+	checkApproval("approval_stale")
 	approval := opts["approval"].(map[string]any)
 	if approval["status"] != "stale" {
 		t.Fatalf("expected stale approval status: %v", approval)

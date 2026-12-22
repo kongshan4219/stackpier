@@ -188,7 +188,7 @@ func TestSaveFromArchiveRejectsUnsafeEntries(t *testing.T) {
 			body     string
 			linkname string
 			mode     int64
-		}{{"./", tar.TypeDir, "", "", 0o755}}, 1024 * 1024, "empty_output"},
+		}{{"./", tar.TypeDir, "", "", 0o755}}, 1024 * 1024, "empty_backup"},
 		{"decompression_bomb", []struct {
 			name     string
 			typeflag byte

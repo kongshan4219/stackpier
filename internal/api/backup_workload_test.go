@@ -1,11 +1,15 @@
 package api_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -245,8 +249,57 @@ func (b *binaryAPI) registerBackupAPI() *backup.Library {
 		api.RegisterSystemdRoutes(m, b.rt)
 		api.RegisterBackupWorkloadRoutes(m, b.rt, l)
 		api.RegisterBackupLibraryRoutes(m, l)
+		api.RegisterBackupPlanRoutes(m, backup.NewController(b.db, l, cfg, b.rt.Operations))
 	})
 	return l
+}
+
+func TestM7EmptyBackupResponse(t *testing.T) {
+	b := binaryFixture(t)
+	lib := b.registerBackupAPI()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if err := tar.NewWriter(gz).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec := backup.Record{AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(), ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1}
+	_, err := lib.SaveFromArchive(t.Context(), rec, fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())), int64(buf.Len()), 1<<20, func(w io.Writer) error {
+		_, e := w.Write(buf.Bytes())
+		return e
+	})
+	out := httptest.NewRecorder()
+	api.WriteError(out, err)
+	var response struct {
+		Error struct {
+			Code    string
+			Details struct{ Reason string }
+		}
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil || out.Code != 422 || response.Error.Code != "BACKUP_INCOMPATIBLE" || response.Error.Details.Reason != "empty_backup" {
+		t.Fatalf("unexpected response: %d %s", out.Code, out.Body)
+	}
+
+	// Asynchronous exports expose the same reason on the batch member and attempt.
+	reason := response.Error.Details.Reason
+	itemID := uuid.NewString()
+	if _, err := b.db.Exec(`INSERT INTO backup_batches(id,plan_revision,trigger,status,snapshot_json,created_at) VALUES(?,1,'manual','failed','{}','')`, rec.BatchID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec(`INSERT INTO backup_items(id,batch_id,member_id,workload_id,server_id,status,source_json,reason) VALUES(?,?,'m',?,?,'failed','{}',?)`, itemID, rec.BatchID, rec.WorkloadID, rec.ServerID, reason); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec(`INSERT INTO backup_attempts(id,item_id,seq,created_at,updated_at,run_json,stage,reason) VALUES(?,?,1,'','','{}','failed',?)`, rec.AttemptID, itemID, reason); err != nil {
+		t.Fatal(err)
+	}
+	batch := b.call("GET", "backup-batches/"+rec.BatchID, "", 200)
+	item := batch["items"].([]any)[0].(map[string]any)
+	attempt := item["attempts"].([]any)[0].(map[string]any)
+	if item["reason"] != reason || attempt["reason"] != reason {
+		t.Fatal(batch)
+	}
 }
 
 func TestM7TemplateBackupConfigAndApproval(t *testing.T) {
