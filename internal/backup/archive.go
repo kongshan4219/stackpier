@@ -36,6 +36,9 @@ func archiveName(compression string) string {
 }
 
 func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, members map[string]string) (*Object, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return nil, err
+	}
 	if !libraryUUID(plan) || !libraryUUID(batch) || !libraryUUID(rule.ID) || len(rule.MemberIDs) == 0 || rule.Compression != "gzip" && rule.Compression != "none" {
 		return nil, invalidLibrary("rule")
 	}
@@ -350,6 +353,9 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 }
 
 func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return nil, err
+	}
 	if err := l.Ready(); err != nil {
 		return nil, err
 	}

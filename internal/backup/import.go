@@ -116,6 +116,9 @@ func (l *Library) PreviewImport(ctx context.Context, in ImportInput) (map[string
 
 func importExpiry() string { return time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano) }
 func (l *Library) CreateImport(ctx context.Context, in ImportInput) (ImportSession, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return ImportSession{}, err
+	}
 	scope, err := l.importScope(ctx, in)
 	if err != nil {
 		return ImportSession{}, err
@@ -218,6 +221,9 @@ func (l *Library) lockImport(id string) error {
 
 func (l *Library) Upload(ctx context.Context, id string, index int, body io.Reader) (ImportEntry, error) {
 	var e ImportEntry
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return e, err
+	}
 	if err := l.lockImport(id); err != nil {
 		return e, err
 	}
@@ -298,6 +304,9 @@ func (l *Library) Upload(ctx context.Context, id string, index int, body io.Read
 }
 
 func (l *Library) CommitImport(ctx context.Context, id string) error {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return err
+	}
 	if err := l.lockImport(id); err != nil {
 		return err
 	}

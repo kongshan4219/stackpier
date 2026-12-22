@@ -165,6 +165,9 @@ func (l *Library) recheckIndex(ctx context.Context) error {
 }
 
 func (l *Library) Protect(ctx context.Context, id string, revision int, protected, confirm bool) (*Record, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return nil, err
+	}
 	l.serial.Lock()
 	defer l.serial.Unlock()
 	if err := l.Ready(); err != nil {
@@ -428,6 +431,9 @@ func (l *Library) PreviewDelete(ctx context.Context, id string) (map[string]any,
 }
 
 func (l *Library) Delete(ctx context.Context, id string, revision int, confirm, token string) (string, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return "", err
+	}
 	scope, err := l.deleteScope(ctx, id)
 	if err != nil {
 		return "", err

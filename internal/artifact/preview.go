@@ -59,7 +59,7 @@ func templateBackupImpact(ctx context.Context, q scopeReader, id string) (Backup
 	var scope string
 	err := q.QueryRowContext(ctx, `SELECT
  (SELECT count(*) FROM workload_backups WHERE template_id=?1 AND status<>'deleted'),
- (SELECT count(*) FROM workload_backups WHERE template_id=?1 AND status<>'deleted' AND content_mode='data'),
+ (SELECT count(*) FROM workload_backups WHERE template_id=?1 AND status<>'deleted'),
  (SELECT count(DISTINCT m.plan_id) FROM backup_members m JOIN workloads w ON w.id=m.workload_id JOIN backup_plans p ON p.id=m.plan_id WHERE w.template_id=?1 AND p.deleted_at IS NULL),
  (SELECT count(*) FROM backup_claims c JOIN workloads w ON w.id=c.workload_id WHERE w.template_id=?1),
  (SELECT count(*) FROM backup_restores WHERE template_id=?1 AND phase NOT IN ('consumed','abandoned')),

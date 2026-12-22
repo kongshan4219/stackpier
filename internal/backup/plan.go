@@ -477,6 +477,9 @@ func (c *Controller) mark() error {
 }
 
 func (c *Controller) SavePlan(ctx context.Context, id string, p Plan) (Plan, error) {
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return p, err
+	}
 	var old *Plan
 	if id != "" {
 		orig, err := loadPlan(ctx, c.db, id)

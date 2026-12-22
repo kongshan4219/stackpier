@@ -162,8 +162,16 @@ func (l *Library) bindRoot(ctx context.Context, r *libraryRoot, d config.BackupD
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if id != "" && (dir != r.path || device != v.Device || mount != v.Mount || format != 1) {
-		return changed
+	st, stErr := ReadSystemStatus(ctx, l.db)
+	frozen := stErr == nil && st.Mode == BackupModeFrozenLegacy
+	if id != "" && (dir != r.path || device != v.Device || mount != v.Mount || (format != backupFormatVersionV2 && !(frozen && format == backupFormatVersionV1))) {
+		if id != "" && !frozen && format == backupFormatVersionV1 && dir == r.path && device == v.Device && mount == v.Mount {
+			if _, uerr := l.db.ExecContext(ctx, `UPDATE backup_system_state SET mode=?, legacy_detected_at=? WHERE id=1`, BackupModeFrozenLegacy, libraryNow()); uerr == nil {
+				frozen = true
+			}
+		} else {
+			return changed
+		}
 	}
 	if d.ID == "" {
 		marker, e := l.cfg.BackupStoreID()
@@ -183,7 +191,11 @@ func (l *Library) bindRoot(ctx context.Context, r *libraryRoot, d config.BackupD
 		return unavailable
 	}
 	r.lock = lock
-	r.FormatVersion, r.MountPoint, r.Device, r.Identity = 1, v.Mount, v.Device, v.Identity
+	targetFormat := backupFormatVersionV2
+	if frozen && format == backupFormatVersionV1 {
+		targetFormat = backupFormatVersionV1
+	}
+	r.FormatVersion, r.MountPoint, r.Device, r.Identity = targetFormat, v.Mount, v.Device, v.Identity
 	raw, err := readPrivate(r.path, "store.json", 4096)
 	if os.IsNotExist(err) && id == "" {
 		entries, e := os.ReadDir(r.path)
@@ -203,6 +215,23 @@ func (l *Library) bindRoot(ctx context.Context, r *libraryRoot, d config.BackupD
 	if json.Unmarshal(raw, &m) != nil || !libraryUUID(m.ID) || id != "" && id != m.ID {
 		return changed
 	}
+	if m.FormatVersion == backupFormatVersionV1 && r.FormatVersion == backupFormatVersionV2 {
+		// Upgrade an empty v1 store cleanly; otherwise enter frozen_legacy to
+		// protect existing archives from silent reuse or deletion.
+		jDir := filepath.Join(r.path, "journal")
+		jEntries, jErr := os.ReadDir(jDir)
+		if jErr == nil && len(jEntries) == 0 && d.ID == "" && id == "" {
+			m.FormatVersion = backupFormatVersionV2
+			raw, err = json.Marshal(m)
+			if err != nil || replacePrivate(r.path, "store.json", raw) != nil {
+				return changed
+			}
+		} else {
+			if _, uerr := l.db.ExecContext(ctx, `UPDATE backup_system_state SET mode=?, legacy_detected_at=? WHERE id=1`, BackupModeFrozenLegacy, libraryNow()); uerr == nil {
+				r.FormatVersion = backupFormatVersionV1
+			}
+		}
+	}
 	r.ID = m.ID
 	if r.rootIdentity != m {
 		return changed
@@ -216,8 +245,8 @@ func (l *Library) bindRoot(ctx context.Context, r *libraryRoot, d config.BackupD
 			return unavailable
 		}
 	}
-	_, err = l.db.ExecContext(ctx, `INSERT INTO backup_stores(id,role,destination_id,root,device,mount_point,format_version) VALUES(?,?,?,?,?,?,1)
- ON CONFLICT(id) DO NOTHING`, r.ID, d.Kind, d.ID, r.path, r.Device, r.MountPoint)
+	_, err = l.db.ExecContext(ctx, `INSERT INTO backup_stores(id,role,destination_id,root,device,mount_point,format_version) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(id) DO NOTHING`, r.ID, d.Kind, d.ID, r.path, r.Device, r.MountPoint, r.FormatVersion)
 	return err
 }
 

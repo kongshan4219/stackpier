@@ -11,6 +11,9 @@ import (
 )
 
 func (c *Controller) RetryBatch(ctx context.Context, id string, preview bool, a Action) (any, error) {
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return nil, err
+	}
 	b, err := c.Batch(ctx, id)
 	if err != nil {
 		return nil, err

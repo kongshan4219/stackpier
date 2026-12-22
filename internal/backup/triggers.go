@@ -190,6 +190,11 @@ func (c *Controller) PlanAction(ctx context.Context, id, action string, a Action
 	if err = confirmView(action, view, a.Token); err != nil {
 		return nil, err
 	}
+	if action != "preview" && action != "disable" && action != "delete" {
+		if err = EnsureActiveV2(ctx, c.db); err != nil {
+			return nil, err
+		}
+	}
 	switch action {
 	case "enable":
 		reset := !p.Enabled
@@ -207,6 +212,9 @@ func (c *Controller) PlanAction(ctx context.Context, id, action string, a Action
 }
 
 func (c *Controller) Single(ctx context.Context, id string, preview bool, a Action) (any, error) {
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return nil, err
+	}
 	if a.Method == "" || a.Mode != "data" && a.Mode != "disaster" {
 		return nil, planInvalid("method_id/content_mode")
 	}

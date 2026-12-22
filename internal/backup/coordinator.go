@@ -281,6 +281,9 @@ func (c *Controller) tick(ctx context.Context) error {
 		}
 		defer leave()
 	}
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return nil
+	}
 	if err := c.lib.Ready(); err != nil {
 		return err
 	}

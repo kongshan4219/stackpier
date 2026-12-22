@@ -41,6 +41,9 @@ func (l *Library) Journal(ctx context.Context, op, stage, workload, server strin
 	if !libraryUUID(op) || !libraryUUID(workload) || !libraryUUID(server) {
 		return invalidLibrary("operation_id")
 	}
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return err
+	}
 	l.serial.Lock()
 	defer l.serial.Unlock()
 	if err := l.Ready(); err != nil {
@@ -139,6 +142,17 @@ func (l *Library) applyEntry(ctx context.Context, j journalEntry, digest string,
 			// Clearing the outbox and advancing the journal cursor must be a
 			// single commit. A restored database can predate the outbox row.
 			_, err = tx.ExecContext(ctx, `DELETE FROM backup_abandonments WHERE operation_id=? AND workload_id=? AND server_id=?`, j.OperationID, j.WorkloadID, j.ServerID)
+		}
+	case "switched_v2":
+		if replay {
+			for _, table := range legacyMetadataTables {
+				if _, err = tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+					return err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE backup_stores SET format_version=?`, backupFormatVersionV2); err == nil {
+				_, err = tx.ExecContext(ctx, `UPDATE backup_system_state SET mode=?, switched_at=? WHERE id=1`, BackupModeV2Active, j.CreatedAt)
+			}
 		}
 	case "publish_intended", "delete_intended", "aborted":
 	default:
@@ -286,9 +300,16 @@ func (l *Library) replay(ctx context.Context, confirmed bool) error {
 		return blocked
 	}
 	if len(lag) > 0 {
+		hasSwitch := false
+		for _, j := range lag {
+			if j.Stage == "switched_v2" {
+				hasSwitch = true
+				break
+			}
+		}
 		// A single unindexed append is a normal crash window. More than that
 		// implies that SQLite has fallen behind the external operation history.
-		if len(lag) > 1 && status != "needs_review" {
+		if len(lag) > 1 && !hasSwitch && status != "needs_review" {
 			status = "needs_review"
 			if _, err = l.db.ExecContext(ctx, `UPDATE backup_stores SET status='needs_review' WHERE id=?`, l.primary.ID); err != nil {
 				return err
@@ -425,6 +446,9 @@ func sameJournalObject(a, b journalEntry) bool {
 }
 
 func (l *Library) publish(ctx context.Context, root *libraryRoot, op string, o Object, r *Record) error {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return err
+	}
 	l.serial.Lock()
 	defer l.serial.Unlock()
 	if err := l.Ready(); err != nil {

@@ -65,6 +65,9 @@ func (l *Library) validatePayload(r Record, data, deployment []Entry, declared b
 }
 
 func (l *Library) Save(ctx context.Context, r Record, data, deployment []Entry, fetch func(string, int, io.Writer) error) (*Record, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return nil, err
+	}
 	if err := l.Ready(); err != nil {
 		return nil, err
 	}

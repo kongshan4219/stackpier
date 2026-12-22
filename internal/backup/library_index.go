@@ -21,9 +21,9 @@ func indexPublication(ctx context.Context, tx *sql.Tx, j journalEntry) error {
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO workload_backups(id,attempt_id,source_kind,workload_id,server_id,template_id,version,deployed_revision,method_id,format,format_version,plan_id,batch_id,content_mode,data_at,source_verified,saved_at,manifest_digest,size_bytes,status,verified_at,metadata_json)
-  VALUES(?,nullif(?,''),?,nullif(?,''),nullif(?,''),?,?,?,?,?,?,nullif(?,''),nullif(?,''),?,?,?,?,?,?,'available',?,?) ON CONFLICT(id) DO NOTHING`,
-			r.ID, r.AttemptID, r.SourceKind, r.WorkloadID, r.ServerID, r.TemplateID, r.Version, r.DeployedRevision, r.MethodID, r.FormatID, r.FormatVersion, r.PlanID, r.BatchID, r.ContentMode, libraryTimestamp(r.DataAt), r.SourceVerified, libraryTimestamp(&r.SavedAt), r.ManifestDigest, r.SizeBytes, j.CreatedAt, string(raw))
+		_, err = tx.ExecContext(ctx, `INSERT INTO workload_backups(id,attempt_id,source_kind,workload_id,server_id,template_id,version,deployed_revision,plan_id,batch_id,data_at,source_verified,saved_at,manifest_digest,archive_digest,size_bytes,entry_count,status,verified_at,metadata_json)
+  VALUES(?,nullif(?,''),?,nullif(?,''),nullif(?,''),?,?,?,nullif(?,''),nullif(?,''),?,?,?,?,?,?,?,'available',?,?) ON CONFLICT(id) DO NOTHING`,
+			r.ID, r.AttemptID, r.SourceKind, r.WorkloadID, r.ServerID, r.TemplateID, r.Version, r.DeployedRevision, r.PlanID, r.BatchID, libraryTimestamp(r.DataAt), r.SourceVerified, libraryTimestamp(&r.SavedAt), r.ManifestDigest, "", r.SizeBytes, 0, j.CreatedAt, string(raw))
 		if err != nil {
 			return err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -114,6 +115,32 @@ func removePrivate(root, rel string) error {
 func writePrivate(dir, rel string, data []byte) error {
 	_, err := writeStream(context.Background(), dir, rel, Entry{Size: int64(len(data))}, func(w io.Writer) error { _, e := w.Write(data); return e }, nil)
 	return err
+}
+
+// replacePrivate atomically writes and replaces an existing metadata file
+// (such as store.json during explicit v2 switch).
+func replacePrivate(dir, rel string, data []byte) error {
+	target, err := privatePath(dir, rel)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(target), ".replace-"+uuid.NewString())
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, wErr := f.Write(data)
+	sErr := f.Sync()
+	cErr := f.Close()
+	if err = errors.Join(wErr, sErr, cErr); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err = os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return syncPrivateDir(filepath.Dir(target))
 }
 
 type exactWriter struct {
