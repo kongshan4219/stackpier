@@ -95,22 +95,24 @@ func TestBackupRouteIdempotency(t *testing.T) {
 		paths    []string
 	}{
 		{"POST", true, []string{
+			"backup-system/switch-v2",
 			"backup-storage/reconcile", "backup-imports", "backup-imports/i/commit",
 			"backup-plans", "backup-plans/p/enable", "backup-plans/p/disable", "backup-plans/p/run", "backup-plans/p/delete", "backup-plans/p/cleanup",
 			"backup-batches/b/cancel", "backup-batches/b/retry", "backup-attempts/a/reconcile", "backup-attempts/a/resolve",
-			"workload-backups/b/verify", "workload-backups/b/download", "workload-backups/b/delete", "workload-backups/b/recover-template",
-			"workloads/w/backups", "workloads/w/restore/verification", "workloads/w/restore/reconcile", "workloads/w/restore/cleanup",
-			"project-templates/t/backup-definition/enable",
+			"workload-backups/b/verify", "workload-backups/b/download", "workload-backups/b/delete",
+			"workloads/w/backups", "workloads/w/restore/verification", "workloads/w/restore/reconcile",
+			"project-templates/t/versions/1/backup-approval",
 		}},
-		{"PUT", true, []string{"backup-plans/p", "workload-backups/b/protection"}},
+		{"PUT", true, []string{"backup-plans/p", "workload-backups/b/protection", "project-templates/t/backup-config"}},
 		{"DELETE", true, []string{"backup-imports/i"}},
-		{"GET", false, []string{"backup-plans", "backup-imports/i", "workload-backups/b", "workloads/w/restore"}},
+		{"GET", false, []string{"backup-system/status", "backup-plans", "backup-imports/i", "workload-backups/b", "workloads/w/restore", "project-templates/t/backup-config"}},
 		{"PUT", false, []string{"backup-imports/i/files/0"}},
 		{"POST", false, []string{
+			"backup-system/switch-v2/preview",
 			"backup-storage/reconcile-preview", "backup-imports/preview", "backup-plans/p/preview", "backup-plans/p/cleanup-preview",
-			"backup-batches/b/retry-preview", "backup-attempts/a/resolve-preview", "workload-backups/b/template-preview",
+			"backup-batches/b/retry-preview", "backup-attempts/a/resolve-preview",
 			"workload-backups/b/download-preview", "workload-backups/b/delete-preview", "workloads/w/backup-preview",
-			"workloads/w/restore/cleanup-preview", "workloads/w/remove-preview", "project-templates/t/backup-definition/preview",
+			"workloads/w/remove-preview", "project-templates/t/versions/1/backup-approval/preview",
 		}},
 	} {
 		for _, path := range group.paths {
@@ -138,9 +140,9 @@ func TestM7RequiresAuthenticationBeforeRequestAdmission(t *testing.T) {
 		RegisterBackupPlanRoutes(mux, &backup.Controller{})
 	})
 	for method, routes := range map[string][]string{
-		"GET":    {"backup-requests/k", "backup-storage", "backup-operations/o", "backup-plans", "backup-batches", "workloads/w/backup-options", "workload-backups/b", "workload-backups/b/events", "workload-backups/b/restore-options", "project-templates/t/versions/1/backup-definition", "backup-imports/u"},
-		"POST":   {"backup-storage/reconcile", "backup-plans/p/run", "backup-plans/p/cleanup", "backup-batches/b/retry", "backup-attempts/a/reconcile", "backup-attempts/a/resolve", "workloads/w/backups", "workloads/w/restore/cleanup", "workload-backups/b/download", "workload-backups/b/delete", "workload-backups/b/recover-template", "backup-imports", "backup-imports/u/commit"},
-		"PUT":    {"workload-backups/b/protection", "backup-imports/u/files/0"},
+		"GET":    {"backup-system/status", "backup-requests/k", "backup-storage", "backup-operations/o", "backup-plans", "backup-batches", "workloads/w/backup-options", "workload-backups/b", "workload-backups/b/events", "workload-backups/b/restore-options", "project-templates/t/backup-config", "backup-imports/u"},
+		"POST":   {"backup-system/switch-v2", "backup-storage/reconcile", "backup-plans/p/run", "backup-plans/p/cleanup", "backup-batches/b/retry", "backup-attempts/a/reconcile", "backup-attempts/a/resolve", "workloads/w/backups", "workloads/w/restore/verification", "workloads/w/restore/reconcile", "workload-backups/b/download", "workload-backups/b/delete", "backup-imports", "backup-imports/u/commit", "project-templates/t/versions/1/backup-approval"},
+		"PUT":    {"workload-backups/b/protection", "backup-imports/u/files/0", "project-templates/t/backup-config"},
 		"DELETE": {"backup-imports/u"},
 	} {
 		for _, route := range routes {

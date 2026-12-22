@@ -95,7 +95,7 @@ func (o *Operations) VerifyRestore(ctx context.Context, id string, in Verificati
 		in.Checks[i] = task.RedactString(key, secrets...)
 	}
 	in.Note = task.RedactString(in.Note, secrets...)
-	raw, _ := json.Marshal(in)
+	raw, _ := json.Marshal(in.Checks)
 	state := "failed"
 	if *in.Passed {
 		state = "passed"

@@ -49,7 +49,7 @@ func TestLibraryAPIStreamingAndAudit(t *testing.T) {
 	call("GET", "backup-storage", "", 200)
 	call("GET", "workload-backups?limit=0", "", 400)
 	call("GET", "workload-backups?limit=1", "", 200)
-	r, err := l.Save(ctx, backup.Record{AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(), ServerID: uuid.NewString(), TemplateID: uuid.NewString(), MethodID: "full", FormatID: "mysql-full-sql", FormatVersion: 1, Version: 1}, []backup.Entry{{Type: "file", Path: "all_databases.sql", Size: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}, nil, func(section string, index int, w io.Writer) error { _, err := io.WriteString(w, "abc"); return err })
+	r, err := l.Save(ctx, backup.Record{AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(), ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1}, []backup.Entry{{Type: "file", Path: "all_databases.sql", Size: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}, func(section string, index int, w io.Writer) error { _, err := io.WriteString(w, "abc"); return err })
 	if err != nil {
 		t.Fatal(err)
 	}

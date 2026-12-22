@@ -62,7 +62,7 @@ func requiresKey(r *http.Request) bool {
 	}
 	return strings.HasPrefix(path, "backup-") || strings.HasPrefix(path, "workload-backups/") ||
 		strings.HasPrefix(path, "workloads/") && (strings.Contains(path, "/restore/") || strings.HasSuffix(path, "/backups")) ||
-		strings.HasPrefix(path, "project-templates/") && strings.HasSuffix(path, "/backup-definition/enable")
+		strings.HasPrefix(path, "project-templates/") && (strings.HasSuffix(path, "/backup-config") || strings.HasSuffix(path, "/backup-approval"))
 }
 
 type acceptedResponse struct {

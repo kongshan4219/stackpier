@@ -97,7 +97,8 @@ func TestM6StartupStorageMatrix(t *testing.T) {
 						var gen string
 						var version int
 						check(db.QueryRow("SELECT format_generation,schema_version FROM stackpier_metadata").Scan(&gen, &version))
-						if gen != "M6" || version != 8 {
+						if gen != "M6" || version != 9 {
+							_ = db.Close()
 							t.Fatal(gen, version)
 						}
 						if i == 0 {

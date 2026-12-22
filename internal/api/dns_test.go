@@ -107,13 +107,13 @@ func TestDNSHTTPRoutesAuthAndLifecycle(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	// Verify schema version stays unchanged (M9 = 8) and no DNS cache table exists.
+	// Verify schema version matches current M7 v2 schema (9) and no DNS cache table exists.
 	var schemaVersion int
 	if err := db.QueryRowContext(t.Context(), `SELECT schema_version FROM stackpier_metadata WHERE id=1`).Scan(&schemaVersion); err != nil {
 		t.Fatal(err)
 	}
-	if schemaVersion != 8 {
-		t.Fatalf("expected schema_version 8, got %d", schemaVersion)
+	if schemaVersion != 9 {
+		t.Fatalf("expected schema_version 9, got %d", schemaVersion)
 	}
 
 	fake := newAPIFakeCF()
