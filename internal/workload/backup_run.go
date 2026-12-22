@@ -170,6 +170,11 @@ func completeAttempt(ctx context.Context, tx *sql.Tx, id, stage, reason string) 
 	if _, err := tx.ExecContext(ctx, "UPDATE backup_attempts SET stage=?,reason=?,updated_at=? WHERE id=?", stage, reason, time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
 		return err
 	}
+	if stage == "acknowledged" {
+		if _, err := tx.ExecContext(ctx, `UPDATE backup_items SET reason='' WHERE id=(SELECT item_id FROM backup_attempts WHERE id=?) AND status='succeeded' AND reason='cleanup_pending'`, id); err != nil {
+			return err
+		}
+	}
 	if stage == "failed" || stage == "acknowledged" {
 		_, err := tx.ExecContext(ctx, "DELETE FROM backup_claims WHERE operation_id=?", id)
 		return err

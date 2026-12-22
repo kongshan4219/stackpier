@@ -94,10 +94,19 @@ func (c *Controller) afterFailed(ctx context.Context, b Batch, i *Item, a Attemp
 }
 
 func (c *Controller) refreshItem(ctx context.Context, b Batch, i *Item) error {
-	if len(i.Attempts) == 0 || terminal(i.Status) || i.Status == "waiting" {
+	if len(i.Attempts) == 0 || i.Status == "waiting" {
 		return nil
 	}
 	a := i.Attempts[len(i.Attempts)-1]
+	if i.Status == "succeeded" {
+		if i.Reason == "cleanup_pending" && a.Stage == "acknowledged" && a.TaskStatus != "pending" && a.TaskStatus != "running" {
+			return c.updateItem(ctx, i, "succeeded", "", "", i.BackupID)
+		}
+		return nil
+	}
+	if terminal(i.Status) {
+		return nil
+	}
 	if a.TaskStatus == "pending" || a.TaskStatus == "running" {
 		if i.Status != "running" && a.TaskStatus == "running" {
 			return c.updateItem(ctx, i, "running", "", "", "")
@@ -105,7 +114,7 @@ func (c *Controller) refreshItem(ctx context.Context, b Batch, i *Item) error {
 		return nil
 	}
 	if a.available != "" && (a.Stage == "acknowledged" || a.Stage == "indexed") {
-		return c.updateItem(ctx, i, "succeeded", a.Reason, "", a.available)
+		return c.markItemSucceeded(ctx, i, a)
 	}
 	if a.Stage == "failed" {
 		return c.afterFailed(ctx, b, i, a, len(i.Attempts))

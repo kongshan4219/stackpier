@@ -204,3 +204,100 @@ func TestRetryPinsPriorDependencyUntilTerminal(t *testing.T) {
 		t.Fatal("evidence leaked after terminal retry", err)
 	}
 }
+
+func TestIndexedCleanupPendingClearedAfterAckReconcile(t *testing.T) {
+	setupDispatched := func(t *testing.T) (*Controller, *testRunner, Plan, string, Run, *Record) {
+		t.Helper()
+		c, runner, p, now := planFixture(t)
+		ctx := t.Context()
+		first, srvID := uuid.NewString(), uuid.NewString()
+		runner.sources[first] = Source{WorkloadID: first, ServerID: srvID, ApprovalDigest: "first", MaxBytes: 100}
+		p.Groups[0].Members[0].WorkloadID = first
+		p, err := c.SavePlan(ctx, p.ID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = approvePlan(t, c, p)
+		*now = now.Add(time.Hour)
+		if err := c.due(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		if err := c.db.QueryRow("SELECT id FROM backup_batches").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.advance(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if len(runner.queued) != 1 {
+			t.Fatalf("expected 1 queued attempt, got %d", len(runner.queued))
+		}
+		original := runner.queued[0]
+		rec := sampleSource(p.ID, id, first)
+		rec.AttemptID = original.AttemptID
+		rec.ServerID = srvID
+		saved, err := sampleSave(ctx, c.lib, rec, "payload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, runner, p, id, original, saved
+	}
+
+	t.Run("inflight_refresh_sync", func(t *testing.T) {
+		c, _, _, id, original, saved := setupDispatched(t)
+		ctx := t.Context()
+		if _, err := c.db.Exec(`UPDATE backup_attempts SET stage='indexed', reason='cleanup_pending' WHERE id=?`, original.AttemptID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.advance(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		b, err := c.Batch(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Items[0].Status != "succeeded" || b.Items[0].Reason != "cleanup_pending" || b.Items[0].BackupID != saved.ID || b.Items[0].Attempts[0].Stage != "indexed" {
+			t.Fatalf("unexpected indexed item state: %+v", b.Items[0])
+		}
+		if _, err := c.db.Exec(`UPDATE backup_attempts SET stage='acknowledged', reason='' WHERE id=?`, original.AttemptID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.advance(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		b, err = c.Batch(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Items[0].Status != "succeeded" || b.Items[0].Reason != "" || b.Items[0].BackupID != saved.ID || b.Items[0].Attempts[0].Stage != "acknowledged" || b.Items[0].Attempts[0].Reason != "" {
+			t.Fatalf("expected cleanup_pending cleared after ACK, got %+v", b.Items[0])
+		}
+	})
+
+	t.Run("stale_snapshot_race", func(t *testing.T) {
+		c, _, _, id, original, saved := setupDispatched(t)
+		ctx := t.Context()
+		if _, err := c.db.Exec(`UPDATE backup_attempts SET stage='acknowledged', reason='' WHERE id=?`, original.AttemptID); err != nil {
+			t.Fatal(err)
+		}
+		b, err := c.Batch(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := b.Items[0]
+		item.Attempts = []Attempt{{ID: original.AttemptID, Stage: "indexed", Reason: "cleanup_pending", available: saved.ID}}
+		if err := c.refreshItem(ctx, b, &item); err != nil {
+			t.Fatal(err)
+		}
+		if item.Status != "succeeded" || item.Reason != "" {
+			t.Fatalf("expected stale snapshot refresh to clear cleanup_pending, got %+v", item)
+		}
+		b, err = c.Batch(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Items[0].Status != "succeeded" || b.Items[0].Reason != "" {
+			t.Fatalf("expected persisted item reason to be empty, got %+v", b.Items[0])
+		}
+	})
+}

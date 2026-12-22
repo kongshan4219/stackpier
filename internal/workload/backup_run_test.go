@@ -714,6 +714,65 @@ func TestBackupRunCleanupFailureDoesNotRollbackAndRetriesAckOnly(t *testing.T) {
 	}
 }
 
+func TestBackupRunCleanupReconcileClearsItemReason(t *testing.T) {
+	env := setupBackupRunEnv(t, true)
+	ctrl := backup.NewController(env.db, env.lib, env.cfg, env.ops)
+	ctx := context.Background()
+	env.fake.ackErr = errors.New("temporary cleanup failure")
+
+	task1, err := env.ops.EnqueueBackup(ctx, env.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.runTaskDirectly(t, task1, false); err == nil {
+		t.Fatalf("expected cleanup error")
+	}
+	var bkID, stage, reason string
+	if err := env.db.QueryRow("SELECT id FROM workload_backups WHERE attempt_id=? AND status='available'", env.run.AttemptID).Scan(&bkID); err != nil || bkID == "" {
+		t.Fatalf("expected committed backup record, err=%v", err)
+	}
+	if err := env.db.QueryRow("SELECT stage, reason FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&stage, &reason); err != nil || stage != "indexed" || reason != "cleanup_pending" {
+		t.Fatalf("expected stage=indexed reason=cleanup_pending, got stage=%q reason=%q err=%v", stage, reason, err)
+	}
+
+	// Simulate the terminal batch/item state produced by Controller after cleanup failure.
+	if _, err := env.db.Exec(`UPDATE backup_items SET status='succeeded', reason='cleanup_pending', backup_id=? WHERE id=?`, bkID, env.run.ItemID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(`UPDATE backup_batches SET status='succeeded' WHERE id=?`, env.run.BatchID); err != nil {
+		t.Fatal(err)
+	}
+	b, err := ctrl.Batch(ctx, env.run.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Items[0].Status != "succeeded" || b.Items[0].Reason != "cleanup_pending" || b.Items[0].Attempts[0].Stage != "indexed" || b.Items[0].Attempts[0].Reason != "cleanup_pending" {
+		t.Fatalf("unexpected pre-reconcile batch item: %+v", b.Items[0])
+	}
+
+	env.fake.ackErr = nil
+	actRes, err := ctrl.AttemptAction(ctx, env.run.AttemptID, "reconcile", backup.Action{})
+	if err != nil {
+		t.Fatalf("AttemptAction reconcile failed: %v", err)
+	}
+	task2 := actRes.(map[string]string)["task_id"]
+	if err := env.runTaskDirectly(t, task2, true); err != nil {
+		t.Fatalf("reconcile cleanup failed: %v", err)
+	}
+
+	b, err = ctrl.Batch(ctx, env.run.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.fake.launchCount != 1 || env.fake.ackCount != 2 {
+		t.Fatalf("launchCount=%d ackCount=%d", env.fake.launchCount, env.fake.ackCount)
+	}
+	item := b.Items[0]
+	if item.Status != "succeeded" || item.Reason != "" || item.BackupID != bkID || item.Attempts[0].Stage != "acknowledged" || item.Attempts[0].Reason != "" {
+		t.Fatalf("expected item reason cleared after reconcile ACK, got %+v", item)
+	}
+}
+
 func TestBackupRunBlockedWhenUnapprovedOrFrozen(t *testing.T) {
 	ctx := context.Background()
 	envUnapproved := setupBackupRunEnv(t, false)

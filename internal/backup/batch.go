@@ -2,7 +2,9 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -224,6 +226,29 @@ func (c *Controller) updateItem(ctx context.Context, i *Item, status, reason, bl
 		return fmt.Errorf("backup item changed")
 	}
 	i.Status, i.Reason, i.BlockedBy, i.BackupID = status, reason, blockedBy, backupID
+	return nil
+}
+
+func (c *Controller) markItemSucceeded(ctx context.Context, i *Item, a Attempt) error {
+	reason := a.Reason
+	if a.Stage == "acknowledged" {
+		reason = ""
+	}
+	var finalReason string
+	err := c.db.QueryRowContext(ctx, `UPDATE backup_items
+		SET status='succeeded',
+		    reason=CASE WHEN ?='cleanup_pending' AND EXISTS(SELECT 1 FROM backup_attempts WHERE id=? AND stage='acknowledged') THEN '' ELSE ? END,
+		    blocked_by='',
+		    backup_id=NULLIF(?,'')
+		WHERE id=? AND status=?
+		RETURNING reason`, reason, a.ID, reason, a.available, i.ID, i.Status).Scan(&finalReason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("backup item changed")
+	}
+	if err != nil {
+		return err
+	}
+	i.Status, i.Reason, i.BlockedBy, i.BackupID = "succeeded", finalReason, "", a.available
 	return nil
 }
 
