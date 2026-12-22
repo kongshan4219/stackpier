@@ -34,7 +34,7 @@ type journalEntry struct {
 func (j journalEntry) file() string { return fmt.Sprintf("%020d-%s.json", j.Sequence, j.OperationID) }
 func (l *Library) Journal(ctx context.Context, op, stage, workload, server string) error {
 	switch stage {
-	case "dispatched", "acknowledged", "resolved", "write_intent", "publish_intent", "consumed", "server_destroyed":
+	case "exporting", "dispatched", "acknowledged", "resolved", "restoring", "write_intent", "publish_intent", "consumed", "server_destroyed":
 	default:
 		return invalidLibrary("stage")
 	}
@@ -115,12 +115,13 @@ func (l *Library) applyEntry(ctx context.Context, j journalEntry, digest string,
 				err = libraryEvent(ctx, tx, j.OperationID, id, "deleted", "")
 			}
 		}
-	case "dispatched", "write_intent", "publish_intent", "consumed":
+	case "exporting", "dispatched", "restoring", "write_intent", "publish_intent", "consumed":
 		if replay {
 			// A journal entry cannot independently authorize a workload
 			// publication. An older DB must verify the actual remote receipt
 			// and consume it together with the matching release transaction.
-			if j.Stage != "dispatched" {
+			isExport := j.Stage == "exporting" || j.Stage == "dispatched"
+			if !isExport {
 				var consumed bool
 				if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM backup_restores WHERE id=? AND workload_id=? AND phase='consumed')`, j.OperationID, j.WorkloadID).Scan(&consumed); err != nil {
 					return err
@@ -129,8 +130,8 @@ func (l *Library) applyEntry(ctx context.Context, j journalEntry, digest string,
 					break
 				}
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO backup_claims(workload_id,server_id,operation_id,reason,exporting) VALUES(?,?,?,'needs_review',?) ON CONFLICT(operation_id) DO UPDATE SET reason='needs_review'`, j.WorkloadID, j.ServerID, j.OperationID, j.Stage == "dispatched")
-			if err == nil && j.Stage != "dispatched" {
+			_, err = tx.ExecContext(ctx, `INSERT INTO backup_claims(workload_id,server_id,operation_id,reason,exporting) VALUES(?,?,?,'needs_review',?) ON CONFLICT(operation_id) DO UPDATE SET reason='needs_review'`, j.WorkloadID, j.ServerID, j.OperationID, isExport)
+			if err == nil && !isExport {
 				_, err = tx.ExecContext(ctx, `UPDATE backup_restores SET phase='needs_review' WHERE id=? AND phase!='consumed'`, j.OperationID)
 			}
 		}
@@ -349,10 +350,10 @@ func (l *Library) replay(ctx context.Context, confirmed bool) error {
 			// must keep its own exclusive claim throughout reconstruction.
 			replay := true
 			switch j.Stage {
-			case "dispatched", "write_intent", "publish_intent", "consumed":
+			case "exporting", "dispatched", "restoring", "write_intent", "publish_intent", "consumed":
 				if end, ok := settled[j.OperationID]; ok {
 					if j.Sequence >= end.Sequence || j.WorkloadID != end.WorkloadID || j.ServerID != end.ServerID ||
-						(j.Stage != "dispatched" && end.Stage != "server_destroyed") {
+						(j.Stage != "exporting" && j.Stage != "dispatched" && end.Stage != "server_destroyed") {
 						return blocked
 					}
 					replay = false

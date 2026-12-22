@@ -119,7 +119,14 @@ func (c *Controller) refreshItem(ctx context.Context, b Batch, i *Item) error {
 	}
 	// An interrupted SSH call is never a reason to start a second export.
 	// Automatic retries and manual reconciliation both reuse the original ID.
-	if i.Status != "needs_review" {
+	// States covered: exporting / sealed / fetching / indexed (and legacy dispatched / receiving).
+	if a.Stage == "indexed" {
+		if i.Status != "needs_review" {
+			if err := c.updateItem(ctx, i, "needs_review", "cleanup_pending", "", ""); err != nil {
+				return err
+			}
+		}
+	} else if i.Status != "needs_review" {
 		if err := c.updateItem(ctx, i, "needs_review", "result_unknown", "", ""); err != nil {
 			return err
 		}

@@ -7,19 +7,18 @@ import (
 	"slices"
 	"time"
 
-	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
 func flagRestoreReview(ctx context.Context, tx *sql.Tx, taskID string) error {
 	_, err := tx.ExecContext(ctx, `UPDATE backup_restores SET phase='needs_review',revision=revision+1
-		WHERE task_id=? AND phase IN ('write_intent','publish_intent')`, taskID)
+		WHERE task_id=? AND phase IN ('deploying_files','uploading','restoring','publish_intent')`, taskID)
 	return err
 }
 
 func (r *projectRun) restoreProgress(ctx context.Context, stage string, receipt *driver.RestoreReceipt) error {
 	in := r.w.InitialBackup
-	if stage == "write_intent" || stage == "publish_intent" {
+	if stage == "restoring" || stage == "publish_intent" {
 		if err := r.o.library.Journal(ctx, in.ID, stage, r.w.ID, r.w.ServerID); err != nil {
 			return err
 		}
@@ -42,77 +41,10 @@ func (r *projectRun) restoreProgress(ctx context.Context, stage string, receipt 
 	return nil
 }
 
-// Initial data must never enter the Compose build context. It travels only
-// after the final sync, under content digests, and is materialized separately.
+// Placeholder for slice 3B compilation; slice 3C implements the full 4-step
+// upload/restore.sh/safe-extract executor.
 func (r *projectRun) restoreData(ctx context.Context, site driver.Site, v *restorePreview, stage string, hashes []string) (driver.Site, error) {
-	in := r.w.InitialBackup
-	if v == nil || v.ID != in.ID || in.Target != r.input.Target || v.BindingDigest != r.input.Scope["0/restore/binding"] || site.Release != nil || site.Plan != nil || site.Manifest == nil || site.Manifest.Version != in.Target {
-		return site, projectConflict("preview_stale")
-	}
-	if r.o.library == nil {
-		return site, incompatible("source_unverified")
-	}
-	if in.Phase == "bound" {
-		if err := r.restoreProgress(ctx, "preparing", nil); err != nil {
-			return site, err
-		}
-	}
-	rd, err := r.o.library.Open(ctx, in.BackupID)
-	if err != nil {
-		return site, err
-	}
-	defer rd.Close()
-	if rd.Record.ManifestDigest != v.ManifestDigest || rd.Record.FormatID != v.Profile.FormatID || rd.Record.FormatVersion != v.Profile.FormatVersion {
-		return site, incompatible("format_mismatch")
-	}
-	files := []backup.Entry{}
-	if v.Profile.Mode == "copy_before_start" {
-		files = rd.Entries
-		sent := map[string]bool{}
-		for _, h := range hashes {
-			sent[h] = true
-		}
-		for _, e := range files {
-			if e.Type != "file" || sent[e.SHA256] {
-				continue
-			}
-			f, err := rd.OpenFile("payload", e.Path)
-			if err != nil {
-				return site, err
-			}
-			err = r.o.projectDriver(r.w.Type).PutProject(ctx, r.ref, stage, e.SHA256, f)
-			f.Close()
-			if err != nil {
-				return site, err
-			}
-			sent[e.SHA256] = true
-		}
-	}
-	list, err := json.Marshal(files)
-	if err != nil {
-		return site, err
-	}
-	r.restore = &driver.RestoreCommand{
-		RestoreBinding: driver.RestoreBinding{ID: in.ID, BackupID: in.BackupID, Version: in.Target, Revision: r.input.Revision, Task: r.job.Task.ID, ManifestDigest: v.ManifestDigest, Target: v.TargetPath, FormatID: v.Format, Mode: v.Profile.Mode},
-		Owner:          v.Profile.Owner, Permissions: v.Profile.Permissions, Entries: list,
-	}
-	if err = r.restoreProgress(ctx, "write_intent", nil); err != nil {
-		return site, err
-	}
-	result, err := r.command(ctx, driver.ProjectCommand{Op: "restore_write", Stage: stage, Expected: &site, Restore: r.restore})
-	if err != nil {
-		return site, err
-	}
-	receipt := result.Restore
-	if receipt == nil || receipt.RestoreBinding != r.restore.RestoreBinding || receipt.Phase != "written" || objectHash(receipt.Identity) != objectHash(identity(r.w)) ||
-		v.Profile.Mode == "copy_before_start" && len(receipt.DirectoryID) != 2 || v.Format == "mysql-full-sql" && (len(receipt.SQLID) != 2 || len(files) != 1 || receipt.SQLSHA != files[0].SHA256) ||
-		result.Release != nil || result.Plan != nil || result.Manifest == nil || objectHash(result.Manifest) != objectHash(site.Manifest) {
-		return site, projectConflict("result_unknown")
-	}
-	if err = r.restoreProgress(ctx, "written", receipt); err != nil {
-		return site, err
-	}
-	return result, nil
+	return site, incompatible("restore_not_ready")
 }
 
 func restoreConsumed(w Workload, site driver.Site) bool {

@@ -610,7 +610,9 @@ func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, 
 	)
 	res, err := r.execPrivSh(ctx, launchCmd)
 	if err != nil {
-		cleanupOnFail()
+		// Transport error after sending systemd-run: the transient unit may
+		// already be running on the target host. Never delete its staging dir
+		// or kill it here; let QueryBackupStatus / ReconcileBackup converge.
 		return BackupStatusResult{}, mapRemoteError(err)
 	}
 	if res.ExitCode != 0 {

@@ -232,7 +232,7 @@ func defaultTemplateBackupConfig(templateID string, limits config.BackupLimits) 
 	}
 }
 
-func loadTemplateBackupConfig(ctx context.Context, db *sql.DB, templateID string, limits config.BackupLimits) (TemplateBackupConfig, error) {
+func LoadTemplateBackupConfig(ctx context.Context, db *sql.DB, templateID string, limits config.BackupLimits) (TemplateBackupConfig, error) {
 	cfg := defaultTemplateBackupConfig(templateID, limits)
 	var envRaw string
 	err := db.QueryRowContext(ctx, `SELECT revision, enabled, run_as, requires_running, container_access, env_names_json, timeout_sec, max_bytes, updated_at
@@ -319,7 +319,7 @@ func (l *Library) CheckTemplateApproval(ctx context.Context, templateID string, 
 		st.Reasons = []string{"script_missing"}
 		return st, nil
 	}
-	cfg, err := loadTemplateBackupConfig(ctx, l.db, templateID, l.effectiveLimits())
+	cfg, err := LoadTemplateBackupConfig(ctx, l.db, templateID, l.effectiveLimits())
 	if err != nil {
 		return st, err
 	}
@@ -374,7 +374,7 @@ func (l *Library) TemplateBackupConfig(ctx context.Context, templateID string) (
 		return TemplateBackupConfigView{}, missingLibrary()
 	}
 	limits := l.effectiveLimits()
-	cfg, err := loadTemplateBackupConfig(ctx, l.db, templateID, limits)
+	cfg, err := LoadTemplateBackupConfig(ctx, l.db, templateID, limits)
 	if err != nil {
 		return TemplateBackupConfigView{}, err
 	}
@@ -497,7 +497,7 @@ func (l *Library) templateApprovalScope(ctx context.Context, templateID string, 
 	if !libraryUUID(templateID) || version < 1 {
 		return nil, TemplateBackupConfig{}, TemplateApprovalStatus{}, nil, invalidLibrary("template_id")
 	}
-	cfg, err := loadTemplateBackupConfig(ctx, l.db, templateID, l.effectiveLimits())
+	cfg, err := LoadTemplateBackupConfig(ctx, l.db, templateID, l.effectiveLimits())
 	if err != nil {
 		return nil, cfg, TemplateApprovalStatus{}, nil, err
 	}
