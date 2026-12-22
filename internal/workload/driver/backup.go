@@ -1017,18 +1017,15 @@ func (d *SystemdDriver) FetchBackupArchive(ctx context.Context, ref WorkloadRef,
 }
 
 func (r *systemdProjectRunner) cleanupBackupAttempt(ctx context.Context, backupBase, attemptDir, envPath, unitName string) error {
-	script := fmt.Sprintf(
-		"systemctl stop -- %s >/dev/null 2>&1 || true; "+
-			"systemctl reset-failed -- %s >/dev/null 2>&1 || true; "+
-			"rm -f -- %s; "+
-			"if [ -d %s ] && [ ! -L %s ]; then rm -rf -- %s; fi; "+
-			"rmdir -- %s >/dev/null 2>&1 || true",
-		ShellQuote(unitName),
-		ShellQuote(unitName),
-		ShellQuote(envPath),
-		ShellQuote(attemptDir), ShellQuote(attemptDir), ShellQuote(attemptDir),
-		ShellQuote(backupBase),
-	)
+	script := fmt.Sprintf(`systemctl stop -- %[1]s >/dev/null 2>&1 || true
+systemctl reset-failed -- %[1]s >/dev/null 2>&1 || true
+attempt=%[2]s
+[ ! -L "$attempt" ] || exit 1
+rm -f -- %[3]s || exit 1
+if [ -d "$attempt" ]; then rm -rf -- "$attempt" || exit 1; fi
+rmdir -- %[4]s >/dev/null 2>&1 || true
+[ ! -e "$attempt" ] && [ ! -L "$attempt" ]`,
+		ShellQuote(unitName), ShellQuote(attemptDir), ShellQuote(envPath), ShellQuote(backupBase))
 	res, err := r.execPrivSh(ctx, script)
 	if err != nil {
 		return err

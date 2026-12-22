@@ -22,8 +22,23 @@ func archiveReasonErr(status int, code, msg, reason string) error {
 	return apperr.New(status, code, msg, map[string]any{"reason": reason})
 }
 
-func IsEmptyBackup(err error) bool {
-	return libraryReason(err) == "empty_backup"
+// Only a rejection of the verified payload is final. A transport or digest
+// failure can have the same public reason but must remain retryable.
+type archiveRejection struct{ error }
+
+func (e archiveRejection) Unwrap() error { return e.error }
+
+func rejectUnsafeEntry(message string) error {
+	return archiveRejection{archiveReasonErr(409, apperr.CodeConflict, message, "unsafe_entry")}
+}
+
+// ArchiveRejectionReason returns the reason that can be persisted before ACK.
+func ArchiveRejectionReason(err error) string {
+	var rejected archiveRejection
+	if errors.As(err, &rejected) {
+		return libraryReason(rejected)
+	}
+	return ""
 }
 
 func normalizeTarPath(raw string) (string, bool) {
@@ -204,24 +219,24 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 		}
 		rel, ok := normalizeTarPath(hdr.Name)
 		if !ok {
-			return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档包含非法路径", "unsafe_entry")
+			return nil, rejectUnsafeEntry("备份归档包含非法路径")
 		}
-		if rel == "." {
+		if rel == "." && hdr.Typeflag == tar.TypeDir {
 			continue
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
-			return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档包含不安全条目类型", "unsafe_entry")
+		if rel == "." || (hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir) {
+			return nil, rejectUnsafeEntry("备份归档包含不安全条目类型")
 		}
 		if len(entries) >= maxEntries {
 			return nil, archiveReasonErr(413, apperr.CodePayloadTooLarge, "备份文件数超过限制", "entry_limit")
 		}
 		key := strings.ToLower(rel)
 		if seen[key] != "" {
-			return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档包含重复路径", "unsafe_entry")
+			return nil, rejectUnsafeEntry("备份归档包含重复路径")
 		}
 		for parent := path.Dir(key); parent != "."; parent = path.Dir(parent) {
 			if seen[parent] == "file" {
-				return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档路径结构冲突", "unsafe_entry")
+				return nil, rejectUnsafeEntry("备份归档路径结构冲突")
 			}
 		}
 
@@ -293,7 +308,7 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 	}
 
 	if len(entries) == 0 {
-		return nil, incompatibleLibrary("empty_backup")
+		return nil, archiveRejection{incompatibleLibrary("empty_backup")}
 	}
 	return entries, nil
 }

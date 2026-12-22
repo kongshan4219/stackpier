@@ -552,15 +552,22 @@ func (e *backupRunEnv) runTaskDirectly(t *testing.T, taskID string, resume bool)
 	return err
 }
 
-func TestBackupRunEmptyBackup(t *testing.T) {
-	for _, source := range []string{"remote", "ingest", "ingest_ack_retry"} {
+func TestBackupRunArchiveRejection(t *testing.T) {
+	for _, source := range []string{"remote", "ingest", "ingest_ack_retry", "unsafe", "unsafe_ack_retry"} {
 		t.Run(source, func(t *testing.T) {
 			env := setupBackupRunEnv(t, true)
 			f := env.fake
+			reason, status, code := "empty_backup", 422, "BACKUP_INCOMPATIBLE"
+			retry := strings.HasSuffix(source, "_ack_retry")
 			if source == "remote" {
 				f.receiptJSON = `{"status":"failed","reason":"empty_backup"}`
 			} else {
-				f.archive, f.archiveSHA = makeBackupRunArchive(t, nil)
+				var files map[string]string
+				if strings.HasPrefix(source, "unsafe") {
+					files = map[string]string{"../escape": "x"}
+					reason, status, code = "unsafe_entry", 409, apperr.CodeConflict
+				}
+				f.archive, f.archiveSHA = makeBackupRunArchive(t, files)
 				raw, err := json.Marshal(map[string]any{
 					"status": "sealed", "archive_sha256": f.archiveSHA, "archive_size": len(f.archive),
 					"uncompressed_size": 0, "entry_count": 1,
@@ -575,7 +582,7 @@ func TestBackupRunEmptyBackup(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantACKs := 1
-			if source == "ingest_ack_retry" {
+			if retry {
 				f.ackErr = errors.New("cleanup interrupted")
 				if err := env.runTaskDirectly(t, taskID, false); err == nil {
 					t.Fatal("expected cleanup failure")
@@ -588,17 +595,17 @@ func TestBackupRunEmptyBackup(t *testing.T) {
 				}
 				wantACKs++
 			}
-			err = env.runTaskDirectly(t, taskID, source == "ingest_ack_retry")
+			err = env.runTaskDirectly(t, taskID, retry)
 			var app *apperr.AppError
-			if !errors.As(err, &app) || app.Status != 422 || app.Code != "BACKUP_INCOMPATIBLE" || app.Details.(map[string]any)["reason"] != "empty_backup" {
+			if !errors.As(err, &app) || app.Status != status || app.Code != code || app.Details.(map[string]any)["reason"] != reason {
 				t.Fatalf("unexpected error: %#v", err)
 			}
-			var stage, reason string
-			if err := env.db.QueryRow("SELECT stage,reason FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&stage, &reason); err != nil {
+			var stage, got string
+			if err := env.db.QueryRow("SELECT stage,reason FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&stage, &got); err != nil {
 				t.Fatal(err)
 			}
-			if stage != "failed" || reason != "empty_backup" || f.ackCount != wantACKs || f.launchCount != 1 {
-				t.Fatalf("stage=%s reason=%s ack=%d", stage, reason, f.ackCount)
+			if stage != "failed" || got != reason || f.ackCount != wantACKs || f.launchCount != 1 {
+				t.Fatalf("stage=%s reason=%s ack=%d", stage, got, f.ackCount)
 			}
 		})
 	}
@@ -701,6 +708,9 @@ func TestBackupRunCleanupFailureDoesNotRollbackAndRetriesAckOnly(t *testing.T) {
 	}
 	if env.fake.launchCount != 1 || env.fake.ackCount != 2 {
 		t.Fatalf("launchCount=%d ackCount=%d", env.fake.launchCount, env.fake.ackCount)
+	}
+	if err := env.db.QueryRow("SELECT stage FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&stage); err != nil || stage != "acknowledged" {
+		t.Fatalf("cleanup retry stage=%q err=%v", stage, err)
 	}
 }
 

@@ -90,6 +90,14 @@ func TestSaveFromArchiveAndWriteTarGz(t *testing.T) {
 		Version:          1,
 		DeployedRevision: 1,
 	}
+	// A truncated transfer must not authorize cleanup of the remote archive.
+	_, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), 1024*1024, func(w io.Writer) error {
+		_, err := w.Write(archive[:len(archive)-1])
+		return err
+	})
+	if libraryReason(err) != "unsafe_entry" || ArchiveRejectionReason(err) != "" {
+		t.Fatalf("truncated transfer should remain retryable: %v", err)
+	}
 	saved, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), 1024*1024, func(w io.Writer) error {
 		_, err := w.Write(archive)
 		return err
@@ -182,6 +190,13 @@ func TestSaveFromArchiveRejectsUnsafeEntries(t *testing.T) {
 			linkname string
 			mode     int64
 		}{{"pipe", tar.TypeFifo, "", "", 0o644}}, 1024 * 1024, "unsafe_entry"},
+		{"device", []struct {
+			name     string
+			typeflag byte
+			body     string
+			linkname string
+			mode     int64
+		}{{"dev", tar.TypeChar, "", "", 0o600}}, 1024 * 1024, "unsafe_entry"},
 		{"empty", []struct {
 			name     string
 			typeflag byte
@@ -222,6 +237,9 @@ func TestSaveFromArchiveRejectsUnsafeEntries(t *testing.T) {
 			}
 			if got := libraryReason(err); got != tc.wantErr {
 				t.Fatalf("got reason %q (err=%v), want %q", got, err, tc.wantErr)
+			}
+			if tc.wantErr == "unsafe_entry" && ArchiveRejectionReason(err) != tc.wantErr {
+				t.Fatalf("unsafe entry did not produce a terminal rejection: %v", err)
 			}
 		})
 	}

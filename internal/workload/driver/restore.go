@@ -26,6 +26,9 @@ func RestoreSystemdUnitName(restoreID string) string {
 // four-step restore order. It works uniformly across binary, systemd_service,
 // systemd_timer, and docker_compose with zero target-host Python dependency.
 type RestoreExecutionRequest struct {
+	// Project is the synchronized site for step 3. On success only its
+	// inventory advances to the baseline used by the publish preconditions.
+	Project          *Site
 	RestoreID        string
 	BackupID         string
 	Version          int64
@@ -422,6 +425,46 @@ func (r *systemdProjectRunner) cleanupComposeRestoreResidue(ctx context.Context,
 	_, _ = r.execPrivSh(context.WithoutCancel(ctx), script)
 }
 
+// Bracket step 3 with the same inventory used by publish. Only new unmanaged
+// roots may be restore output. Keep all pre-existing entries and the original
+// manifest, release, unit and environment preconditions pinned.
+func (r *systemdProjectRunner) checkRestoreInventory(ctx context.Context, dir string, req RestoreExecutionRequest, restored bool) error {
+	site := req.Project
+	if site == nil {
+		return nil
+	}
+	if site.Manifest == nil || site.Manifest.Version != req.Version {
+		return projectSiteError(Site{Error: "preview_stale"})
+	}
+	owned := make(map[string]bool)
+	for _, e := range site.Manifest.Entries {
+		owned[firstSegment(e.Path)] = true
+	}
+	current, err := r.inventory(ctx, dir, owned)
+	if err != nil {
+		return err
+	}
+	remaining := entriesMap(site.Entries)
+	for _, e := range current {
+		old, exists := remaining[e.Path]
+		if exists && old == e {
+			delete(remaining, e.Path)
+			continue
+		}
+		if !restored || exists || owned[firstSegment(e.Path)] ||
+			(req.RestoreMode == "extract" && (e.Path != firstSegment(req.ExtractSubdir) || e.Type != "directory")) {
+			return projectSiteError(Site{Error: "preview_stale", Path: e.Path})
+		}
+	}
+	if len(remaining) != 0 {
+		return projectSiteError(Site{Error: "preview_stale"})
+	}
+	if restored {
+		site.Entries = current
+	}
+	return nil
+}
+
 // ExecuteRestoreScript executes step 3A (restore.sh script mode) via system-level
 // systemd-run with symmetric env/permission contract, explicit transient unit and
 // 0600 env.file cleanup on every exit path, and strict Compose failure cleanup
@@ -548,6 +591,10 @@ func (d *SystemdDriver) ExecuteRestoreScript(ctx context.Context, ref WorkloadRe
 		return &projectRefused{reason: "permission_denied"}
 	}
 
+	if err := r.checkRestoreInventory(ctx, projectDir, req, false); err != nil {
+		markFailed()
+		return err
+	}
 	launchCmd := fmt.Sprintf(
 		"systemd-run --unit=%s --property=User=%s --property=WorkingDirectory=%s --property=RuntimeMaxSec=%d --property=KillMode=control-group --property=TimeoutStopSec=15 --property=EnvironmentFile=%s -- /bin/sh %s",
 		ShellQuote(unitName),
@@ -618,6 +665,10 @@ func (d *SystemdDriver) ExecuteRestoreScript(ctx context.Context, ref WorkloadRe
 		return &projectRefused{reason: reason}
 	}
 
+	if err := r.checkRestoreInventory(ctx, projectDir, req, true); err != nil {
+		markFailed()
+		return err
+	}
 	receipt.Phase = "restored"
 	if err := r.writeJSON(ctx, stateRestorePath, receipt, 0o600); err != nil {
 		return mapRemoteError(err)
@@ -661,6 +712,9 @@ func (d *SystemdDriver) ExecuteRestoreExtract(ctx context.Context, ref WorkloadR
 	extractStage := path.Join(restoreDir, "extract")
 
 	// Reject existing target or symlinked ancestors before extracting anything.
+	if err := r.checkRestoreInventory(ctx, projectDir, req, false); err != nil {
+		return err
+	}
 	if k, err := r.pathKind(ctx, destPath); err != nil {
 		return mapRemoteError(err)
 	} else if k != "" {
@@ -741,6 +795,11 @@ mv -T -- "$STAGE" "$DEST"
 		}
 	}
 
+	if err := r.checkRestoreInventory(ctx, projectDir, req, true); err != nil {
+		receipt.Phase = "failed"
+		_ = r.writeJSON(context.WithoutCancel(ctx), stateRestorePath, receipt, 0o600)
+		return err
+	}
 	receipt.Phase = "restored"
 	if err := r.writeJSON(ctx, stateRestorePath, receipt, 0o600); err != nil {
 		return mapRemoteError(err)

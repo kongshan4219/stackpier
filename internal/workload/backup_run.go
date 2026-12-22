@@ -508,9 +508,9 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 			_, _ = a.o.workloads.db.ExecContext(ctx, "UPDATE backup_attempts SET bytes_done=min(bytes_total,bytes_done+?) WHERE id=?", delta, a.Run.AttemptID)
 		})
 	})
-	if backup.IsEmptyBackup(err) {
+	if reason := backup.ArchiveRejectionReason(err); reason != "" {
 		// Persist the terminal rejection before cleanup so a retry only repeats ACK.
-		a.evidence.FailureReason = "empty_backup"
+		a.evidence.FailureReason = reason
 		if err := a.advance(ctx, "fetching"); err != nil {
 			return err
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kongshan4219/stackpier/internal/artifact"
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
@@ -115,6 +116,68 @@ func makeRestoreFakeHandler(req RestoreExecutionRequest, receiptJSON string, lau
 		default:
 			return remote.CommandResult{ExitCode: 0}, nil
 		}
+	}
+}
+
+func TestRestorePublishInventory(t *testing.T) {
+	for _, tc := range []struct {
+		mode, before, after string
+		reject              bool
+	}{
+		{"script", "", "FILE|restored|600|1", false},
+		{"extract", "", "DIR|imported-data|700", false},
+		{"script", "FILE|external|600|1", "FILE|external|600|1", true},
+		{"extract", "", "DIR|imported-data|700\nFILE|external|600|1", true},
+		{"script", "FILE|app|755|1", "FILE|app|777|1", true},
+		{"script", "FILE|app|755|1", "", true},
+	} {
+		t.Run(tc.mode+"/"+tc.after, func(t *testing.T) {
+			ref, req, _ := sampleRestoreFixture("binary", tc.mode)
+			base := makeRestoreFakeHandler(req, `{"status":"restored"}`, 0, false)
+			inventory := tc.before
+			fake := &fakeBackupExecutor{handle: func(cmd string) (remote.CommandResult, error) {
+				if strings.Contains(cmd, "base=$(basename") {
+					out := inventory
+					inventory = tc.after
+					return remote.CommandResult{Stdout: out}, nil
+				}
+				return base(cmd)
+			}}
+			site := Site{Exists: true, Manifest: &RemoteVersion{Version: req.Version}}
+			if strings.Contains(tc.before, "FILE|app") {
+				site.Entries = []artifact.Entry{{Path: "app", Type: "file", Mode: 0755}}
+			}
+			req.Project = &site
+			d := NewSystemdDriver(fake, nil)
+			run := d.ExecuteRestoreScript
+			if tc.mode == "extract" {
+				run = d.ExecuteRestoreExtract
+			}
+			err := run(t.Context(), ref, req)
+			if tc.reject {
+				if err == nil {
+					t.Fatal("accepted external change")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := artifact.Entry{Path: "restored", Type: "file", Mode: 0600}
+			if tc.mode == "extract" {
+				want = artifact.Entry{Path: req.ExtractSubdir, Type: "directory", Mode: 0700}
+			}
+			r := systemdProjectRunner{}
+			cmd := ProjectCommand{Op: "publish", Expected: &site}
+			actual := Site{Entries: []artifact.Entry{want}}
+			if err := r.checkSyncPreconditions(t.Context(), cmd, "", "", "", actual); err != nil {
+				t.Fatal(err)
+			}
+			actual.Entries = append(actual.Entries, artifact.Entry{Path: "external", Type: "file"})
+			if err := r.checkSyncPreconditions(t.Context(), cmd, "", "", "", actual); err == nil {
+				t.Fatal("accepted late change")
+			}
+		})
 	}
 }
 

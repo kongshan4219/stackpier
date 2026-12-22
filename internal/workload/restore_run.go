@@ -200,6 +200,9 @@ func (r *projectRun) restoreData(ctx context.Context, site driver.Site, v *resto
 	}
 
 	// Step 3: Execute restore.sh OR safe relative-subdir extract.
+	if r.w.Type != TypeDockerCompose {
+		execReq.Project = &site
+	}
 	unitName := ""
 	if v.RestoreMode == "script" {
 		unitName = driver.RestoreSystemdUnitName(in.ID)

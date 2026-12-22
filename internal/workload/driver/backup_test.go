@@ -524,6 +524,7 @@ func TestAckBackupCleanupIdempotentAndResetsUnit(t *testing.T) {
 			strings.Contains(c, "rm -f --") &&
 			strings.Contains(c, "env.file") &&
 			strings.Contains(c, "rm -rf --") &&
+			strings.Contains(c, "[ ! -e ") &&
 			strings.Contains(c, req.AttemptID) &&
 			strings.Contains(c, "rmdir --") {
 			sawCleanup = true
