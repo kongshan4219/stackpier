@@ -11,6 +11,9 @@ import (
 )
 
 func (c *Controller) RetryBatch(ctx context.Context, id string, preview bool, a Action) (any, error) {
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return nil, err
+	}
 	b, err := c.Batch(ctx, id)
 	if err != nil {
 		return nil, err
@@ -212,9 +215,10 @@ func (c *Controller) AttemptAction(ctx context.Context, id, action string, a Act
 	var evidence struct {
 		Resolvable bool   `json:"resolvable"`
 		Manifest   string `json:"manifest_digest"`
+		ArchiveSHA string `json:"archive_sha256"`
 	}
 	var blockers []map[string]any
-	if json.Unmarshal([]byte(proof), &evidence) != nil || !evidence.Resolvable || evidence.Manifest != "" || busy || stage != "dispatched" {
+	if json.Unmarshal([]byte(proof), &evidence) != nil || !evidence.Resolvable || evidence.Manifest != "" || evidence.ArchiveSHA != "" || busy || (stage != "exporting" && stage != "dispatched") {
 		blockers = append(blockers, map[string]any{"reason": "result_unknown"})
 	}
 	scope := map[string]any{"revision": revision, "attempt_id": id, "stage": stage, "evidence_digest": planHash(proof), "updated_at": updated, "stopped_no_output": len(blockers) == 0, "source": run.Source}

@@ -12,7 +12,7 @@ import { Empty, ErrorNotice, FilterToggle, formatDate, formatSize, Icon, SearchF
 import type { EntryAction } from "./project-entries";
 import { ManifestTree } from "./manifest-tree";
 import "./projects.css";
-import { BackupConsequences, DefinitionDialog, type BackupImpact } from "./backup-workload";
+import { BackupConsequences, TemplateBackupDialog, type BackupImpact } from "./backup-workload";
 
 type Props = { api: Api; selectedId?: string; versions?: boolean; refresh: number; readOnly?: boolean };
 export type Project = {
@@ -440,8 +440,8 @@ function DeleteDialog({ api, check, close, removed, trigger }: {
 function BackupDefinition({ api, selectedId, version, refresh, readOnly }: Props & { version: number }) {
   const [open, show] = useState(false);
   return <>
-    <button type="button" className="button" onClick={() => show(true)}>备份定义</button>
-    {open && <DefinitionDialog api={api} refresh={refresh} version={version} selectedId={selectedId} close={() => show(false)} readOnly={readOnly} />}
+    <button type="button" className="button" onClick={() => show(true)}>备份配置与审批</button>
+    {open && <TemplateBackupDialog api={api} refresh={refresh} version={version} selectedId={selectedId} close={() => show(false)} readOnly={readOnly} />}
   </>;
 }
 

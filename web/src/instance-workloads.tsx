@@ -17,7 +17,7 @@ type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolea
 type Change = { path?: string; version?: number; message?: string; reason?: string };
 type Preview = {
   restore?: object;
-  backup_impact?: { affected_plans: number; plans: { plan_id: string; name: string; method_id: string; enabled: boolean; reason: string }[] };
+  backup_impact?: { affected_plans: number; plans: { plan_id: string; name: string; enabled: boolean; reason: string }[] };
   template_name: string; target_version: number; synced_version: number | null; deployed_version: number | null;
   sync_versions: number[]; config_revision: number; deployed_revision: number; has_pending_changes: boolean;
   file_changes: { added: number; modified: number; deleted: number };
@@ -56,9 +56,9 @@ function Review({ plan, compose }: { plan: Preview; compose: boolean }) {
     <p>新增 {added} · 修改 {modified} · 删除 {deleted}</p>
     {plan.backup_impact && <section className="project-progress">
       <strong>影响 {plan.backup_impact.affected_plans} 个备份计划</strong>
-      <p className="project-warning">发布后请核对备份方法与环境变量并重新批准计划，防止后续备份中断。</p>
-      {plan.backup_impact.plans.map(item => <p key={item.plan_id + ":" + item.method_id}>
-        <a href={backupRoute("plans", item.plan_id)}>{item.name}</a> · {item.enabled ? "已启用" : "已停用"} · {item.method_id}
+      <p className="project-warning">发布后请核对模板备份配置与环境变量并重新批准计划，防止后续备份中断。</p>
+      {plan.backup_impact.plans.map(item => <p key={item.plan_id}>
+        <a href={backupRoute("plans", item.plan_id)}>{item.name}</a> · {item.enabled ? "已启用" : "已停用"}
         {" · "}{item.reason === "missing_credentials" ? "需补齐环境变量" : describe(item.reason)}
       </p>)}
     </section>}

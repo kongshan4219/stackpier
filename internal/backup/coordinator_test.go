@@ -19,7 +19,7 @@ func planFixture(t *testing.T) (*Controller, *testRunner, Plan, *time.Time) {
 	c.now = func() time.Time { return now }
 	p := samplePlan()
 	p.Rules = []Rule{}
-	p.Groups[1].Members = append(p.Groups[1].Members, Member{ID: "other", WorkloadID: "w3", MethodID: "paths"})
+	p.Groups[1].Members = append(p.Groups[1].Members, Member{ID: "other", WorkloadID: "w3"})
 	p, err = c.SavePlan(t.Context(), "", p)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestDependenciesAndStop(t *testing.T) {
 		if len(r.queued) != 1 || r.queued[0].Source.WorkloadID != "w1" {
 			t.Fatal(r.queued)
 		}
-		if _, err := c.db.Exec("UPDATE backup_attempts SET stage='failed',reason='empty_output'"); err != nil {
+		if _, err := c.db.Exec("UPDATE backup_attempts SET stage='failed',reason='empty_backup'"); err != nil {
 			t.Fatal(err)
 		}
 		for range 3 {
@@ -130,6 +130,9 @@ func TestDependenciesAndStop(t *testing.T) {
 		b, err := c.Batch(ctx, id)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if b.Items[0].Reason != "empty_backup" || b.Items[0].Attempts[0].Reason != "empty_backup" {
+			t.Fatal(b.Items[0])
 		}
 		if b.Items[1].Status != "skipped" || stop && len(r.queued) != 1 || !stop && (len(r.queued) != 2 || r.queued[1].Source.WorkloadID != "w3") {
 			t.Fatal(b, r.queued)
@@ -161,7 +164,7 @@ func TestLaterUnapprovedMemberDoesNotStopEarlierGroup(t *testing.T) {
 	if len(r.queued) != 1 || r.queued[0].Source.WorkloadID != "w1" {
 		t.Fatalf("earlier member was not dispatched: %v", r.queued)
 	}
-	if _, err := c.db.Exec("UPDATE backup_attempts SET stage='failed',reason='empty_output'"); err != nil {
+	if _, err := c.db.Exec("UPDATE backup_attempts SET stage='failed',reason='empty_backup'"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.advance(ctx, id); err != nil {

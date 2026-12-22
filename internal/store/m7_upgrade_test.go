@@ -43,7 +43,7 @@ func TestM7UpgradeTaskHistoryAndPins(t *testing.T) {
 	}
 	defer db.Close()
 	var ok bool
-	if err = db.QueryRow(`SELECT (SELECT schema_version FROM stackpier_metadata)=8
+	if err = db.QueryRow(`SELECT (SELECT schema_version FROM stackpier_metadata)=9
  AND (SELECT foreign_keys FROM pragma_foreign_keys)=1
  AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
  AND EXISTS(SELECT 1 FROM tasks WHERE id='historical' AND output='history' AND template_name='deleted')

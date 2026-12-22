@@ -352,9 +352,6 @@ func (s *Service) SaveProject(ctx context.Context, id string, fields map[string]
 		fields["template_id"], _ = json.Marshal(actual)
 		fields["template_name"], _ = json.Marshal(label)
 	}
-	if err = s.applyDisasterConfig(ctx, &fields); err != nil {
-		return Workload{}, err
-	}
 	if err = decodeProject(&w, fields, create); err != nil {
 		return Workload{}, err
 	}

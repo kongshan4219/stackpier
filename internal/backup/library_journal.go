@@ -34,12 +34,15 @@ type journalEntry struct {
 func (j journalEntry) file() string { return fmt.Sprintf("%020d-%s.json", j.Sequence, j.OperationID) }
 func (l *Library) Journal(ctx context.Context, op, stage, workload, server string) error {
 	switch stage {
-	case "dispatched", "acknowledged", "resolved", "write_intent", "publish_intent", "consumed", "server_destroyed":
+	case "exporting", "dispatched", "acknowledged", "resolved", "restoring", "write_intent", "publish_intent", "consumed", "server_destroyed":
 	default:
 		return invalidLibrary("stage")
 	}
 	if !libraryUUID(op) || !libraryUUID(workload) || !libraryUUID(server) {
 		return invalidLibrary("operation_id")
+	}
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return err
 	}
 	l.serial.Lock()
 	defer l.serial.Unlock()
@@ -112,12 +115,13 @@ func (l *Library) applyEntry(ctx context.Context, j journalEntry, digest string,
 				err = libraryEvent(ctx, tx, j.OperationID, id, "deleted", "")
 			}
 		}
-	case "dispatched", "write_intent", "publish_intent", "consumed":
+	case "exporting", "dispatched", "restoring", "write_intent", "publish_intent", "consumed":
 		if replay {
 			// A journal entry cannot independently authorize a workload
 			// publication. An older DB must verify the actual remote receipt
 			// and consume it together with the matching release transaction.
-			if j.Stage != "dispatched" {
+			isExport := j.Stage == "exporting" || j.Stage == "dispatched"
+			if !isExport {
 				var consumed bool
 				if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM backup_restores WHERE id=? AND workload_id=? AND phase='consumed')`, j.OperationID, j.WorkloadID).Scan(&consumed); err != nil {
 					return err
@@ -126,8 +130,8 @@ func (l *Library) applyEntry(ctx context.Context, j journalEntry, digest string,
 					break
 				}
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO backup_claims(workload_id,server_id,operation_id,reason,exporting) VALUES(?,?,?,'needs_review',?) ON CONFLICT(operation_id) DO UPDATE SET reason='needs_review'`, j.WorkloadID, j.ServerID, j.OperationID, j.Stage == "dispatched")
-			if err == nil && j.Stage != "dispatched" {
+			_, err = tx.ExecContext(ctx, `INSERT INTO backup_claims(workload_id,server_id,operation_id,reason,exporting) VALUES(?,?,?,'needs_review',?) ON CONFLICT(operation_id) DO UPDATE SET reason='needs_review'`, j.WorkloadID, j.ServerID, j.OperationID, isExport)
+			if err == nil && !isExport {
 				_, err = tx.ExecContext(ctx, `UPDATE backup_restores SET phase='needs_review' WHERE id=? AND phase!='consumed'`, j.OperationID)
 			}
 		}
@@ -139,6 +143,17 @@ func (l *Library) applyEntry(ctx context.Context, j journalEntry, digest string,
 			// Clearing the outbox and advancing the journal cursor must be a
 			// single commit. A restored database can predate the outbox row.
 			_, err = tx.ExecContext(ctx, `DELETE FROM backup_abandonments WHERE operation_id=? AND workload_id=? AND server_id=?`, j.OperationID, j.WorkloadID, j.ServerID)
+		}
+	case "switched_v2":
+		if replay {
+			for _, table := range legacyMetadataTables {
+				if _, err = tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+					return err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE backup_stores SET format_version=?`, backupFormatVersionV2); err == nil {
+				_, err = tx.ExecContext(ctx, `UPDATE backup_system_state SET mode=?, switched_at=? WHERE id=1`, BackupModeV2Active, j.CreatedAt)
+			}
 		}
 	case "publish_intended", "delete_intended", "aborted":
 	default:
@@ -286,9 +301,16 @@ func (l *Library) replay(ctx context.Context, confirmed bool) error {
 		return blocked
 	}
 	if len(lag) > 0 {
+		hasSwitch := false
+		for _, j := range lag {
+			if j.Stage == "switched_v2" {
+				hasSwitch = true
+				break
+			}
+		}
 		// A single unindexed append is a normal crash window. More than that
 		// implies that SQLite has fallen behind the external operation history.
-		if len(lag) > 1 && status != "needs_review" {
+		if len(lag) > 1 && !hasSwitch && status != "needs_review" {
 			status = "needs_review"
 			if _, err = l.db.ExecContext(ctx, `UPDATE backup_stores SET status='needs_review' WHERE id=?`, l.primary.ID); err != nil {
 				return err
@@ -328,10 +350,10 @@ func (l *Library) replay(ctx context.Context, confirmed bool) error {
 			// must keep its own exclusive claim throughout reconstruction.
 			replay := true
 			switch j.Stage {
-			case "dispatched", "write_intent", "publish_intent", "consumed":
+			case "exporting", "dispatched", "restoring", "write_intent", "publish_intent", "consumed":
 				if end, ok := settled[j.OperationID]; ok {
 					if j.Sequence >= end.Sequence || j.WorkloadID != end.WorkloadID || j.ServerID != end.ServerID ||
-						(j.Stage != "dispatched" && end.Stage != "server_destroyed") {
+						(j.Stage != "exporting" && j.Stage != "dispatched" && end.Stage != "server_destroyed") {
 						return blocked
 					}
 					replay = false
@@ -425,6 +447,9 @@ func sameJournalObject(a, b journalEntry) bool {
 }
 
 func (l *Library) publish(ctx context.Context, root *libraryRoot, op string, o Object, r *Record) error {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return err
+	}
 	l.serial.Lock()
 	defer l.serial.Unlock()
 	if err := l.Ready(); err != nil {

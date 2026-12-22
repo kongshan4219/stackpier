@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
-	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/config"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
@@ -16,118 +14,39 @@ import (
 
 func (o *Operations) SetBackupLibrary(lib *backup.Library) {
 	o.library = lib
-	o.workloads.disasterInput = o.disasterInput
 	o.workloads.backupMark = func() error {
 		if err := lib.Ready(); err != nil {
 			return err
 		}
 		return o.cfg.MarkBackupUsed(lib.StoreID())
 	}
-	o.workloads.backupCheck = func(ctx context.Context, id string) error {
-		if err := lib.Ready(); err != nil {
-			return err
-		}
-		r, err := lib.Record(ctx, id)
-		if err != nil {
-			return err
-		}
-		if r.Status != "available" || len(r.Objects) == 0 {
-			return incompatible("source_unverified")
-		}
-		return nil
-	}
+	o.workloads.backupLibrary = lib
 }
 
-// recordPublication is run in the same transaction as confirmation. Never
-// derive these inputs from workload_env_history, which holds redaction data.
+// recordPublication persists the exact published runtime spec/env/desired state
+// used later by backup exports. Never derive these from workload_env_history.
 func recordPublication(ctx context.Context, tx *sql.Tx, w Workload, desired string) error {
 	env, err := json.Marshal(w.Env)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO backup_publications(workload_id,version,revision,task_id,release_digest,spec_json,env_json,desired_state)
-        SELECT ?,?,?,?,?,?,?,? FROM backup_template_settings WHERE template_id=?
+        SELECT ?,?,?,?,?,?,?,?
+        WHERE EXISTS(SELECT 1 FROM backup_template_configs WHERE template_id=? AND enabled=1)
         ON CONFLICT(workload_id) DO UPDATE SET version=excluded.version,revision=excluded.revision,task_id=excluded.task_id,release_digest=excluded.release_digest,
         spec_json=excluded.spec_json,env_json=excluded.env_json,desired_state=excluded.desired_state`,
 		w.ID, version(w.Deployed), w.DeployedRevision, w.Runtime.ReleaseTask, w.Runtime.ReleaseHash, string(w.Spec), string(env), desired, w.TemplateID)
 	return err
 }
 
-func (o *Operations) Definition(ctx context.Context, templateID string, v int64) (backup.Definition, error) {
-	return backup.ReadDefinition(ctx, o.workloads.db, o.workloads.templates, templateID, v)
-}
-
-type EnableBackup struct {
-	Version  int64  `json:"version"`
-	Revision int    `json:"revision"`
-	Digest   string `json:"digest"`
-	Token    string `json:"confirm_token,omitempty"`
-}
-
-func (o *Operations) EnableBackupDefinition(ctx context.Context, id string, in EnableBackup, preview bool) (any, error) {
-	if in.Version <= 0 || in.Digest == "" || in.Revision < 0 {
-		return nil, validationError("version", "invalid_value", "请核对登记版、摘要及修订")
-	}
-	unlock, err := o.workloads.templates.Reserve(id)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	d, e := o.Definition(ctx, id, in.Version)
-	reason := ""
-	switch {
-	case e != nil || !d.Valid:
-		reason = "invalid_definition"
-	case d.Enabled || d.Revision != in.Revision:
-		reason = "revision_changed"
-	case d.Digest != in.Digest:
-		reason = "method_changed"
-	case o.library.Ready() != nil:
-		reason = "store_unavailable"
-	}
-	var blockers []map[string]any
-	if reason != "" {
-		blockers = append(blockers, map[string]any{"reason": reason})
-	}
-	if preview {
-		return backup.Preview("enable_definition", d, blockers, []map[string]any{{"reason": "trusted_program", "path": backup.DefinitionFile}}), nil
-	}
-	if reason != "" {
-		return nil, projectConflict(reason)
-	}
-	if err = backup.Confirm("enable_definition", d, in.Token); err != nil {
-		return nil, err
-	}
-	if err = o.cfg.MarkBackupUsed(o.library.StoreID()); err != nil {
-		return nil, apperr.New(503, "BACKUP_UNAVAILABLE", "无法核实备份库", map[string]any{"reason": "store_unavailable"})
-	}
-	tx, err := o.workloads.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO backup_template_settings(template_id,revision,version,declaration_digest,enabled_at)
-        SELECT template_id,1,version,?,? FROM template_versions WHERE template_id=? AND version=? AND state='complete'`, d.Digest, time.Now().UTC().Format(time.RFC3339Nano), id, in.Version)
-	if err != nil {
-		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return nil, projectConflict("revision_changed")
-	}
-	if err = backup.RecordRequestTx(ctx, tx, "template", id); err != nil {
-		return nil, err
-	}
-	d.Enabled, d.Revision, d.Reason = true, 1, ""
-	return d, tx.Commit()
-}
-
 type publishedInputs struct {
-	work     Workload
-	method   backup.VerifiedMethod
-	ref      driver.WorkloadRef
-	release  *driver.Release
-	source   backup.Source
-	backfill bool
+	work            Workload
+	ref             driver.WorkloadRef
+	release         *driver.Release
+	source          backup.Source
+	backupScriptSHA string
+	maxEntries      int
+	backfill        bool
 }
 
 func (o *Operations) limits() config.BackupLimits {
@@ -137,27 +56,36 @@ func (o *Operations) limits() config.BackupLimits {
 	return o.cfg.BackupLimits
 }
 
-func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs, backup.Definition, error) {
+func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs, backup.TemplateBackupConfig, backup.TemplateApprovalStatus, error) {
 	var p publishedInputs
-	var d backup.Definition
-	if w.restoreTarget() != 0 || w.Deployed == nil || w.Synced == nil || *w.Deployed != *w.Synced || w.Runtime.Removed || w.Runtime.Intent != "" || w.Runtime.blockReason() != "" || w.Runtime.ReleaseTask == "" || w.Runtime.PublishTask != "" || w.Runtime.FullRemoval != nil || w.Runtime.KeepRemoval != nil || w.ServerDeleting || w.TemplateIdentity == "migrating" {
-		return p, d, incompatible("source_unverified")
+	var cfg backup.TemplateBackupConfig
+	var st backup.TemplateApprovalStatus
+	if w.restoreTarget() != 0 || w.Deployed == nil || w.Synced == nil || *w.Deployed != *w.Synced ||
+		w.Runtime.Removed || w.Runtime.Intent != "" || w.Runtime.blockReason() != "" ||
+		w.Runtime.ReleaseTask == "" || w.Runtime.PublishTask != "" ||
+		w.Runtime.FullRemoval != nil || w.Runtime.KeepRemoval != nil ||
+		w.ServerDeleting || w.TemplateIdentity == "migrating" {
+		return p, cfg, st, incompatible("source_unverified")
+	}
+	if err := backup.EnsureActiveV2(ctx, o.workloads.db); err != nil {
+		return p, cfg, st, err
 	}
 	var spec, env string
 	err := o.workloads.db.QueryRowContext(ctx, `SELECT spec_json,env_json,desired_state FROM backup_publications
-        WHERE workload_id=? AND version=? AND revision=? AND task_id=? AND release_digest=?`, w.ID, *w.Deployed, w.DeployedRevision, w.Runtime.ReleaseTask, w.Runtime.ReleaseHash).Scan(&spec, &env, &w.DesiredState)
+        WHERE workload_id=? AND version=? AND revision=? AND task_id=? AND release_digest=?`,
+		w.ID, *w.Deployed, w.DeployedRevision, w.Runtime.ReleaseTask, w.Runtime.ReleaseHash).Scan(&spec, &env, &w.DesiredState)
 	if errors.Is(err, sql.ErrNoRows) {
 		if w.ConfigRevision != w.DeployedRevision {
-			return p, d, incompatible("source_unverified")
+			return p, cfg, st, incompatible("source_unverified")
 		}
 		p.backfill = true
 	} else if err != nil {
-		return p, d, err
+		return p, cfg, st, err
 	} else {
 		w.Spec = json.RawMessage(spec)
 		w.Env = nil
 		if json.Unmarshal([]byte(env), &w.Env) != nil {
-			return p, d, incompatible("source_unverified")
+			return p, cfg, st, incompatible("source_unverified")
 		}
 	}
 	render := driver.RenderEnvFile
@@ -166,103 +94,152 @@ func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs
 	}
 	rendered, err := render(w.Env)
 	if err != nil || digest(rendered) != w.Runtime.EnvSHA {
-		return p, d, incompatible("source_unverified")
+		return p, cfg, st, incompatible("source_unverified")
 	}
-	d, err = o.Definition(ctx, w.TemplateID, *w.Deployed)
+	if o.library == nil {
+		return p, cfg, st, incompatible("source_unverified")
+	}
+	limits := o.limits()
+	cfg, err = backup.LoadTemplateBackupConfig(ctx, o.workloads.db, w.TemplateID, limits)
 	if err != nil {
-		return p, d, err
+		return p, cfg, st, err
 	}
-	if !d.Valid || !d.Enabled {
-		return p, d, incompatible("source_unverified")
+	st, err = o.library.CheckTemplateApproval(ctx, w.TemplateID, *w.Deployed)
+	if err != nil {
+		return p, cfg, st, err
 	}
-	applyExecutableMode(d.Methods, w.Runtime.ReleasedExecutable)
+	if !cfg.Enabled {
+		return p, cfg, st, projectConflict("config_disabled")
+	}
+	if !st.HasBackupScript {
+		return p, cfg, st, incompatible("script_missing")
+	}
+	if st.Status == "stale" {
+		return p, cfg, st, projectConflict("approval_stale")
+	}
+	if st.Status != "approved" {
+		return p, cfg, st, projectConflict("approval_required")
+	}
 	srv, err := o.servers.GetByID(ctx, w.ServerID)
 	if err != nil {
-		return p, d, err
+		return p, cfg, st, err
 	}
 	ref, _, _, err := o.reference(ctx, w)
 	if err != nil {
-		return p, d, err
+		return p, cfg, st, err
 	}
 	if ref.Target.HostKeyFingerprint == "" {
-		return p, d, incompatible("source_unverified")
+		return p, cfg, st, incompatible("source_unverified")
 	}
 	p.work, p.ref = w, ref
-	p.source = backup.Source{WorkloadID: w.ID, ServerID: w.ServerID, TemplateID: w.TemplateID, WorkloadName: w.Name, ServerName: srv.Name, TemplateName: w.TemplateName, Version: *w.Deployed, Revision: w.DeployedRevision}
-	return p, d, nil
+	p.source = backup.Source{
+		WorkloadID:      w.ID,
+		ServerID:        w.ServerID,
+		TemplateID:      w.TemplateID,
+		WorkloadName:    w.Name,
+		ServerName:      srv.Name,
+		TemplateName:    w.TemplateName,
+		Version:         *w.Deployed,
+		Revision:        w.DeployedRevision,
+		RunAs:           cfg.RunAs,
+		RequiresRunning: cfg.RequiresRunning,
+		ContainerAccess: cfg.ContainerAccess,
+		EnvNames:        slices.Clone(cfg.EnvNames),
+	}
+	return p, cfg, st, nil
 }
 
-func (o *Operations) resolveBackup(ctx context.Context, workloadID, methodID string, checkSite bool) (publishedInputs, error) {
+func (o *Operations) resolveBackup(ctx context.Context, workloadID string, checkSite bool) (publishedInputs, error) {
 	var empty publishedInputs
 	w, err := o.workloads.Get(ctx, workloadID)
 	if err != nil {
 		return empty, err
 	}
-	p, d, err := o.published(ctx, w)
+	p, cfg, st, err := o.published(ctx, w)
 	if err != nil {
 		return empty, err
 	}
-	idx := slices.IndexFunc(d.Methods, func(m backup.VerifiedMethod) bool { return m.ID == methodID })
-	if idx < 0 {
-		return empty, projectConflict("method_changed")
-	}
-	m := d.Methods[idx]
-	if m.ContainerAccess && w.Type != TypeDockerCompose {
+	if cfg.ContainerAccess && w.Type != TypeDockerCompose {
 		return empty, incompatible("source_unverified")
 	}
-	for _, key := range m.EnvNames {
+	for _, key := range cfg.EnvNames {
+		if backup.IsForbiddenEnvName(key) {
+			return empty, projectConflict("env_forbidden")
+		}
 		if _, ok := p.work.Env[key]; !ok {
 			return empty, projectConflict("missing_credentials")
 		}
 	}
 	limits := o.limits()
-	m.MaxBytes = min(m.MaxBytes, limits.MaxItemBytes)
-	m.MaxEntries = min(m.MaxEntries, limits.MaxEntries)
-	m.TimeoutSec = min(m.TimeoutSec, limits.ExportTimeoutSec)
-	p.method = m
-	p.source.MethodID, p.source.MaxBytes = methodID, m.MaxBytes
-	p.source.RunAs, p.source.ContainerAccess, p.source.RequiresRunning = m.RunAs, m.ContainerAccess, m.RequiresRunning
-	p.source.EnvNames, p.source.Outputs = m.EnvNames, m.Outputs
-	p.source.ApprovalDigest = backupApproval(w, p.ref, m)
+	timeoutSec := cfg.TimeoutSec
+	if limits.ExportTimeoutSec > 0 && timeoutSec > limits.ExportTimeoutSec {
+		timeoutSec = limits.ExportTimeoutSec
+	}
+	maxBytes := cfg.MaxBytes
+	if limits.MaxItemBytes > 0 && maxBytes > limits.MaxItemBytes {
+		maxBytes = limits.MaxItemBytes
+	}
+	chain, err := o.workloads.templates.Chain(ctx, w.TemplateID, *w.Deployed, *w.Deployed)
+	if err != nil || len(chain) == 0 {
+		return empty, incompatible("snapshot_missing")
+	}
+	scriptSHA := ""
+	for _, entry := range chain[len(chain)-1].Entries {
+		if entry.Path == backup.BackupScriptFile && entry.Type == "file" {
+			scriptSHA = entry.SHA
+			break
+		}
+	}
+	if scriptSHA == "" {
+		return empty, incompatible("script_missing")
+	}
+	p.backupScriptSHA = scriptSHA
+	p.maxEntries = limits.MaxEntries
+	p.source.TimeoutSec = timeoutSec
+	p.source.MaxBytes = maxBytes
+	p.source.ApprovalDigest = backupApproval(w, p.ref, st.SecurityConfigDigest, cfg)
 	if checkSite || p.backfill {
 		site, err := o.inspectHistory(ctx, p.work, true)
 		if err != nil {
 			return empty, err
 		}
-		if !restoredSiteMatches(p.work, site) || m.RequiresRunning && site.Unit != "running" || w.Type == TypeSystemdTimer && (site.ServiceState != "stopped" && site.ServiceState != "failed" || m.Kind == "paths" && site.Enabled) {
+		if !restoredSiteMatches(p.work, site) ||
+			cfg.RequiresRunning && site.Unit != "running" ||
+			w.Type == TypeSystemdTimer && (site.ServiceState != "stopped" && site.ServiceState != "failed") {
 			return empty, incompatible("source_unverified")
 		}
 		p.release = site.Release
 		actual := entriesByPath(site.Entries)
-		for _, file := range m.Files {
-			if data := actual[file.Path]; data.Mode != file.Mode || data.SHA != file.SHA {
-				return empty, projectConflict("method_changed")
-			}
+		if data := actual[backup.BackupScriptFile]; data.Type != "file" || data.SHA != scriptSHA || data.Mode&0o022 != 0 {
+			return empty, projectConflict("method_changed")
 		}
 	}
 	return p, nil
 }
 
-func (o *Operations) BackupSource(ctx context.Context, workloadID, methodID string) (backup.Source, error) {
-	p, err := o.resolveBackup(ctx, workloadID, methodID, true)
+func (o *Operations) BackupSource(ctx context.Context, workloadID string) (backup.Source, error) {
+	p, err := o.resolveBackup(ctx, workloadID, true)
 	return p.source, err
 }
 
-func applyExecutableMode(methods []backup.VerifiedMethod, executable string) {
-	// The last sync adds execute bits only to the application's selected
-	// executable. A backup may explicitly reference this same file.
-	for i := range methods {
-		for j := range methods[i].Files {
-			file := &methods[i].Files[j]
-			if file.Path == executable {
-				file.Mode |= 0111
-			}
-		}
-	}
+func (o *Operations) PlannedSource(ctx context.Context, workloadID string) (backup.Source, error) {
+	p, err := o.resolveBackup(ctx, workloadID, false)
+	return p.source, err
 }
 
-func backupApproval(w Workload, ref driver.WorkloadRef, m backup.VerifiedMethod) string {
-	return objectHash([]any{identity(w), destination(ref), ref.Target.HostKeyFingerprint, ref.Target.Username, ref.Target.UseSudo, ref.ComposeEngine, m.Digest, m.Files})
+func backupApproval(w Workload, ref driver.WorkloadRef, securityDigest string, cfg backup.TemplateBackupConfig) string {
+	return objectHash([]any{
+		identity(w),
+		destination(ref),
+		ref.Target.HostKeyFingerprint,
+		ref.Target.Username,
+		ref.Target.UseSudo,
+		ref.ComposeEngine,
+		securityDigest,
+		cfg.RunAs,
+		cfg.ContainerAccess,
+		cfg.EnvNames,
+	})
 }
 
 type deploymentBackupImpact struct {
@@ -274,7 +251,6 @@ type deploymentBackupPlan struct {
 	ID      string `json:"plan_id"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
-	Method  string `json:"method_id"`
 	Reason  string `json:"reason"`
 }
 
@@ -297,7 +273,6 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 		if json.Unmarshal([]byte(raw), &member) != nil {
 			plan.Reason = "source_unverified"
 		}
-		plan.Method = member.MethodID
 		plans = append(plans, plan)
 		approvals = append(approvals, member.Source.ApprovalDigest)
 	}
@@ -305,22 +280,23 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 	if err = rows.Err(); err != nil || len(plans) == 0 {
 		return nil, err
 	}
-	d, err := o.Definition(ctx, w.TemplateID, target)
-	var program driver.ProjectProgram
-	if json.Unmarshal(w.Spec, &program) == nil {
-		applyExecutableMode(d.Methods, program.Executable)
+	if o.library == nil {
+		return nil, nil
 	}
+	cfg, cfgErr := backup.LoadTemplateBackupConfig(ctx, o.workloads.db, w.TemplateID, o.limits())
+	st, stErr := o.library.CheckTemplateApproval(ctx, w.TemplateID, target)
 	var impact deploymentBackupImpact
 	for i, plan := range plans {
-		idx := slices.IndexFunc(d.Methods, func(m backup.VerifiedMethod) bool { return m.ID == plan.Method })
 		switch {
-		case err != nil || !d.Enabled || !d.Valid || ref.Target.HostKeyFingerprint == "" || plan.Method == "":
+		case cfgErr != nil || stErr != nil || !cfg.Enabled || !st.HasBackupScript || ref.Target.HostKeyFingerprint == "":
 			plan.Reason = "source_unverified"
-		case idx < 0 || d.Methods[idx].ContainerAccess && w.Type != TypeDockerCompose:
+		case st.Status == "stale":
+			plan.Reason = "approval_stale"
+		case cfg.ContainerAccess && w.Type != TypeDockerCompose:
 			plan.Reason = "method_changed"
-		case slices.ContainsFunc(d.Methods[idx].EnvNames, func(k string) bool { _, ok := w.Env[k]; return !ok }):
+		case slices.ContainsFunc(cfg.EnvNames, func(k string) bool { _, ok := w.Env[k]; return !ok }):
 			plan.Reason = "missing_credentials"
-		case approvals[i] != backupApproval(w, ref, d.Methods[idx]):
+		case st.Status != "approved" || approvals[i] != backupApproval(w, ref, st.SecurityConfigDigest, cfg):
 			plan.Reason = "approval_required"
 		default:
 			continue
@@ -334,17 +310,18 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 	return &impact, nil
 }
 
-func (o *Operations) PlannedSource(ctx context.Context, workloadID, methodID string) (backup.Source, error) {
-	p, err := o.resolveBackup(ctx, workloadID, methodID, false)
-	return p.source, err
-}
-
 func (o *Operations) BackupOptions(ctx context.Context, id string) (map[string]any, error) {
 	w, err := o.workloads.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	data := map[string]any{"workload_id": id, "deployed_version": w.Deployed, "deployed_revision": w.DeployedRevision, "methods": []backup.VerifiedMethod{}, "plans": []string{}}
+	data := map[string]any{
+		"workload_id":       id,
+		"deployed_version":  w.Deployed,
+		"deployed_revision": w.DeployedRevision,
+		"supported":         false,
+		"plans":             []string{},
+	}
 	var plans string
 	var saved, verified sql.NullString
 	err = o.workloads.db.QueryRowContext(ctx, `SELECT
@@ -356,11 +333,15 @@ func (o *Operations) BackupOptions(ctx context.Context, id string) (map[string]a
 	}
 	data["plans"] = json.RawMessage(plans)
 	data["last_saved_at"], data["last_verified_at"] = saved.String, verified.String
-	p, d, err := o.published(ctx, w)
+	p, cfg, st, err := o.published(ctx, w)
 	if err != nil {
-		data["reason"] = d.Reason
-		if d.Reason == "" {
-			data["reason"] = "source_unverified"
+		data["config"] = cfg
+		data["approval"] = st
+		data["reason"] = "source_unverified"
+		if st.Status == "stale" {
+			data["reason"] = "approval_stale"
+		} else if len(st.Reasons) > 0 {
+			data["reason"] = st.Reasons[0]
 		}
 		return data, nil
 	}
@@ -371,6 +352,9 @@ func (o *Operations) BackupOptions(ctx context.Context, id string) (map[string]a
 			return data, nil
 		}
 	}
-	data["methods"] = d.Methods
+	data["supported"] = true
+	data["config"] = cfg
+	data["approval"] = st
+	data["source"] = p.source
 	return data, nil
 }

@@ -496,6 +496,11 @@ func (r *projectRun) deploy(ctx context.Context) error {
 	}
 	r.observe(site)
 	r.stage = "sync"
+	if w.restoreTarget() != 0 && w.InitialBackup != nil && w.InitialBackup.Phase == "bound" {
+		if err = r.restoreProgress(ctx, "deploying_files", "", nil); err != nil {
+			return err
+		}
+	}
 	if p.Settled {
 		if site.Plan != nil {
 			site, err = r.command(ctx, driver.ProjectCommand{Op: "settle", Expected: &site})
@@ -642,7 +647,7 @@ func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver
 		}()
 	}
 	if r.restore != nil {
-		if err := r.restoreProgress(ctx, "publish_intent", nil); err != nil {
+		if err := r.restoreProgress(ctx, "publish_intent", "", nil); err != nil {
 			return err
 		}
 	}

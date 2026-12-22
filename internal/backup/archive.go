@@ -36,6 +36,9 @@ func archiveName(compression string) string {
 }
 
 func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, members map[string]string) (*Object, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return nil, err
+	}
 	if !libraryUUID(plan) || !libraryUUID(batch) || !libraryUUID(rule.ID) || len(rule.MemberIDs) == 0 || rule.Compression != "gzip" && rule.Compression != "none" {
 		return nil, invalidLibrary("rule")
 	}
@@ -77,7 +80,7 @@ func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, me
 		return saved, nil
 	}
 	var readers []*Reader
-	desc := archiveManifest{FormatVersion: 1, Compression: rule.Compression}
+	desc := archiveManifest{FormatVersion: backupFormatVersionV2, Compression: rule.Compression}
 	var bound int64
 	for _, id := range ids {
 		r, err := l.openReader(ctx, id, "", "archive")
@@ -94,7 +97,7 @@ func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, me
 		if err != nil {
 			return nil, err
 		}
-		bound += r.Record.SizeBytes + st.Size() + int64(len(r.Entries)+len(r.Deployment)+1)*8192
+		bound += r.Record.SizeBytes + st.Size() + int64(len(r.Entries)+1)*8192
 		if bound < 0 {
 			return nil, unavailableLibrary("insufficient_space")
 		}
@@ -181,29 +184,21 @@ func writeMember(tw *tar.Writer, r *Reader, prefix string, whole bool) error {
 			return err
 		}
 	}
-	for _, group := range []struct {
-		section string
-		entries []Entry
-	}{{"payload", r.Entries}, {"deployment", r.Deployment}} {
-		if !whole && group.section == "deployment" {
-			continue
+	for _, e := range r.Entries {
+		name := prefix + e.Path
+		if whole {
+			name = prefix + "payload/" + e.Path
 		}
-		for _, e := range group.entries {
-			name := prefix + e.Path
-			if whole {
-				name = prefix + group.section + "/" + e.Path
-			}
-			h := &tar.Header{Name: name, Mode: 0600, Typeflag: tar.TypeReg, Size: e.Size}
-			if e.Type == "directory" {
-				h.Typeflag, h.Mode = tar.TypeDir, 0700
-			}
-			if err := tw.WriteHeader(h); err != nil {
+		h := &tar.Header{Name: name, Mode: 0600, Typeflag: tar.TypeReg, Size: e.Size}
+		if e.Type == "directory" {
+			h.Typeflag, h.Mode = tar.TypeDir, 0700
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		if e.Type == "file" {
+			if err := r.streamFile(tw, "payload", e); err != nil {
 				return err
-			}
-			if e.Type == "file" {
-				if err := r.streamFile(tw, group.section, e); err != nil {
-					return err
-				}
 			}
 		}
 	}
@@ -230,7 +225,7 @@ func (r *Reader) streamFile(w io.Writer, section string, e Entry) error {
 func archiveDescriptor(dir string, o Object) (archiveManifest, []byte, error) {
 	raw, err := readPrivate(dir, "manifest.json", maxLibraryManifest)
 	var d archiveManifest
-	if err != nil || libraryDigest(raw) != o.Digest || json.Unmarshal(raw, &d) != nil || d.FormatVersion != 1 || d.Size != o.SizeBytes || d.Size <= 0 || d.Compression != "none" && d.Compression != "gzip" || len(d.Members) == 0 || len(d.Members) != len(o.BackupIDs) {
+	if err != nil || libraryDigest(raw) != o.Digest || json.Unmarshal(raw, &d) != nil || (d.FormatVersion != backupFormatVersionV2 && d.FormatVersion != backupFormatVersionV1) || d.Size != o.SizeBytes || d.Size <= 0 || d.Compression != "none" && d.Compression != "gzip" || len(d.Members) == 0 || len(d.Members) != len(o.BackupIDs) {
 		return d, nil, incompatibleLibrary("source_unverified")
 	}
 	for i, item := range d.Members {
@@ -301,40 +296,35 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 				}
 			}
 		}
-		for _, group := range []struct {
-			name    string
-			entries []Entry
-		}{{"payload", m.Entries}, {"deployment", m.Deployment}} {
-			for _, ent := range group.entries {
-				rel := group.name + "/" + ent.Path
-				h, e := tr.Next()
-				if e != nil || h.Name != prefix+rel || h.Size != ent.Size || h.Linkname != "" {
+		for _, ent := range m.Entries {
+			rel := "payload/" + ent.Path
+			h, e := tr.Next()
+			if e != nil || h.Name != prefix+rel || h.Size != ent.Size || h.Linkname != "" {
+				return nil, invalid
+			}
+			if ent.Type == "directory" {
+				if h.Typeflag != tar.TypeDir {
 					return nil, invalid
 				}
-				if ent.Type == "directory" {
-					if h.Typeflag != tar.TypeDir {
-						return nil, invalid
+				if current != "" {
+					if _, e = makePrivateDir(current, rel); e != nil {
+						return nil, e
 					}
-					if current != "" {
-						if _, e = makePrivateDir(current, rel); e != nil {
-							return nil, e
-						}
+				}
+			} else {
+				if h.Typeflag != tar.TypeReg {
+					return nil, invalid
+				}
+				if current != "" {
+					_, e = writeStream(ctx, current, rel, ent, func(w io.Writer) error { _, err := io.Copy(w, tr); return err }, nil)
+					if e != nil {
+						return nil, e
 					}
 				} else {
-					if h.Typeflag != tar.TypeReg {
+					sum := sha256.New()
+					n, e := io.Copy(sum, tr)
+					if e != nil || n != ent.Size || hex.EncodeToString(sum.Sum(nil)) != ent.SHA256 {
 						return nil, invalid
-					}
-					if current != "" {
-						_, e = writeStream(ctx, current, rel, ent, func(w io.Writer) error { _, err := io.Copy(w, tr); return err }, nil)
-						if e != nil {
-							return nil, e
-						}
-					} else {
-						sum := sha256.New()
-						n, e := io.Copy(sum, tr)
-						if e != nil || n != ent.Size || hex.EncodeToString(sum.Sum(nil)) != ent.SHA256 {
-							return nil, invalid
-						}
 					}
 				}
 			}
@@ -350,6 +340,9 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 }
 
 func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return nil, err
+	}
 	if err := l.Ready(); err != nil {
 		return nil, err
 	}

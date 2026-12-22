@@ -4,59 +4,87 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
-type BackupCommand struct {
-	Protocol       int               `json:"protocol"`
-	Action         string            `json:"action"`
-	AttemptID      string            `json:"attempt_id"`
-	RequestID      string            `json:"request_id"`
-	Dir            string            `json:"dir"`
-	Identity       ProjectIdentity   `json:"identity"`
-	ApprovalDigest string            `json:"approval_digest"`
-	ReleaseTask    string            `json:"release_task"`
-	Release        *Release          `json:"release,omitempty"`
-	EnvSHA         string            `json:"env_sha,omitempty"`
-	Version        int64             `json:"version"`
-	Revision       int               `json:"revision"`
-	Method         any               `json:"method,omitempty"`
-	Env            map[string]string `json:"env,omitempty"`
-	ComposeProject string            `json:"compose_project,omitempty"`
-	ManifestDigest string            `json:"manifest_digest,omitempty"`
-	Index          int               `json:"index,omitempty"`
-	BackupID       string            `json:"backup_id,omitempty"`
-	Size           int64             `json:"-"`
-	SHA            string            `json:"-"`
+const (
+	backupScriptFilename = "backup.sh"
+	backupDirName        = "backup"
+)
+
+var (
+	reBackupRunAs   = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	reBackupEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	reBackupUUID    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+	forbiddenBackupEnvPrefixes = []string{
+		"STACKPIER_",
+		"LD_",
+		"DOCKER_",
+		"COMPOSE_",
+		"PYTHON",
+		"PERL",
+		"RUBY",
+	}
+	forbiddenBackupEnvNames = []string{
+		"PATH",
+		"HOME",
+		"USER",
+		"LOGNAME",
+		"ENV",
+		"BASH_ENV",
+		"SHELL",
+		"IFS",
+		"CDPATH",
+		"TMPDIR",
+		"GCONV_PATH",
+		"SHELLOPTS",
+		"PS4",
+		"NODE_OPTIONS",
+	}
+
+	allowedBackupFailReasons = []string{
+		"export_failed",
+		"empty_backup",
+		"unsafe_entry",
+		"entry_limit",
+		"size_limit",
+		"timeout",
+		"insufficient_space",
+		"method_changed",
+		"release_changed",
+		"unsafe_script",
+		"source_changed",
+		"missing_output",
+	}
+
+	errInvalidBackupRequest = errors.New("invalid backup request")
+	errInvalidBackupArchive = errors.New("backup archive verification failed")
+)
+
+func isForbiddenBackupEnvName(key string) bool {
+	upper := strings.ToUpper(key)
+	for _, prefix := range forbiddenBackupEnvPrefixes {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return slices.Contains(forbiddenBackupEnvNames, upper)
 }
 
-type BackupResult struct {
-	Protocol       int    `json:"protocol"`
-	Action         string `json:"action"`
-	AttemptID      string `json:"attempt_id"`
-	RequestID      string `json:"request_id"`
-	Status         string `json:"status"`
-	ManifestDigest string `json:"manifest_digest"`
-	Length         int64  `json:"length"`
-	SHA            string `json:"sha256"`
-	Reason         string `json:"reason"`
-}
-
-//go:embed backup_remote.py
-var backupPython string
-
-var errInvalidBackupFrame = errors.New("invalid backup response")
-
-func backupDigest(value string) bool {
+func isBackupHexDigest(value string) bool {
 	if len(value) != 64 || strings.ToLower(value) != value {
 		return false
 	}
@@ -64,191 +92,987 @@ func backupDigest(value string) bool {
 	return err == nil
 }
 
-func (c BackupCommand) prepare(ref WorkloadRef) (BackupCommand, error) {
-	ns, err := ValidateNamespace(ref.ManagedRoot, ref.Slug, "", ref.WorkloadDir)
-	if err != nil {
-		return c, err
-	}
-	id := c.Identity
-	if ref.Target.HostKeyFingerprint == "" || id.Server == "" || id.Server != ref.Target.ServerID || id.Slug != ref.Slug ||
-		id.ID == "" || (id.Template == "") == (id.TemplateID == "") || c.ReleaseTask == "" || c.Revision <= 0 || c.Version <= 0 ||
-		c.RequestID == "" || c.AttemptID == "" || !backupDigest(c.ApprovalDigest) {
-		return c, errInvalidBackupFrame
-	}
-	if c.Action == "begin" {
-		r := c.Release
-		if r == nil || r.Task != c.ReleaseTask || r.ID != id.ID || r.Version != c.Version || r.Revision != c.Revision ||
-			c.Method == nil || !backupDigest(c.EnvSHA) || c.ComposeProject != "" && (id.Type != "docker_compose" || c.ComposeProject != ManagedComposeProjectName(id.Slug)) {
-			return c, errInvalidBackupFrame
-		}
-	} else {
-		if c.Release != nil || c.Method != nil || c.EnvSHA != "" || c.ComposeProject != "" || len(c.Env) != 0 {
-			return c, errInvalidBackupFrame
-		}
-		switch c.Action {
-		case "manifest", "fetch":
-			if !backupDigest(c.ManifestDigest) || c.Action == "fetch" && (c.Index < 0 || c.Size < 0 || !backupDigest(c.SHA)) {
-				return c, errInvalidBackupFrame
-			}
-		case "status", "ack", "discard":
-		default:
-			return c, errInvalidBackupFrame
-		}
-	}
-	c.Dir, c.Protocol = ns.WorkloadDir, 1
-	return c, nil
+// BackupSystemdUnitName returns the transient system-level unit name used for
+// a single backup export attempt.
+func BackupSystemdUnitName(attemptID string) string {
+	return "stackpier-bk-" + attemptID + ".service"
 }
 
-// Validate checks the exact serialized request before persisting dispatch.
-// A request that cannot be sent must never leave an unresolved remote claim.
-func (c BackupCommand) Validate(ref WorkloadRef) error {
-	c, err := c.prepare(ref)
+// BackupExportRequest describes step 1 (Export & Seal) of the pure-Go backup
+// protocol executed via SSH + system-level systemd-run.
+type BackupExportRequest struct {
+	AttemptID       string
+	RequestID       string
+	Identity        ProjectIdentity
+	ApprovalDigest  string
+	ReleaseTask     string
+	Release         *Release
+	EnvSHA          string
+	Version         int64
+	Revision        int
+	BackupScriptSHA string
+	RunAs           string
+	RequiresRunning bool
+	ContainerAccess bool
+	ComposeProject  string
+	Env             map[string]string
+	TimeoutSec      int
+	MaxBytes        int64
+	MaxEntries      int
+}
+
+// BackupStatusRequest queries step 2 status without ever carrying environment
+// variables or re-running the export script.
+type BackupStatusRequest struct {
+	AttemptID      string
+	RequestID      string
+	Identity       ProjectIdentity
+	ApprovalDigest string
+	ReleaseTask    string
+	Version        int64
+	Revision       int
+	RunAs          string
+	MaxBytes       int64
+}
+
+// BackupFetchRequest streams a sealed archive back to the control plane.
+type BackupFetchRequest struct {
+	AttemptID      string
+	RequestID      string
+	Identity       ProjectIdentity
+	ApprovalDigest string
+	ReleaseTask    string
+	Version        int64
+	Revision       int
+	RunAs          string
+	ArchiveSHA     string
+	ArchiveSize    int64
+	MaxBytes       int64
+}
+
+// BackupAckRequest performs idempotent step 3 cleanup of the transient unit,
+// 0600 EnvironmentFile, and per-attempt staging directory.
+type BackupAckRequest struct {
+	AttemptID      string
+	RequestID      string
+	Identity       ProjectIdentity
+	ApprovalDigest string
+	ReleaseTask    string
+	Version        int64
+	Revision       int
+	BackupID       string
+}
+
+// BackupStatusResult reports the converged state of a backup attempt.
+type BackupStatusResult struct {
+	Status           string `json:"status"` // not_started | running | sealed | failed | unknown
+	Reason           string `json:"reason,omitempty"`
+	SystemdUnit      string `json:"systemd_unit,omitempty"`
+	ArchiveSHA       string `json:"archive_sha256,omitempty"`
+	ArchiveSize      int64  `json:"archive_size,omitempty"`
+	UncompressedSize int64  `json:"uncompressed_size,omitempty"`
+	EntryCount       int    `json:"entry_count,omitempty"`
+}
+
+type backupIntent struct {
+	AttemptID      string          `json:"attempt_id"`
+	RequestID      string          `json:"request_id"`
+	Identity       ProjectIdentity `json:"identity"`
+	ApprovalDigest string          `json:"approval_digest"`
+	ReleaseTask    string          `json:"release_task"`
+	Version        int64           `json:"version"`
+	Revision       int             `json:"revision"`
+	RunAs          string          `json:"run_as"`
+	SystemdUnit    string          `json:"systemd_unit"`
+	MaxBytes       int64           `json:"max_bytes"`
+	MaxEntries     int             `json:"max_entries"`
+}
+
+type backupReceipt struct {
+	Status           string `json:"status"`
+	Reason           string `json:"reason,omitempty"`
+	ArchiveSHA256    string `json:"archive_sha256,omitempty"`
+	ArchiveSize      int64  `json:"archive_size,omitempty"`
+	UncompressedSize int64  `json:"uncompressed_size,omitempty"`
+	EntryCount       int    `json:"entry_count,omitempty"`
+}
+
+func validateBackupBase(ref WorkloadRef, attemptID, requestID string, id ProjectIdentity, approvalDigest, releaseTask string, version int64, revision int) (string, error) {
+	ns, err := ValidateNamespace(ref.ManagedRoot, ref.Slug, "", ref.WorkloadDir)
+	if err != nil {
+		return "", err
+	}
+	if ref.Target.HostKeyFingerprint == "" ||
+		id.Server == "" || id.Server != ref.Target.ServerID ||
+		id.Slug != ref.Slug || id.ID == "" ||
+		(id.Template == "") == (id.TemplateID == "") ||
+		!reBackupUUID.MatchString(attemptID) ||
+		strings.TrimSpace(requestID) == "" ||
+		strings.TrimSpace(releaseTask) == "" ||
+		version <= 0 || revision <= 0 ||
+		!isBackupHexDigest(approvalDigest) {
+		return "", errInvalidBackupRequest
+	}
+	return ns.WorkloadDir, nil
+}
+
+// Validate checks every security and identity invariant before persisting
+// dispatch state or executing remote commands.
+func (r BackupExportRequest) Validate(ref WorkloadRef) error {
+	if _, err := validateBackupBase(ref, r.AttemptID, r.RequestID, r.Identity, r.ApprovalDigest, r.ReleaseTask, r.Version, r.Revision); err != nil {
+		return err
+	}
+	if r.Release == nil || r.Release.Task != r.ReleaseTask || r.Release.ID != r.Identity.ID || r.Release.Version != r.Version || r.Release.Revision != r.Revision {
+		return errInvalidBackupRequest
+	}
+	if !isBackupHexDigest(r.EnvSHA) || !isBackupHexDigest(r.BackupScriptSHA) {
+		return errInvalidBackupRequest
+	}
+	if !reBackupRunAs.MatchString(r.RunAs) {
+		return errInvalidBackupRequest
+	}
+	if r.TimeoutSec <= 0 || r.MaxBytes <= 0 || r.MaxEntries <= 0 {
+		return errInvalidBackupRequest
+	}
+	if r.ContainerAccess && r.Identity.Type != "docker_compose" {
+		return errInvalidBackupRequest
+	}
+	if r.ComposeProject != "" {
+		if r.Identity.Type != "docker_compose" || !r.ContainerAccess || r.ComposeProject != ManagedComposeProjectName(r.Identity.Slug) {
+			return errInvalidBackupRequest
+		}
+	}
+	for k, v := range r.Env {
+		if !reBackupEnvName.MatchString(k) || isForbiddenBackupEnvName(k) || strings.ContainsAny(v, "\x00\r\n") {
+			return errInvalidBackupRequest
+		}
+	}
+	return nil
+}
+
+func (r BackupStatusRequest) validate(ref WorkloadRef) (string, error) {
+	root, err := validateBackupBase(ref, r.AttemptID, r.RequestID, r.Identity, r.ApprovalDigest, r.ReleaseTask, r.Version, r.Revision)
+	if err != nil {
+		return "", err
+	}
+	if !reBackupRunAs.MatchString(r.RunAs) {
+		return "", errInvalidBackupRequest
+	}
+	return root, nil
+}
+
+func (r BackupFetchRequest) validate(ref WorkloadRef) (string, error) {
+	root, err := validateBackupBase(ref, r.AttemptID, r.RequestID, r.Identity, r.ApprovalDigest, r.ReleaseTask, r.Version, r.Revision)
+	if err != nil {
+		return "", err
+	}
+	if !reBackupRunAs.MatchString(r.RunAs) || !isBackupHexDigest(r.ArchiveSHA) || r.ArchiveSize < 0 {
+		return "", errInvalidBackupRequest
+	}
+	if r.MaxBytes > 0 && r.ArchiveSize > r.MaxBytes {
+		return "", errInvalidBackupArchive
+	}
+	return root, nil
+}
+
+func (r BackupAckRequest) validate(ref WorkloadRef) (string, error) {
+	return validateBackupBase(ref, r.AttemptID, r.RequestID, r.Identity, r.ApprovalDigest, r.ReleaseTask, r.Version, r.Revision)
+}
+
+func (d *SystemdDriver) newBackupRunner(ref WorkloadRef) (*systemdProjectRunner, error) {
+	if d == nil || d.exec == nil {
+		return nil, errors.New("remote command channel unavailable")
+	}
+	return &systemdProjectRunner{
+		d:        &d.remoteDriver,
+		target:   ref.Target,
+		needSudo: ref.Target.UseSudo && ref.Target.Username != "root",
+	}, nil
+}
+
+func backupAttemptPaths(root, attemptID string) (backupBase, attemptDir, intentPath, envPath, runnerPath, workDir, exportDir, archivePath, receiptPath string) {
+	backupBase = path.Join(root, backupDirName)
+	attemptDir = path.Join(backupBase, attemptID)
+	intentPath = path.Join(attemptDir, "intent.json")
+	envPath = path.Join(attemptDir, "env.file")
+	runnerPath = path.Join(attemptDir, "runner.sh")
+	workDir = path.Join(attemptDir, "work")
+	exportDir = path.Join(workDir, "export")
+	archivePath = path.Join(workDir, "archive.tar.gz")
+	receiptPath = path.Join(workDir, "receipt.json")
+	return
+}
+
+func renderSystemdEnvFile(projectDir, exportDir, composeProject string, extra map[string]string) ([]byte, error) {
+	var buf bytes.Buffer
+	writeKV := func(k, v string) error {
+		if !reBackupEnvName.MatchString(k) || strings.ContainsAny(v, "\x00\r\n") {
+			return errInvalidBackupRequest
+		}
+		escaped := strings.ReplaceAll(v, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		fmt.Fprintf(&buf, "%s=\"%s\"\n", k, escaped)
+		return nil
+	}
+	if err := writeKV("STACKPIER_PROJECT_DIR", projectDir); err != nil {
+		return nil, err
+	}
+	if err := writeKV("STACKPIER_BACKUP_DIR", exportDir); err != nil {
+		return nil, err
+	}
+	if composeProject != "" {
+		if err := writeKV("STACKPIER_COMPOSE_PROJECT", composeProject); err != nil {
+			return nil, err
+		}
+	}
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		if isForbiddenBackupEnvName(k) {
+			return nil, errInvalidBackupRequest
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if err := writeKV(k, extra[k]); err != nil {
+			return nil, err
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath string, maxBytes int64, maxEntries int) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -u
+export LC_ALL=C
+
+PROJECT_DIR=%s
+WORK_DIR=%s
+EXPORT_DIR=%s
+ARCHIVE_PATH=%s
+RECEIPT_PATH=%s
+SCRIPT_PATH="$PROJECT_DIR/%s"
+MAX_BYTES=%d
+MAX_ENTRIES=%d
+
+write_fail() {
+  reason="$1"
+  tmp="$RECEIPT_PATH.tmp.$$"
+  umask 077
+  printf '{"status":"failed","reason":"%%s"}\n' "$reason" > "$tmp" && mv -Tf -- "$tmp" "$RECEIPT_PATH"
+  exit 1
+}
+
+if [ ! -f "$SCRIPT_PATH" ] || [ -L "$SCRIPT_PATH" ]; then
+  write_fail "unsafe_script"
+fi
+
+if [ -x "$SCRIPT_PATH" ] && [ "$(head -c 2 -- "$SCRIPT_PATH" 2>/dev/null)" = "#!" ]; then
+  "$SCRIPT_PATH" >/dev/null 2>&1
+  rc=$?
+else
+  /bin/sh "$SCRIPT_PATH" >/dev/null 2>&1
+  rc=$?
+fi
+
+if [ "$rc" -ne 0 ]; then
+  write_fail "export_failed"
+fi
+
+# Verify export directory itself is a real directory owned by run_as.
+if [ ! -d "$EXPORT_DIR" ] || [ -L "$EXPORT_DIR" ]; then
+  write_fail "unsafe_entry"
+fi
+
+# Reject any symlink, device node, FIFO, or socket inside STACKPIER_BACKUP_DIR.
+if find "$EXPORT_DIR" -mindepth 1 \( -type l -o -type b -o -type c -o -type p -o -type s \) -print -quit 2>/dev/null | grep -q .; then
+  write_fail "unsafe_entry"
+fi
+
+# Reject any hard-linked regular file inside STACKPIER_BACKUP_DIR.
+if find "$EXPORT_DIR" -mindepth 1 -type f -links +1 -print -quit 2>/dev/null | grep -q .; then
+  write_fail "unsafe_entry"
+fi
+
+# Reject any entry that is neither a regular file nor a directory.
+if find "$EXPORT_DIR" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null | grep -q .; then
+  write_fail "unsafe_entry"
+fi
+
+entry_count=$(find "$EXPORT_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+if [ -z "$entry_count" ] || [ "$entry_count" -eq 0 ]; then
+  write_fail "empty_backup"
+fi
+if [ "$entry_count" -gt "$MAX_ENTRIES" ]; then
+  write_fail "entry_limit"
+fi
+
+uncompressed_size=$(find "$EXPORT_DIR" -mindepth 1 -type f -exec stat -c '%%s' {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
+if [ -z "$uncompressed_size" ] || [ "$uncompressed_size" -gt "$MAX_BYTES" ]; then
+  write_fail "size_limit"
+fi
+
+tmp_archive="$ARCHIVE_PATH.tmp.$$"
+umask 077
+if ! tar -czf "$tmp_archive" -C "$EXPORT_DIR" -- . >/dev/null 2>&1; then
+  rm -f -- "$tmp_archive"
+  write_fail "export_failed"
+fi
+
+archive_size=$(stat -c '%%s' -- "$tmp_archive" 2>/dev/null || echo "")
+if [ -z "$archive_size" ] || [ "$archive_size" -le 0 ]; then
+  rm -f -- "$tmp_archive"
+  write_fail "empty_backup"
+fi
+if [ "$archive_size" -gt "$MAX_BYTES" ]; then
+  rm -f -- "$tmp_archive"
+  write_fail "size_limit"
+fi
+
+archive_sha=$(sha256sum -- "$tmp_archive" 2>/dev/null | awk '{print $1}')
+if [ -z "$archive_sha" ] || [ "${#archive_sha}" -ne 64 ]; then
+  rm -f -- "$tmp_archive"
+  write_fail "export_failed"
+fi
+
+if ! mv -Tf -- "$tmp_archive" "$ARCHIVE_PATH"; then
+  rm -f -- "$tmp_archive"
+  write_fail "export_failed"
+fi
+
+rm -rf -- "$EXPORT_DIR"
+
+tmp_receipt="$RECEIPT_PATH.tmp.$$"
+printf '{"status":"sealed","archive_sha256":"%%s","archive_size":%%s,"uncompressed_size":%%s,"entry_count":%%s}\n' \
+  "$archive_sha" "$archive_size" "$uncompressed_size" "$entry_count" > "$tmp_receipt" && mv -Tf -- "$tmp_receipt" "$RECEIPT_PATH" || {
+  rm -f -- "$tmp_receipt"
+  exit 1
+}
+`, ShellQuote(projectDir), ShellQuote(workDir), ShellQuote(exportDir), ShellQuote(archivePath), ShellQuote(receiptPath), backupScriptFilename, maxBytes, maxEntries)
+}
+
+// StartBackupExport executes step 1 (Export & Seal) via system-level systemd-run
+// under the configured run_as user. It returns immediately once the transient
+// unit is launched, or queries the existing attempt idempotently if intent.json
+// already matches.
+func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, req BackupExportRequest) (BackupStatusResult, error) {
+	if err := req.Validate(ref); err != nil {
+		return BackupStatusResult{}, err
+	}
+	ns, err := ValidateNamespace(ref.ManagedRoot, ref.Slug, "", ref.WorkloadDir)
+	if err != nil {
+		return BackupStatusResult{}, err
+	}
+	root := ns.WorkloadDir
+	unitName := BackupSystemdUnitName(req.AttemptID)
+	serviceUnit := path.Join("/etc/systemd/system", "stackpier-"+req.Identity.Slug+".service")
+	r, err := d.newBackupRunner(ref)
+	if err != nil {
+		return BackupStatusResult{}, err
+	}
+	if err := r.checkHost(ctx, root, serviceUnit); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+	if err := r.verifyBackupIdentity(ctx, root, req.Identity); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+
+	backupBase, attemptDir, intentPath, envPath, runnerPath, workDir, exportDir, archivePath, receiptPath := backupAttemptPaths(root, req.AttemptID)
+
+	// Idempotency check: never re-run backup.sh for an existing attempt.
+	attemptKind, err := r.pathKind(ctx, attemptDir)
+	if err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+	if attemptKind != "" {
+		if attemptKind != "directory" {
+			return BackupStatusResult{Status: "unknown", Reason: "unsafe_entry", SystemdUnit: unitName}, nil
+		}
+		if err := r.verifyBackupIntent(ctx, intentPath, req.AttemptID, req.RequestID, req.Identity, req.ApprovalDigest, req.ReleaseTask, req.Version, req.Revision); err != nil {
+			return BackupStatusResult{}, err
+		}
+		return d.QueryBackupStatus(ctx, ref, BackupStatusRequest{
+			AttemptID:      req.AttemptID,
+			RequestID:      req.RequestID,
+			Identity:       req.Identity,
+			ApprovalDigest: req.ApprovalDigest,
+			ReleaseTask:    req.ReleaseTask,
+			Version:        req.Version,
+			Revision:       req.Revision,
+			RunAs:          req.RunAs,
+			MaxBytes:       req.MaxBytes,
+		})
+	}
+
+	// Preflight checks before creating any remote staging directory.
+	if reason, err := r.backupPreflight(ctx, root, req); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	} else if reason != "" {
+		return BackupStatusResult{Status: "not_started", Reason: reason, SystemdUnit: unitName}, nil
+	}
+
+	uid, gid, err := r.restoreOwner(ctx, req.RunAs)
+	if err != nil {
+		return BackupStatusResult{Status: "not_started", Reason: "method_changed", SystemdUnit: unitName}, nil
+	}
+
+	// Verify system-level systemd-run exists before creating staging state.
+	if res, err := r.execPrivSh(ctx, "command -v systemd-run >/dev/null 2>&1"); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	} else if res.ExitCode != 0 {
+		return BackupStatusResult{Status: "not_started", Reason: "systemd_unavailable", SystemdUnit: unitName}, nil
+	}
+
+	// Ensure backup base and attempt directory exist with strict isolation.
+	// Note: 0711 prevents non-root users from enumerating sibling attempts while
+	// allowing run_as to traverse into its own work/ subdirectory.
+	prepScript := fmt.Sprintf(
+		"set -e; "+
+			"if [ -L %s ]; then exit 41; fi; "+
+			"if [ ! -e %s ]; then mkdir -m 0711 -- %s; chown 0:0 -- %s; fi; "+
+			"if [ ! -d %s ] || [ -L %s ]; then exit 41; fi; "+
+			"mkdir -m 0711 -- %s && chown 0:0 -- %s; "+
+			"mkdir -m 0700 -- %s && chown %d:%d -- %s; "+
+			"mkdir -m 0700 -- %s && chown %d:%d -- %s",
+		ShellQuote(backupBase),
+		ShellQuote(backupBase), ShellQuote(backupBase), ShellQuote(backupBase),
+		ShellQuote(backupBase), ShellQuote(backupBase),
+		ShellQuote(attemptDir), ShellQuote(attemptDir),
+		ShellQuote(workDir), uid, gid, ShellQuote(workDir),
+		ShellQuote(exportDir), uid, gid, ShellQuote(exportDir),
+	)
+	if res, err := r.execPrivSh(ctx, prepScript); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	} else if res.ExitCode != 0 {
+		r.cleanupBackupAttempt(context.WithoutCancel(ctx), backupBase, attemptDir, envPath, unitName)
+		return BackupStatusResult{}, &projectRefused{reason: "permission_denied"}
+	}
+
+	cleanupOnFail := func() {
+		r.cleanupBackupAttempt(context.WithoutCancel(ctx), backupBase, attemptDir, envPath, unitName)
+	}
+
+	intent := backupIntent{
+		AttemptID:      req.AttemptID,
+		RequestID:      req.RequestID,
+		Identity:       req.Identity,
+		ApprovalDigest: req.ApprovalDigest,
+		ReleaseTask:    req.ReleaseTask,
+		Version:        req.Version,
+		Revision:       req.Revision,
+		RunAs:          req.RunAs,
+		SystemdUnit:    unitName,
+		MaxBytes:       req.MaxBytes,
+		MaxEntries:     req.MaxEntries,
+	}
+	if err := r.writeJSON(ctx, intentPath, intent, 0o600); err != nil {
+		cleanupOnFail()
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+
+	projectDir := path.Join(root, "project")
+	envBytes, err := renderSystemdEnvFile(projectDir, exportDir, req.ComposeProject, req.Env)
+	if err != nil {
+		cleanupOnFail()
+		return BackupStatusResult{}, err
+	}
+	if err := r.writeFileAtomic(ctx, envPath, envBytes, 0o600); err != nil {
+		cleanupOnFail()
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+
+	runnerScript := buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath, req.MaxBytes, req.MaxEntries)
+	if err := r.writeFileAtomic(ctx, runnerPath, []byte(runnerScript), 0o755); err != nil {
+		cleanupOnFail()
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+
+	// Ensure root:root ownership on control files so run_as cannot tamper with them.
+	if res, err := r.execPrivSh(ctx, fmt.Sprintf("chown 0:0 -- %s %s %s", ShellQuote(intentPath), ShellQuote(envPath), ShellQuote(runnerPath))); err != nil || res.ExitCode != 0 {
+		cleanupOnFail()
+		if err != nil {
+			return BackupStatusResult{}, mapRemoteError(err)
+		}
+		return BackupStatusResult{}, &projectRefused{reason: "permission_denied"}
+	}
+
+	// Launch system-level transient unit (no --wait so SSH disconnect never kills it).
+	// A successful unit may unload before polling. Query its receipt and leave
+	// failed units available for status checks until AckBackupCleanup.
+	launchCmd := fmt.Sprintf(
+		"systemd-run --unit=%s --property=User=%s --property=WorkingDirectory=%s --property=RuntimeMaxSec=%d --property=KillMode=control-group --property=TimeoutStopSec=15 --property=EnvironmentFile=%s -- /bin/sh %s",
+		ShellQuote(unitName),
+		ShellQuote(req.RunAs),
+		ShellQuote(projectDir),
+		req.TimeoutSec,
+		ShellQuote(envPath),
+		ShellQuote(runnerPath),
+	)
+	res, err := r.execPrivSh(ctx, launchCmd)
+	if err != nil {
+		// Transport error after sending systemd-run: the transient unit may
+		// already be running on the target host. Never delete its staging dir
+		// or kill it here; let QueryBackupStatus / ReconcileBackup converge.
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+	if res.ExitCode != 0 {
+		cleanupOnFail()
+		return BackupStatusResult{Status: "failed", Reason: "export_failed", SystemdUnit: unitName}, nil
+	}
+	return BackupStatusResult{Status: "running", SystemdUnit: unitName}, nil
+}
+
+func (r *systemdProjectRunner) verifyBackupIdentity(ctx context.Context, root string, expected ProjectIdentity) error {
+	stateDir := path.Join(root, "state")
+	if k, err := r.pathKind(ctx, stateDir); err != nil {
+		return err
+	} else if k != "directory" {
+		return &projectRefused{reason: "identity_mismatch"}
+	}
+	var actual ProjectIdentity
+	ok, err := r.readJSON(ctx, path.Join(stateDir, "identity.json"), &actual)
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(c)
-	if err != nil || len(raw) > 65536 {
-		return errInvalidBackupFrame
+	// RestoreID / RestoreBackupID are not stored in identity.json.
+	want := expected
+	want.RestoreID, want.RestoreBackupID = "", ""
+	if !ok || !jsonEqual(actual, want) {
+		return &projectRefused{reason: "identity_mismatch"}
 	}
 	return nil
 }
 
-func backupHeader(data []byte, res *BackupResult) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return errInvalidBackupFrame
+func (r *systemdProjectRunner) verifyBackupIntent(ctx context.Context, intentPath, attemptID, requestID string, id ProjectIdentity, approvalDigest, releaseTask string, version int64, revision int) error {
+	var intent backupIntent
+	ok, err := r.readJSON(ctx, intentPath, &intent)
+	if err != nil {
+		return mapRemoteError(err)
 	}
-	seen := map[string]bool{}
-	for dec.More() {
-		token, err := dec.Token()
-		key, ok := token.(string)
-		if err != nil || !ok || seen[key] || strings.ToLower(key) != key {
-			return errInvalidBackupFrame
-		}
-		seen[key] = true
-		var value json.RawMessage
-		if dec.Decode(&value) != nil || string(value) == "null" {
-			return errInvalidBackupFrame
-		}
-	}
-	if !seen["length"] || !seen["sha256"] || !json.Valid(data) {
-		return errInvalidBackupFrame
-	}
-	dec = json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if dec.Decode(res) != nil {
-		return errInvalidBackupFrame
+	wantID := id
+	wantID.RestoreID, wantID.RestoreBackupID = "", ""
+	if !ok || intent.AttemptID != attemptID || intent.RequestID != requestID ||
+		!jsonEqual(intent.Identity, wantID) || intent.ApprovalDigest != approvalDigest ||
+		intent.ReleaseTask != releaseTask || intent.Version != version || intent.Revision != revision {
+		return &projectRefused{reason: "request_mismatch"}
 	}
 	return nil
 }
 
-func backupExchange(rw io.ReadWriter, c BackupCommand, output io.Writer) (BackupResult, error) {
-	var res BackupResult
-	raw, err := json.Marshal(c)
-	if err != nil || len(raw) > 65536 {
-		return res, errInvalidBackupFrame
+func (r *systemdProjectRunner) backupPreflight(ctx context.Context, root string, req BackupExportRequest) (string, error) {
+	stateDir := path.Join(root, "state")
+	var rel Release
+	ok, err := r.readJSON(ctx, path.Join(stateDir, "release.json"), &rel)
+	if err != nil {
+		return "", err
 	}
-	if _, err = io.Copy(rw, bytes.NewReader(append(binary.BigEndian.AppendUint32(nil, uint32(len(raw))), raw...))); err != nil {
-		return res, err
+	if !ok || rel.ID != req.Identity.ID || rel.Task != req.ReleaseTask || rel.Version != req.Version || rel.Revision != req.Revision {
+		return "release_changed", nil
 	}
-	var size uint32
-	if err = binary.Read(rw, binary.BigEndian, &size); err != nil || size < 2 || size > 65536 {
-		return res, errInvalidBackupFrame
+
+	var ver RemoteVersion
+	ok, err = r.readJSON(ctx, path.Join(stateDir, "version.json"), &ver)
+	if err != nil {
+		return "", err
 	}
-	b := make([]byte, size)
-	if _, err = io.ReadFull(rw, b); err != nil || backupHeader(b, &res) != nil || res.Protocol != 1 || res.AttemptID != c.AttemptID || res.Action != c.Action || res.RequestID != c.RequestID || res.Length < 0 {
-		return res, errInvalidBackupFrame
+	if !ok || ver.ID != req.Identity.ID || ver.Version != req.Version {
+		return "release_changed", nil
 	}
-	switch c.Action {
-	case "manifest", "fetch":
-		if res.Status != "sealed" || res.ManifestDigest != c.ManifestDigest {
-			return res, errInvalidBackupFrame
+
+	// Verify backup.sh is a regular non-symlink single-link file, not group/other writable.
+	scriptPath := path.Join(root, "project", backupScriptFilename)
+	statRes, err := r.execPrivSh(ctx, "stat -c '%F|%h|%a' -- "+ShellQuote(scriptPath))
+	if err != nil {
+		return "", err
+	}
+	if statRes.ExitCode != 0 {
+		return "unsafe_script", nil
+	}
+	parts := strings.Split(strings.TrimSpace(statRes.Stdout), "|")
+	if len(parts) != 3 || parts[0] != "regular file" || parts[1] != "1" {
+		return "unsafe_script", nil
+	}
+	modeVal, err := strconv.ParseUint(parts[2], 8, 32)
+	if err != nil || modeVal&0o022 != 0 {
+		return "unsafe_script", nil
+	}
+	sha, err := r.fileSHA256(ctx, scriptPath)
+	if err != nil {
+		return "", err
+	}
+	if sha != req.BackupScriptSHA {
+		return "method_changed", nil
+	}
+
+	// Enforce requires_running and timer mutual exclusion.
+	if req.Identity.Type == "systemd_timer" {
+		svcUnit := "stackpier-" + req.Identity.Slug + ".service"
+		state, _, err := r.systemctlStatus(ctx, svcUnit)
+		if err != nil {
+			return "", err
 		}
-		if c.Action == "manifest" && (res.Length > 64<<20 || res.Length == 0 || res.SHA != c.ManifestDigest) || c.Action == "fetch" && (res.Length != c.Size || res.SHA != c.SHA) {
-			return res, errInvalidBackupFrame
+		if state != "absent" && state != "stopped" && state != "failed" {
+			return "timer_running", nil
 		}
-		hash := sha256.New()
-		if _, err = io.CopyN(io.MultiWriter(output, hash), rw, res.Length); err != nil {
-			return res, err
+	}
+	if req.RequiresRunning {
+		running, err := r.backupWorkloadRunning(ctx, req.Identity)
+		if err != nil {
+			return "", err
 		}
-		if hex.EncodeToString(hash.Sum(nil)) != res.SHA {
-			return res, errInvalidBackupFrame
+		if !running {
+			return "workload_not_running", nil
 		}
-	case "begin", "status", "ack", "discard":
-		if res.Length != 0 || res.SHA != "" || res.Status != "sealed" && res.ManifestDigest != "" {
-			return res, errInvalidBackupFrame
+	}
+
+	free, err := r.diskFreeBytes(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	if free < req.MaxBytes {
+		return "insufficient_space", nil
+	}
+	return "", nil
+}
+
+func (r *systemdProjectRunner) backupWorkloadRunning(ctx context.Context, id ProjectIdentity) (bool, error) {
+	if id.Type == "docker_compose" {
+		project := ManagedComposeProjectName(id.Slug)
+		res, err := r.execPrivSh(ctx, "docker ps --filter "+ShellQuote("label=com.docker.compose.project="+project)+" --format '{{.ID}}'")
+		if err != nil {
+			return false, err
 		}
-		if c.Action == "ack" || c.Action == "discard" {
-			if res.Status != "acknowledged" {
-				return res, errInvalidBackupFrame
-			}
-			break
+		return res.ExitCode == 0 && strings.TrimSpace(res.Stdout) != "", nil
+	}
+	unit := "stackpier-" + id.Slug + ".service"
+	if id.Type == "systemd_timer" {
+		unit = "stackpier-" + id.Slug + ".timer"
+	}
+	state, _, err := r.systemctlStatus(ctx, unit)
+	if err != nil {
+		return false, err
+	}
+	return state == "running" || state == "enabled", nil
+}
+
+func (r *systemdProjectRunner) queryTransientUnit(ctx context.Context, unitName string) (loadState, activeState, subState, result string, err error) {
+	res, err := r.execPrivSh(ctx, "systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p Result -- "+ShellQuote(unitName))
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if res.ExitCode != 0 {
+		return "not-found", "inactive", "dead", "", nil
+	}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
 		}
-		switch res.Status {
-		case "sealed":
-			if !backupDigest(res.ManifestDigest) {
-				return res, errInvalidBackupFrame
-			}
-		case "not_started":
-			if c.Action != "begin" {
-				return res, errInvalidBackupFrame
-			}
-		case "running", "unknown", "failed":
+		switch k {
+		case "LoadState":
+			loadState = v
+		case "ActiveState":
+			activeState = v
+		case "SubState":
+			subState = v
+		case "Result":
+			result = v
+		}
+	}
+	return loadState, activeState, subState, result, nil
+}
+
+func (r *systemdProjectRunner) verifyRunAsRegularFile(ctx context.Context, filePath string, expectedUID int) (int64, bool, error) {
+	res, err := r.execPrivSh(ctx, "stat -c '%F|%h|%u|%s' -- "+ShellQuote(filePath))
+	if err != nil {
+		return 0, false, err
+	}
+	if res.ExitCode != 0 {
+		return 0, false, nil
+	}
+	parts := strings.Split(strings.TrimSpace(res.Stdout), "|")
+	if len(parts) != 4 || parts[0] != "regular file" || parts[1] != "1" {
+		return 0, false, nil
+	}
+	uid, err1 := strconv.Atoi(parts[2])
+	sz, err2 := strconv.ParseInt(parts[3], 10, 64)
+	if err1 != nil || err2 != nil || uid != expectedUID || sz < 0 {
+		return 0, false, nil
+	}
+	return sz, true, nil
+}
+
+// QueryBackupStatus inspects the transient unit and receipt.json without ever
+// re-running backup.sh. Once the unit is no longer active, env.file is removed
+// immediately.
+func (d *SystemdDriver) QueryBackupStatus(ctx context.Context, ref WorkloadRef, req BackupStatusRequest) (BackupStatusResult, error) {
+	root, err := req.validate(ref)
+	if err != nil {
+		return BackupStatusResult{}, err
+	}
+	r, err := d.newBackupRunner(ref)
+	if err != nil {
+		return BackupStatusResult{}, err
+	}
+	unitName := BackupSystemdUnitName(req.AttemptID)
+	serviceUnit := path.Join("/etc/systemd/system", "stackpier-"+req.Identity.Slug+".service")
+	if err := r.checkHost(ctx, root, serviceUnit); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+	if err := r.verifyBackupIdentity(ctx, root, req.Identity); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+	_, attemptDir, intentPath, envPath, _, _, _, archivePath, receiptPath := backupAttemptPaths(root, req.AttemptID)
+	if k, err := r.pathKind(ctx, attemptDir); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	} else if k == "" {
+		return BackupStatusResult{Status: "unknown", Reason: "stopped_no_output", SystemdUnit: unitName}, nil
+	} else if k != "directory" {
+		return BackupStatusResult{Status: "unknown", Reason: "unsafe_entry", SystemdUnit: unitName}, nil
+	}
+	if err := r.verifyBackupIntent(ctx, intentPath, req.AttemptID, req.RequestID, req.Identity, req.ApprovalDigest, req.ReleaseTask, req.Version, req.Revision); err != nil {
+		return BackupStatusResult{}, err
+	}
+
+	_, activeState, _, unitResult, err := r.queryTransientUnit(ctx, unitName)
+	if err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+	if activeState == "activating" || activeState == "active" || activeState == "deactivating" {
+		return BackupStatusResult{Status: "running", SystemdUnit: unitName}, nil
+	}
+
+	// Unit has stopped: remove the 0600 temporary EnvironmentFile immediately.
+	_, _ = r.execPrivSh(ctx, "rm -f -- "+ShellQuote(envPath))
+
+	uid, _, err := r.restoreOwner(ctx, req.RunAs)
+	if err != nil {
+		return BackupStatusResult{Status: "unknown", Reason: "stopped_no_output", SystemdUnit: unitName}, nil
+	}
+	if _, ok, err := r.verifyRunAsRegularFile(ctx, receiptPath, uid); err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	} else if !ok {
+		switch {
+		case unitResult == "timeout":
+			return BackupStatusResult{Status: "failed", Reason: "timeout", SystemdUnit: unitName}, nil
+		case activeState == "failed":
+			return BackupStatusResult{Status: "failed", Reason: "export_failed", SystemdUnit: unitName}, nil
 		default:
-			return res, errInvalidBackupFrame
+			return BackupStatusResult{Status: "unknown", Reason: "stopped_no_output", SystemdUnit: unitName}, nil
 		}
+	}
+
+	raw, found, err := r.readFile(ctx, receiptPath)
+	if err != nil {
+		return BackupStatusResult{}, mapRemoteError(err)
+	}
+	if !found {
+		return BackupStatusResult{Status: "unknown", Reason: "stopped_no_output", SystemdUnit: unitName}, nil
+	}
+	var rec backupReceipt
+	if json.Unmarshal(raw, &rec) != nil {
+		return BackupStatusResult{Status: "unknown", Reason: "stopped_no_output", SystemdUnit: unitName}, nil
+	}
+	switch rec.Status {
+	case "failed":
+		reason := "export_failed"
+		if slices.Contains(allowedBackupFailReasons, rec.Reason) {
+			reason = rec.Reason
+		}
+		return BackupStatusResult{Status: "failed", Reason: reason, SystemdUnit: unitName}, nil
+	case "sealed":
+		if !isBackupHexDigest(rec.ArchiveSHA256) || rec.ArchiveSize <= 0 || rec.EntryCount <= 0 || rec.UncompressedSize < 0 {
+			return BackupStatusResult{Status: "unknown", Reason: "unsafe_entry", SystemdUnit: unitName}, nil
+		}
+		if req.MaxBytes > 0 && (rec.ArchiveSize > req.MaxBytes || rec.UncompressedSize > req.MaxBytes) {
+			return BackupStatusResult{Status: "failed", Reason: "size_limit", SystemdUnit: unitName}, nil
+		}
+		actualSize, ok, err := r.verifyRunAsRegularFile(ctx, archivePath, uid)
+		if err != nil {
+			return BackupStatusResult{}, mapRemoteError(err)
+		}
+		if !ok || actualSize != rec.ArchiveSize {
+			return BackupStatusResult{Status: "unknown", Reason: "missing_output", SystemdUnit: unitName}, nil
+		}
+		actualSHA, err := r.fileSHA256(ctx, archivePath)
+		if err != nil {
+			return BackupStatusResult{}, mapRemoteError(err)
+		}
+		if actualSHA != rec.ArchiveSHA256 {
+			return BackupStatusResult{Status: "unknown", Reason: "missing_output", SystemdUnit: unitName}, nil
+		}
+		return BackupStatusResult{
+			Status:           "sealed",
+			SystemdUnit:      unitName,
+			ArchiveSHA:       rec.ArchiveSHA256,
+			ArchiveSize:      rec.ArchiveSize,
+			UncompressedSize: rec.UncompressedSize,
+			EntryCount:       rec.EntryCount,
+		}, nil
 	default:
-		return res, errInvalidBackupFrame
+		return BackupStatusResult{Status: "unknown", Reason: "stopped_no_output", SystemdUnit: unitName}, nil
 	}
-	if n, err := rw.Read(make([]byte, 1)); n != 0 || err != io.EOF {
-		return res, errInvalidBackupFrame
-	}
-	return res, nil
 }
 
-type progressWriter struct {
-	io.Writer
+type backupProgressWriter struct {
+	dst      io.Writer
 	timer    *time.Timer
-	duration time.Duration
+	idle     time.Duration
+	progress func(int64)
 }
 
-func (w progressWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
+func (w *backupProgressWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
 	if n > 0 {
-		w.timer.Reset(w.duration)
+		if w.timer != nil {
+			w.timer.Reset(w.idle)
+		}
+		if w.progress != nil {
+			w.progress(int64(n))
+		}
 	}
 	return n, err
 }
 
-// Backup has its own framed file stream. No body, program output, variables
-// or untrusted errors are sent to the ordinary task output buffer.
-func (d *SystemdDriver) Backup(ctx context.Context, ref WorkloadRef, c BackupCommand, out io.Writer, idle time.Duration) (BackupResult, error) {
-	var res BackupResult
-	c, err := c.prepare(ref)
+// FetchBackupArchive streams the sealed archive.tar.gz to dst, verifying exact
+// byte count, SHA-256 digest, regular-file non-symlink status, and idle timeout.
+func (d *SystemdDriver) FetchBackupArchive(ctx context.Context, ref WorkloadRef, req BackupFetchRequest, dst io.Writer, idle time.Duration, onProgress func(int64)) error {
+	root, err := req.validate(ref)
 	if err != nil {
-		return res, err
+		return err
 	}
-	transport, ok := d.exec.(remote.DuplexExecutor)
+	if dst == nil {
+		return errInvalidBackupRequest
+	}
+	r, err := d.newBackupRunner(ref)
+	if err != nil {
+		return err
+	}
+	streamExec, ok := d.exec.(remote.SplitStreamExecutor)
 	if !ok {
-		return res, errInvalidBackupFrame
+		return errors.New("remote stream channel unavailable")
 	}
-	script, _, _ := strings.Cut(projectScript, "if __name__ == '__main__':")
-	cmd := sudoPrefix(ref.Target.UseSudo && ref.Target.Username != "root") + "python3 -I -c " + ShellQuote(script+"\n"+backupPython)
+	serviceUnit := path.Join("/etc/systemd/system", "stackpier-"+req.Identity.Slug+".service")
+	if err := r.checkHost(ctx, root, serviceUnit); err != nil {
+		return mapRemoteError(err)
+	}
+	if err := r.verifyBackupIdentity(ctx, root, req.Identity); err != nil {
+		return mapRemoteError(err)
+	}
+	_, _, intentPath, _, _, _, _, archivePath, _ := backupAttemptPaths(root, req.AttemptID)
+	if err := r.verifyBackupIntent(ctx, intentPath, req.AttemptID, req.RequestID, req.Identity, req.ApprovalDigest, req.ReleaseTask, req.Version, req.Revision); err != nil {
+		return err
+	}
+	uid, _, err := r.restoreOwner(ctx, req.RunAs)
+	if err != nil {
+		return errInvalidBackupArchive
+	}
+	actualSize, ok, err := r.verifyRunAsRegularFile(ctx, archivePath, uid)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	if !ok || actualSize != req.ArchiveSize {
+		return errInvalidBackupArchive
+	}
+	actualSHA, err := r.fileSHA256(ctx, archivePath)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	if actualSHA != req.ArchiveSHA {
+		return errInvalidBackupArchive
+	}
+
+	var timer *time.Timer
 	if idle > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
-		timer := time.AfterFunc(idle, cancel)
+		timer = time.AfterFunc(idle, cancel)
 		defer timer.Stop()
-		out = progressWriter{out, timer, idle}
 	}
-	err = transport.ExecDuplex(ctx, ref.Target, cmd, func(rw io.ReadWriter) error {
-		var e error
-		res, e = backupExchange(rw, c, out)
-		return e
-	})
+
+	hasher := sha256.New()
+	var received int64
+	out := &backupProgressWriter{
+		dst:   io.MultiWriter(dst, hasher),
+		timer: timer,
+		idle:  idle,
+		progress: func(n int64) {
+			received += n
+			if onProgress != nil {
+				onProgress(n)
+			}
+		},
+	}
+
+	cmd := cLocaleCmd(sudoPrefix(r.needSudo) + "cat -- " + ShellQuote(archivePath))
+	_, exitCode, err := streamExec.ExecStreamSplit(ctx, ref.Target, cmd, out, io.Discard, 4096)
 	if err != nil {
-		return BackupResult{}, mapRemoteError(err)
+		return mapRemoteError(err)
 	}
-	return res, nil
+	if exitCode != 0 || received != req.ArchiveSize || hex.EncodeToString(hasher.Sum(nil)) != req.ArchiveSHA {
+		return errInvalidBackupArchive
+	}
+	return nil
+}
+
+func (r *systemdProjectRunner) cleanupBackupAttempt(ctx context.Context, backupBase, attemptDir, envPath, unitName string) error {
+	script := fmt.Sprintf(`systemctl stop -- %[1]s >/dev/null 2>&1 || true
+systemctl reset-failed -- %[1]s >/dev/null 2>&1 || true
+attempt=%[2]s
+[ ! -L "$attempt" ] || exit 1
+rm -f -- %[3]s || exit 1
+if [ -d "$attempt" ]; then rm -rf -- "$attempt" || exit 1; fi
+rmdir -- %[4]s >/dev/null 2>&1 || true
+[ ! -e "$attempt" ] && [ ! -L "$attempt" ]`,
+		ShellQuote(unitName), ShellQuote(attemptDir), ShellQuote(envPath), ShellQuote(backupBase))
+	res, err := r.execPrivSh(ctx, script)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		return &projectRefused{reason: "cleanup_failed"}
+	}
+	return nil
+}
+
+// AckBackupCleanup executes idempotent step 3 cleanup: stops and resets the
+// transient systemd unit, removes env.file, deletes the exact
+// per-attempt staging directory (never wildcard/prefix matching), and removes
+// backup/ if empty.
+func (d *SystemdDriver) AckBackupCleanup(ctx context.Context, ref WorkloadRef, req BackupAckRequest) error {
+	root, err := req.validate(ref)
+	if err != nil {
+		return err
+	}
+	r, err := d.newBackupRunner(ref)
+	if err != nil {
+		return err
+	}
+	unitName := BackupSystemdUnitName(req.AttemptID)
+	serviceUnit := path.Join("/etc/systemd/system", "stackpier-"+req.Identity.Slug+".service")
+	if err := r.checkHost(ctx, root, serviceUnit); err != nil {
+		return mapRemoteError(err)
+	}
+	if err := r.verifyBackupIdentity(ctx, root, req.Identity); err != nil {
+		return mapRemoteError(err)
+	}
+	backupBase, attemptDir, intentPath, envPath, _, _, _, _, _ := backupAttemptPaths(root, req.AttemptID)
+	k, err := r.pathKind(ctx, attemptDir)
+	if err != nil {
+		return mapRemoteError(err)
+	}
+	if k == "directory" {
+		if hasIntent, err := r.pathKind(ctx, intentPath); err == nil && hasIntent == "file" {
+			if err := r.verifyBackupIntent(ctx, intentPath, req.AttemptID, req.RequestID, req.Identity, req.ApprovalDigest, req.ReleaseTask, req.Version, req.Revision); err != nil {
+				return err
+			}
+		}
+	} else if k != "" {
+		return &projectRefused{reason: "unsafe_entry"}
+	}
+	if err := r.cleanupBackupAttempt(ctx, backupBase, attemptDir, envPath, unitName); err != nil {
+		return mapRemoteError(err)
+	}
+	return nil
 }

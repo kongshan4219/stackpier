@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -36,6 +37,9 @@ type localNoPythonExec struct {
 
 func newLocalNoPythonExec(t *testing.T) *localNoPythonExec {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires /bin/sh and Unix filesystem semantics")
+	}
 	binDir := t.TempDir()
 	stateDir := t.TempDir()
 
@@ -367,6 +371,106 @@ func TestParseMountInfoPointsAndBoundary(t *testing.T) {
 	}
 	if _, bad := matchMountBoundary(mounts, "/opt/stackpier/workloads/other", "/etc/systemd/system/stackpier-other.service"); bad {
 		t.Fatalf("did not expect mount boundary hit for unrelated workload")
+	}
+}
+
+func TestBackupCleanupDeleteFailure(t *testing.T) {
+	for _, script := range []string{
+		`[ "$1" != -f ] || exit 1; exec /bin/rm "$@"`,
+		`[ "$1" != -rf ] || exit 1; exec /bin/rm "$@"`,
+		"exit 0", // A successful exit is insufficient if the attempt still exists.
+	} {
+		ex := newLocalNoPythonExec(t)
+		base := t.TempDir()
+		dir := filepath.Join(base, "attempt")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		env := filepath.Join(dir, "env.file")
+		if err := os.WriteFile(env, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		rm := filepath.Join(ex.binDir, "rm")
+		if err := os.Remove(rm); err != nil {
+			t.Fatal(err)
+		}
+		mustWriteExec(t, rm, "#!/bin/sh\n"+script+"\n")
+		r := &systemdProjectRunner{d: &NewSystemdDriver(ex, ex).remoteDriver}
+		var ref *projectRefused
+		if err := r.cleanupBackupAttempt(t.Context(), base, dir, env, "test.service"); !errors.As(err, &ref) || ref.reason != "cleanup_failed" {
+			t.Fatalf("%s: %v", script, err)
+		}
+		if err := os.Remove(rm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/bin/rm", rm); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.cleanupBackupAttempt(t.Context(), base, dir, env, "test.service"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("attempt remains: %v", err)
+		}
+	}
+}
+
+func TestSystemdRestorePublishConsumed(t *testing.T) {
+	for _, mode := range []string{"script", "extract"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			ex := newLocalNoPythonExec(t)
+			base := t.TempDir()
+			root := filepath.Join(base, "workloads", "demo")
+			unitDir := filepath.Join(base, "system")
+			if err := os.Mkdir(unitDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			ex.setUnitDir(unitDir)
+			unit := filepath.Join(unitDir, "stackpier-demo.service")
+			ref, req, _ := sampleRestoreFixture("binary", mode)
+			r := &systemdProjectRunner{d: &NewSystemdDriver(ex, ex).remoteDriver, target: ref.Target}
+			if err := r.establish(ctx, root, req.Identity); err != nil {
+				t.Fatal(err)
+			}
+			manifest := RemoteVersion{ID: req.Identity.ID, Task: req.TaskID, Version: req.Version}
+			if err := r.writeJSON(ctx, filepath.Join(root, "state", "version.json"), manifest, 0600); err != nil {
+				t.Fatal(err)
+			}
+			site, err := r.inspect(ctx, root, unit, req.Identity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Project = &site
+			dir := filepath.Join(root, "project")
+			if err := r.checkRestoreInventory(ctx, dir, req, false); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "extract" {
+				if err := os.Mkdir(filepath.Join(dir, req.ExtractSubdir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, req.ExtractSubdir, "restored"), []byte("data"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.checkRestoreInventory(ctx, dir, req, true); err != nil {
+				t.Fatal(err)
+			}
+			receipt := RestoreReceipt{RestoreBinding: req.binding(), Identity: req.Identity, Phase: "restored"}
+			if err := r.writeJSON(ctx, filepath.Join(root, "state", "restore.json"), receipt, 0600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := r.reply(ctx, ProjectCommand{
+				Op: "publish", Identity: req.Identity, Expected: &site, RestoreID: req.RestoreID, RestoreBackupID: req.BackupID,
+				Restore: &RestoreCommand{RestoreBinding: req.binding()}, Desired: "running",
+				Release: &Release{ID: req.Identity.ID, Task: req.TaskID, Version: req.Version, Revision: req.Revision},
+				Unit:    "# StackPier workload " + req.Identity.ID + "\n[Service]\nExecStart=/bin/true\n",
+			}, root, unit)
+			if err != nil || out.Error != "" || out.Unit != "running" || out.Restore == nil || out.Restore.Phase != "consumed" {
+				t.Fatalf("publish=%+v err=%v", out, err)
+			}
+		})
 	}
 }
 

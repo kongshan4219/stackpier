@@ -12,14 +12,15 @@ type StoredObject = {
 };
 export type BackupRecord = {
   id: string; source_kind: string; workload_id?: string; workload_name?: string; server_id?: string; server_name?: string;
-  template_id: string; template_name?: string; method_id?: string; format_id: string; format_version: number; plan_id?: string;
-  batch_id?: string; content_mode: string; manifest_digest: string; status: string; version: number; deployed_revision?: number;
+  template_id: string; template_name?: string; plan_id?: string; batch_id?: string;
+  manifest_digest: string; archive_digest?: string; entry_count?: number;
+  status: string; version: number; deployed_revision?: number;
   revision: number; size_bytes: number; protected: boolean; source_verified: boolean; data_at?: string; saved_at: string;
   verified_at?: string; verification?: string; business_verified_at?: string; external_dependencies?: string[]; objects?: StoredObject[];
 };
 type BackupEvent = { operation_id: string; sequence: number; kind: string; reason?: string; created_at: string };
 const path = "/workload-backups";
-const filters = { workload_id: "实例 ID", server_id: "服务器 ID", template_id: "模板 ID", plan_id: "计划 ID", batch_id: "批次 ID", format_id: "格式" };
+const filters = { workload_id: "实例 ID", server_id: "服务器 ID", template_id: "模板 ID", plan_id: "计划 ID", batch_id: "批次 ID" };
 
 export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
   const [page, select] = useState(0);
@@ -42,7 +43,7 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
       select(0); filter(search.size ? "&" + search : "");
     }} onReset={() => { select(0); filter(""); }}>
       <select name="field" aria-label="筛选字段">{Object.entries(filters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
-      <input name="query" type="search" aria-label="筛选值" placeholder="输入完整 ID 或格式" />
+      <input name="query" type="search" aria-label="筛选值" placeholder="输入完整 ID" />
       <select name="protected" aria-label="保护状态"><option value="">全部保护状态</option><option value="true">已保护</option><option value="false">未保护</option></select>
       <select name="status" aria-label="备份状态"><option value="">全部状态</option><option value="available">可用</option>
         <option value="quarantined">已隔离</option><option value="deleting">删除中</option><option value="deleted">已删除</option></select>
@@ -53,12 +54,12 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
     {list.pending && !records && <p role="status">正在读取备份…</p>}
     {!list.error && !list.pending && !records?.length && <Empty title={params ? "没有匹配的备份" : "暂无业务备份"}
       description={params ? "清除筛选条件后重试。" : "导入已有文件，或在工作负载详情中立即备份。"} />}
-    {!!records?.length && <ResourceTable label="备份记录" columns={["来源", "项目模板 · 版本", "格式", "采集 / 保存时间", "大小", "状态"]}>
+    {!!records?.length && <ResourceTable label="备份记录" columns={["来源", "项目模板 · 版本", "条目", "采集 / 保存时间", "大小", "状态"]}>
       {records.map(r => <tr key={r.id}>
         <td><a className="resources-link" href={backupRoute("records", r.id)}>{r.workload_name || (r.source_kind === "import" ? "手动导入" : r.workload_id)}</a>
           <small>{r.server_name || r.id}</small></td>
         <td>{r.template_name || r.template_id}<small>{r.version}</small></td>
-        <td>{r.format_id} · v{r.format_version}<small>{describe(r.content_mode)}</small></td>
+        <td>{r.entry_count != null ? `${r.entry_count} 项` : "—"}<small>{describe(r.source_kind)}</small></td>
         <td>{formatDate(r.data_at)}<small>{formatDate(r.saved_at)}</small></td>
         <td>{formatSize(r.size_bytes)}</td>
         <td><Badge value={r.status} />{r.protected && <small>已保护</small>}</td>
@@ -107,15 +108,11 @@ function Objects({ record, api, disabled, done }: { record: BackupRecord; api: A
       <div className="resources-toolbar">
         <div><strong>{describe(o.kind)} · {o.destination_id || "主库"}</strong>　{formatSize(o.size_bytes)}　<Badge value={o.status} /></div>
         <div className="resources-actions">
-          {(o.kind === "original" ? ["member"] : ["member", "package"]).map(scope => {
-            const params = { object_id: o.id, scope };
-            return <BackupAction key={scope} api={api} path={root + "/download"} previewPath={root + "/download-preview"} previewBody={params}
-              label={scope === "package" ? "下载完整归档" : "下载此备份"} confirm="确认下载" disabled={disabled || o.status !== "available"}
-              done={done} submit={token => download(api, root + "/download", { ...params, confirm_token: token }, scope === "package" ? o.size_bytes : record.size_bytes, record.id)}>
-              <p className="project-warning">{plainRisk}</p>
-              {scope === "package" && <p>完整归档可能还包含其他实例的数据，请核对下列成员。</p>}
-            </BackupAction>;
-          })}
+          <BackupAction api={api} path={root + "/download"} previewPath={root + "/download-preview"} previewBody={{ object_id: o.id }}
+            label="下载归档" confirm="确认下载" disabled={disabled || o.status !== "available"}
+            done={done} submit={token => download(api, root + "/download", { object_id: o.id, confirm_token: token }, o.size_bytes || record.size_bytes, record.id)}>
+            <p className="project-warning">{plainRisk}</p>
+          </BackupAction>
         </div>
       </div>
       <small>存储 ID　{o.store_id} · 共 {o.backup_ids?.length ?? 1} 份备份</small>
@@ -125,7 +122,7 @@ function Objects({ record, api, disabled, done }: { record: BackupRecord; api: A
   </section>;
 }
 
-export function RecordDetail({ api, refresh, readOnly, selectedId, operationId }: BackupProps) {
+export function RecordDetail({ api, refresh, readOnly, downloadReadOnly, selectedId, operationId }: BackupProps & { downloadReadOnly?: boolean }) {
   const base = path + "/" + encodeURIComponent(selectedId!);
   const query = useResource<BackupRecord>(api, base, refresh);
   const [page, select] = useState(0);
@@ -133,6 +130,7 @@ export function RecordDetail({ api, refresh, readOnly, selectedId, operationId }
   const [operation, track] = useOperation("records", selectedId, operationId);
   const r = query.result?.data;
   const disabled = !!readOnly || !!query.error || query.pending || r?.status === "deleted";
+  const dlDisabled = !!(downloadReadOnly ?? readOnly) || !!query.error || query.pending || r?.status !== "available";
   const done = (result: Receipt) => {
     track(result.operation_id ?? ""); query.reload(); events.reload();
   };
@@ -147,7 +145,7 @@ export function RecordDetail({ api, refresh, readOnly, selectedId, operationId }
         </header>
         <dl className="backup-stats">
           <div><dt>模板与登记版本</dt><dd>{r.template_name || r.template_id} · {r.version}</dd></div>
-          <div><dt>格式与内容</dt><dd>{r.format_id} · v{r.format_version} · {describe(r.content_mode)}</dd></div>
+          <div><dt>条目数</dt><dd>{r.entry_count != null ? `${r.entry_count} 项` : "—"}</dd></div>
           <div><dt>来源 / 发布修订</dt><dd>{r.source_verified ? "已核实" : "未核实"} · {r.deployed_revision ?? "—"}</dd></div>
           <div><dt>大小</dt><dd>{formatSize(r.size_bytes)}</dd></div>
           <div><dt>采集时间</dt><dd>{formatDate(r.data_at)}</dd></div>
@@ -156,10 +154,11 @@ export function RecordDetail({ api, refresh, readOnly, selectedId, operationId }
           <div><dt>业务验证</dt><dd><Badge value={r.verification || "unverified"} /> {formatDate(r.business_verified_at)}</dd></div>
         </dl>
         <code className="muted">清单 SHA-256　{r.manifest_digest}</code>
+        {r.archive_digest && <code className="muted">归档 SHA-256　{r.archive_digest}</code>}
         {!!r.external_dependencies?.length && <p>外部依赖　{r.external_dependencies.join("、")}</p>}
         <div className="resources-actions">
           {r.batch_id && <a className="button" href={backupRoute("batches", r.batch_id)}>查看批次</a>}
-          <RestoreButtons api={api} id={r.id} disaster={r.content_mode === "disaster"} disabled={disabled || r.status !== "available"} done={done} />
+          <RestoreButtons api={api} id={r.id} disabled={disabled || r.status !== "available"} />
           <BackupAction api={api} label="校验文件" confirm="开始校验" path={base + "/verify"} body={{}} disabled={disabled} done={done}>
             <p>重新读取文件并核对摘要，不启动应用，业务验证结果保持不变。</p>
           </BackupAction>
@@ -174,7 +173,7 @@ export function RecordDetail({ api, refresh, readOnly, selectedId, operationId }
           </BackupAction>
         </div>
       </section>
-      <Objects api={api} record={r} disabled={disabled || r.status !== "available"} done={events.reload} />
+      <Objects api={api} record={r} disabled={dlDisabled} done={events.reload} />
       <section className="panel resources-panel">
         <header className="resources-toolbar"><h2>操作记录</h2></header>
         <ErrorNotice error={events.error?.cause} />

@@ -20,14 +20,12 @@ import (
 )
 
 type ImportInput struct {
-	TemplateID    string     `json:"template_id"`
-	Version       int64      `json:"version"`
-	FormatID      string     `json:"format_id"`
-	FormatVersion int        `json:"format_version"`
-	Source        string     `json:"source,omitempty"`
-	DataAt        *time.Time `json:"data_at"`
-	Entries       []Entry    `json:"entries"`
-	ConfirmToken  string     `json:"confirm_token,omitempty"`
+	TemplateID   string     `json:"template_id"`
+	Version      int64      `json:"version"`
+	Source       string     `json:"source,omitempty"`
+	DataAt       *time.Time `json:"data_at"`
+	Entries      []Entry    `json:"entries"`
+	ConfirmToken string     `json:"confirm_token,omitempty"`
 }
 
 type ImportEntry struct {
@@ -44,11 +42,11 @@ type ImportSession struct {
 }
 
 func (in ImportInput) record() Record {
-	return Record{SourceKind: "import", TemplateID: in.TemplateID, Version: in.Version, FormatID: in.FormatID, FormatVersion: in.FormatVersion, DataAt: in.DataAt, ContentMode: "data"}
+	return Record{SourceKind: "import", TemplateID: in.TemplateID, Version: in.Version, DataAt: in.DataAt}
 }
 
 func (l *Library) importScope(ctx context.Context, in ImportInput) (map[string]any, error) {
-	if !libraryUUID(in.TemplateID) || in.Version < 1 || in.FormatVersion < 1 || !methodIDPattern.MatchString(in.FormatID) {
+	if !libraryUUID(in.TemplateID) || in.Version < 1 {
 		return nil, invalidLibrary("template_id")
 	}
 	if len(in.Source) > 512 || strings.IndexFunc(in.Source, unicode.IsControl) >= 0 {
@@ -59,7 +57,7 @@ func (l *Library) importScope(ctx context.Context, in ImportInput) (map[string]a
 			return nil, invalidLibrary("entries.mode")
 		}
 	}
-	n, err := l.validatePayload(in.record(), in.Entries, nil, true)
+	n, err := l.validatePayload(in.record(), in.Entries, true)
 	if err != nil {
 		return nil, err
 	}
@@ -68,24 +66,20 @@ func (l *Library) importScope(ctx context.Context, in ImportInput) (map[string]a
 	if err != nil {
 		return nil, invalidLibrary("entries")
 	}
-	scope := map[string]any{"template_id": in.TemplateID, "version": in.Version, "format_id": in.FormatID, "format_version": in.FormatVersion, "entry_count": len(in.Entries), "size_bytes": n, "store_id": l.StoreID(), "digest": libraryDigest(raw)}
+	scope := map[string]any{"template_id": in.TemplateID, "version": in.Version, "entry_count": len(in.Entries), "size_bytes": n, "store_id": l.StoreID(), "digest": libraryDigest(raw)}
 	if err = l.CheckDestination("", n); err != nil {
 		return scope, err
 	}
 	if l.templates == nil {
 		return scope, incompatibleLibrary("snapshot_missing")
 	}
-	def, err := ReadDefinition(ctx, l.db, l.templates, in.TemplateID, in.Version)
-	if err != nil || !def.Enabled || !def.Valid {
+	chain, err := l.templates.Chain(ctx, in.TemplateID, in.Version, in.Version)
+	if err != nil || len(chain) == 0 {
 		return scope, incompatibleLibrary("snapshot_missing")
 	}
-	scope["definition_digest"], scope["revision"] = def.Digest, def.Revision
-	for _, profile := range def.RestoreProfiles {
-		if profile.FormatID == in.FormatID && profile.FormatVersion == in.FormatVersion {
-			return scope, nil
-		}
-	}
-	return scope, incompatibleLibrary("format_mismatch")
+	_, _, snapDigest, _ := snapshotScriptsAndDigest(chain[len(chain)-1].Entries)
+	scope["snapshot_digest"] = snapDigest
+	return scope, nil
 }
 
 func previewIssues(err error) []map[string]any {
@@ -116,6 +110,9 @@ func (l *Library) PreviewImport(ctx context.Context, in ImportInput) (map[string
 
 func importExpiry() string { return time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano) }
 func (l *Library) CreateImport(ctx context.Context, in ImportInput) (ImportSession, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return ImportSession{}, err
+	}
 	scope, err := l.importScope(ctx, in)
 	if err != nil {
 		return ImportSession{}, err
@@ -218,6 +215,9 @@ func (l *Library) lockImport(id string) error {
 
 func (l *Library) Upload(ctx context.Context, id string, index int, body io.Reader) (ImportEntry, error) {
 	var e ImportEntry
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return e, err
+	}
 	if err := l.lockImport(id); err != nil {
 		return e, err
 	}
@@ -298,6 +298,9 @@ func (l *Library) Upload(ctx context.Context, id string, index int, body io.Read
 }
 
 func (l *Library) CommitImport(ctx context.Context, id string) error {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return err
+	}
 	if err := l.lockImport(id); err != nil {
 		return err
 	}
@@ -327,7 +330,7 @@ func (l *Library) CommitImport(ctx context.Context, id string) error {
 		_, err := tx.ExecContext(ctx, `UPDATE backup_operations SET status='queued',stage='queued',updated_at=? WHERE id=? AND status='uploading'`, libraryNow(), id)
 		return err
 	}, func(ctx context.Context) (string, error) {
-		record, err := l.seal(ctx, id, in.record(), in.Entries, nil)
+		record, err := l.seal(ctx, id, in.record(), in.Entries)
 		if err != nil {
 			return "", err
 		}

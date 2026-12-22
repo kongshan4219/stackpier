@@ -4,18 +4,35 @@ import { ApiError, makeApi } from "../../src/api";
 import { BackupsPage } from "../../src/backups";
 import { WorkloadsPage } from "../../src/instance-workloads";
 import { ProjectsPage } from "../../src/projects";
-import { mutate, PreviewSummary } from "../../src/backup-common";
+import { describe as describeBackup, mutate, PreviewSummary } from "../../src/backup-common";
 import { mockApi } from "./component-api";
+
+it("区分空备份、尚未审批和审批失效", () => {
+  expect(describeBackup("empty_backup")).toBe("备份输出为空");
+  expect(describeBackup("approval_required")).toBe("需要审批");
+  expect(describeBackup("approval_stale")).toBe("审批已失效，请重新审批");
+});
 
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 const preview = { confirm_token: "ticket", scope: { store_id: "store" }, warnings: [], blockers: [] };
-const method = { id: "full", name: "全库", format_id: "sql", format_version: 1, run_as: "mysql", env_names: ["DB_PASS"] };
+const sampleConfig = {
+  template_id: "template", revision: 1, enabled: true, run_as: "root",
+  requires_running: false, container_access: false, env_names: ["DB_PASS"],
+  timeout_sec: 600, max_bytes: 1048576,
+};
+const sampleLimits = { max_item_bytes: 1073741824, max_entries: 100000, export_timeout_sec: 3600, fetch_concurrency: 2 };
+const approvedStatus = {
+  template_id: "template", template_version: 7, status: "approved",
+  has_backup_script: true, has_restore_script: true,
+};
+const v2Active = { mode: "v2_active", schema_generation: 9 };
 
-it.each([["default", undefined], ["original", []]])("新建计划使用稳定成员 ID，明确区分归档默认值及仅保留原件 %s", async (archive, expected) => {
+it.each([["default", undefined], ["original", []]])("新建计划使用稳定成员 ID 且不含 method_id/content_mode (%s)", async (archive, expected) => {
   const writes: object[] = [];
   const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
     if (path === "/workloads") return [{ id: "db", name: "主库", server_id: "server", remote_touched: true, deployed_version: 7 }];
-    if (path.endsWith("/backup-options")) return { methods: [method], deployed_version: 7 };
+    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 7, deployed_revision: 1, config: sampleConfig, approval: approvedStatus };
     if (path === "/backup-storage") return { destinations: [], webhook_ids: [] };
     if (options.method) { writes.push(JSON.parse(String(options.body))); return { id: "saved" }; }
     return [];
@@ -25,29 +42,39 @@ it.each([["default", undefined], ["original", []]])("新建计划使用稳定成
   fireEvent.change(await screen.findByLabelText("计划名称"), { target: { value: "夜间" } });
   await screen.findByRole("option", { name: /主库/ });
   fireEvent.change(screen.getByLabelText("工作负载"), { target: { value: "db" } });
-  await screen.findByRole("option", { name: /全库/ });
-  fireEvent.change(screen.getByLabelText("备份方法"), { target: { value: "full" } });
+  await screen.findByText(/含 backup\.sh/);
+  expect(screen.queryByLabelText("备份方法")).toBeNull();
+  expect(screen.queryByLabelText("备份内容")).toBeNull();
   fireEvent.change(screen.getByLabelText("归档方式"), { target: { value: archive } });
   await click("保存计划");
   await waitFor(() => expect(writes).toHaveLength(1));
-  expect(writes[0]).toMatchObject({ name: "夜间", schedule: { timezone: "Asia/Shanghai", catch_up: true },
-    groups: [{ members: [{ member_id: expect.any(String), workload_id: "db", method_id: "full", requires_success: [] }] }] });
+  expect(writes[0]).toMatchObject({
+    name: "夜间",
+    schedule: { timezone: "Asia/Shanghai", catch_up: true },
+    groups: [{ members: [{ member_id: expect.any(String), workload_id: "db", requires_success: [] }] }],
+  });
+  const member = (writes[0] as { groups: { members: Record<string, unknown>[] }[] }).groups[0].members[0];
+  expect(member).not.toHaveProperty("method_id");
+  expect(member).not.toHaveProperty("content_mode");
   if (expected) expect(writes[0]).toHaveProperty("rules", expected);
   else expect(writes[0]).not.toHaveProperty("rules");
   expect(writes[0]).not.toHaveProperty("enabled");
 });
 
 it("计划按偏移和 UTC 区分夏令时切换前后，保留错过、重叠与补跑记录", async () => {
-  const api = mockApi(() => ({
-    id: "plan", name: "夜间", enabled: true, schedule: { timezone: "America/New_York", cron: "30 1 * * *" },
-    groups: [], retry: {}, retention: { mode: "count", count: 2 },
-    next_runs: ["2026-11-01T01:30:00-04:00", "2026-11-02T01:30:00-05:00", "2026-11-03T01:30:00-05:00"],
-    last_triggers: [
-      { from_at: "2026-10-01T05:30:00Z", scheduled_at: "2026-10-02T05:30:00Z", status: "missed" },
-      { from_at: "2026-10-03T05:30:00Z", scheduled_at: "2026-10-03T05:30:00Z", status: "skipped_overlap" },
-      { from_at: "2026-10-04T05:30:00Z", scheduled_at: "2026-10-04T05:30:00Z", status: "accepted", batch_id: "batch", trigger: "catch_up" },
-    ],
-  }));
+  const api = mockApi(path => {
+    if (path === "/backup-system/status") return v2Active;
+    return {
+      id: "plan", name: "夜间", enabled: true, schedule: { timezone: "America/New_York", cron: "30 1 * * *" },
+      groups: [], retry: {}, retention: { mode: "count", count: 2 },
+      next_runs: ["2026-11-01T01:30:00-04:00", "2026-11-02T01:30:00-05:00", "2026-11-03T01:30:00-05:00"],
+      last_triggers: [
+        { from_at: "2026-10-01T05:30:00Z", scheduled_at: "2026-10-02T05:30:00Z", status: "missed" },
+        { from_at: "2026-10-03T05:30:00Z", scheduled_at: "2026-10-03T05:30:00Z", status: "skipped_overlap" },
+        { from_at: "2026-10-04T05:30:00Z", scheduled_at: "2026-10-04T05:30:00Z", status: "accepted", batch_id: "batch", trigger: "catch_up" },
+      ],
+    };
+  });
   render(<BackupsPage api={api} refresh={0} selectedId="plans:plan" />);
   await screen.findByText("2026-11-01 01:30:00 -04:00");
   screen.getByText("2026-11-02 01:30:00 -05:00");
@@ -58,22 +85,32 @@ it("计划按偏移和 UTC 区分夏令时切换前后，保留错过、重叠�
   expect(screen.getByRole("link", { name: "补跑" }).getAttribute("href")).toBe("#/backups/batches:batch");
 });
 
-it("批次显示错过的完整时间区间", async () => {
-  const api = mockApi(() => ({ id: "batch", status: "succeeded", trigger: "catch_up", items: [],
-    missed_from: "2026-10-01T05:30:00Z", scheduled_at: "2026-10-03T05:30:00Z" }));
+it("批次显示错过的完整时间区间和 systemd_unit", async () => {
+  const api = mockApi(path => {
+    if (path === "/backup-system/status") return v2Active;
+    return {
+      id: "batch", status: "succeeded", trigger: "catch_up",
+      items: [{ item_id: "i1", status: "succeeded", source: { workload_name: "主库", version: 7, revision: 1 }, attempts: [{ attempt_id: "a1", systemd_unit: "stackpier-bk-a1.service", stage: "acknowledged", bytes_done: 10, bytes_total: 10, updated_at: "2026-10-03T05:30:00Z", reconcile_count: 0 }] }],
+      missed_from: "2026-10-01T05:30:00Z", scheduled_at: "2026-10-03T05:30:00Z",
+    };
+  });
   render(<BackupsPage api={api} refresh={0} selectedId="batches:batch" />);
   await screen.findByText(/错过区间.*2026-10-01.*至.*2026-10-03/);
+  await screen.findByText(/stackpier-bk-a1\.service/);
 });
 
 it("批次仅重试选中的失败项，不重跑已有备份", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
     if (path.endsWith("/retry-preview")) return preview;
     if (path.endsWith("/retry")) { writes.push(JSON.parse(String(options.body))); return { batch_id: "next" }; }
-    return { id: "batch", status: "partial", items: [
-      { item_id: "one", status: "succeeded", backup_id: "demo", source: { workload_name: "成功项" }, attempts: [] },
-      { item_id: "two", status: "failed", source: { workload_name: "失败项" }, attempts: [{ task_id: "task", attempt_id: "last", stage: "sealed", bytes_total: null }] },
-    ] };
+    return {
+      id: "batch", status: "partial", items: [
+        { item_id: "one", status: "succeeded", backup_id: "demo", source: { workload_name: "成功项" }, attempts: [] },
+        { item_id: "two", status: "failed", source: { workload_name: "失败项" }, attempts: [{ task_id: "task", attempt_id: "last", stage: "sealed", bytes_total: null }] },
+      ],
+    };
   });
   render(<BackupsPage api={api} refresh={0} selectedId="batches:batch" />);
   await screen.findByText("远端已封存");
@@ -88,13 +125,17 @@ it("批次仅重试选中的失败项，不重跑已有备份", async () => {
 it("结果未知仅核实或凭证据按本次修订登记失败", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
     if (path.endsWith("/resolve-preview")) return { ...preview, scope: { revision: 4, stopped_no_output: true } };
     if (path.endsWith("/resolve")) { writes.push(JSON.parse(String(options.body))); return {}; }
-    return { id: "batch", status: "running", items: [
-      { item_id: "item", status: "needs_review", reason: "result_unknown", source: { workload_name: "待查" }, attempts: [{ attempt_id: "pending-id", stage: "dispatched" }] },
-    ] };
+    return {
+      id: "batch", status: "running", items: [
+        { item_id: "item", status: "needs_review", reason: "result_unknown", source: { workload_name: "待查" }, attempts: [{ attempt_id: "pending-id", stage: "exporting" }] },
+      ],
+    };
   });
   render(<BackupsPage api={api} refresh={0} selectedId="batches:batch" />);
+  await screen.findByText("远端导出中");
   await click("登记失败");
   expect(screen.queryByText("确认重试")).toBeNull();
   fireEvent.change(await screen.findByLabelText(/输入 pending-id/), { target: { value: "pending-id" } });
@@ -103,30 +144,52 @@ it("结果未知仅核实或凭证据按本次修订登记失败", async () => {
   await waitFor(() => expect(writes).toEqual([{ revision: 4, confirm_token: "ticket", confirm_id: "pending-id", reason: "未生成输出" }]));
 });
 
-it("登记版备份定义显式预览确认后启用", async () => {
-  const writes: unknown[] = [];
+it("模板备份配置保存、展示 stale_reasons 并显式预览确认审批", async () => {
+  const saves: unknown[] = [];
+  const approvals: unknown[] = [];
   const api = mockApi((path, options) => {
     if (path.endsWith("/versions")) return [{ version: 7, state: "complete" }];
-    if (path.endsWith("/versions/7")) return { entries: [{ type: "file", path: "stackpier-backup.json" }] };
-    if (path.endsWith("/backup-definition")) return { enabled: !!writes.length, valid: true, methods: [method], version: 7, revision: 0, digest: "digest" };
-    if (path.endsWith("/preview")) return preview;
-    if (path.endsWith("/enable")) { writes.push(JSON.parse(String(options.body))); return {}; }
+    if (path.endsWith("/versions/7")) return { entries: [{ type: "file", path: "backup.sh" }, { type: "file", path: "restore.sh" }] };
+    if (path.endsWith("/backup-config") && options.method === "PUT") {
+      saves.push(JSON.parse(String(options.body)));
+      return { ...sampleConfig, revision: 2 };
+    }
+    if (path.endsWith("/backup-config")) {
+      return {
+        config: { ...sampleConfig, revision: saves.length ? 2 : 1 },
+        limits: sampleLimits,
+        versions: [{
+          template_id: "template",
+          template_version: 7,
+          status: approvals.length ? "approved" : "stale",
+          has_backup_script: true,
+          has_restore_script: true,
+          reasons: approvals.length ? [] : ["run_as", "env_names"],
+        }],
+      };
+    }
+    if (path.endsWith("/backup-approval/preview")) return preview;
+    if (path.endsWith("/backup-approval")) { approvals.push(JSON.parse(String(options.body))); return {}; }
     return [{ template_id: "template", template_name: "MySQL" }];
   });
   render(<ProjectsPage api={api} refresh={0} selectedId="template" versions />);
-  await click("备份定义");
-  await screen.findByText(/DB_PASS/);
-  await click("启用定义");
-  expect(writes).toHaveLength(0);
-  await click("确认启用");
-  await screen.findByText("已启用");
-  expect(writes).toEqual([{ version: 7, revision: 0, digest: "digest", confirm_token: "ticket" }]);
+  await click("备份配置与审批");
+  await screen.findByText(/需要重审：执行用户、透传环境变量/);
+  fireEvent.change(screen.getByLabelText("执行用户（run_as）"), { target: { value: "mysql" } });
+  await click("保存配置");
+  await waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]).toMatchObject({ revision: 1, enabled: true, run_as: "mysql", env_names: ["DB_PASS"] });
+  await click("重新审批此版本");
+  expect(approvals).toHaveLength(0);
+  await click("确认审批");
+  await screen.findByText("已审批");
+  expect(approvals).toEqual([{ confirm_token: "ticket" }]);
 });
 
-it("单实例备份只提交已部署版本的方法、内容模式与预览凭据", async () => {
+it("单实例备份直接预览并提交 confirm_token（无 method_id/content_mode）", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
-    if (path.endsWith("/backup-options")) return { methods: [method], deployed_version: 5, deployed_revision: 3 };
+    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 5, deployed_revision: 3, config: sampleConfig, approval: approvedStatus };
     if (path.startsWith("/workload-backups?")) return [];
     if (path.endsWith("/backup-preview")) return preview;
     if (path.endsWith("/backups")) { writes.push(JSON.parse(String(options.body))); return { batch_id: "test-batch" }; }
@@ -135,43 +198,92 @@ it("单实例备份只提交已部署版本的方法、内容模式与预览凭�
   render(<WorkloadsPage api={api} refresh={0} selectedId="instance" />);
   await click("备份");
   await screen.findByText(/已部署版本 5/);
+  expect(screen.queryByLabelText("备份方法")).toBeNull();
   await click("立即备份");
   await click("确认备份");
   await waitFor(() => expect(location.hash).toBe("#/backups/batches:test-batch"));
-  expect(writes).toEqual([{ method_id: "full", content_mode: "data", confirm_token: "ticket" }]);
+  expect(writes).toEqual([{ confirm_token: "ticket" }]);
 });
 
-it("从备份创建新草稿须显式选择恢复版本，只绑定所选备份", async () => {
+it("从备份新建支持 script 和 extract 模式，并拦截越界/绝对路径", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
     if (path === "/servers") return [{ id: "server", name: "目标机" }];
     if (path === "/project-templates") return [{ template_id: "template", template_name: "数据库", latest_version: 7 }];
-    if (path.endsWith("/versions/5")) return { entries: [{ type: "file", path: "compose.yml" }] };
-    if (path.endsWith("/restore-options")) return { version: 3, snapshot_available: false, candidates: [
-      { template_id: "template", target_version: 5, restore_profile_id: "db", workload_types: ["docker_compose"], target: "sql" },
-    ] };
+    if (path.endsWith("/versions/5")) return { entries: [{ type: "file", path: "app" }] };
+    if (path.endsWith("/restore-options")) {
+      return {
+        version: 5, snapshot_available: true, recommended_version: 5, template_id: "template",
+        candidates: [{ template_id: "template", target_version: 5, supports_script_restore: false, supports_extract_restore: true, approval_status: "required" }],
+      };
+    }
     if (path.includes("/events")) return [];
     if (path === "/workloads") { writes.push(JSON.parse(String(options.body))); return { id: "new" }; }
-    return { id: "record", status: "available", content_mode: "data", template_id: "template", version: 3 };
+    return { id: "record", status: "available", template_id: "template", version: 5, entry_count: 2 };
   });
   render(<BackupsPage api={api} selectedId="records:record" refresh={0} />);
   await click("从备份新建");
-  const selection = await screen.findByLabelText<HTMLSelectElement>("兼容版本和恢复方式");
-  expect(selection.value).toBe("");
-  fireEvent.change(selection, { target: { value: selection.options[1].value } });
+  const select = await screen.findByLabelText<HTMLSelectElement>("目标模板版本");
+  fireEvent.change(select, { target: { value: "0" } });
+  const subdir = await screen.findByLabelText("目标相对子目录（extract_subdir）");
+  fireEvent.change(subdir, { target: { value: "../escape" } });
+  await screen.findByText(/禁止绝对路径/);
+  expect(screen.getByRole("button", { name: "填写新实例" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(subdir, { target: { value: "/abs/dir" } });
+  expect(screen.getByRole("button", { name: "填写新实例" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(subdir, { target: { value: "restore-data" } });
   await click("填写新实例");
   await screen.findByText("目标机");
   const set = (key: string, value: string) => fireEvent.change(screen.getByLabelText(key), { target: { value } });
   set("服务器", "server"); set("实例标识", "demo"); set("显示名称", "第二实例");
-  await screen.findByRole("option", { name: "compose.yml" });
-  set("Compose 文件", "compose.yml");
+  await screen.findByRole("option", { name: "app" });
+  set("程序文件", "app");
   await click("保存草稿");
-  await waitFor(() => expect(writes[0]).toMatchObject({ template_id: "template", initial_backup: { backup_id: "record", target_version: 5, restore_profile_id: "db" } }));
+  await waitFor(() => expect(writes[0]).toMatchObject({
+    template_id: "template",
+    initial_backup: { backup_id: "record", target_version: 5, restore_mode: "extract", extract_subdir: "restore-data" },
+  }));
+});
+
+it("旧版只读冻结态禁用写操作、保留下载并支持 SWITCH_TO_V2 切换", async () => {
+  let mode = "frozen_legacy";
+  const switches: unknown[] = [];
+  const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") {
+      return { mode, schema_generation: 9, legacy_detected_at: "2026-12-01T00:00:00Z", legacy_summary: { workload_backups: 3 } };
+    }
+    if (path === "/backup-system/switch-v2/preview") return preview;
+    if (path === "/backup-system/switch-v2") {
+      switches.push(JSON.parse(String(options.body)));
+      mode = "v2_active";
+      return { mode: "v2_active", switched_at: "2026-12-22T00:00:00Z", cleared_metadata: { workload_backups: 3 }, preserved_archive_paths: ["/var/lib/stackpier/legacy"], notice: "已切换，旧归档未删" };
+    }
+    if (path.includes("/events")) return [];
+    return {
+      id: "legacy-rec", source_kind: "backup", status: "available", revision: 1, version: 2,
+      objects: [{ id: "obj-1", kind: "original", store_id: "s1", status: "available", size_bytes: 10, digest: "abc", backup_ids: ["legacy-rec"] }],
+    };
+  });
+  render(<BackupsPage api={api} refresh={0} selectedId="records:legacy-rec" />);
+  await screen.findByText(/旧版 M7 备份已进入只读冻结态/);
+  expect(screen.getByRole("button", { name: "删除备份" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "下载归档" }).hasAttribute("disabled")).toBe(false);
+  await click("切换到新版");
+  const confirmBtn = await screen.findByRole("button", { name: "确认切换" });
+  expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByLabelText("我已确认导出所需旧版备份数据"));
+  fireEvent.change(screen.getByPlaceholderText("SWITCH_TO_V2"), { target: { value: "SWITCH_TO_V2" } });
+  expect(confirmBtn.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(confirmBtn);
+  await screen.findByText(/\/var\/lib\/stackpier\/legacy/);
+  expect(switches).toEqual([{ confirm_exported: true, confirm_phrase: "SWITCH_TO_V2", confirm_token: "ticket" }]);
 });
 
 it("按备份 ID 复述确认，页面不把 202 当作删除完成", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
     if (path.endsWith("/delete-preview")) return preview;
     if (path.endsWith("/delete")) {
       writes.push(JSON.parse(String(options.body)));
@@ -179,7 +291,7 @@ it("按备份 ID 复述确认，页面不把 202 当作删除完成", async () =
     }
     if (path.endsWith("/task")) return { kind: "delete", status: "queued", operation_id: "task" };
     if (path.includes("/events")) return [];
-    return { id: "example-id", source_kind: "import", status: "available", revision: 4, version: 5, format_id: "sql", format_version: 1, objects: [] };
+    return { id: "example-id", source_kind: "import", status: "available", revision: 4, version: 5, objects: [] };
   });
   render(<BackupsPage api={api} refresh={0} selectedId="records:example-id" />);
   await click("删除备份");
@@ -190,14 +302,18 @@ it("按备份 ID 复述确认，页面不把 202 当作删除完成", async () =
   expect(writes).toEqual([{ revision: 4, confirm_id: "example-id", confirm_token: "ticket" }]);
 });
 
-it("导入已有 SQL 先预览清单，再逐文件上传和提交", async () => {
+it("导入备份不查 backup-definition 且不提交 format_id/format_version", async () => {
   const writes: string[] = [];
   const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
+    expect(path).not.toContain("backup-definition");
     if (path === "/project-templates") return [{ template_id: "template", template_name: "MySQL", latest_version: 7 }];
-    if (path.endsWith("/backup-definition")) return { enabled: true, valid: true, restore_profiles: [{ id: "db", format_id: "sql", format_version: 1 }] };
     if (path.endsWith("/versions")) return [{ version: 7, state: "complete" }];
     if (path.endsWith("/preview")) {
-      expect(JSON.parse(String(options.body))).toMatchObject({ format_id: "sql", template_id: "template", version: 7, entries: [{ path: "db.sql", type: "file", size: 4 }] });
+      const body = JSON.parse(String(options.body));
+      expect(body).toMatchObject({ template_id: "template", version: 7, entries: [{ path: "db.sql", type: "file", size: 4 }] });
+      expect(body).not.toHaveProperty("format_id");
+      expect(body).not.toHaveProperty("format_version");
       return preview;
     }
     if (path.startsWith("/backup-operations/")) return { status: "succeeded", result_id: "record", kind: "import" };
@@ -215,7 +331,7 @@ it("导入已有 SQL 先预览清单，再逐文件上传和提交", async () =>
   await click("导入备份");
   await screen.findByRole("option", { name: "MySQL" });
   fireEvent.change(screen.getByLabelText("项目模板"), { target: { value: "template" } });
-  await screen.findByRole("option", { name: "sql · v1" });
+  await screen.findByRole("option", { name: "7" });
   fireEvent.change(screen.getByLabelText("选择文件"), { target: { files: [new File(["data"], "db.sql")] } });
   await click("预览导入");
   await screen.findByText(/明文保存/);
@@ -267,6 +383,7 @@ it("按地址恢复操作进度，终态刷新清单且不重发请求", async (
   let reads = 0;
   const api = mockApi((path, options) => {
     expect(options.method).toBeUndefined();
+    if (path === "/backup-system/status") return v2Active;
     if (path === "/backup-operations/recovered") return { status: "succeeded", kind: "import", result_id: "record" };
     if (path.startsWith("/workload-backups?")) reads++;
     return [];
@@ -276,13 +393,14 @@ it("按地址恢复操作进度，终态刷新清单且不重发请求", async (
   await waitFor(() => expect(reads).toBe(2));
 });
 
-it("预览展示容量、输出路径与前置采集证据，隐藏配置和凭据", () => {
-  const { container } = render(<PreviewSummary preview={{ ...preview, expires_at: "", scope: {
-    max_bytes: { "": 4096 }, outputs: [{ path: "exports/main.sql", type: "file" }],
-    env_json: { PW: "敏感值" }, private_key: "敏感值", credential: "敏感值", output: "敏感值",
-  }, warnings: [{ reason: "reused_prior_evidence", backup_id: "prior-id", saved_at: "2026-01-01T01:00:00Z" }] }} />);
+it("预览展示容量与前置采集证据，隐藏配置和凭据", () => {
+  const { container } = render(<PreviewSummary preview={{
+    ...preview, expires_at: "", scope: {
+      max_bytes: { "": 4096 },
+      env_json: { PW: "敏感值" }, private_key: "敏感值", credential: "敏感值", output: "敏感值",
+    }, warnings: [{ reason: "reused_prior_evidence", backup_id: "prior-id", saved_at: "2026-01-01T01:00:00Z" }],
+  }} />);
   expect(container.textContent).toContain("主库");
-  expect(container.textContent).toContain("exports/main.sql");
   expect(container.textContent).toContain("prior-id");
   expect(container.textContent).not.toContain("敏感值");
 });
@@ -296,33 +414,37 @@ it("已放弃的恢复不能重新部署或核实", async () => {
   expect(screen.queryByRole("button", { name: "核实恢复现场" })).toBeNull();
 });
 
-it("MySQL 恢复分别显示写入、发布、业务验证和清理，验证通过后方可清理", async () => {
+it("四步恢复展示 systemd_unit、阶段和业务验证（无 MySQL 清理按钮）", async () => {
   const writes: unknown[] = [];
-  const checks = ["tables", "records", "routines", "accounts", "login"];
   const api = mockApi((path, options) => {
-    if (path.endsWith("/restore")) return { id: "restore", target_version: 8, target: "sql", format_id: "mysql-full-sql", phase: "consumed",
-      written: true, published: true, verification: writes.length ? "passed" : "pending", checks, revision: 3, cleaned_at: writes.length > 1 ? "time" : null };
-    if (path.endsWith("/cleanup-preview")) return preview;
+    if (path.endsWith("/restore")) {
+      return {
+        id: "restore", backup_id: "bk", target_version: 8, restore_mode: "script",
+        systemd_unit: "stackpier-rs-demo.service", phase: "consumed",
+        published: true, file_verified: true, verification: writes.length ? "passed" : "unverified",
+        checks: writes.length ? ["登录", "数据"] : [], revision: 3,
+      };
+    }
     if (options.method) { writes.push(JSON.parse(String(options.body))); return {}; }
-    return { id: "db", name: "演练", type: "binary", spec_json: {}, initial_backup: { backup_id: "record", phase: "consumed" }, remote_touched: true };
+    return { id: "db", name: "演练", type: "binary", spec_json: {}, initial_backup: { backup_id: "bk", target_version: 8, restore_mode: "script", phase: "consumed" }, remote_touched: true };
   });
   render(<WorkloadsPage api={api} selectedId="db" refresh={0} />);
-  await screen.findByText("文件已就位");
-  await screen.findByText("发布完成");
+  await screen.findByText(/stackpier-rs-demo\.service/);
   expect(screen.queryByRole("button", { name: "清理初始化文件" })).toBeNull();
-  for (const c of screen.getAllByRole("checkbox")) fireEvent.click(c);
+  fireEvent.change(screen.getByLabelText("核验项"), { target: { value: "登录、数据" } });
   await click("验证通过");
   await click("记录结果");
-  await click("清理初始化文件");
-  await click("确认清理");
-  await screen.findByText(/已清理初始化文件/);
-  expect(writes).toEqual([{ checks, note: "", passed: true, revision: 3 }, { confirm_token: "ticket" }]);
+  await screen.findByText(/已记录核验项：登录、数据/);
+  expect(writes).toEqual([{ checks: ["登录", "数据"], note: "", passed: true, revision: 3 }]);
 });
 
 it("控制台显示失败项、缺失副本与独立通知告警", async () => {
   const api = mockApi(path => {
-    if (path.startsWith("/backup-batches?")) return [{ id: "batch", status: "partial", items: [], counts: { succeeded: 2, failed: 1 },
-      archives: [{ copies: [{ status: "failed" }] }], notifications: [{ status: "failed" }] }];
+    if (path === "/backup-system/status") return v2Active;
+    if (path.startsWith("/backup-batches?")) {
+      return [{ id: "batch", status: "partial", items: [], counts: { succeeded: 2, failed: 1 },
+        archives: [{ copies: [{ status: "failed" }] }], notifications: [{ status: "failed" }] }];
+    }
     if (path === "/backup-storage") return { primary: { id: "primary", status: "ready", free_bytes: 200, min_free_bytes: 500 }, destinations: [] };
     return [];
   });
@@ -332,9 +454,9 @@ it("控制台显示失败项、缺失副本与独立通知告警", async () => {
   await screen.findByText(/主库剩余空间不足/);
 });
 
-it("实例加入计划预填当前方法，改选另一台机器时清空实例与方法", async () => {
+it("实例加入计划预填当前实例，改选另一台机器时清空实例", async () => {
   const api = mockApi(path => {
-    if (path.endsWith("/backup-options")) return { deployed_version: 1, methods: [method] };
+    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 1, config: sampleConfig, approval: approvedStatus };
     if (path === "/backup-plans") return [];
     if (path.startsWith("/workload-backups?")) return [{ id: "old", version: 1, status: "available" }];
     if (path === "/backup-storage") return { destinations: [], webhook_ids: [] };
@@ -347,10 +469,6 @@ it("实例加入计划预填当前方法，改选另一台机器时清空实例�
   await click("配置成员");
   await screen.findByRole("option", { name: /db-one/ });
   expect(screen.getByLabelText<HTMLSelectElement>("工作负载").value).toBe("one");
-  expect((await screen.findByLabelText<HTMLSelectElement>("备份方法")).value).toBe("full");
   fireEvent.change(screen.getByLabelText("按服务器选择"), { target: { value: "two" } });
   expect(screen.getByLabelText<HTMLSelectElement>("工作负载").value).toBe("");
-  expect(screen.queryByLabelText("备份方法")).toBeNull();
-  fireEvent.change(screen.getByLabelText("工作负载"), { target: { value: "two" } });
-  expect((await screen.findByLabelText<HTMLSelectElement>("备份方法")).value).toBe("");
 });

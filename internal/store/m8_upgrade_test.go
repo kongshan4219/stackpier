@@ -30,7 +30,7 @@ func TestM8MigrationRetryAndReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		if err = db.QueryRow(`SELECT schema_version=8 AND (SELECT check_time FROM certificate_settings WHERE id=1)='02:00' AND NOT EXISTS(SELECT 1 FROM certificate_runs) AND NOT EXISTS(SELECT 1 FROM certificate_key_operations) FROM stackpier_metadata`).Scan(&intact); err != nil || !intact {
+		if err = db.QueryRow(`SELECT schema_version=9 AND (SELECT check_time FROM certificate_settings WHERE id=1)='02:00' AND NOT EXISTS(SELECT 1 FROM certificate_runs) AND NOT EXISTS(SELECT 1 FROM certificate_key_operations) FROM stackpier_metadata`).Scan(&intact); err != nil || !intact {
 			t.Fatalf("bad schema: %v, %v", intact, err)
 		}
 		if p == path {

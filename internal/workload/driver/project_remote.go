@@ -249,25 +249,16 @@ type RestoreBinding struct {
 	Revision       int    `json:"revision"`
 	Task           string `json:"task_id"`
 	ManifestDigest string `json:"manifest_digest"`
-	Target         string `json:"target"`
-	FormatID       string `json:"format_id"`
-	Mode           string `json:"mode"`
+	ApprovalDigest string `json:"approval_digest,omitempty"`
+	RestoreMode    string `json:"restore_mode"`
+	ExtractSubdir  string `json:"extract_subdir,omitempty"`
 }
 type RestoreCommand struct {
 	RestoreBinding
-	Owner       string          `json:"owner"`
-	Permissions uint32          `json:"permissions"`
-	Entries     json.RawMessage `json:"entries"`
 }
 type RestoreReceipt struct {
 	RestoreBinding
 	Identity      ProjectIdentity `json:"identity"`
 	Phase         string          `json:"phase"`
-	DirectoryID   []uint64        `json:"directory_id,omitempty"`
-	SQLID         []uint64        `json:"sql_id,omitempty"`
-	SQLSHA        string          `json:"sql_sha,omitempty"`
-	DataID        []uint64        `json:"data_id,omitempty"`
 	AwaitingStart bool            `json:"awaiting_start"`
-	StartIntent   bool            `json:"start_intent,omitempty"`
-	Cleaned       bool            `json:"cleaned,omitempty"`
 }

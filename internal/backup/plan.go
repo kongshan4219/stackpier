@@ -21,8 +21,8 @@ import (
 )
 
 type Runner interface {
-	PlannedSource(context.Context, string, string) (Source, error)
-	BackupSource(context.Context, string, string) (Source, error)
+	PlannedSource(context.Context, string) (Source, error)
+	BackupSource(context.Context, string) (Source, error)
 	EnqueueBackup(context.Context, Run) (string, error)
 	ReconcileBackup(context.Context, Run) (string, error)
 }
@@ -56,16 +56,14 @@ type Retry struct {
 }
 
 type Member struct {
-	ID          string     `json:"member_id"`
-	WorkloadID  string     `json:"workload_id"`
-	MethodID    string     `json:"method_id"`
-	ContentMode string     `json:"content_mode"`
-	Requires    []string   `json:"requires_success"`
-	OnFailure   string     `json:"on_failure"`
-	Retention   *Retention `json:"retention,omitempty"`
-	Approved    string     `json:"approved_digest,omitempty"`
-	Source      Source     `json:"source"`
-	Reason      string     `json:"reason,omitempty"`
+	ID         string     `json:"member_id"`
+	WorkloadID string     `json:"workload_id"`
+	Requires   []string   `json:"requires_success"`
+	OnFailure  string     `json:"on_failure"`
+	Retention  *Retention `json:"retention,omitempty"`
+	Approved   string     `json:"approved_digest,omitempty"`
+	Source     Source     `json:"source"`
+	Reason     string     `json:"reason,omitempty"`
 }
 
 type Group struct {
@@ -261,13 +259,10 @@ func (p *Plan) normalize(old *Plan, now time.Time) error {
 		for i := range g.Members {
 			m := &g.Members[i]
 			key := m.ID
-			if m.ContentMode == "" {
-				m.ContentMode = "data"
-			}
 			if m.OnFailure == "" {
 				m.OnFailure = "continue"
 			}
-			if m.WorkloadID == "" || m.MethodID == "" || workloads[m.WorkloadID] || assigned[key] != "" || m.Retention != nil && !m.Retention.validPolicy() || (m.ContentMode != "data" && m.ContentMode != "disaster") || (m.OnFailure != "continue" && m.OnFailure != "stop") {
+			if m.WorkloadID == "" || workloads[m.WorkloadID] || assigned[key] != "" || m.Retention != nil && !m.Retention.validPolicy() || (m.OnFailure != "continue" && m.OnFailure != "stop") {
 				return planInvalid("members")
 			}
 			workloads[m.WorkloadID] = true
@@ -324,7 +319,7 @@ func (p *Plan) normalize(old *Plan, now time.Time) error {
 // Only policy inputs that change what a member may read, execute or send
 // invalidate its approval. Version and release revision are frozen per run.
 func (c *Controller) approval(p *Plan, m *Member) string {
-	scope := []any{m.WorkloadID, m.Source.ServerID, m.MethodID, m.Source.ApprovalDigest, m.ContentMode, c.cfg.WorkloadBackupDir}
+	scope := []any{m.WorkloadID, m.Source.ServerID, m.Source.ApprovalDigest, c.cfg.WorkloadBackupDir}
 	if c.lib != nil {
 		scope = append(scope, c.lib.StoreID())
 	}
@@ -353,7 +348,7 @@ func (c *Controller) inspect(ctx context.Context, p *Plan, approve bool) {
 		if approve {
 			lookup = c.runner.BackupSource
 		}
-		src, err := lookup(ctx, m.WorkloadID, m.MethodID)
+		src, err := lookup(ctx, m.WorkloadID)
 		m.Reason = ""
 		if err != nil || src.WorkloadID != m.WorkloadID || src.ApprovalDigest == "" {
 			m.Reason = "source_unavailable"
@@ -477,6 +472,9 @@ func (c *Controller) mark() error {
 }
 
 func (c *Controller) SavePlan(ctx context.Context, id string, p Plan) (Plan, error) {
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return p, err
+	}
 	var old *Plan
 	if id != "" {
 		orig, err := loadPlan(ctx, c.db, id)

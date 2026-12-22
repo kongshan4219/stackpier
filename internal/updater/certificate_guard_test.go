@@ -31,13 +31,13 @@ func TestCertificateSnapshotAuthority(t *testing.T) {
 	}
 	// An open WAL may contain all certificate state.
 	state, err := inspectCertificates(dir, "stackpier.db", true)
-	if err != nil || !state.used || state.schema != 8 || state.keyID == "" {
+	if err != nil || !state.used || state.schema != 9 || state.keyID == "" {
 		t.Fatalf("live inspection: %+v %v", state, err)
 	}
 	if !state.permits(state) {
 		t.Fatal("valid snapshot blocked")
 	}
-	for _, old := range []certificateState{{schema: 6}, {schema: 7}, {schema: 7, keyID: "different"}, {schema: 8, keyID: "different"}} {
+	for _, old := range []certificateState{{schema: 6}, {schema: 7}, {schema: 7, keyID: "different"}, {schema: 8, keyID: "different"}, {schema: 9, keyID: "different"}} {
 		if state.permits(old) {
 			t.Fatal("incompatible target allowed")
 		}
@@ -54,14 +54,32 @@ func TestCertificateSnapshotAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	syncState, err := inspectCertificates(dir, "stackpier.db", true)
-	if err != nil || !syncState.syncUsed || syncState.schema != 8 {
+	if err != nil || !syncState.syncUsed || syncState.schema != 9 {
 		t.Fatalf("sync inspection: %+v %v", syncState, err)
 	}
 	if syncState.permits(certificateState{schema: 7, used: true, keyID: syncState.keyID}) {
 		t.Fatal("downgrade to schema 7 allowed while M9 sync targets exist")
 	}
-	if !syncState.permits(certificateState{schema: 8, used: true, keyID: syncState.keyID}) {
-		t.Fatal("valid schema 8 snapshot blocked")
+	if !syncState.permits(certificateState{schema: 9, used: true, keyID: syncState.keyID}) {
+		t.Fatal("valid schema 9 snapshot blocked")
+	}
+	// Once M7 v2 backup config/approval exists, downgrading to schema 8 must be blocked.
+	tmplID := uuid.NewString()
+	if _, err = db.Exec(`INSERT INTO project_templates(template_name,template_id) VALUES('app',?)`, tmplID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO backup_template_configs(template_id,updated_at) VALUES(?,'2026-12-22T00:00:00Z')`, tmplID); err != nil {
+		t.Fatal(err)
+	}
+	v2State, err := inspectCertificates(dir, "stackpier.db", true)
+	if err != nil || !v2State.backupV2Used || v2State.schema != 9 {
+		t.Fatalf("backup v2 inspection: %+v %v", v2State, err)
+	}
+	if v2State.permits(certificateState{schema: 8, used: true, syncUsed: true, keyID: v2State.keyID}) {
+		t.Fatal("downgrade to schema 8 allowed while M7 v2 config exists")
+	}
+	if !v2State.permits(certificateState{schema: 9, used: true, syncUsed: true, keyID: v2State.keyID}) {
+		t.Fatal("valid schema 9 snapshot with backup v2 blocked")
 	}
 	if err = os.Remove(filepath.Join(dir, ".certificate.key")); err != nil {
 		t.Fatal(err)

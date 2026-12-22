@@ -232,6 +232,9 @@ func (l *Library) retentionScope(ctx context.Context, plan, zone string, byWorkl
 }
 
 func (l *Library) CleanupBatch(ctx context.Context, b Batch, zone string, byWorkload map[string]Retention, rules []Rule) error {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return err
+	}
 	if b.Revision <= 0 || b.ID == "" || b.PlanID == "" || b.Cancelled {
 		return conflictLibrary("preview_stale")
 	}
@@ -325,6 +328,9 @@ func (l *Library) PreviewCleanup(ctx context.Context, id string) (map[string]any
 }
 
 func (l *Library) CleanupPlan(ctx context.Context, id string, revision int, token string) (string, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return "", err
+	}
 	scope, policy, rules, err := l.planCleanupScope(ctx, id)
 	if err != nil {
 		return "", err

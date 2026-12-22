@@ -10,7 +10,7 @@ export type Receipt = { operation_id?: string; batch_id?: string; id?: string; r
 type Warning = { reason?: string; message?: string; member_id?: string; backup_id?: string; saved_at?: string; destination_id?: string };
 export type Preview = { scope: unknown; expires_at: string; blockers: Warning[]; warnings: Warning[]; confirm_token?: string };
 export const backupRoute = (view: string, id = "") => "#/backups/" + view + (id ? ":" + encodeURIComponent(id) : "");
-export const plainRisk = "备份以明文保存。完整灾备包还包含环境变量、密码、令牌和部署配置，请仅存放在受信任的位置。";
+export const plainRisk = "备份以明文保存，可能包含业务敏感数据，请仅存放在受信任的位置。";
 
 export function utcTime(value: string) {
   const time = new Date(value);
@@ -62,15 +62,27 @@ export async function mutate<T = Receipt>(api: Api, path: string, body?: object,
 
 const labels: Record<string, string> = {
   mount_changed: "挂载身份已变化，请核实设备和挂载点。", store_unavailable: "存储不可用，请检查权限与挂载。",
-  insufficient_space: "剩余空间不足", reconciliation_required: "请核对索引和待处理操作", approval_required: "需要重新批准",
+  insufficient_space: "剩余空间不足", reconciliation_required: "请核对索引和待处理操作",
+  approval_required: "需要审批", approval_stale: "审批已失效，请重新审批",
   backup_protected: "手动保护中", backup_in_use: "存在活动引用", source_unavailable: "来源不可用",
-  source_unverified: "无法核实发布信息", snapshot_missing: "缺少版本快照", format_mismatch: "格式不匹配",
-  unsafe_target: "不安全的恢复目标", result_unknown: "结果未知，请先核实", method_changed: "备份方法已变化",
+  source_unverified: "无法核实发布信息", snapshot_missing: "缺少版本快照",
+  unsafe_target: "不安全的恢复目标", result_unknown: "结果未知，请先核实", method_changed: "备份配置已变化",
+  backup_legacy_frozen: "旧版 M7 备份数据已进入只读冻结态，请先导出并显式确认切换到新版备份模型。",
+  config_disabled: "未启用模板备份配置", script_missing: "缺少 backup.sh", restore_script_missing: "缺少 restore.sh",
+  unsafe_script: "脚本权限不安全（须为普通文件且无组/其他写权限）", env_forbidden: "禁止透传高危环境变量",
+  empty_backup: "备份输出为空", template_version: "模板版本变化", stale_reasons: "重审原因",
+  approved: "已审批", required: "待审批", stale: "审批已过期", unavailable: "不可用",
+  v2_active: "新版模式", frozen_legacy: "旧版只读冻结",
+  security_config_digest: "安全配置摘要", has_backup_script: "包含 backup.sh", has_restore_script: "包含 restore.sh",
+  config_revision: "配置修订", previous_digest: "原审批摘要", cleared_metadata: "待清理元数据",
+  preserved_archive_paths: "保留的旧归档路径", legacy_archives_preserved: "磁盘旧归档文件不会被删除",
+  systemd_unit: "执行单元", restore_mode: "恢复模式", extract_subdir: "安全解压目录",
+  script: "执行 restore.sh", extract: "安全解压",
   store_id: "存储 ID", destination_id: "目的地", destination_ids: "副本目的地", identity: "存储身份", root: "库根目录",
   applied_sequence: "已应用日志", sequence: "日志序号", journal_sequence: "最新日志", orphans: "孤立对象", objects: "对象",
   source: "来源", source_kind: "来源类型", server_name: "服务器", workload_name: "实例", template_name: "模板",
   workload_id: "实例 ID", server_id: "服务器 ID", template_id: "模板 ID", data_at: "采集时间",
-  method_id: "备份方法", content_mode: "内容", format_id: "格式", format_version: "格式版本", digest: "摘要",
+  digest: "摘要", archive_digest: "归档摘要",
   size_bytes: "大小", max_bytes: "容量上限", bytes: "字节数", required_bytes: "需要空间", free_bytes: "可用空间",
   name: "名称", reason: "原因", path: "路径", run_as: "执行用户", container_access: "容器访问", scope: "范围",
   deletion: "删除", delete: "删除", deleted: "已删除", retained: "保留", candidates: "候选", protected: "手动保护",
@@ -80,33 +92,35 @@ const labels: Record<string, string> = {
   group: "分组", groups: "执行顺序", requires_success: "成功前置", on_failure: "失败处理", retention: "保留",
   plan: "计划", plan_id: "计划 ID", plan_revision: "计划修订", rules: "归档规则", webhook_ids: "通知目的地",
   original: "原件", archive: "归档", copy: "副本", directory: "本地目录", mount: "挂载盘", sync: "同步目录（仅本地）",
-  primary: "主库", data: "业务数据", disaster: "完整灾备包", scheduled: "定时", manual: "手动", catch_up: "补跑",
+  primary: "主库", scheduled: "定时", manual: "手动", catch_up: "补跑",
   retry: "重试", reconcile: "核对索引", verify: "校验文件", import: "导入", cleanup: "清理", download: "下载",
-  prepared: "已准备", dispatched: "已派发", sealed: "远端已封存", receiving: "取回中", verified: "已校验",
+  prepared: "已准备", dispatched: "已派发", exporting: "远端导出中", sealed: "远端已封存", fetching: "正在取回归档", receiving: "取回中", verified: "已校验",
   published: "文件已发布", indexed: "已登记", acknowledged: "已确认取回", running: "进行中", cancelled: "已取消",
-  bound: "已绑定", preparing: "准备中", write_intent: "写入待核实", written: "已写入", publish_intent: "发布待核实",
+  bound: "已绑定", preparing: "准备中", deploying_files: "部署模板文件", uploading: "上传并校验备份", restoring: "执行恢复中",
+  write_intent: "写入待核实", written: "已写入", publish_intent: "发布待核实",
   consumed: "首次发布完成", needs_review: "待核实", continue: "继续", stop: "停止", serial: "串行", parallel: "并行",
   dependency_failed: "前置项未成功", skipped_overlap: "重叠跳过", disabled: "已停用", abandoned: "已放弃",
   missed: "已错过", accepted: "已受理", timeout: "执行超时", address_denied: "目的地址不在允许范围内",
-  missing_credentials: "待补凭据名", restore_profile_id: "恢复方式", profile: "恢复定义", checks: "业务核验项",
+  missing_credentials: "待补凭据名", checks: "业务核验项",
   mode: "执行模式", compatibility: "兼容范围", cross_environment: "跨环境恢复", manifest_digest: "清单摘要",
   binding_digest: "绑定摘要", owner: "目标属主", permissions: "目标权限", workload_types: "适用类型",
   failed: "失败", succeeded: "成功", completed: "已完成", partial: "部分成功", skipped: "已跳过", queued: "排队中",
-  recover_template: "恢复模板", retry_notification: "重发通知", retry_copy: "重试副本", member: "仅此备份", package: "完整归档",
+  retry_notification: "重发通知", retry_copy: "重试副本",
   batch_id: "批次 ID", member_id: "成员 ID", member_ids: "包含成员", item_id: "执行项 ID", attempt_id: "尝试 ID",
   rule_id: "规则 ID", event_id: "事件 ID", schedule: "定时规则", timezone: "执行时区", interval_sec: "间隔秒数", max_retries: "最多重试次数",
   cron: "五段 Cron", enabled: "已启用", compression: "压缩", days: "天数", calendar: "日历", duration: "按时长",
-  selected: "所选成员", evidence: "前置证据", evidence_digest: "证据摘要", outputs: "输出范围", env_names: "授权变量名",
+  selected: "所选成员", evidence: "前置证据", evidence_digest: "证据摘要", env_names: "透传环境变量",
   requires_running: "要求运行中", approval_digest: "授权依据", approved_digest: "已批准摘要", entry_count: "条目数",
-  file: "文件", required: "必需", allow_empty: "允许空内容", type: "类型", destinations: "副本目的地",
-  plaintext_backup: "导出内容以明文保存", plaintext_deployment_credentials: "完整包包含部署配置及凭据",
-  plaintext_configuration: "部署配置以明文保存", program_review_required: "请重新审核程序和授权",
+  file: "文件", allow_empty: "允许空内容", type: "类型", destinations: "副本目的地",
+  plaintext_backup: "导出内容以明文保存",
+  plaintext_configuration: "部署配置以明文保存", program_review_required: "请重新审核脚本和授权",
   destination_missing: "副本目的地缺失", webhook_missing: "通知目的地缺失", batch_busy: "原批次尚在执行",
   reused_prior_evidence: "将使用上次成功的前置备份", rotation_stopped: "删除后停止自动轮转", retained_backups: "保留备份数",
-  dependency_missing: "前置备份缺失，请一并重试", revision_changed: "计划已修改，请重新预览", definition_digest: "定义摘要",
+  dependency_missing: "前置备份缺失，请一并重试", revision_changed: "计划已修改，请重新预览",
   updated_at: "更新时间", saved_at: "保存时间", file_identity: "文件身份", receipt_digest: "回执摘要",
   stopped_no_output: "已停止且无输出", restore_id: "恢复 ID", destination_digest: "目的地摘要", object_digest: "对象摘要",
   verification_required: "须先完成业务验证", cancel_requested: "已申请取消", id: "标识", kind: "类型",
+  switch_v2: "切换到新版备份模型", approve_template_backup: "审批模板版本备份",
 };
 export const describe = (value?: string) => value ? labels[value] ?? value : "—";
 
@@ -123,7 +137,7 @@ export function Scope({ value, field = "" }: { value: unknown; field?: string })
   if (typeof value === "boolean") return value ? "是" : "否";
   if (typeof value === "number" && field.endsWith("bytes")) return formatSize(value);
   if (typeof value === "number" && field === "permissions") return "0" + value.toString(8);
-  return ["status", "kind", "stage", "mode", "on_failure", "content_mode", "type", "scope", "reason"].includes(field) ? describe(String(value)) : String(value);
+  return ["status", "kind", "stage", "mode", "on_failure", "restore_mode", "type", "scope", "reason"].includes(field) ? describe(String(value)) : String(value);
 }
 
 function Message({ warning }: { warning: Warning }) {

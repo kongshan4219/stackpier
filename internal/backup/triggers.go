@@ -19,8 +19,6 @@ type Action struct {
 	Name          string   `json:"confirm_name"`
 	ID            string   `json:"confirm_id"`
 	Reason        string   `json:"reason"`
-	Method        string   `json:"method_id"`
-	Mode          string   `json:"content_mode"`
 	Scope         string   `json:"scope"`
 	ItemIDs       []string `json:"item_ids"`
 	ObjectID      string   `json:"object_id"`
@@ -69,29 +67,20 @@ func (c *Controller) previewPlan(ctx context.Context, p *Plan, action string) (m
 	sizes := map[string]int64{}
 	dests := map[string]int64{"": 0}
 	for _, m := range p.members() {
-		if m.Reason == "" && previous[m.ID] != m.Approved {
-			m.Reason = "approval_required"
-		}
+		// A plan confirmation cannot substitute for template approval.
 		if m.Reason != "" {
-			issue := map[string]any{"member_id": m.ID, "reason": m.Reason}
-			if m.Reason == "approval_required" {
-				warnings = append(warnings, issue)
-				m.Reason = ""
-			} else {
-				blockers = append(blockers, issue)
-				continue
-			}
+			blockers = append(blockers, map[string]any{"member_id": m.ID, "reason": m.Reason})
+			continue
 		}
-		m.Approved = c.approval(p, m)
+		if previous[m.ID] != m.Approved {
+			warnings = append(warnings, map[string]any{"member_id": m.ID, "reason": "approval_required"})
+		}
 		size := m.Source.MaxBytes
 		if size <= 0 {
 			size = c.cfg.BackupLimits.MaxItemBytes
 		}
 		sizes[m.ID] = size
 		dests[""] = addBound(dests[""], size)
-		if m.ContentMode == "disaster" {
-			warnings = append(warnings, map[string]any{"reason": "plaintext_deployment_credentials", "member_id": m.ID})
-		}
 	}
 	for _, rule := range p.Rules {
 		var bound int64
@@ -190,6 +179,11 @@ func (c *Controller) PlanAction(ctx context.Context, id, action string, a Action
 	if err = confirmView(action, view, a.Token); err != nil {
 		return nil, err
 	}
+	if action != "preview" && action != "disable" && action != "delete" {
+		if err = EnsureActiveV2(ctx, c.db); err != nil {
+			return nil, err
+		}
+	}
 	switch action {
 	case "enable":
 		reset := !p.Enabled
@@ -207,13 +201,16 @@ func (c *Controller) PlanAction(ctx context.Context, id, action string, a Action
 }
 
 func (c *Controller) Single(ctx context.Context, id string, preview bool, a Action) (any, error) {
-	if a.Method == "" || a.Mode != "data" && a.Mode != "disaster" {
-		return nil, planInvalid("method_id/content_mode")
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return nil, err
 	}
-	p := Plan{Groups: []Group{{Mode: "serial", Members: []Member{{ID: id, WorkloadID: id, MethodID: a.Method, ContentMode: a.Mode, OnFailure: "continue"}}}}, Rules: []Rule{}}
+	p := Plan{Groups: []Group{{Mode: "serial", Members: []Member{{ID: id, WorkloadID: id, OnFailure: "continue"}}}}, Rules: []Rule{}}
 	view, err := c.previewPlan(ctx, &p, "single")
 	if err != nil || preview {
 		return view, err
+	}
+	if reason := p.Groups[0].Members[0].Reason; reason == "approval_required" || reason == "approval_stale" {
+		return nil, planConflict(reason)
 	}
 	if err = confirmView("single", view, a.Token); err != nil {
 		return nil, err

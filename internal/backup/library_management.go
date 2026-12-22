@@ -165,6 +165,9 @@ func (l *Library) recheckIndex(ctx context.Context) error {
 }
 
 func (l *Library) Protect(ctx context.Context, id string, revision int, protected, confirm bool) (*Record, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return nil, err
+	}
 	l.serial.Lock()
 	defer l.serial.Unlock()
 	if err := l.Ready(); err != nil {
@@ -254,7 +257,6 @@ func (l *Library) Verify(ctx context.Context, id string) (string, error) {
 
 type DownloadInput struct {
 	ObjectID string `json:"object_id"`
-	Scope    string `json:"scope"`
 	Token    string `json:"confirm_token,omitempty"`
 }
 
@@ -263,13 +265,7 @@ func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput
 	if err != nil {
 		return nil, nil, err
 	}
-	if in.Scope == "" {
-		in.Scope = "member"
-	}
-	if in.Scope != "member" && in.Scope != "package" {
-		return nil, nil, invalidLibrary("scope")
-	}
-	scope := map[string]any{"backup_id": id, "revision": r.Revision, "scope": in.Scope, "content_mode": r.ContentMode, "manifest_digest": r.ManifestDigest, "size_bytes": r.SizeBytes, "store_id": l.StoreID()}
+	scope := map[string]any{"backup_id": id, "revision": r.Revision, "manifest_digest": r.ManifestDigest, "size_bytes": r.SizeBytes, "store_id": l.StoreID()}
 	if err = l.Ready(); err != nil {
 		return scope, r, err
 	}
@@ -284,21 +280,6 @@ func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput
 			continue
 		}
 		scope["object_id"], scope["object_digest"], scope["destination_id"] = o.ID, o.Digest, o.DestinationID
-		if in.Scope == "package" && o.Kind != "original" {
-			// All members in the complete package must be independently included in
-			// the authorization. A single-member request never reaches this route.
-			scope["backup_ids"] = o.BackupIDs
-			for _, memberID := range o.BackupIDs {
-				member, e := l.Record(ctx, memberID)
-				if e != nil || member.Status != "available" {
-					return scope, r, incompatibleLibrary("source_unverified")
-				}
-				if member.ContentMode == "disaster" {
-					scope["content_mode"] = "disaster"
-				}
-			}
-			scope["size_bytes"] = o.SizeBytes
-		}
 		return scope, r, nil
 	}
 	return scope, r, incompatibleLibrary("source_unverified")
@@ -309,7 +290,7 @@ func (l *Library) PreviewDownload(ctx context.Context, id string, in DownloadInp
 	if r == nil {
 		return nil, err
 	}
-	return Preview("download", scope, previewIssues(err), plainWarnings(scope["content_mode"] == "disaster")), nil
+	return Preview("download", scope, previewIssues(err), plainWarnings(false)), nil
 }
 
 func (l *Library) Download(ctx context.Context, id string, in DownloadInput, begin func(name string, size int64) io.Writer) (err error) {
@@ -332,50 +313,17 @@ func (l *Library) Download(ctx context.Context, id string, in DownloadInput, beg
 		}
 		err = errors.Join(err, libraryEvent(context.WithoutCancel(ctx), l.db, op, id, "download", result))
 	}()
-	if ids, ok := scope["backup_ids"].([]string); ok {
-		obj, e := l.Object(ctx, objectID)
-		if e != nil {
-			return e
-		}
-		defer l.release("download", op)
-		for _, memberID := range ids {
-			if err = l.hold(ctx, "download", op, memberID, objectID); err != nil {
-				return err
-			}
-			if memberID != id {
-				if err = libraryEvent(ctx, l.db, op, memberID, "download", "package"); err != nil {
-					return err
-				}
-			}
-		}
-		if _, err = l.verifyObject(ctx, *obj, "", ""); err != nil {
-			return err
-		}
-		dir := filepath.Join(l.roots[obj.DestinationID].path, obj.Path)
-		d, _, e := archiveDescriptor(dir, *obj)
-		if e != nil {
-			return e
-		}
-		name := archiveName(d.Compression)
-		file, e := openPrivate(dir, name)
-		if e != nil {
-			return e
-		}
-		defer file.Close()
-		_, err = io.CopyN(begin(obj.ID+"-"+name, d.Size), file, d.Size)
-		return err
-	}
 	rd, err := l.openReader(ctx, id, objectID, "download")
 	if err != nil {
 		return err
 	}
 	defer rd.Close()
-	if in.Scope != "package" && len(rd.Entries) == 1 && rd.Entries[0].Type == "file" {
+	if len(rd.Entries) == 1 && rd.Entries[0].Type == "file" {
 		e := rd.Entries[0]
 		return rd.streamFile(begin(filepath.Base(e.Path), e.Size), "payload", e)
 	}
 	tw := tar.NewWriter(begin(id+".tar", -1))
-	if err = writeMember(tw, rd, "", in.Scope == "package"); err != nil {
+	if err = writeMember(tw, rd, "", false); err != nil {
 		return err
 	}
 	return tw.Close()
@@ -428,6 +376,9 @@ func (l *Library) PreviewDelete(ctx context.Context, id string) (map[string]any,
 }
 
 func (l *Library) Delete(ctx context.Context, id string, revision int, confirm, token string) (string, error) {
+	if err := l.ensureActiveV2(ctx); err != nil {
+		return "", err
+	}
 	scope, err := l.deleteScope(ctx, id)
 	if err != nil {
 		return "", err

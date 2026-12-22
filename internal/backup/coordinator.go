@@ -23,7 +23,7 @@ func (c *Controller) dispatch(ctx context.Context, b Batch, i *Item, m *Member) 
 	if c.approval(&b.Snapshot.Plan, m) != m.Approved {
 		return c.updateItem(ctx, i, "failed", "approval_required", "", "")
 	}
-	run := Run{Source: i.Source, PlanID: b.PlanID, BatchID: b.ID, ItemID: i.ID, AttemptID: uuid.NewString(), ContentMode: m.ContentMode}
+	run := Run{Source: i.Source, PlanID: b.PlanID, BatchID: b.ID, ItemID: i.ID, AttemptID: uuid.NewString()}
 	stamp := at(c.now())
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -94,10 +94,19 @@ func (c *Controller) afterFailed(ctx context.Context, b Batch, i *Item, a Attemp
 }
 
 func (c *Controller) refreshItem(ctx context.Context, b Batch, i *Item) error {
-	if len(i.Attempts) == 0 || terminal(i.Status) || i.Status == "waiting" {
+	if len(i.Attempts) == 0 || i.Status == "waiting" {
 		return nil
 	}
 	a := i.Attempts[len(i.Attempts)-1]
+	if i.Status == "succeeded" {
+		if i.Reason == "cleanup_pending" && a.Stage == "acknowledged" && a.TaskStatus != "pending" && a.TaskStatus != "running" {
+			return c.updateItem(ctx, i, "succeeded", "", "", i.BackupID)
+		}
+		return nil
+	}
+	if terminal(i.Status) {
+		return nil
+	}
 	if a.TaskStatus == "pending" || a.TaskStatus == "running" {
 		if i.Status != "running" && a.TaskStatus == "running" {
 			return c.updateItem(ctx, i, "running", "", "", "")
@@ -105,7 +114,7 @@ func (c *Controller) refreshItem(ctx context.Context, b Batch, i *Item) error {
 		return nil
 	}
 	if a.available != "" && (a.Stage == "acknowledged" || a.Stage == "indexed") {
-		return c.updateItem(ctx, i, "succeeded", a.Reason, "", a.available)
+		return c.markItemSucceeded(ctx, i, a)
 	}
 	if a.Stage == "failed" {
 		return c.afterFailed(ctx, b, i, a, len(i.Attempts))
@@ -119,7 +128,14 @@ func (c *Controller) refreshItem(ctx context.Context, b Batch, i *Item) error {
 	}
 	// An interrupted SSH call is never a reason to start a second export.
 	// Automatic retries and manual reconciliation both reuse the original ID.
-	if i.Status != "needs_review" {
+	// States covered: exporting / sealed / fetching / indexed (and legacy dispatched / receiving).
+	if a.Stage == "indexed" {
+		if i.Status != "needs_review" {
+			if err := c.updateItem(ctx, i, "needs_review", "cleanup_pending", "", ""); err != nil {
+				return err
+			}
+		}
+	} else if i.Status != "needs_review" {
 		if err := c.updateItem(ctx, i, "needs_review", "result_unknown", "", ""); err != nil {
 			return err
 		}
@@ -280,6 +296,9 @@ func (c *Controller) tick(ctx context.Context) error {
 			return nil
 		}
 		defer leave()
+	}
+	if err := EnsureActiveV2(ctx, c.db); err != nil {
+		return nil
 	}
 	if err := c.lib.Ready(); err != nil {
 		return err

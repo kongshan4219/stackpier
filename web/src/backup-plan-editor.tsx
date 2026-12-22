@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import type { Api } from "./api";
 import { backupRoute, describe, mutate, plainRisk, requestKey } from "./backup-common";
-import { ContentPicker, MethodPicker } from "./backup-workload";
+import { BackupOptionsSummary } from "./backup-workload";
 import type { Storage } from "./backups";
 import type { ProjectWorkload } from "./instance-editor";
 import { Dialog } from "./projects";
@@ -10,7 +10,7 @@ import { ErrorNotice, Icon } from "./ui";
 
 type Policy = { mode: string; count?: number; days?: number };
 type Member = {
-  member_id: string; workload_id: string; method_id: string; content_mode: string; requires_success: string[];
+  member_id: string; workload_id: string; requires_success: string[];
   on_failure: string; retention?: Policy; reason?: string; source?: { workload_name: string; server_name: string; server_id: string; version: number; revision: number };
 };
 type Group = { mode: string; members: Member[] };
@@ -23,15 +23,15 @@ export type Plan = Draft & {
   id: string; enabled: boolean; revision: number; next_runs?: string[]; last_batch_id?: string; last_status?: string;
   last_triggers?: { from_at: string; scheduled_at: string; status: string; trigger?: string; batch_id?: string }[];
 };
-export type Assignment = Pick<Member, "workload_id" | "method_id" | "content_mode">;
+export type Assignment = Pick<Member, "workload_id">;
 
 const defaultPolicy = { mode: "count", count: 7 };
-const newMember = (): Member => ({ member_id: requestKey(), workload_id: "", method_id: "", content_mode: "data", requires_success: [], on_failure: "continue" });
+const newMember = (): Member => ({ member_id: requestKey(), workload_id: "", requires_success: [], on_failure: "continue" });
 const newGroup = (): Group => ({ mode: "serial", members: [newMember()] });
 const initialDraft = (plan?: Plan, copy?: boolean): Draft => plan ? {
   name: plan.name + (copy ? " 副本" : ""), schedule: plan.schedule, retry: plan.retry, webhook_ids: plan.webhook_ids ?? [],
   retention: plan.retention, rules: plan.rules ?? [], groups: plan.groups.map(g => ({ mode: g.mode, members: g.members.map(m => ({
-    member_id: m.member_id, workload_id: m.workload_id, method_id: m.method_id, content_mode: m.content_mode,
+    member_id: m.member_id, workload_id: m.workload_id,
     on_failure: m.on_failure, retention: m.retention, requires_success: m.requires_success ?? [],
   })) })),
 } : {
@@ -152,7 +152,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
   const set = (partial: Partial<Draft>) => setDraft({ ...draft, ...partial });
   const createRule = (): Rule => ({ rule_id: requestKey(), compression: "gzip", member_ids: all.map(m => m.member_id), destination_ids: [], retention: draft.retention });
   const archive = rules ? rules.length ? "custom" : "original" : "default";
-  const invalid = groups.some((g, i) => g.members.some(m => !m.method_id || !m.workload_id ||
+  const invalid = groups.some((g, i) => g.members.some(m => !m.workload_id ||
     m.requires_success.some(key => !groups.slice(0, i).some(g => g.members.some(m => m.member_id === key))))) ||
     rules?.some(r => !r.member_ids.length || r.member_ids.some(id => !labels[id]));
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -207,13 +207,10 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
                       onClick={() => updateGroup({ members: g.members.filter(x => x !== m) })}>移除成员</button>
                   </div>
                 </div>
-                <MemberPicker instances={instances} member={m} all={all} select={id => update({ workload_id: id, method_id: "" })} />
-                {m.workload_id && <MethodPicker key={m.workload_id} api={api} id={m.workload_id} selected={m.method_id} change={method_id => update({ method_id })} />}
-                <div className="backup-grid">
-                  <ContentPicker mode={m.content_mode} change={content_mode => update({ content_mode })} />
-                  <label className="field">失败处理<select value={m.on_failure} onChange={e => update({ on_failure: e.target.value })}>
-                    <option value="continue">继续其他成员</option><option value="stop">停止派发</option></select></label>
-                </div>
+                <MemberPicker instances={instances} member={m} all={all} select={id => update({ workload_id: id })} />
+                {m.workload_id && <BackupOptionsSummary key={m.workload_id} api={api} id={m.workload_id} />}
+                <label className="field">失败处理<select value={m.on_failure} onChange={e => update({ on_failure: e.target.value })}>
+                  <option value="continue">继续其他成员</option><option value="stop">停止派发</option></select></label>
                 {(i > 0 || m.requires_success.length > 0) && <Choices title="须先成功的成员" items={prior} ids={m.requires_success} set={requires_success => update({ requires_success })} />}
                 <label className="instance-check"><input type="checkbox" checked={!!m.retention}
                   onChange={e => update({ retention: e.target.checked ? draft.retention : undefined })} />单独设置保留规则</label>

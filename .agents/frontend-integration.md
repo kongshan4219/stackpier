@@ -32,12 +32,13 @@
 
 按[HTTP §4.9](../docs/spec/api-protocol-spec.md#49-m7-备份管理接口)和[架构 §9.3](../docs/architecture/architecture-design.md#93-m7-备份管理)对接。控制台入口见 [backups.tsx](../web/src/backups.tsx)，打包版验收见[备份管理回环检查](../web/test/README.md#备份管理回环检查)。
 
-- 「备份管理」按备份计划、执行批次、备份记录、存储设置组织。选择成员时展示其实际发布版、方法及权限差异。同一模板仅用于筛选，切换实例不得保留另一实例的选择。显示计划时区、接下来三次执行、停止或继续策略和被阻断的前置项。仅在授权依据变化时提示差异并暂停相关成员，无关模板更新不要求重新授权。
-- 各视图使用 `#/backups/<view>`，可追加 `:<资源 ID>:<操作 ID>`，列表的资源 ID 留空。除预览和逐文件上传外，备份写请求携带 UUID 格式的 `Idempotency-Key`。丢失回执时按原键查询 `GET /backup-requests/{key}`。预览凭据仅保留在当前页面的内存中。
-- 状态按批次、成员、尝试和单机任务分别轮询。`202` 后使用对应资源 ID。刷新时按地址中的非敏感 ID 重新查询，网络超时通过请求键核对受理，不自动重放。展示跳过、待核实、保留的有效文件与缺失副本。Webhook 失败单列。
-- 「初始数据」仅未触及远端的新草稿可改。选择备份后按兼容版浏览入口，展示缺失快照、跨环境、权限、挂载和依赖。切换模板或版本重新预览。确认部署仍只提交 `deploy_token`。展示文件已就位、发布结果、业务验证和 SQL 清理四个独立状态。 MySQL 由管理员验证通过后，另行预览并确认清理本次 SQL。不能以容器就绪代替人工验证。
-- 大文件按流处理。下载保持 Bearer 请求头，不能将主密钥写入 URL、日志、持久化状态或错误提示。浏览器不支持大文件流式写入时明确提示限制，禁止把整个大归档读入内存。不提供备份加密或密钥管理入口。计划启用、立即备份和下载前说明保存范围和明文风险。完整灾备包特别提示环境变量、密码和令牌，列出目的地，不展示具体值。
-- 清理、保护、删除与回滚页面列出保留或阻止原因。同步目录只显示本地写入状态。预览凭据失效后保留表单并重新预览。首次写入 M7 业务状态后，按服务端返回的 `can_restore` 和 `reason` 禁用 M6 手动回滚并提示原因。未知原因使用安全文案。
+- **只读冻结态与切换**：进入备份页面首先读取 `GET /backup-system/status`。当 `mode === "frozen_legacy"` 时顶部常驻只读冻结横幅，停用并禁用所有新建/编辑/启用/运行/导入/恢复等写操作（后端返回 `409 backup_legacy_frozen`），仅保留旧记录查询与流式下载导出。提供「确认已导出并切换到新版」入口，先调 `POST /backup-system/switch-v2/preview` 展示清理范围与旧归档保留说明，经用户勾选已导出并输入 `SWITCH_TO_V2` 后调用 `POST /backup-system/switch-v2`（附带 UUID `Idempotency-Key` 与 `confirm_token`）。
+- **失败原因**：单实例备份预览的 `blockers` 与提交时的 `409 error.details.reason` 区分 `approval_required`（待审批）和 `approval_stale`（审批失效）。异步备份从批次成员和对应尝试的 `reason` 读取 `empty_backup`（备份输出为空）。
+- **模板级备份配置与版本审批**：在项目模板「备份配置与审批」中对接 `GET/PUT /project-templates/{template_id}/backup-config`（字段：`enabled`、`run_as`、`requires_running`、`container_access`、`env_names`、`timeout_sec`、`max_bytes`、`revision`）及 `POST /project-templates/{template_id}/versions/{version}/backup-approval/preview|backup-approval`。不展示旧版 `backup-definition`、`method_id`、`format_id`、`content_mode` 或 JSON 配置文件编辑器。仅在模板版本、`run_as`、`container_access`、`env_names` 变化时提示待重新审批；调整 `timeout_sec`、`max_bytes`、`requires_running` 不触发重审提示。
+- **备份计划、批次与记录**：按备份计划、执行批次、备份记录、存储设置组织。各视图使用 `#/backups/<view>`，可追加 `:<资源 ID>:<操作 ID>`。除预览和逐文件上传外，备份写请求携带 UUID 格式的 `Idempotency-Key`，丢失回执时按原键查询 `GET /backup-requests/{key}`。状态按批次、成员、尝试和单机任务分别轮询，`202` 后使用对应资源 ID，网络超时通过请求键核对，不自动重放。展示跳过、待核实、`systemd_unit`、保留的有效文件、缺失副本与独立 Webhook 失败状态。
+- **外部导入与下载**：`POST /backup-imports/preview` 仅传 `template_id`、`version`、`source`、可选 `data_at` 与 `entries`（不再传 `format_id`/`format_version`）。大文件按流下载，保持 Bearer 请求头，禁止将主密钥写入 URL、日志、持久化状态或错误提示。不提供备份加密或密钥管理入口，无 `scope=package` 灾备包分支，计划启用、立即备份和下载前明确展示明文风险与副本目的地。
+- **「初始数据」四步恢复向导**：仅未触及远端的新草稿可改。从 `GET /workload-backups/{id}/restore-options` 读取候选版本、`has_restore_script` 与审批状态。`POST /workloads` 的 `initial_backup` 提交 `{backup_id, target_version, restore_mode: "script" | "extract", extract_subdir?}`（移除 `restore_profile_id` 与 `config_source=disaster`）。目标版本无 `restore.sh` 时，提示管理员下载归档或显式填写工作负载项目目录内不存在的相对子目录名进行安全解压（禁止 `..` 与绝对路径）。预览按四步顺序展示（部署模板文件不启动 → 上传并校验备份 → 执行 `restore.sh` 或安全解压 → 成功后启动服务），确认部署仍只提交 `deploy_token`。详情读 `GET /workloads/{id}/restore` 展示阶段、验证状态与核实入口（无 MySQL SQL 专用清理按钮），中断或失败不自动重跑。
+- **清理、保护与回滚**：清理、保护、删除与回滚页面列出保留或阻止原因。同步目录只显示本地写入状态。预览凭据失效后保留表单并重新预览。首次写入 M7 业务状态后，按服务端返回的 `can_restore` 和 `reason=backup_generation_unsupported` 禁用不兼容旧版手动回滚。未知原因使用安全文案。
 
 ## 系统设置
 

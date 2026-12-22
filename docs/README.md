@@ -42,7 +42,7 @@
 | --- | --- | --- |
 | [术语表](glossary.md) | 术语 | 核心领域概念、状态/版本术语、远端边界词汇与中英文唯一用词表。 |
 | [产品设计](product/product-design.md) | 产品 | 定位与不可退回约束、目标/非目标/反目标、工作流 `WF-01`–`WF-06`、需求清单与后端里程碑。 |
-| [系统架构设计](architecture/architecture-design.md) | 架构 | 模块边界与状态所有权、进程生命周期、远端执行与隔离、存储、任务调度、安全边界、代码组织、架构决定 `D01`–`D28`。 |
+| [系统架构设计](architecture/architecture-design.md) | 架构 | 模块边界与状态所有权、进程生命周期、远端执行与隔离、存储、任务调度、安全边界、代码组织、架构决定 `D01`–`D29`。 |
 | [API 协议规范](spec/api-protocol-spec.md) | 规范 | HTTP `/api/v1` 协议、Bearer Token 鉴权、统一响应/错误封包、错误码表与全部端点 DTO。 |
 | [数据模型规范](spec/data-model-spec.md) | 规范 | JSON 配置文件、SQLite 参数与迁移、数据表 Schema、状态枚举与流转、本地成品、备份与证书存储布局。 |
 | [远端运行时规范](spec/remote-runtime-spec.md) | 规范 | 目标机前提与能力探测输出、受管命名空间与路径约束、四类 Workload 落盘与控制合同、服务器证书同步、主机探针采样口径。 |
@@ -74,13 +74,14 @@
 | `WF-01`–`WF-06` | 核心端到端工作流 | [产品设计 §3](product/product-design.md#3-核心闭环与端到端使用场景) |
 | `SYS` `SRV` `MON` `ART` `WKL` `TSK` `CERT` `DNS` `NFR` | 产品与非功能需求 | [产品设计 §5](product/product-design.md#5-需求清单) |
 | `M0`–`M10` | 后端交付里程碑 | [产品设计 §6](product/product-design.md#6-交付路线) |
-| `D01`–`D28` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
+| `D01`–`D29` | 关键架构决定 | [系统架构设计 §9](architecture/architecture-design.md#9-关键架构决定) |
 | `AT` `AR` `SEC` | 功能 / 架构恢复 / 安全隔离验收条目 | [验收与测试规范 §4](acceptance/acceptance-spec.md#4-验收条目矩阵) |
 
 ## 过程稿
 
 单次任务的设计稿与实现计划不替代正式主题文档；存放位置与清理时机见[规范维护](documentation.md#文档分层与过程稿)。
 
+- [M7 脚本备份重构阶段 2–4 实施计划](drafts/plans/m7-script-backup-refactor.md) 明确存储 Schema、只读冻结切换、无 Python 三步执行器与 API/Web 验收切片。
 - [M9 服务器证书同步实施计划](drafts/plans/m9-certificate-sync.md) 提供开发顺序和验收交接要求。
 
 - [项目模板与工作负载部署方案](drafts/designs/artifact-deployment-requirements.md) 汇总 M6 开发顺序、四种表单和验收样例。

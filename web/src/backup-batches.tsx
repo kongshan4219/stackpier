@@ -9,12 +9,12 @@ import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 import type { Storage } from "./backups";
 
 type Attempt = {
-  attempt_id: string; task_id?: string; task_status?: string; stage: string; bytes_done: number; bytes_total: number | null;
+  attempt_id: string; task_id?: string; task_status?: string; systemd_unit?: string; stage: string; bytes_done: number; bytes_total: number | null;
   reason?: string; updated_at: string; retry_at?: string; reconcile_count: number;
 };
 type Item = {
   item_id: string; member_id: string; workload_id: string; server_id: string; status: string;
-  source: { workload_name?: string; server_name?: string; template_name?: string; version: number; revision: number; method_id: string };
+  source: { workload_name?: string; server_name?: string; template_name?: string; version: number; revision: number };
   reason?: string; blocked_by?: string; attempts: Attempt[]; backup_id?: string;
 };
 type Result = { status: string; reason?: string };
@@ -146,7 +146,7 @@ function Attempts({ item, api, disabled, done }: { item: Item; api: Api; disable
       {a.task_status && <Badge value={a.task_status} />}
       <span>{formatSize(a.bytes_done)}{a.bytes_total != null ? " / " + formatSize(a.bytes_total) : " · 总量未知"}</span>
     </div>
-    <p className="muted">{a.attempt_id} · 核实 {a.reconcile_count ?? 0} 次 · {formatDate(a.updated_at)}</p>
+    <p className="muted">{a.attempt_id}{a.systemd_unit ? " · " + a.systemd_unit : ""} · 核实 {a.reconcile_count ?? 0} 次 · {formatDate(a.updated_at)}</p>
     {a.retry_at && <p>下次重试　{formatDate(a.retry_at)}</p>}
     {a.reason && <p className="project-warning">{describe(a.reason)}</p>}
     {item.status === "needs_review" && i === item.attempts.length - 1 && <Resolve api={api} attempt={a} disabled={disabled} done={done} />}
@@ -222,7 +222,7 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
           </div>
             {item.backup_id && <a className="resources-link" href={backupRoute("records", item.backup_id)}>查看备份</a>}
           </div>
-          <p>{item.source.template_name} · 已部署版本 {item.source.version || "—"} · 发布修订 {item.source.revision || "—"} · {item.source.method_id}</p>
+          <p>{item.source.template_name} · 已部署版本 {item.source.version || "—"} · 发布修订 {item.source.revision || "—"}</p>
           <small className="muted">成员 {item.item_id} · 实例 {item.workload_id} · 服务器 {item.server_id}</small>
           {item.reason && <p className="project-warning">{describe(item.reason)}{item.blocked_by && " · 受阻于 " + item.blocked_by}</p>}
           <Attempts api={api} item={item} disabled={disabled} done={query.reload} />
