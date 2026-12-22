@@ -26,8 +26,8 @@ func TestLibraryTerminalEventsCannotResurrectAbandonedWork(t *testing.T) {
 			if export {
 				_, err = db.Exec(`INSERT INTO backup_attempts(id,item_id,seq,stage,created_at,updated_at,run_json) VALUES(?,'item',1,'dispatched','t','t','{}')`, op)
 			} else {
-				_, err = db.Exec(`INSERT INTO backup_restores(id,workload_id,backup_id,template_id,target_version,restore_profile_id,profile_json,manifest_digest,phase,binding_digest,created_at)
-      VALUES(?,?,'backup','template',1,'app','{}','digest','bound','binding','now')`, op, work)
+				_, err = db.Exec(`INSERT INTO backup_restores(id,workload_id,backup_id,template_id,target_version,restore_mode,manifest_digest,phase,binding_digest,created_at)
+      VALUES(?,?,'backup','template',1,'script','digest','bound','binding','now')`, op, work)
 				if err == nil {
 					_, err = db.Exec("INSERT INTO backup_refs(holder_kind,holder_id,backup_id) VALUES('restore',?,'backup')", op)
 				}
@@ -163,8 +163,8 @@ func TestLibrarySettledExportDoesNotDisplaceUnverifiedRestore(t *testing.T) {
 	}
 	defer l.Close()
 	work, server, restore, attempt := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	if _, err = db.Exec(`INSERT INTO backup_restores(id,workload_id,backup_id,template_id,target_version,restore_profile_id,profile_json,manifest_digest,phase,binding_digest,created_at)
-	 VALUES(?,?,'backup','template',1,'app','{}','digest','bound','binding','now')`, restore, work); err != nil {
+	if _, err = db.Exec(`INSERT INTO backup_restores(id,workload_id,backup_id,template_id,target_version,restore_mode,manifest_digest,phase,binding_digest,created_at)
+	 VALUES(?,?,'backup','template',1,'script','digest','bound','binding','now')`, restore, work); err != nil {
 		t.Fatal(err)
 	}
 	// A later export on the same workload already ended. Replaying its

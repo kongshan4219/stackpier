@@ -244,8 +244,8 @@ func TestRollbackCannotConsumeRestoreFromJournalAlone(t *testing.T) {
 	}
 	defer l.Close()
 	op, work, server := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	if _, err = db.Exec(`INSERT INTO backup_restores(id,workload_id,backup_id,template_id,target_version,restore_profile_id,profile_json,manifest_digest,phase,binding_digest,created_at)
-	VALUES(?,?,'backup','template',1,'mysql','{}','digest','bound','binding','now')`, op, work); err != nil {
+	if _, err = db.Exec(`INSERT INTO backup_restores(id,workload_id,backup_id,template_id,target_version,restore_mode,manifest_digest,phase,binding_digest,created_at)
+	VALUES(?,?,'backup','template',1,'script','digest','bound','binding','now')`, op, work); err != nil {
 		t.Fatal(err)
 	}
 	for _, stage := range []string{"write_intent", "publish_intent", "consumed"} {
@@ -276,7 +276,7 @@ func TestRollbackCannotConsumeRestoreFromJournalAlone(t *testing.T) {
 	}
 }
 
-func TestLibraryDisasterDoesNotLeakConfiguration(t *testing.T) {
+func TestLibraryDownloadReleasesRefsOnDisconnect(t *testing.T) {
 	db, cfg := libraryFixture(t)
 	ctx := t.Context()
 	l, err := OpenLibrary(ctx, db, cfg)
@@ -285,47 +285,29 @@ func TestLibraryDisasterDoesNotLeakConfiguration(t *testing.T) {
 	}
 	defer l.Close()
 	source := sampleSource("", uuid.NewString(), uuid.NewString())
-	source.ContentMode = "disaster"
-	secret := `{"env_json":{"DB_PASSWORD":"TOP-SECRET"}}`
-	deploy := []Entry{{Path: "config.json", Size: int64(len(secret)), SHA256: libraryDigest([]byte(secret)), Type: "file"}, {Path: "template/app", Size: 3, SHA256: libraryDigest([]byte("app")), Type: "file"}}
-	r, err := l.Save(ctx, source, sampleData("business"), deploy, func(section string, i int, w io.Writer) error {
-		payload := "business"
-		if section == "deployment" {
-			payload = []string{secret, "app"}[i]
-		}
-		_, err := io.WriteString(w, payload)
-		return err
-	})
+	r, err := sampleSave(ctx, l, source, "business")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"manifest.json", "deployment/config.json"} {
-		raw, e := os.ReadFile(filepath.Join(cfg.WorkloadBackupDir, r.Objects[0].Path, path))
-		if e != nil || strings.Contains(string(raw), "TOP-SECRET") != (path == "deployment/config.json") {
-			t.Fatal("secret isolation failed", path, e)
-		}
+	in := DownloadInput{}
+	preview, e := l.PreviewDownload(ctx, r.ID, in)
+	if e != nil {
+		t.Fatal(e)
 	}
-	for _, kind := range []string{"member", "package"} {
-		in := DownloadInput{Scope: kind}
-		preview, e := l.PreviewDownload(ctx, r.ID, in)
-		if e != nil {
-			t.Fatal(e)
-		}
-		in.Token = preview["confirm_token"].(string)
-		var out strings.Builder
-		if e = l.Download(ctx, r.ID, in, func(string, int64) io.Writer { return &out }); e != nil {
-			t.Fatal(e)
-		}
-		if strings.Contains(out.String(), "TOP-SECRET") != (kind == "package") || !strings.Contains(out.String(), "business") {
-			t.Fatal("download scope leak")
-		}
-		if e = l.Download(ctx, r.ID, in, func(string, int64) io.Writer { return failingOutput{} }); e == nil {
-			t.Fatal("ignored client disconnect")
-		}
-		var count int
-		if e = db.QueryRow("SELECT count(*) FROM backup_refs WHERE holder_kind='download'").Scan(&count); e != nil || count != 0 {
-			t.Fatal("stale read references")
-		}
+	in.Token = preview["confirm_token"].(string)
+	var out strings.Builder
+	if e = l.Download(ctx, r.ID, in, func(string, int64) io.Writer { return &out }); e != nil {
+		t.Fatal(e)
+	}
+	if out.String() != "business" {
+		t.Fatalf("unexpected download payload: %q", out.String())
+	}
+	if e = l.Download(ctx, r.ID, in, func(string, int64) io.Writer { return failingOutput{} }); e == nil {
+		t.Fatal("ignored client disconnect")
+	}
+	var count int
+	if e = db.QueryRow("SELECT count(*) FROM backup_refs WHERE holder_kind='download'").Scan(&count); e != nil || count != 0 {
+		t.Fatal("stale read references")
 	}
 }
 

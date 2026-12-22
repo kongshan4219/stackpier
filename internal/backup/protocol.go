@@ -33,27 +33,25 @@ type Source struct {
 	ContainerAccess bool     `json:"container_access"`
 	RequiresRunning bool     `json:"requires_running"`
 	EnvNames        []string `json:"env_names"`
-	Outputs         []Output `json:"outputs"`
 	WorkloadID      string   `json:"workload_id"`
 	ServerID        string   `json:"server_id"`
 	TemplateID      string   `json:"template_id"`
 	WorkloadName    string   `json:"workload_name"`
 	ServerName      string   `json:"server_name"`
 	TemplateName    string   `json:"template_name"`
-	MethodID        string   `json:"method_id"`
 	ApprovalDigest  string   `json:"approval_digest"`
 	Version         int64    `json:"version"`
 	Revision        int      `json:"revision"`
+	TimeoutSec      int      `json:"timeout_sec"`
 	MaxBytes        int64    `json:"max_bytes"`
 }
 
 type Run struct {
-	Source      Source `json:"source"`
-	PlanID      string `json:"plan_id"`
-	BatchID     string `json:"batch_id"`
-	ItemID      string `json:"item_id"`
-	AttemptID   string `json:"attempt_id"`
-	ContentMode string `json:"content_mode"`
+	Source    Source `json:"source"`
+	PlanID    string `json:"plan_id"`
+	BatchID   string `json:"batch_id"`
+	ItemID    string `json:"item_id"`
+	AttemptID string `json:"attempt_id"`
 }
 
 type keyContext struct{}

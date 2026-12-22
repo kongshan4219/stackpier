@@ -16,10 +16,10 @@ import (
 )
 
 func importFixture(t *testing.T, l *Library) ImportInput {
-	return importFixtureWithDefinition(t, l, sampleDefinition)
+	return importFixtureWithEntries(t, l, sampleData("SELECT 'SECRET';"))
 }
 
-func importFixtureWithDefinition(t *testing.T, l *Library, definition string) ImportInput {
+func importFixtureWithEntries(t *testing.T, l *Library, entries []Entry) ImportInput {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "projects")
 	p := artifact.NewProjects(l.db, root, 1<<20)
@@ -31,7 +31,7 @@ func importFixtureWithDefinition(t *testing.T, l *Library, definition string) Im
 	if err := os.Mkdir(filepath.Join(root, "mysql"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for file, text := range map[string]string{"stackpier-backup.json": definition, "dump.sh": "true", "lib.sh": "true"} {
+	for file, text := range map[string]string{"backup.sh": "#!/bin/sh\ntrue\n", "lib.sh": "true"} {
 		if err := os.WriteFile(filepath.Join(root, "mysql", file), []byte(text), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -51,10 +51,7 @@ func importFixtureWithDefinition(t *testing.T, l *Library, definition string) Im
 			if e != nil || len(list) != 1 || list[0].Latest == nil {
 				t.Fatalf("%+v %+v %v", s, list, e)
 			}
-			in := ImportInput{TemplateID: list[0].ID, Version: *list[0].Latest, FormatID: "mysql-full-sql", FormatVersion: 1, Entries: sampleData("SELECT 'SECRET';")}
-			if _, e = l.db.Exec("INSERT INTO backup_template_settings VALUES(?,1,?,?,'now')", in.TemplateID, in.Version, libraryDigest([]byte(definition))); e != nil {
-				t.Fatal(e)
-			}
+			in := ImportInput{TemplateID: list[0].ID, Version: *list[0].Latest, Entries: entries}
 			l.SetTemplates(p)
 			return in
 		}
@@ -121,10 +118,7 @@ func TestImportDirectoryResumeAfterCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	decl := strings.NewReplacer("mysql-full-sql", "workspace", `"path":"all_databases.sql","type":"file"`, `"path":"tree","type":"directory"`).Replace(sampleDefinition)
-	in := importFixtureWithDefinition(t, l, decl)
-	in.FormatID = "workspace"
-	in.Entries = []Entry{{Path: "tree", Type: "directory"}, {Path: "tree/empty", Type: "directory"}, {Path: "tree/a", Type: "file", Size: 2}, {Path: "tree/b", Type: "file", Size: 2}}
+	in := importFixtureWithEntries(t, l, []Entry{{Path: "tree", Type: "directory"}, {Path: "tree/empty", Type: "directory"}, {Path: "tree/a", Type: "file", Size: 2}, {Path: "tree/b", Type: "file", Size: 2}})
 	preview, err := l.PreviewImport(ctx, in)
 	if err != nil {
 		t.Fatal(err)

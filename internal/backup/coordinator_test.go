@@ -19,7 +19,7 @@ func planFixture(t *testing.T) (*Controller, *testRunner, Plan, *time.Time) {
 	c.now = func() time.Time { return now }
 	p := samplePlan()
 	p.Rules = []Rule{}
-	p.Groups[1].Members = append(p.Groups[1].Members, Member{ID: "other", WorkloadID: "w3", MethodID: "paths"})
+	p.Groups[1].Members = append(p.Groups[1].Members, Member{ID: "other", WorkloadID: "w3"})
 	p, err = c.SavePlan(t.Context(), "", p)
 	if err != nil {
 		t.Fatal(err)

@@ -15,8 +15,8 @@ import (
 	"github.com/kongshan4219/stackpier/internal/apperr"
 )
 
-// Record contains displayable provenance. Deployment credentials are only ever
-// stored in the private deployment tree, never in this struct or the journal.
+// Record contains displayable provenance. Sensitive credentials and script
+// output are never stored in this struct or the journal.
 type Record struct {
 	ID                   string     `json:"id"`
 	AttemptID            string     `json:"attempt_id,omitempty"`
@@ -27,18 +27,16 @@ type Record struct {
 	ServerName           string     `json:"server_name,omitempty"`
 	TemplateID           string     `json:"template_id"`
 	TemplateName         string     `json:"template_name,omitempty"`
-	MethodID             string     `json:"method_id,omitempty"`
-	FormatID             string     `json:"format_id"`
 	PlanID               string     `json:"plan_id,omitempty"`
 	BatchID              string     `json:"batch_id,omitempty"`
-	ContentMode          string     `json:"content_mode"`
 	ManifestDigest       string     `json:"manifest_digest"`
+	ArchiveDigest        string     `json:"archive_digest,omitempty"`
 	Status               string     `json:"status"`
 	Version              int64      `json:"version"`
 	DeployedRevision     int64      `json:"deployed_revision,omitempty"`
-	FormatVersion        int        `json:"format_version"`
 	Revision             int        `json:"revision"`
 	SizeBytes            int64      `json:"size_bytes"`
+	EntryCount           int        `json:"entry_count"`
 	SourceVerified       bool       `json:"source_verified"`
 	Protected            bool       `json:"protected"`
 	DataAt               *time.Time `json:"data_at"`
@@ -78,7 +76,6 @@ type manifest struct {
 	StoreID       string  `json:"store_id"`
 	Record        Record  `json:"record"`
 	Entries       []Entry `json:"entries"`
-	Deployment    []Entry `json:"deployment,omitempty"`
 }
 
 func libraryDigest(data []byte) string {

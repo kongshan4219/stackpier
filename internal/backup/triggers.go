@@ -19,8 +19,6 @@ type Action struct {
 	Name          string   `json:"confirm_name"`
 	ID            string   `json:"confirm_id"`
 	Reason        string   `json:"reason"`
-	Method        string   `json:"method_id"`
-	Mode          string   `json:"content_mode"`
 	Scope         string   `json:"scope"`
 	ItemIDs       []string `json:"item_ids"`
 	ObjectID      string   `json:"object_id"`
@@ -89,9 +87,6 @@ func (c *Controller) previewPlan(ctx context.Context, p *Plan, action string) (m
 		}
 		sizes[m.ID] = size
 		dests[""] = addBound(dests[""], size)
-		if m.ContentMode == "disaster" {
-			warnings = append(warnings, map[string]any{"reason": "plaintext_deployment_credentials", "member_id": m.ID})
-		}
 	}
 	for _, rule := range p.Rules {
 		var bound int64
@@ -215,10 +210,7 @@ func (c *Controller) Single(ctx context.Context, id string, preview bool, a Acti
 	if err := EnsureActiveV2(ctx, c.db); err != nil {
 		return nil, err
 	}
-	if a.Method == "" || a.Mode != "data" && a.Mode != "disaster" {
-		return nil, planInvalid("method_id/content_mode")
-	}
-	p := Plan{Groups: []Group{{Mode: "serial", Members: []Member{{ID: id, WorkloadID: id, MethodID: a.Method, ContentMode: a.Mode, OnFailure: "continue"}}}}, Rules: []Rule{}}
+	p := Plan{Groups: []Group{{Mode: "serial", Members: []Member{{ID: id, WorkloadID: id, OnFailure: "continue"}}}}, Rules: []Rule{}}
 	view, err := c.previewPlan(ctx, &p, "single")
 	if err != nil || preview {
 		return view, err

@@ -15,7 +15,7 @@ import (
 
 func sampleSource(plan, batch, workload string) Record {
 	now := time.Now().UTC()
-	return Record{AttemptID: uuid.NewString(), SourceKind: "workload", PlanID: plan, BatchID: batch, WorkloadID: workload, ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1, DeployedRevision: 1, FormatID: "mysql-full-sql", FormatVersion: 1, ContentMode: "data", MethodID: "full", DataAt: &now}
+	return Record{AttemptID: uuid.NewString(), SourceKind: "workload", PlanID: plan, BatchID: batch, WorkloadID: workload, ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1, DeployedRevision: 1, DataAt: &now}
 }
 
 func sampleData(s string) []Entry {
@@ -23,7 +23,7 @@ func sampleData(s string) []Entry {
 }
 
 func sampleSave(ctx context.Context, l *Library, r Record, s string) (*Record, error) {
-	return l.Save(ctx, r, sampleData(s), nil, func(_ string, _ int, w io.Writer) error { _, err := io.WriteString(w, s); return err })
+	return l.Save(ctx, r, sampleData(s), func(_ string, _ int, w io.Writer) error { _, err := io.WriteString(w, s); return err })
 }
 
 func readSample(t *testing.T, l *Library, id, expected string) {
@@ -65,14 +65,14 @@ func TestLibraryPublishesExactlyOnce(t *testing.T) {
 		return err
 	}
 	entries := sampleData(content)
-	if _, err = l.Save(ctx, source, entries, nil, fetch); err == nil {
+	if _, err = l.Save(ctx, source, entries, fetch); err == nil {
 		t.Fatal("accepted partial file")
 	}
-	r, err := l.Save(ctx, source, entries, nil, fetch)
+	r, err := l.Save(ctx, source, entries, fetch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r2, e := l.Save(ctx, source, entries, nil, fetch); e != nil || r2.ID != r.ID || n != 2 {
+	if r2, e := l.Save(ctx, source, entries, fetch); e != nil || r2.ID != r.ID || n != 2 {
 		t.Fatalf("duplicate attempt %v %v %d", r2, e, n)
 	}
 	if _, e := sampleSave(ctx, l, source, "DIFFERENT"); e == nil {

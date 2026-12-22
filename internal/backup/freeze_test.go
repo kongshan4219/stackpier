@@ -101,17 +101,14 @@ func seedLegacyFrozenFixture(t *testing.T) (*sql.DB, config.Config, *Library, st
 		WorkloadID:       workloadID,
 		ServerID:         serverID,
 		TemplateID:       templateID,
-		MethodID:         "full",
-		FormatID:         "mysql-full-sql",
 		PlanID:           planID,
 		BatchID:          batchID,
-		ContentMode:      "data",
 		Status:           "available",
 		Version:          1,
 		DeployedRevision: 1,
-		FormatVersion:    1,
 		Revision:         1,
 		SizeBytes:        int64(len(payloadBytes)),
+		EntryCount:       1,
 		SourceVerified:   true,
 		DataAt:           &now,
 		SavedAt:          now,
@@ -221,7 +218,7 @@ func TestFreezeBlocksWritesAllowsReadExportAndSwitchV2PreservesArchives(t *testi
 	}
 
 	// Mutating operations must all be rejected with 409 backup_legacy_frozen.
-	_, err = lib.Save(t.Context(), Record{}, nil, nil, nil)
+	_, err = lib.Save(t.Context(), Record{}, nil, nil)
 	assertFrozenError(t, err, "Save")
 	_, err = lib.CreateImport(t.Context(), ImportInput{})
 	assertFrozenError(t, err, "CreateImport")
@@ -235,7 +232,7 @@ func TestFreezeBlocksWritesAllowsReadExportAndSwitchV2PreservesArchives(t *testi
 	ctrl := NewController(db, lib, cfg, nil)
 	_, err = ctrl.SavePlan(t.Context(), "", Plan{Name: "new"})
 	assertFrozenError(t, err, "SavePlan")
-	_, err = ctrl.Single(t.Context(), uuid.NewString(), true, Action{Method: "full", Mode: "data"})
+	_, err = ctrl.Single(t.Context(), uuid.NewString(), true, Action{})
 	assertFrozenError(t, err, "Single")
 
 	// Read and download export of legacy records must still work in frozen mode.

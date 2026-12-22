@@ -28,57 +28,23 @@ func sortEntries(entries []Entry) []Entry {
 	return out
 }
 
-func (l *Library) validatePayload(r Record, data, deployment []Entry, declared bool) (int64, error) {
+func (l *Library) validatePayload(r Record, data []Entry, declared bool) (int64, error) {
 	limits := l.cfg.BackupLimits
-	n, err := validateEntries(data, limits.MaxItemBytes, limits.MaxEntries, declared)
-	if err != nil {
-		return 0, err
-	}
-	if r.FormatID == "mysql-full-sql" && (len(data) != 1 || data[0].Type != "file" || data[0].Size == 0 || data[0].Path != "all_databases.sql") {
-		return 0, incompatibleLibrary("format_mismatch")
-	}
-	if r.ContentMode == "disaster" {
-		extra, e := validateEntries(deployment, limits.MaxItemBytes-n, limits.MaxEntries-len(data), declared)
-		if e != nil {
-			return 0, e
-		}
-		var config, template bool
-		for _, entry := range deployment {
-			switch {
-			case entry.Path == "config.json" && entry.Type == "file" && entry.Size > 0:
-				config = true
-			case entry.Path == "template" && entry.Type == "directory":
-			case strings.HasPrefix(entry.Path, "template/"):
-				template = template || entry.Type == "file"
-			default:
-				return 0, incompatibleLibrary("unsafe_target")
-			}
-		}
-		if !config || !template || r.DeployedRevision <= 0 || r.Version <= 0 {
-			return 0, incompatibleLibrary("snapshot_missing")
-		}
-		n += extra
-	} else if r.ContentMode != "data" || len(deployment) > 0 {
-		return 0, incompatibleLibrary("format_mismatch")
-	}
-	return n, nil
+	return validateEntries(data, limits.MaxItemBytes, limits.MaxEntries, declared)
 }
 
-func (l *Library) Save(ctx context.Context, r Record, data, deployment []Entry, fetch func(string, int, io.Writer) error) (*Record, error) {
+func (l *Library) Save(ctx context.Context, r Record, data []Entry, fetch func(string, int, io.Writer) error) (*Record, error) {
 	if err := l.ensureActiveV2(ctx); err != nil {
 		return nil, err
 	}
 	if err := l.Ready(); err != nil {
 		return nil, err
 	}
-	if !libraryUUID(r.AttemptID) || !libraryUUID(r.BatchID) || !libraryUUID(r.TemplateID) || !libraryUUID(r.WorkloadID) || !libraryUUID(r.ServerID) || r.PlanID != "" && !libraryUUID(r.PlanID) || r.Version < 1 || r.FormatVersion < 1 {
+	if !libraryUUID(r.AttemptID) || !libraryUUID(r.BatchID) || !libraryUUID(r.TemplateID) || !libraryUUID(r.WorkloadID) || !libraryUUID(r.ServerID) || r.PlanID != "" && !libraryUUID(r.PlanID) || r.Version < 1 {
 		return nil, invalidLibrary("source")
 	}
-	if r.ContentMode == "" {
-		r.ContentMode = "data"
-	}
 	r.SourceKind, r.SourceVerified = "workload", true
-	n, err := l.validatePayload(r, data, deployment, false)
+	n, err := l.validatePayload(r, data, false)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +61,7 @@ func (l *Library) Save(ctx context.Context, r Record, data, deployment []Entry, 
 		}
 		defer rd.Close()
 		saved := rd.Record
-		if r.BatchID != saved.BatchID || r.PlanID != saved.PlanID || r.WorkloadID != saved.WorkloadID || r.ServerID != saved.ServerID || r.TemplateID != saved.TemplateID || r.DeployedRevision != saved.DeployedRevision || r.Version != saved.Version || r.FormatID != saved.FormatID || r.FormatVersion != saved.FormatVersion || r.MethodID != saved.MethodID || !slices.Equal(rd.Entries, sortEntries(data)) || !slices.Equal(rd.Deployment, sortEntries(deployment)) {
+		if r.BatchID != saved.BatchID || r.PlanID != saved.PlanID || r.WorkloadID != saved.WorkloadID || r.ServerID != saved.ServerID || r.TemplateID != saved.TemplateID || r.DeployedRevision != saved.DeployedRevision || r.Version != saved.Version || !slices.Equal(rd.Entries, sortEntries(data)) {
 			return nil, conflictLibrary("request_mismatch")
 		}
 		return saved, nil
@@ -118,41 +84,36 @@ func (l *Library) Save(ctx context.Context, r Record, data, deployment []Entry, 
 		return nil, err
 	}
 	defer reserve.release()
-	for _, group := range []struct {
-		name    string
-		entries []Entry
-	}{{"payload", data}, {"deployment", deployment}} {
-		for i, e := range group.entries {
-			rel := group.name + "/" + e.Path
-			if e.Type == "directory" {
-				if _, err = makePrivateDir(dir, rel); err != nil {
-					return nil, err
-				}
-			} else if _, err = os.Lstat(filepath.Join(dir, rel)); os.IsNotExist(err) {
-				if _, err = writeStream(ctx, dir, rel, e, func(w io.Writer) error { return fetch(group.name, i, w) }, reserve.take); err != nil {
-					return nil, err
-				}
-			} else if err != nil {
+	for i, e := range data {
+		rel := "payload/" + e.Path
+		if e.Type == "directory" {
+			if _, err = makePrivateDir(dir, rel); err != nil {
 				return nil, err
 			}
+		} else if _, err = os.Lstat(filepath.Join(dir, rel)); os.IsNotExist(err) {
+			if _, err = writeStream(ctx, dir, rel, e, func(w io.Writer) error { return fetch("payload", i, w) }, reserve.take); err != nil {
+				return nil, err
+			}
+		} else if err != nil {
+			return nil, err
 		}
 	}
-	return l.seal(ctx, r.AttemptID, r, data, deployment)
+	return l.seal(ctx, r.AttemptID, r, data)
 }
 
-func (l *Library) seal(ctx context.Context, op string, r Record, data, deployment []Entry) (*Record, error) {
-	n, err := l.validatePayload(r, data, deployment, false)
+func (l *Library) seal(ctx context.Context, op string, r Record, data []Entry) (*Record, error) {
+	n, err := l.validatePayload(r, data, false)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	r.ID, r.Status, r.Revision, r.SizeBytes, r.SavedAt, r.VerifiedAt = uuid.NewString(), "available", 1, n, now, &now
+	r.ID, r.Status, r.Revision, r.SizeBytes, r.EntryCount, r.SavedAt, r.VerifiedAt = uuid.NewString(), "available", 1, n, len(data), now, &now
 	r.Protected, r.ManifestDigest, r.Objects = false, "", nil
 	if r.DataAt != nil {
 		stamp := r.DataAt.UTC()
 		r.DataAt = &stamp
 	}
-	m := manifest{FormatVersion: 1, StoreID: l.primary.ID, Record: r, Entries: sortEntries(data), Deployment: sortEntries(deployment)}
+	m := manifest{FormatVersion: backupFormatVersionV2, StoreID: l.primary.ID, Record: r, Entries: sortEntries(data)}
 	raw, err := json.Marshal(m)
 	if err != nil || len(raw) > maxLibraryManifest {
 		return nil, invalidLibrary("manifest")
@@ -209,10 +170,10 @@ func (l *Library) seal(ctx context.Context, op string, r Record, data, deploymen
 
 func (l *Library) parseManifest(raw []byte, id, digest string) (*manifest, error) {
 	var m manifest
-	if libraryDigest(raw) != digest || json.Unmarshal(raw, &m) != nil || m.Record.ID != id || m.FormatVersion != 1 || m.StoreID != l.primary.ID {
+	if libraryDigest(raw) != digest || json.Unmarshal(raw, &m) != nil || m.Record.ID != id || (m.FormatVersion != backupFormatVersionV2 && m.FormatVersion != backupFormatVersionV1) || m.StoreID != l.primary.ID {
 		return nil, incompatibleLibrary("source_unverified")
 	}
-	n, err := l.validatePayload(m.Record, m.Entries, m.Deployment, false)
+	n, err := l.validatePayload(m.Record, m.Entries, false)
 	if err != nil {
 		return nil, err
 	}
@@ -232,42 +193,37 @@ func (l *Library) verifyDirectory(ctx context.Context, dir, id, digest string) (
 		return nil, err
 	}
 	declared := map[string]bool{"manifest.json": false}
-	for _, g := range []struct {
-		section string
-		entries []Entry
-	}{{"payload", m.Entries}, {"deployment", m.Deployment}} {
-		for _, e := range g.entries {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+	for _, e := range m.Entries {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		rel := "payload/" + e.Path
+		declared[rel] = e.Type == "directory"
+		for parent := path.Dir(rel); parent != "."; parent = path.Dir(parent) {
+			if _, ok := declared[parent]; ok {
+				break
 			}
-			rel := g.section + "/" + e.Path
-			declared[rel] = e.Type == "directory"
-			for parent := path.Dir(rel); parent != "."; parent = path.Dir(parent) {
-				if _, ok := declared[parent]; ok {
-					break
-				}
-				declared[parent] = true
-			}
-			if e.Type == "directory" {
-				p, err := privatePath(dir, rel)
-				if err != nil {
-					return nil, err
-				}
-				if st, err := os.Lstat(p); err != nil || !st.IsDir() {
-					return nil, incompatibleLibrary("source_unverified")
-				}
-				continue
-			}
-			f, err := openPrivate(dir, rel)
+			declared[parent] = true
+		}
+		if e.Type == "directory" {
+			p, err := privatePath(dir, rel)
 			if err != nil {
 				return nil, err
 			}
-			h := sha256.New()
-			n, err := io.Copy(h, io.LimitReader(f, e.Size+1))
-			f.Close()
-			if err != nil || n != e.Size || hex.EncodeToString(h.Sum(nil)) != e.SHA256 {
+			if st, err := os.Lstat(p); err != nil || !st.IsDir() {
 				return nil, incompatibleLibrary("source_unverified")
 			}
+			continue
+		}
+		f, err := openPrivate(dir, rel)
+		if err != nil {
+			return nil, err
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, io.LimitReader(f, e.Size+1))
+		f.Close()
+		if err != nil || n != e.Size || hex.EncodeToString(h.Sum(nil)) != e.SHA256 {
+			return nil, incompatibleLibrary("source_unverified")
 		}
 	}
 	// Parent directories may be implicit in a file-only import. No other
@@ -340,12 +296,12 @@ func (l *Library) verifyObject(ctx context.Context, o Object, selected, extract 
 }
 
 type Reader struct {
-	Record              *Record
-	Entries, Deployment []Entry
-	Object              Object
-	dir                 string
-	once                sync.Once
-	release             func() error
+	Record  *Record
+	Entries []Entry
+	Object  Object
+	dir     string
+	once    sync.Once
+	release func() error
 }
 
 func (r *Reader) Close() error {
@@ -355,14 +311,11 @@ func (r *Reader) Close() error {
 }
 
 func (r *Reader) OpenFile(section, path string) (io.ReadCloser, error) {
-	entries := r.Entries
-	if section == "deployment" {
-		entries = r.Deployment
-	} else if section != "payload" {
+	if section != "payload" {
 		return nil, invalidLibrary("section")
 	}
-	idx, ok := slices.BinarySearchFunc(entries, path, func(e Entry, s string) int { return strings.Compare(e.Path, s) })
-	if !ok || entries[idx].Type != "file" {
+	idx, ok := slices.BinarySearchFunc(r.Entries, path, func(e Entry, s string) int { return strings.Compare(e.Path, s) })
+	if !ok || r.Entries[idx].Type != "file" {
 		return nil, invalidLibrary("path")
 	}
 	return openPrivate(r.dir, section+"/"+path)
@@ -462,5 +415,5 @@ func (l *Library) readObject(ctx context.Context, r *Record, o Object, kind stri
 		return nil, err
 	}
 	ok = true
-	return &Reader{Record: r, Entries: m.Entries, Deployment: m.Deployment, Object: o, dir: dir, release: cleanup}, nil
+	return &Reader{Record: r, Entries: m.Entries, Object: o, dir: dir, release: cleanup}, nil
 }

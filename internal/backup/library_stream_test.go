@@ -70,7 +70,7 @@ func TestLibraryLargeStream(t *testing.T) {
 	}
 	entry := Entry{Type: "file", Path: "all_databases.sql", Size: total, SHA256: hex.EncodeToString(h.Sum(nil))}
 	plan, batch := uuid.NewString(), uuid.NewString()
-	record, err := l.Save(ctx, sampleSource(plan, batch, uuid.NewString()), []Entry{entry}, nil, func(_ string, _ int, w io.Writer) error {
+	record, err := l.Save(ctx, sampleSource(plan, batch, uuid.NewString()), []Entry{entry}, func(_ string, _ int, w io.Writer) error {
 		_, e := io.CopyN(w, repeatPattern{}, total)
 		return e
 	})
@@ -86,7 +86,7 @@ func TestLibraryLargeStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := DownloadInput{ObjectID: replica.ID, Scope: "member"}
+	input := DownloadInput{ObjectID: replica.ID}
 	view, err := l.PreviewDownload(ctx, record.ID, input)
 	if err != nil {
 		t.Fatal(err)
@@ -130,11 +130,10 @@ func TestLibraryLargeStreamManySmallFiles(t *testing.T) {
 	}
 	plan, batch := uuid.NewString(), uuid.NewString()
 	source := sampleSource(plan, batch, uuid.NewString())
-	source.MethodID, source.FormatID = "paths", "directory"
 	start := time.Now()
-	record, err := l.Save(ctx, source, entries, nil, func(section string, i int, w io.Writer) error {
+	record, err := l.Save(ctx, source, entries, func(section string, i int, w io.Writer) error {
 		if section != "payload" {
-			t.Fatal("unexpected deployment data")
+			t.Fatal("unexpected section")
 		}
 		_, e := io.WriteString(w, payload(i))
 		return e

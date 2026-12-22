@@ -9,8 +9,8 @@ import (
 
 func samplePlan() Plan {
 	return Plan{Name: "nightly", Schedule: Timing{Cron: "0 2 * * *"}, Groups: []Group{
-		{Mode: "serial", Members: []Member{{ID: "db", WorkloadID: "w1", MethodID: "all"}}},
-		{Mode: "parallel", Members: []Member{{ID: "files", WorkloadID: "w2", MethodID: "paths", Requires: []string{"db"}}}},
+		{Mode: "serial", Members: []Member{{ID: "db", WorkloadID: "w1"}}},
+		{Mode: "parallel", Members: []Member{{ID: "files", WorkloadID: "w2", Requires: []string{"db"}}}},
 	}}
 }
 
@@ -59,14 +59,12 @@ type testRunner struct {
 	queued  []Run
 }
 
-func (r *testRunner) PlannedSource(ctx context.Context, id, method string) (Source, error) {
-	return r.BackupSource(ctx, id, method)
+func (r *testRunner) PlannedSource(ctx context.Context, id string) (Source, error) {
+	return r.BackupSource(ctx, id)
 }
 
-func (r *testRunner) BackupSource(_ context.Context, id, method string) (Source, error) {
-	s := r.sources[id]
-	s.MethodID = method
-	return s, nil
+func (r *testRunner) BackupSource(_ context.Context, id string) (Source, error) {
+	return r.sources[id], nil
 }
 
 func (r *testRunner) EnqueueBackup(_ context.Context, run Run) (string, error) {
@@ -87,7 +85,7 @@ func TestPlanApprovalScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.inspect(t.Context(), &p, true)
-	p.Groups[0].Members[0].ContentMode = "disaster"
+	r.sources["w1"] = Source{WorkloadID: "w1", ServerID: "s", ApprovalDigest: "a-changed"}
 	c.inspect(t.Context(), &p, false)
 	if !strings.Contains(p.Groups[0].Members[0].Reason, "approval") || p.Groups[1].Members[0].Reason != "" {
 		t.Fatal(p)

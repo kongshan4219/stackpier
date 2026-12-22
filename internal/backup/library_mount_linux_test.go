@@ -94,7 +94,7 @@ func TestLinuxLibraryMounts(t *testing.T) {
 	// Fill this private tmpfs after the initial reservation, while receiving.
 	filler := filepath.Join(cfg.WorkloadBackupDir, ".staging", "pressure")
 	filled := false
-	_, err = l.Save(ctx, sampleSource(plan, uuid.NewString(), work), sampleData("next"), nil, func(_ string, _ int, w io.Writer) error {
+	_, err = l.Save(ctx, sampleSource(plan, uuid.NewString(), work), sampleData("next"), func(_ string, _ int, w io.Writer) error {
 		f, e := os.OpenFile(filler, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
 		if e != nil {
 			return e

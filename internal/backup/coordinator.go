@@ -23,7 +23,7 @@ func (c *Controller) dispatch(ctx context.Context, b Batch, i *Item, m *Member) 
 	if c.approval(&b.Snapshot.Plan, m) != m.Approved {
 		return c.updateItem(ctx, i, "failed", "approval_required", "", "")
 	}
-	run := Run{Source: i.Source, PlanID: b.PlanID, BatchID: b.ID, ItemID: i.ID, AttemptID: uuid.NewString(), ContentMode: m.ContentMode}
+	run := Run{Source: i.Source, PlanID: b.PlanID, BatchID: b.ID, ItemID: i.ID, AttemptID: uuid.NewString()}
 	stamp := at(c.now())
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {

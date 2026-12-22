@@ -10,6 +10,7 @@ import (
 type Attempt struct {
 	ID             string `json:"attempt_id"`
 	TaskID         string `json:"task_id,omitempty"`
+	SystemdUnit    string `json:"systemd_unit,omitempty"`
 	Stage          string `json:"stage"`
 	Reason         string `json:"reason,omitempty"`
 	Progress       int64  `json:"bytes_done"`
@@ -105,7 +106,7 @@ func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) 
 		return
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT i.id,i.member_id,i.workload_id,i.server_id,i.status,i.reason,i.blocked_by,coalesce(i.backup_id,''),i.source_json,
- coalesce(a.id,''),coalesce(a.task_id,''),coalesce(a.stage,''),coalesce(a.reason,''),coalesce(a.bytes_done,0),a.bytes_total,coalesce(a.retry_at,''),coalesce(a.reconcile_count,0),coalesce(t.status,''),coalesce(a.updated_at,''),coalesce(w.id,'')
+ coalesce(a.id,''),coalesce(a.task_id,''),coalesce(a.systemd_unit,''),coalesce(a.stage,''),coalesce(a.reason,''),coalesce(a.bytes_done,0),a.bytes_total,coalesce(a.retry_at,''),coalesce(a.reconcile_count,0),coalesce(t.status,''),coalesce(a.updated_at,''),coalesce(w.id,'')
  FROM backup_items i LEFT JOIN backup_attempts a ON a.item_id=i.id LEFT JOIN tasks t ON a.task_id=t.id LEFT JOIN workload_backups w ON a.id=w.attempt_id AND w.status='available'
  WHERE i.batch_id=? ORDER BY i.rowid,a.seq`, id)
 	if err != nil {
@@ -116,7 +117,7 @@ func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) 
 	for rows.Next() {
 		var i Item
 		var a Attempt
-		err = rows.Scan(&i.ID, &i.MemberID, &i.WorkloadID, &i.ServerID, &i.Status, &i.Reason, &i.BlockedBy, &i.BackupID, &raw, &a.ID, &a.TaskID, &a.Stage, &a.Reason, &a.Progress, &a.Total, &a.RetryAt, &a.ReconcileCount, &a.TaskStatus, &a.Updated, &a.available)
+		err = rows.Scan(&i.ID, &i.MemberID, &i.WorkloadID, &i.ServerID, &i.Status, &i.Reason, &i.BlockedBy, &i.BackupID, &raw, &a.ID, &a.TaskID, &a.SystemdUnit, &a.Stage, &a.Reason, &a.Progress, &a.Total, &a.RetryAt, &a.ReconcileCount, &a.TaskStatus, &a.Updated, &a.available)
 		if err != nil {
 			return
 		}
