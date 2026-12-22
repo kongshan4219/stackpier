@@ -23,6 +23,7 @@
 
 - 目标服务器为可通过纯 SSH 直连的 Linux 主机，托管 `binary` / `systemd_service` / `systemd_timer` 时需运行 `systemd`（已确认）。
 - 托管 `docker_compose` 时目标机需运行 Docker Engine，并安装支持 `config --format json` 的 `docker compose` v2 插件。驱动只接受指向该主机的绝对 Unix socket。候选解析不能把正式 `.env` 或 `compose.yaml` 当作候选输入。驱动在私有暂存区解析受管文件引用；文件名插值、服务继承、profiles 和最终模型由 Compose 执行。无法建立一致文件视图时拒绝部署，不改正式文件，也不回退到先读正式配置再检查结果。
+- M7 备份与恢复依赖目标机系统级 `systemd-run`（由 `root` 或 `sudo -n` 发起，不依赖 `systemd --user`/lingering）及标准 POSIX/Linux 工具（`sh`、`tar`、`gzip`、`sha256sum`、`find` 等），**无 Python 依赖**。本次保证备份/恢复三步执行器与 `systemd`/`binary`/`timer` 恢复链路完全无 Python；M6 Compose 部署引擎（`project_compose.py` / `project_restore.py`）去 Python 留待后续 Issue。
 - 目标机不安装 StackPier Agent 或第三方监控工具（已确认）。
 
 ### 1.2 能力探测（`Probe`）输出合同
@@ -411,66 +412,67 @@
 
 ### 3.7 M7 备份与首次恢复
 
-复用 §3.6 身份核验、SSH、sudo 和一次性执行环境。管理机只主动连接已登记服务器。目标机不安装备份服务或定时器，也不获取管理机的登录凭据。执行授权及初始化 SQL 清理见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。
+复用 §3.6 身份核验、SSH、`sudo` 和一次性执行环境。管理机只主动连接已登记服务器。目标机不安装备份服务、定时器或 Python 备份执行器，也不获取管理机的登录凭据。执行配置、版本审批与升级冻结见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。
 
-#### 模板定义与兼容
+#### 脚本约定与安全环境变量契约
 
-在项目根目录维护 `stackpier-backup.json`，定义和所引用程序随快照一起登记。管理员按模板 ID 预览登记版和定义摘要，显式启用后才可使用。从灾备包另行登记的模板需要重新审核和启用。未启用、未声明或定义不合格时仍可按 M6 部署，备份入口显示原因。读取上限 1 MiB，UTF-8，拒绝重复键、未知必需版本、未定义字段、重复 ID 和路径别名。
+彻底移除配置文件（无 JSON 备份定义、无路径采集/可执行程序 ELF 校验、无输出清单匹配、无格式版本号与特例）。项目模板根目录以**约定优于配置**自动识别：
 
-| 字段 | 约束 |
+- **备份脚本 `backup.sh`**：项目根目录存在普通文件 `backup.sh` 即自动识别为支持备份。拒绝软链接、硬链接、特殊文件，以及组或其他用户可写的脚本。
+- **恢复脚本 `restore.sh`（可选）**：项目根目录存在普通文件 `restore.sh` 即支持脚本恢复，安全检查与 `backup.sh` 相同。无 `restore.sh` 时仅支持管理机下载或在新建恢复向导中由管理员显式指定工作负载项目目录内一个不存在的相对子目录名进行安全解压。
+- **执行配置来源**：`run_as`、`requires_running`、`container_access`、`env_names`、`timeout_sec`（默认 `600` 秒）、`max_bytes`（默认 `1 GiB`）全部在管理机侧按模板集中维护，不随模板文件读取。
+- **审批绑定**：按 `(template_id, template_version, security_config_digest)` 绑定到实例实际部署的模板版本，覆盖 `backup.sh`、`restore.sh` 及全部模板文件摘要。仅模板版本、`run_as`、`container_access`、`env_names` 变更触发重新审批；调整 `timeout_sec`、`max_bytes`、`requires_running` 不触发重审（仍受管理机全局 `backup_limits` 硬上限约束）。
+- **容器访问权限**：`container_access` 不隐式修改系统组或动态提权，要求 `run_as` 自身具备 Docker socket 访问权限（或显式设为 `root`）。仅 `docker_compose` 工作负载允许开启 `container_access`。
+
+执行 `backup.sh` 与 `restore.sh` 时使用对称的环境变量注入契约：
+
+| 环境变量 | 注入条件与说明 |
 | --- | --- |
-| `schema_version`、`methods` | 初版 1。至少定义一种备份方法或恢复方式。方法按 `id` 唯一，1 至 64 个小写英文字母、数字、下划线或连字符。必填展示名称 `name`，说明 `description` 可选。 |
-| `kind`、`entry`、`interpreter`、`dependencies` | `script`、`program` 或 `paths`。脚本解释器限 `/bin/sh`、`/bin/bash`、`/usr/bin/sh`、`/usr/bin/bash`、`/usr/bin/python3`。程序使用已登记的可执行入口，缺少执行位时仅接受显式声明的原生 ELF 程序。脚本和程序均显式列出依赖，无依赖填空数组。入口与依赖必须是快照普通文件，组和其他用户不能写。执行前核对内容及权限。禁止命令串、动态拼接参数、从上传的备份执行文件。 |
-| `sources`、`requires_running` | `paths` 精确枚举 `project/` 内稳定文件或目录，每项对应同路径输出，不支持通配符、重叠根、跨挂载或传入环境变量。在线数据库不得仅靠复制运行文件声明一致性。要求运行时检查实例状态。定时任务正在执行时拒绝备份，计划启用期间拒绝直接采集。 |
-| `run_as`、`container_access`、`env_names`、`timeout_sec`、`max_bytes`、`max_entries` | 绑定实际执行账号、容器访问、必要的已发布变量名和方法上限。高权限和容器访问显式批准，容器访问只适用于 Compose。变量与平台保留名不得冲突。执行上限取声明值和管理机配置中的较小值。 |
-| `format_id`、`format_version`、`outputs` | 每个输出声明规范相对路径 `path`、类型 `type`（`file` 或 `directory`）、是否必需 `required`、是否允许为空 `allow_empty`。格式按 ID 和正整数版本精确匹配。必需输出缺失、额外未声明文件或超限时拒收。 |
-| `restore_profiles` | 每项包含 `id`、`format_id`、`format_version`、`workload_types`、应用或引擎兼容说明 `compatibility`、`mode`、目标顶层运行目录 `target`、属主 `owner` 和权限 `permissions`。权限使用十进制整数，例如 448 对应 `0700`，普通文件移除执行位。可用 `checks` 指定最多 100 个不重复的业务核验项，每项 1 至 256 字节。模式 `copy_before_start` 只允许受控文件布置，`application_managed` 由应用自行恢复，不隐式取用备份。 |
+| `STACKPIER_PROJECT_DIR` | 固定注入，指向目标机 `<workload_dir>/project` 绝对路径。 |
+| `STACKPIER_BACKUP_DIR` | 固定注入，指向本次尝试私有导出目录（备份）或本次已安全解包的临时数据目录（恢复）。 |
+| `STACKPIER_COMPOSE_PROJECT` | 仅 `docker_compose` 且 `container_access = true` 时注入受管项目名 `stackpier-<slug>`；未开启时不注入。 |
+| 白名单 `env_names` | 仅从 `backup_publications` 已发布运行环境（备份）或新实例部署配置（恢复）中按白名单键名注入。 |
 
-方法授权绑定部署实例、目标地址与主机指纹、登录身份和提权方式、Compose Engine、方法执行字段以及入口和依赖的内容摘要与权限。方法名称、说明、无关模板文件及变量值的变化不要求重新批准。每次执行仍须核对实际发布版、修订、发布回执与运行文件。仅编辑草稿不会改变导出的变量来源。
+**高危环境变量黑名单**：管理机在配置保存与派发前双重拦截以下键名与前缀，严禁通过 `env_names` 透传或覆写：`STACKPIER_*`、`LD_*`、`DOCKER_*`、`COMPOSE_*`、`PYTHON*`、`PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`IFS`、`ENV`、`BASH_ENV`、`CDPATH`、`TMPDIR`、`PERL*`、`RUBY*`、`NODE_OPTIONS`（大小写精确与前缀匹配）。敏感环境变量通过 `0600` 权限受限临时环境文件注入，随清理立即销毁，严禁出现在命令行参数、日志、异常响应或清单中。
 
-从 Windows 上传或登记快照时，文件可能没有 Unix 执行位。显式声明 `kind=program` 时，管理机对这类文件解析 32 位或 64 位 ELF 头及程序头，要求入口地址落在可执行的加载段内。目标机内核最终检查架构和可执行格式。脚本与程序一律先核对实际发布文件的摘要与权限，再从临时私有副本的只读文件描述符执行，不改变项目中的文件权限。脚本通过工作目录或 `STACKPIER_PROJECT_DIR` 定位依赖，不能依赖 `$0` 推导项目路径。
+#### 系统级 `systemd-run` 进程治理
 
-导出环境保留 `PATH`、`HOME` 等运行身份与解释器控制变量，以及 `STACKPIER_`、`LD_`、`PYTHON`、`DOCKER_`、`COMPOSE_` 前缀。仅允许容器访问的 Compose 方法收到 `STACKPIER_COMPOSE_PROJECT`。发送 `begin` 前，管理机检查完整请求不超过 64 KiB，目标机在创建尝试前核对完整的 `state/release.json` 和实例根目录 `.env` 的 SHA-256。
+备份与恢复脚本均由控制端 Go 通过 SSH 以 `root` 或 `sudo -n` 调用目标机**系统级 `systemd-run`** 启动受管瞬态单元，不依赖 `systemd --user` 或 `lingering`：
 
-| 样例 | 采集约定 | 恢复约定 |
+- 单元名：备份使用 `stackpier-bk-<attempt_id>.service`，恢复使用 `stackpier-rs-<restore_id>.service`。
+- 核心属性：`--unit=<name>`、`--property=User=<run_as>`、`--property=WorkingDirectory=<STACKPIER_PROJECT_DIR>`、`--property=RuntimeMaxSec=<timeout_sec>`、`--property=KillMode=control-group`、`--property=TimeoutStopSec=15`、`--property=EnvironmentFile=<0600 临时文件>`、`--collect=no`（保留终态供断线查询，由确认清理步骤显式回收）。
+- 导出执行与产物打包均在 **`run_as` 身份上下文**内完成，防止非 `root` 脚本通过软链接诱使高权限进程越权打包。
+- 保障断线存活（SSH 断开不影响正在运行的瞬态单元）与超时整树强杀（`RuntimeMaxSec` + `KillMode=control-group`）。
+- 退出码非 `0` 或 `$STACKPIER_BACKUP_DIR` 为空（没有任何常规文件或目录）一律判定失败拒收。
+
+#### 三步可靠传输（纯 Go SSH/SFTP，无 Python）
+
+取消旧版双工六步协议与 Python 远端脚本，收口为控制端 Go 通过现有 SSH/SFTP 与原生命令编排的三类远端能力：
+
+| 步骤 | 远端能力 | 关键规则与安全边界 |
 | --- | --- | --- |
-| MySQL `full` | `mysql-full-sql` 第 1 版，脚本导出且只接受一份非空 `all_databases.sql`。单库另设格式，避免误当全库。 | 先核实兼容版本及空的新库路径，再把 SQL 放入 `project/sql/`，实际运行库为 `project/data/`。两处均不得由模板占用。 |
-| Vaultwarden | 使用一致性数据库副本，附件、密钥及必要配置按清单成套保存。源文件存在但未纳入时明示缺口。 | 用同一份工作空间初始化 `project/data/`，拒绝拼接其他批次的数据库或日志文件。 |
-| 思源 | 采集核实一致的工作空间。外部 S3 同步单列依赖。 | 二选一，复制完整工作空间或由应用自行同步。S3 模式不复制本地工作空间，部署成功不能证明同步已完成。 |
+| 1. 执行导出（Export & Seal） | 预检实例身份、`state/release.json`、模板版本、`backup.sh` 与全模板摘要、`requires_running`、定时任务互斥与可用空间；在 `<workload_dir>/backup/<attempt_id>/` 创建受限私有暂存目录并写意图与 `0600` 环境文件；经系统级 `systemd-run` 执行 `backup.sh`，并在同 `run_as` 上下文对 `$STACKPIER_BACKUP_DIR` 执行安全扫描后打包生成 `archive.tar.gz` 与 `receipt.json`。 | 同一 `attempt_id` 幂等：已存在且意图一致则转为查询状态，意图不符则拒绝。打包前拦截路径穿越、绝对路径、符号链接、硬链接、设备节点、FIFO、套接字、超限字节数（`min(模板 max_bytes, 全局上限)`）与超限条目数。脚本退出码非 `0` 或导出目录为空即记失败，不生成封存结果。 |
+| 2. 查询 / 取回（Status & Fetch） | 查询瞬态单元状态与 `receipt.json`，状态收敛为 `running` / `sealed` / `failed` / `unknown`。若处于 `sealed`，管理机通过 SFTP/受控流式读取 `archive.tar.gz` 与 `receipt.json` 至本地 `.staging/<attempt_id>/`。 | **断线续取不重跑脚本**：连接中断后重新发起仅查询原瞬态单元与回执，已 `sealed` 直接续取原归档。管理机对取回的归档执行**二次全量安全校验**（逐项检查路径穿越、绝对路径、软硬链接、特殊文件、总字节数、解压膨胀上限、条目数及 SHA-256 摘要），全部通过并提交业务库独立日志与索引后，才进入下一步。 |
+| 3. 确认清理（Ack & Cleanup） | 仅在管理机确认校验入库成功（或确认失败且进程已停止、无可用封存输出）后，执行 `systemctl stop/reset-failed` 回收对应瞬态单元，删除 `<workload_dir>/backup/<attempt_id>/`（含环境文件与暂存归档），并在 `backup/` 为空时移除该目录。 | 清理失败不回滚已入库的本地备份、不重跑导出脚本；保留告警并允许后续仅重发清理步骤。禁止按前缀盲目清空 `backup/` 下未知目录。结果不明（`unknown`）时严禁自动清理或解锁。 |
 
-#### 远端工作区与封存
+卸载盘点兼容新版 `<workload_dir>/backup/` 与 `state/restore.json`。活动、无主或未取回的暂存目录阻止卸载及整机删除；仅管理员在原服务器已销毁确认流程中显式确认放弃无法取回的输出时，才记录放弃事实，不向同地址新服务器发起任何清理。
 
-扩展 `<workload_dir>/backup/<attempt_id>/`，与 `project/` 和 `state/` 并列。尝试目录含只允许执行器更新的 `request.json`、排他锁、`result.json`、封存后的 `manifest.json` 和本次 `out/`。上层由 root 控制，工作进程仅能写自己的输出。普通账号通过受控执行器切换身份。预检检查空间、命令依赖、已发布方法摘要、实例身份、运行状态、`release.json`、挂载身份。Compose 另查 Engine、项目、服务和容器归属。定时工作负载检查是否正在执行及下一次运行可能造成的写冲突，不能证明稳定时要求应用级一致性。
+#### 恢复顺序与安全边界
 
-1. 管理机持久化执行意图后发送固定动作 `begin`。操作号绑定工作负载、发布版本、修订、审批摘要和随机请求标识。目标机排他建目录并同步意图。同号同输入只查询状态，同号不同输入拒绝。执行锁覆盖封存全过程。正常执行时 SSH 前台等待终态，断线后无回执不代表未执行。
-2. 对脚本或程序传入固定工作目录、受限环境、`STACKPIER_PROJECT_DIR`、`STACKPIER_BACKUP_DIR`、`STACKPIER_WORKLOAD_ID` 及适用的 `STACKPIER_COMPOSE_PROJECT`。只注入声明过的变量，敏感输入通过 SSH 标准输入传给执行器。禁止正文进入参数、调试输出或异常响应。脚本不接管调度、传输或保留。任意受信任脚本仍可能使用自身权限，不把工作目录视作沙箱。
-3. 直接采集先复制到私有输出区。逐段使用目录句柄检查，不跟随链接。采集前后比较类型、身份、大小和变化时间，再核对目录成员，检测到并发写入则失败。拒绝硬链接文件、符号链接、设备、套接字、FIFO、跨挂载、绝对路径、空段、反斜杠、点段和控制字符。禁止读取平台私有区。文件稳定性检查不能代替应用事务。
-4. 等待进程退出并确认输出已停止写入。超时先终止本次受控进程组，不能证实停止时转待核实。校验必需项、限额和摘要，按相对路径排序，同步文件和目录后原子发布清单与结果。退出码为零但清单无效仍失败。失败仅登记阶段、受控原因和计数。
-5. 管理机核对执行号、SSH 返回、结果状态及清单。取回的文件须再次做路径、类型、长度和 SHA-256 校验。完成[数据模型 §5.4](data-model-spec.md#54-m7-业务备份)的发布与登记才下发 `ack`。目标机只删除匹配执行号和摘要的私有文件，空的 `backup/` 一并移除。清理失败保留占用证据和告警，可重试清理。失败且未形成封存结果时，先登记失败并核实进程已停、无可用输出，再回收该次私有暂存。结果不明时保留现场。
+默认仅允许恢复到**未触及远端的新工作负载**，或同一恢复操作的中断核实与续办；中断或失败时**严禁自动重跑恢复脚本或覆盖数据**。
 
-#### SSH 文件流
+严格执行以下四步顺序：
 
-复用 `ExecDuplex`，每次固定命令只处理一个动作。管理机写入 4 字节大端无符号长度和 UTF-8 JSON 请求，响应先发同格式头。控制头最多 64 KiB，含协议版、动作、操作号、来源、清单摘要、结果、正文长度和摘要。导出使用独立于普通部署的超时，文件流另用连续无进度时限。正文长度非负，按动作及已声明上限校验。恰好读取约定字节并核对命令正常退出，多余字节、缺尾、摘要不符或退出异常均不得提交。标准错误仅用于受控分类，严禁并入协议或任务日志。
+1. **部署模板文件（不启动服务）**：按 §3.6 同步选定的可用模板快照文件到目标 `<workload_dir>/project/`，记录 `state/restore.json`（恢复 ID、备份 ID、模板版本、恢复模式、摘要与阶段）。Compose 镜像构建或拉取阶段不接触恢复数据，也不提前启动服务。
+2. **上传并校验备份**：管理机经 SFTP 将选定归档上传至 `<workload_dir>/backup/restore-<restore_id>/` 私有暂存区，目标机校验归档 SHA-256 与大小限制，在 `run_as` 上下文安全校验归档条目。
+3. **执行恢复**：
+   - **`restore.sh` 脚本模式**（模板含 `restore.sh` 且对应版本已审批）：将归档安全解包至临时 `$STACKPIER_BACKUP_DIR`，以与 `backup.sh` 对称的环境契约和系统级 `systemd-run` 瞬态单元执行 `restore.sh`。
+     - **Compose 场景约定**：当 `container_access = true` 时，允许 `restore.sh` 在正式启动前自行拉起临时容器或数据库容器完成导入（如 `docker compose run --rm` 或临时 `up -d`），脚本退出前负责清理临时容器；若脚本执行失败或超时，平台仅清理本次新建实例对应 `STACKPIER_COMPOSE_PROJECT` 下的残留容器与网络，**绝不触碰外部卷或已有资源**。
+   - **无 `restore.sh` 安全解压模式**：仅在管理员于新建恢复向导中显式指定项目目录内一个**不存在的相对子目录名**时允许执行。禁止 `..`、绝对路径、符号链接、硬链接、设备/FIFO/套接字、超限与覆盖已有目录。解压目标默认属主为工作负载运行用户（未指定时取部署默认用户）、目录权限 `0700`、普通文件去除执行位。
+4. **成功后启动服务**：仅在第 3 步退出码为 `0` 且状态落稳后，平台按部署期望配置启动服务、记录 `release.json` 并将 `state/restore.json` 标记为 `consumed`。
 
-| 动作 | 正文与重入规则 |
-| --- | --- |
-| `begin` / `status` | 受限输入与状态响应，状态为 `running/sealed/failed/unknown`。只有 `begin` 核实服务器和实例归属、确认尚未创建该次尝试，且发布回执或环境摘要不符时，才可返回 `not_started` 和 `release_changed`，管理机据此登记预检失败并释放占用。连接中断后只用 `status` 定向核实，仍持锁则等待。锁消失但无终态、身份冲突或目录缺失时先人工核实。 |
-| `manifest` | 取得封存清单，按配置条目上限和清单大小上限（64 MiB）校验。清单大于控制头时作为独立流读取。 |
-| `fetch` | 只接受封存清单中的单个普通文件序号，按已核准长度流式传输并核对。中断后保留完整已校验文件，丢弃未完文件，从未完成条目开始取回。不得把任意客户端路径传入远端读取命令。 |
-| `ack` | 成功时附本地备份 ID 和封存清单摘要。明确失败且无封存结果时先持久化失败证据，再发送不含这两个字段的确认。若该次已清理且本地证据完整，重复确认可安全结束。未知目录绝不按前缀清空。 |
-| `discard` | `status` 核实同一次尝试的进程已停止、没有终态清单且输出目录缺失或为空，返回 `stopped_no_output`。经管理员预览确认后，再次核对身份、锁和输出，才可清理这一次尝试。 |
-
-`project_remote.py` 的卸载盘点原本拒绝额外根目录和状态文件。M7 只识别符合本节结构且与数据库和实例身份一致的 `backup/`、`state/restore.json`。活动、无主或未取回的工作区阻止卸载及整机删除。核实原服务器已销毁时使用原有销毁确认，另列无法取回的数据损失，登记放弃事实，不向同地址新服务器发送任何清理请求。未知内容继续拒绝。
-
-#### 恢复写入与发布
-
-1. 仅允许未触及远端的新工作负载，或同一恢复操作的中断续办。原模板 ID、格式、目标版本、引擎和目标运行路径逐项校验。原模板已失时先在隔离区校验完整包，由管理员审核后另行登记可信模板，以来源摘要显式绑定新模板和兼容声明，不能凭同名目录自动接续。
-2. 在管理机提取指定成员。仅处理平台已验证的格式，按实际解包大小、文件数、深度、类型和相对路径复查。拒绝目录穿越和链接。上传至目标实例同文件系统的私有暂存区，先核对全部文件再发布。部署前的构建上下文、模板快照与版本清单都不含初始数据。
-3. 同步所选模板完成后写入 `state/restore.json`。记录恢复 ID、备份 ID、实例身份、模板版本、配置修订、目标、清单摘要、暂存目录身份、阶段和任务 ID，不记录敏感值。目标必须是模板未占用、尚不存在的单个运行顶层目录。按配置设置属主和权限，禁止保留特殊权限。先同步写入意图，再用不覆盖的原子改名落位，落稳父目录后记录 `written`。
-4. 改名后中断，若落位目录身份、摘要和未启动证据均一致，只补回执。暂存仍在且目标不存在时复核后续办。两者矛盾则阻止覆盖。开始发布前先记录 `publish_intent`。应用可能已写入后不再按初始摘要替换内容。以 `release.json` 和真实运行状态核实结果，无法判定初始化进度则阻止再次导入及普通启动。
-5. 成功发布或按停止状态创建完成后记录 `consumed`，不再次复制。保留数据卸载保留消费事实，完全卸载只在核实后删除本实例的恢复记录。未完成恢复不得通过改草稿、保留数据卸载或换模板绕过。管理员可核实后继续，或在确认影响后完全卸载并另建新实例。
-6. MySQL 同一 Compose 服务将 `./sql` 只读挂载到 `/docker-entrypoint-initdb.d`，将 `./data` 读写挂载到 `/var/lib/mysql`。停止状态发布记录 `awaiting_start`，首次启动前重查空数据目录、SQL 身份和摘要，记录启动意图。未配置健康检查时，Compose 可能在系统库目录生成前返回。仅在剩余 Compose 等待时间内等候 `data/mysql`，超时保留未决结果。若期望存在的运行库丢失、目录身份改变或导入可能中断，禁止平台启动空库。应用绕过平台自行重启的缺盘保护由模板承担。
-7. 服务就绪、文件存在或系统库目录生成都不能自动标记业务验证通过。管理员核验业务并单独确认清理后，重新检查实例归属、发布回执、容器与挂载、目录及 SQL 的文件身份和摘要。一致时仅移除本次写入的 `sql/all_databases.sql`，保留空挂载目录、运行数据和管理机备份。清理回执丢失时保留占用，定向核实原回执和现场后再释放。
+- **失败与中断处理**：任一步骤失败或断线后记录阶段与受控原因（`restore.json` 转 `needs_review` 或失败）。管理员可定向核实当前现场，或确认影响后完全卸载并另建新实例，禁止盲目重跑。恢复成功或以停止状态完成创建后即消费绑定，后续重部署不再重复恢复。
+- **无 Python 边界**：`systemd`/`binary`/`timer` 工作负载的备份、取回、清理与四步恢复链路完全无 Python；Compose 部署引擎（`project_compose.py` / `project_restore.py`）去 Python 留待后续 Issue。
 
 ---
 
