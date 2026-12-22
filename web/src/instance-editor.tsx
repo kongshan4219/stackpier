@@ -49,7 +49,6 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
   const [picker, showPicker] = useState(false);
   const [binding, bind] = useState<RestoreSelection | null | undefined>(initialSelection);
   const initial = binding === undefined ? item?.initial_backup : binding?.initial_backup;
-  const disaster = binding?.disaster;
   const timer = kind === "systemd_timer";
   const binary = kind === "binary";
   const compose = kind === "docker_compose";
@@ -87,7 +86,7 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
   const pathsValid = compose ? entries.some(e => e.type === "file" && e.path === program.compose_file)
     : (program.working_dir === "." || entries.some(e => e.type === "directory" && e.path === program.working_dir))
       && (!binary || entries.some(e => e.type === "file" && e.path === program.executable));
-  const valid = ready && (disaster || pathsValid && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim()));
+  const valid = ready && pathsValid && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim());
   const selectFile = (path: string) => setProgram(compose ? { compose_file: path } : { ...program, executable: path });
   const selectDirectory = (path: string) => setProgram({ ...program, working_dir: path });
   function reset(value: string) {
@@ -115,10 +114,10 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
     event.preventDefault();
     if (!valid || busy || waiting || pendingName !== undefined) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
-    if (!disaster && new Set(env.map(([key]) => key)).size !== env.length) return setError(new Error("环境变量名不能重复。"));
+    if (new Set(env.map(([key]) => key)).size !== env.length) return setError(new Error("环境变量名不能重复。"));
     const changes: Record<string, unknown> = {
       ...fields, ...(selected?.template_id ? { template_id: selected.template_id } : { template_name: name }),
-      ...(disaster ? { config_source: "disaster" } : { spec_json: program, env_json: Object.fromEntries(env) }),
+      spec_json: program, env_json: Object.fromEntries(env),
       ...(binding && { initial_backup: binding.initial_backup }),
       ...(binding === null && item?.initial_backup && { clear_initial_backup: true }),
     };
@@ -189,15 +188,13 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
         <TemplateProgress operation={operation} />
         {!item?.remote_touched && selected?.template_id && <div className="project-progress wide">
           <strong>初始数据</strong>
-          <p>{initial ? "备份 " + initial.backup_id + " · 恢复到版本 " + initial.target_version + " · " + initial.restore_profile_id : "不导入备份"}</p>
-          {disaster && <p className="project-warning">将使用完整灾备包内的运行配置和环境变量，请确认目标环境可用。</p>}
+          <p>{initial ? `备份 ${initial.backup_id} · 恢复到版本 ${initial.target_version} · ${initial.restore_mode}${initial.extract_subdir ? "（" + initial.extract_subdir + "）" : ""}` : "不导入备份"}</p>
           <div className="resources-actions">
             <button type="button" className="button" onClick={() => showPicker(true)}>{initial ? "更换备份" : "选择备份"}</button>
             {initial && <button type="button" className="button" onClick={() => bind(null)}>清除绑定</button>}
           </div>
         </div>}
         {projects.data?.length === 0 && <a href="#/project-templates" className="resources-link wide">先上传项目模板</a>}
-        {!disaster && <>
         {entries.length > 0 && <>
           <label className="field wide">搜索相对路径<input type="search" value={search} onChange={e => setSearch(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
@@ -246,7 +243,6 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
           <button type="button" className="icon-button" aria-label="删除变量" onClick={() => setEnv(env.filter((_, j) => j !== i))}><Icon name="x" /></button>
         </div>)}
         <button type="button" className="button wide" onClick={() => setEnv([...env, ["", ""]])}><Icon name="plus" size={15} />添加环境变量</button>
-        </>}
       </fieldset>
     </form>
     {picker && <DraftPicker api={api} template={name} kind={kind} close={() => showPicker(false)}

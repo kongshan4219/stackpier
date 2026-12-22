@@ -1,5 +1,5 @@
 import { ManifestTree } from "./manifest-tree";
-import { useRef, useState, type RefObject } from "react";
+import { useRef, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { mutate, plainRisk, PreviewSummary, type Preview } from "./backup-common";
 import { collectDirectory, droppedFolder, type Directory } from "./project-directory";
@@ -10,28 +10,17 @@ import { ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 type ImportFile = { path: string; type: "file" | "directory"; size: number };
 type Session = { import_id: string; status: string; expires_at: string; entries: (ImportFile & { index: number; received: boolean })[] };
 type Selection = { entries: ImportFile[]; files: Map<string, File>; size: number };
-type Definition = { enabled: boolean; valid: boolean; restore_profiles?: { format_id: string; format_version: number }[] };
 
-function FormatPicker({ api, template, version, select, format }: {
+function VersionPicker({ api, template, version, select }: {
   api: Api; template: string; version: number; select: (version: number) => void;
-  format: RefObject<HTMLSelectElement | null>;
 }) {
   const path = "/project-templates/" + encodeURIComponent(template) + "/versions";
   const versions = useResource<{ version: number; state: string }[]>(api, path, 0);
-  const definition = useResource<Definition>(api, path + "/" + version + "/backup-definition", 0);
-  const d = definition.result?.data;
-  const formats = Array.from(new Set(d?.restore_profiles?.map(p => p.format_id + " · v" + p.format_version)));
   return <>
     <label className="field">登记版本<select value={version} onChange={e => select(Number(e.target.value))}>
-      {versions.result?.data?.filter(v => v.state === "complete").map(v => <option key={v.version}>{v.version}</option>)}
+      {versions.result?.data?.filter(v => v.state === "complete").map(v => <option key={v.version} value={v.version}>{v.version}</option>)}
     </select></label>
-    <label className="field">数据格式<select ref={format} key={version} disabled={!d?.enabled || !d.valid || !formats.length || !!definition.error}>
-      {formats.map(f => <option key={f}>{f}</option>)}
-    </select></label>
-    <ErrorNotice error={definition.error?.cause ?? versions.error?.cause} />
-    {d && (!d.enabled || !d.valid || !formats.length) && <p className="wide project-warning">
-      请先在<a href={"#/project-templates/" + encodeURIComponent(template)}>项目模板的版本历史</a>启用含恢复方式的备份定义。
-    </p>}
+    <ErrorNotice error={versions.error?.cause} />
   </>;
 }
 
@@ -49,7 +38,6 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
   const [resume, setResume] = useState("");
   const [session, setSession] = useState<Session>();
   const uploading = useRef<AbortController | null>(null);
-  const format = useRef<HTMLSelectElement>(null);
 
   async function directory(entry?: FileSystemEntry) {
     setSelection(undefined); setReview(undefined); fail(undefined); wait(true);
@@ -74,10 +62,13 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
     fail(undefined); wait(true);
     try {
       if (!review && !resume) {
-        const [format_id, n] = format.current?.value.split(" · v") ?? [];
-        if (!format_id || format.current?.disabled) throw new Error("请选择已启用的恢复格式。");
-        const body = { template_id: template, version, format_id, format_version: Number(n), source,
-          data_at: date ? new Date(date).toISOString() : undefined, entries: selection.entries };
+        const body = {
+          template_id: template,
+          version,
+          source,
+          data_at: date ? new Date(date).toISOString() : undefined,
+          entries: selection.entries,
+        };
         const { data } = await api<Preview>("/backup-imports/preview", { method: "POST", ...jsonBody(body) });
         setReview({ preview: data, body });
         return;
@@ -116,7 +107,7 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
   }
   return <Dialog sheet title="导入备份" close={close} busy={busy}>
     <div className="dialog-body backup-stack">
-      <p className="muted">导入已有 SQL 或完整目录。管理机保留已传完的文件，24 小时无进度后清理未提交内容。</p>
+      <p className="muted">导入已有备份文件或目录并绑定到项目模板版本。管理机保留已传完的文件，24 小时无进度后清理未提交内容。</p>
       <fieldset className="backup-stack" disabled={busy} onChange={() => { setReview(undefined); fail(undefined); }}>
         {!session && <>
           <label className="field">续传会话 ID（可选）<input value={resume} onChange={e => setResume(e.target.value.trim())} placeholder="首次导入留空" /></label>
@@ -128,7 +119,7 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
               {projects.result?.data?.filter(p => p.template_id && p.latest_version).map(p =>
                 <option key={p.template_id} value={p.template_id}>{p.template_name}</option>)}
             </select></label>
-            {template && <FormatPicker key={template} api={api} template={template} version={version} format={format} select={n => withVersion(n)} />}
+            {template && <VersionPicker key={template} api={api} template={template} version={version} select={n => withVersion(n)} />}
             <label className="field wide">来源说明（可选）<input value={source} maxLength={512} onChange={e => setSource(e.target.value)} /></label>
             <label className="field wide">采集时间（未知时留空）<input type="datetime-local" value={date} onChange={e => setDate(e.target.value)} /></label>
           </div>}

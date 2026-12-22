@@ -25,7 +25,7 @@ it("shows all intermediate risks and sends only the confirmed token", async () =
   const send = vi.fn();
   render(<WorkloadsPage refresh={0} selectedId="w" api={mockApi((path, init) => {
     if (path === "/workloads/w/deploy-preview") return { ...plan, backup_impact: { affected_plans: 1,
-      plans: [{ plan_id: "affected", name: "每日复制", method_id: "full", enabled: true, reason: "missing_credentials" }] } };
+      plans: [{ plan_id: "affected", name: "每日复制", enabled: true, reason: "missing_credentials" }] } };
     if (path === "/workloads/w/actions/deploy") {
       send(JSON.parse(String(init.body)));
       return { task_id: "t" };

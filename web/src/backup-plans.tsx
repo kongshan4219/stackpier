@@ -52,7 +52,7 @@ export function Plans({ api, refresh, readOnly }: BackupProps) {
     <ErrorNotice error={query.error?.cause} />
     {query.pending && !list && <p role="status">正在读取备份计划…</p>}
     {list?.length === 0 && <Empty title={filters ? "没有匹配的计划" : "暂无备份计划"}
-      description={filters ? "请清除筛选条件。" : "在已部署实例的模板版本中启用备份定义后，可集中安排定时备份。"} />}
+      description={filters ? "请清除筛选条件。" : "在模板中配置并审批包含 backup.sh 的版本后，可集中安排定时备份。"} />}
     {!!list?.length && <ResourceTable label="备份计划" columns={["计划", "状态", "成员", "下次执行", "最近批次"]}>
       {list.map(p => <tr key={p.id}>
         <td><a className="resources-link" href={backupRoute("plans", p.id)}>{p.name}</a><small>修订 {p.revision}</small></td>
@@ -129,7 +129,7 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
           <h3>第 {i + 1} 组 · {describe(g.mode)}</h3>
           {g.members.map(m => <div className="project-progress" key={m.member_id}>
             <a href={"#/workloads/" + encodeURIComponent(m.workload_id)}>{name(m.member_id)}</a> · {m.source?.server_name || m.source?.server_id}
-            <p>{m.method_id} · {describe(m.content_mode)} · 已部署版本 {m.source?.version || "—"} · 修订 {m.source?.revision || "—"}</p>
+            <p>已部署版本 {m.source?.version || "—"} · 修订 {m.source?.revision || "—"}</p>
             <p>须先成功　{m.requires_success?.map(name).join("、") || "无"} · 失败后{m.on_failure === "stop" ? "停止派发" : "继续"} · {policyLabel(m.retention ?? plan.retention)}</p>
             {m.reason && <p className="project-warning">{describe(m.reason)}</p>}
           </div>)}
