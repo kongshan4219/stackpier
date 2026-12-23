@@ -1,12 +1,6 @@
 package driver
 
-import (
-	_ "embed"
-	"regexp"
-)
-
-//go:embed project_compose.py
-var composeProjectScript string
+import "regexp"
 
 var ProjectServiceName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 

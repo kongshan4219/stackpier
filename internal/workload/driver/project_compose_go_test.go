@@ -1,0 +1,746 @@
+package driver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/remote"
+)
+
+var reTestSingleQuoted = regexp.MustCompile(`'(?:[^']|'\\'')*'`)
+
+func testUnquoteArgs(s string) []string {
+	matches := reTestSingleQuoted.FindAllString(s, -1)
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		inner := m[1 : len(m)-1]
+		out = append(out, strings.ReplaceAll(inner, `'\''`, `'`))
+	}
+	return out
+}
+
+func testExtractScript(cmd string) string {
+	idx := strings.Index(cmd, "sh -c ")
+	if idx < 0 {
+		return cmd
+	}
+	rest := strings.TrimSpace(cmd[idx+len("sh -c "):])
+	if len(rest) >= 2 && rest[0] == '\'' && rest[len(rest)-1] == '\'' {
+		return strings.ReplaceAll(rest[1:len(rest)-1], `'\''`, `'`)
+	}
+	return rest
+}
+
+// composeTestHost intentionally implements ONLY remote.Executor and remote.Uploader
+// (NOT remote.DuplexExecutor) to guarantee the pure-Go Compose driver never touches
+// DuplexExecutor or Python.
+type composeTestHost struct {
+	files        map[string][]byte
+	dirs         map[string]uint32
+	dirUID       map[string]int
+	symlinks     map[string]bool
+	cmds         []string
+	dockerCmds   [][]string
+	uidOut       string
+	uidErr       string
+	uidExit      int
+	composeVer   string
+	composeExit  int
+	composeErr   string
+	psOutput     string
+	psExit       int
+	logsOutput   string
+	actionExit   int
+	actionStderr string
+	onDocker     func(args []string) (remote.CommandResult, bool)
+}
+
+func newComposeTestHost() *composeTestHost {
+	return &composeTestHost{
+		files: map[string][]byte{},
+		dirs: map[string]uint32{
+			"/":              0o755,
+			"/opt":           0o755,
+			"/opt/stackpier": 0o755,
+			"/opt/stackpier/workloads": 0o755,
+			"/tmp":           0o755,
+		},
+		dirUID:     map[string]int{},
+		symlinks:   map[string]bool{},
+		uidOut:     "0\n",
+		composeVer: "2.29.1\n",
+		psOutput:   "[]\n",
+	}
+}
+
+func (h *composeTestHost) ensureParents(dir string) {
+	dir = path.Clean(dir)
+	if dir == "/" || dir == "." {
+		return
+	}
+	if _, ok := h.dirs[dir]; ok {
+		return
+	}
+	h.ensureParents(path.Dir(dir))
+	h.dirs[dir] = 0o755
+}
+
+func (h *composeTestHost) FetchHostKey(context.Context, remote.Target) (string, error) {
+	return "", nil
+}
+
+func (h *composeTestHost) Upload(_ context.Context, _ remote.Target, remotePath string, src io.Reader) error {
+	data, err := io.ReadAll(src)
+	if err != nil {
+		return err
+	}
+	p := path.Clean(remotePath)
+	h.ensureParents(path.Dir(p))
+	h.files[p] = data
+	return nil
+}
+
+func (h *composeTestHost) Exec(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
+	h.cmds = append(h.cmds, cmd)
+	script := strings.TrimSpace(testExtractScript(cmd))
+
+	if script == "id -u" {
+		return remote.CommandResult{Stdout: h.uidOut, Stderr: h.uidErr, ExitCode: h.uidExit}, nil
+	}
+	if script == "docker compose version --short" {
+		return remote.CommandResult{Stdout: h.composeVer, Stderr: h.composeErr, ExitCode: h.composeExit}, nil
+	}
+	if strings.HasPrefix(script, "docker compose ") {
+		args := testUnquoteArgs(strings.TrimPrefix(script, "docker compose "))
+		h.dockerCmds = append(h.dockerCmds, args)
+		if h.onDocker != nil {
+			if res, ok := h.onDocker(args); ok {
+				return res, nil
+			}
+		}
+		for _, a := range args {
+			if a == "ps" {
+				return remote.CommandResult{Stdout: h.psOutput, ExitCode: h.psExit}, nil
+			}
+			if a == "logs" {
+				return remote.CommandResult{Stdout: h.logsOutput, Stderr: h.actionStderr, ExitCode: h.actionExit}, nil
+			}
+		}
+		return remote.CommandResult{Stderr: h.actionStderr, ExitCode: h.actionExit}, nil
+	}
+	if strings.HasPrefix(script, "for p in ") && strings.Contains(script, "SYMLINK|") {
+		var out strings.Builder
+		for _, p := range testUnquoteArgs(script) {
+			if h.symlinks[p] {
+				fmt.Fprintf(&out, "SYMLINK|%s\n", p)
+				break
+			}
+			if _, ok := h.dirs[p]; ok {
+				fmt.Fprintf(&out, "DIR|%s|%d|%o\n", p, h.dirUID[p], h.dirs[p])
+				continue
+			}
+			if _, ok := h.files[p]; ok {
+				fmt.Fprintf(&out, "NOTDIR|%s\n", p)
+				break
+			}
+			fmt.Fprintf(&out, "ABSENT|%s\n", p)
+		}
+		return remote.CommandResult{Stdout: out.String()}, nil
+	}
+	if strings.Contains(script, "if [ -L \"$p\" ]; then echo LINK;") {
+		args := testUnquoteArgs(script)
+		p := path.Clean(args[0])
+		switch {
+		case h.symlinks[p]:
+			return remote.CommandResult{Stdout: "LINK\n"}, nil
+		case h.dirs[p] != 0:
+			return remote.CommandResult{Stdout: "DIR\n"}, nil
+		case h.files[p] != nil:
+			return remote.CommandResult{Stdout: "FILE\n"}, nil
+		default:
+			return remote.CommandResult{Stdout: "NONE\n"}, nil
+		}
+	}
+	if strings.HasPrefix(script, "sha256sum -- ") {
+		args := testUnquoteArgs(script)
+		data, ok := h.files[path.Clean(args[0])]
+		if !ok {
+			return remote.CommandResult{ExitCode: 1, Stderr: "no such file"}, nil
+		}
+		return remote.CommandResult{Stdout: sha256Hex(data) + "  " + args[0] + "\n"}, nil
+	}
+	if strings.HasPrefix(script, "cat -- ") {
+		args := testUnquoteArgs(script)
+		data, ok := h.files[path.Clean(args[0])]
+		if !ok {
+			return remote.CommandResult{ExitCode: 1, Stderr: "no such file"}, nil
+		}
+		return remote.CommandResult{Stdout: string(data)}, nil
+	}
+	if strings.HasPrefix(script, "mkdir -p -m ") {
+		args := testUnquoteArgs(script)
+		parent, root := path.Clean(args[0]), path.Clean(args[1])
+		if h.dirs[root] != 0 {
+			return remote.CommandResult{ExitCode: 1, Stderr: "File exists"}, nil
+		}
+		h.ensureParents(parent)
+		h.dirs[root] = 0o755
+		return remote.CommandResult{}, nil
+	}
+	if strings.HasPrefix(script, "mkdir -m ") && strings.Contains(script, "&& mkdir -m ") {
+		for _, p := range testUnquoteArgs(script) {
+			h.ensureParents(path.Dir(p))
+			h.dirs[path.Clean(p)] = 0o755
+		}
+		return remote.CommandResult{}, nil
+	}
+	if strings.HasPrefix(script, "mkdir -m ") {
+		args := testUnquoteArgs(script)
+		p := path.Clean(args[0])
+		h.ensureParents(path.Dir(p))
+		h.dirs[p] = 0o755
+		return remote.CommandResult{}, nil
+	}
+	if strings.HasPrefix(script, "install -m ") {
+		clean := strings.ReplaceAll(script, `awk '{print $1}'`, "awk")
+		args := testUnquoteArgs(clean)
+		src, destTmp, expectedSHA := path.Clean(args[0]), path.Clean(args[1]), args[3]
+		var dest string
+		if strings.Contains(clean, "rm -f -- "+ShellQuote(src)+" && mv") {
+			dest = path.Clean(args[6])
+		} else {
+			dest = path.Clean(args[5])
+		}
+		data, ok := h.files[src]
+		if !ok || sha256Hex(data) != expectedSHA {
+			delete(h.files, destTmp)
+			return remote.CommandResult{ExitCode: 1, Stderr: "mismatch"}, nil
+		}
+		h.ensureParents(path.Dir(dest))
+		h.files[dest] = append([]byte(nil), data...)
+		delete(h.files, destTmp)
+		if strings.Contains(clean, "rm -f -- "+ShellQuote(src)+" && ") {
+			delete(h.files, src)
+		}
+		return remote.CommandResult{}, nil
+	}
+	if strings.HasPrefix(script, "rm -f -- ") {
+		args := testUnquoteArgs(script)
+		delete(h.files, path.Clean(args[0]))
+		return remote.CommandResult{}, nil
+	}
+	if strings.HasPrefix(script, "rmdir -- ") {
+		args := testUnquoteArgs(script)
+		p := path.Clean(args[0])
+		prefix := p + "/"
+		for f := range h.files {
+			if strings.HasPrefix(f, prefix) {
+				return remote.CommandResult{}, nil // keep non-empty dir
+			}
+		}
+		delete(h.dirs, p)
+		return remote.CommandResult{}, nil
+	}
+	if strings.HasPrefix(script, "rm -rf -- ") {
+		args := testUnquoteArgs(script)
+		p := path.Clean(args[0])
+		prefix := p + "/"
+		for f := range h.files {
+			if f == p || strings.HasPrefix(f, prefix) {
+				delete(h.files, f)
+			}
+		}
+		for d := range h.dirs {
+			if d == p || strings.HasPrefix(d, prefix) {
+				delete(h.dirs, d)
+			}
+		}
+		return remote.CommandResult{}, nil
+	}
+	if strings.Contains(script, "marker=") && strings.Contains(script, "smode=") {
+		return remote.CommandResult{}, nil
+	}
+	return remote.CommandResult{ExitCode: 1, Stderr: "unexpected script: " + script}, nil
+}
+
+func composeTestFixture() (*DockerComposeDriver, *composeTestHost, WorkloadRef, ProjectIdentity) {
+	host := newComposeTestHost()
+	drv := NewDockerComposeDriver(host, host)
+	ref := WorkloadRef{
+		Target:      remote.Target{ServerID: "srv-1", Host: "127.0.0.1", Port: 22, Username: "root"},
+		ManagedRoot: "/opt/stackpier",
+		Slug:        "demo",
+		WorkloadDir: "/opt/stackpier/workloads/demo",
+	}
+	ident := ProjectIdentity{
+		Server:     "srv-1",
+		ID:         "wl-1",
+		Slug:       "demo",
+		Type:       "docker_compose",
+		TemplateID: "tpl-1",
+	}
+	return drv, host, ref, ident
+}
+
+func hasArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestComposeGoLifecycleAndNoOverlay(t *testing.T) {
+	drv, host, ref, ident := composeTestFixture()
+	ctx := context.Background()
+
+	// 1. Inspect absent project.
+	site, err := drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect absent failed: %v", err)
+	}
+	if site.Exists || site.Unit != "absent" {
+		t.Fatalf("unexpected absent site: %+v", site)
+	}
+
+	// 2. Stage and sync v1.
+	stage := "/tmp/stackpier-stage-t1"
+	host.dirs[stage] = 0o700
+	composeBytes := []byte("services:\n  api:\n    image: example:v1\n")
+	oldExtra := []byte("old-config")
+	composeSHA, oldSHA := sha256Hex(composeBytes), sha256Hex(oldExtra)
+	_ = host.Upload(ctx, ref.Target, path.Join(stage, composeSHA), bytes.NewReader(composeBytes))
+	_ = host.Upload(ctx, ref.Target, path.Join(stage, oldSHA), bytes.NewReader(oldExtra))
+
+	entriesV1 := []artifact.Entry{
+		{Path: "compose.yaml", Type: "file", SHA: composeSHA, Mode: 0o644},
+		{Path: "old.conf", Type: "file", SHA: oldSHA, Mode: 0o644},
+	}
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "sync",
+		Identity: ident,
+		Stage:    stage,
+		Manifest: &RemoteVersion{ID: ident.ID, Task: "t1", TemplateID: ident.TemplateID, Version: 1, Entries: entriesV1},
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("sync v1 failed: %v", err)
+	}
+	if !site.Exists || site.Manifest == nil || site.Manifest.Version != 1 {
+		t.Fatalf("unexpected synced site: %+v", site)
+	}
+	// Simulate independent runtime data created by container.
+	host.files["/opt/stackpier/workloads/demo/project/data/app.db"] = []byte("keep-me")
+	host.ensureParents("/opt/stackpier/workloads/demo/project/data")
+
+	// 3. Sync v2 removes old.conf while preserving independent data/.
+	entriesV2 := []artifact.Entry{
+		{Path: "compose.yaml", Type: "file", SHA: composeSHA, Mode: 0o644},
+	}
+	_, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "sync",
+		Identity: ident,
+		Stage:    stage,
+		Manifest: &RemoteVersion{ID: ident.ID, Task: "t2", TemplateID: ident.TemplateID, Version: 2, Entries: entriesV2},
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("sync v2 failed: %v", err)
+	}
+	if _, exists := host.files["/opt/stackpier/workloads/demo/project/old.conf"]; exists {
+		t.Fatal("obsolete managed file old.conf was not removed")
+	}
+	if string(host.files["/opt/stackpier/workloads/demo/project/data/app.db"]) != "keep-me" {
+		t.Fatal("independent runtime data was touched during sync")
+	}
+
+	// 4. Publish running: direct `docker compose ... up -d --build --remove-orphans --wait --wait-timeout 45`
+	// with NO labels.json and NO $$.
+	host.psOutput = `[{"ID":"c1","Name":"demo-api-1","Service":"api","Image":"example:v1","State":"running","Health":"","ExitCode":0,"Labels":""},{"ID":"oneoff","Name":"demo-run","Service":"api","Image":"example:v1","State":"exited","ExitCode":0,"Labels":"com.docker.compose.oneoff=True"}]`
+	host.dockerCmds = nil
+	rel := &Release{ID: ident.ID, Task: "t2", Version: 2, Revision: 1, At: "2026-12-23T15:00:00+08:00"}
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "publish",
+		Identity: ident,
+		Env:      "TOKEN='secret'\n",
+		Desired:  "running",
+		Release:  rel,
+		Compose:  &ComposeCommand{File: "compose.yaml", Wait: 45},
+	})
+	if err != nil {
+		t.Fatalf("publish running failed: %v", err)
+	}
+	if site.Unit != "running" || len(site.Compose.Proof.IDs) != 1 || site.Compose.Proof.IDs[0] != "c1" {
+		t.Fatalf("unexpected running site: %+v", site)
+	}
+	if site.Compose.Services[0].Containers[0].Health == nil || *site.Compose.Services[0].Containers[0].Health != "none" {
+		t.Fatalf("expected running container without healthcheck to report 'none': %+v", site.Compose.Services)
+	}
+	var sawUp bool
+	for _, args := range host.dockerCmds {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "labels.json") || strings.Contains(joined, "$$") {
+			t.Fatalf("forbidden overlay/escaping in compose args: %v", args)
+		}
+		if hasArg(args, "up") {
+			sawUp = true
+			for _, want := range []string{"-p", "stackpier-demo", "-f", "/opt/stackpier/workloads/demo/project/compose.yaml", "-d", "--build", "--remove-orphans", "--wait", "--wait-timeout", "45"} {
+				if !hasArg(args, want) {
+					t.Fatalf("missing arg %q in %v", want, args)
+				}
+			}
+		}
+	}
+	if !sawUp {
+		t.Fatal("expected docker compose up command")
+	}
+
+	// 5. Publish stopped: stops running project first, then up --no-start --build --remove-orphans.
+	host.dockerCmds = nil
+	host.onDocker = func(args []string) (remote.CommandResult, bool) {
+		if hasArg(args, "ps") {
+			return remote.CommandResult{Stdout: `{"ID":"c1","Name":"demo-api-1","Service":"api","State":"running","ExitCode":0}` + "\n"}, true
+		}
+		return remote.CommandResult{}, false
+	}
+	_, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "publish",
+		Identity: ident,
+		Env:      "TOKEN='secret'\n",
+		Desired:  "stopped",
+		Release:  rel,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("publish stopped failed: %v", err)
+	}
+	var sawStop, sawNoStart bool
+	for _, args := range host.dockerCmds {
+		if hasArg(args, "stop") {
+			sawStop = true
+		}
+		if hasArg(args, "up") && hasArg(args, "--no-start") && hasArg(args, "--build") {
+			sawNoStart = true
+		}
+	}
+	if !sawStop || !sawNoStart {
+		t.Fatalf("expected stop then up --no-start, got cmds: %v", host.dockerCmds)
+	}
+	host.onDocker = nil
+
+	// 6. Control start / restart / stop + NDJSON ps state aggregation.
+	for _, tc := range []struct {
+		op, ps, wantState string
+	}{
+		{"start", `{"ID":"c1","Name":"demo-api-1","Service":"api","State":"running","Health":"healthy","ExitCode":0}`, "running"},
+		{"restart", `{"ID":"c1","Name":"demo-api-1","Service":"api","State":"restarting","ExitCode":0}`, "failed"},
+		{"stop", `{"ID":"c1","Name":"demo-api-1","Service":"api","State":"exited","ExitCode":0}`, "stopped"},
+	} {
+		host.psOutput = tc.ps + "\n"
+		s, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       tc.op,
+			Identity: ident,
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		})
+		if err != nil {
+			t.Fatalf("%s failed: %v", tc.op, err)
+		}
+		if s.Unit != tc.wantState {
+			t.Fatalf("%s state = %q, want %q", tc.op, s.Unit, tc.wantState)
+		}
+	}
+
+	// 7. Logs: full, filtered, invalid service, and 512 KiB tail truncation.
+	host.psOutput = `[{"ID":"c1","Name":"demo-api-1","Service":"api","State":"running"}]`
+	host.logsOutput = strings.Repeat("a", composeLogsMaxBytes) + "TAIL"
+	ls, err := drv.Project(ctx, ref, ProjectCommand{
+		Op:       "logs",
+		Identity: ident,
+		Lines:    100,
+		Compose:  &ComposeCommand{File: "compose.yaml", Filter: "api"},
+	})
+	if err != nil {
+		t.Fatalf("logs failed: %v", err)
+	}
+	if len(ls.Logs) != composeLogsMaxBytes || !strings.HasSuffix(ls.Logs, "TAIL") {
+		t.Fatalf("unexpected truncated logs len=%d suffix=%q", len(ls.Logs), ls.Logs[len(ls.Logs)-4:])
+	}
+	if _, err := drv.Project(ctx, ref, ProjectCommand{
+		Op:       "logs",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml", Filter: "unknown"},
+	}); err == nil {
+		t.Fatal("expected unknown service logs to fail")
+	}
+
+	// 8. Remove keep_data: no -v, preserves identity.json and runtime data/.
+	host.dockerCmds = nil
+	host.psOutput = "[]\n"
+	kept, err := drv.Project(ctx, ref, ProjectCommand{
+		Op:       "remove",
+		Mode:     "keep_data",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("remove keep_data failed: %v", err)
+	}
+	if !kept.Exists {
+		t.Fatal("keep_data must keep managed dir and identity.json")
+	}
+	for _, args := range host.dockerCmds {
+		if hasArg(args, "down") && hasArg(args, "-v") {
+			t.Fatalf("keep_data must not pass -v: %v", args)
+		}
+	}
+	if _, ok := host.files["/opt/stackpier/workloads/demo/state/identity.json"]; !ok {
+		t.Fatal("keep_data deleted identity.json")
+	}
+	if _, ok := host.files["/opt/stackpier/workloads/demo/project/data/app.db"]; !ok {
+		t.Fatal("keep_data deleted independent runtime data")
+	}
+
+	// 9. Remove full: passes -v and deletes workload dir.
+	host.dockerCmds = nil
+	gone, err := drv.Project(ctx, ref, ProjectCommand{
+		Op:       "remove",
+		Mode:     "full",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("remove full failed: %v", err)
+	}
+	if gone.Exists {
+		t.Fatal("full remove must delete workload dir")
+	}
+	var sawDownV bool
+	for _, args := range host.dockerCmds {
+		if hasArg(args, "down") && hasArg(args, "-v") {
+			sawDownV = true
+		}
+	}
+	if !sawDownV {
+		t.Fatalf("full remove must pass -v: %v", host.dockerCmds)
+	}
+	if len(host.files) > 2 {
+		for p := range host.files {
+			if strings.HasPrefix(p, "/opt/stackpier/workloads/demo") {
+				t.Fatalf("full remove left file behind: %s", p)
+			}
+		}
+	}
+}
+
+func TestComposeGoDualIdentityAndErrors(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("non-root sudo prefix", func(t *testing.T) {
+		drv, host, ref, ident := composeTestFixture()
+		ref.Target.Username = "ops"
+		ref.Target.UseSudo = true
+		_, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "inspect",
+			Identity: ident,
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		})
+		if err != nil {
+			t.Fatalf("sudo inspect failed: %v", err)
+		}
+		if len(host.cmds) == 0 || !strings.Contains(host.cmds[0], "sudo -n sh -c ") {
+			t.Fatalf("expected sudo -n prefix, got: %v", host.cmds)
+		}
+	})
+
+	t.Run("root no sudo", func(t *testing.T) {
+		drv, host, ref, ident := composeTestFixture()
+		_, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "inspect",
+			Identity: ident,
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		})
+		if err != nil {
+			t.Fatalf("root inspect failed: %v", err)
+		}
+		for _, cmd := range host.cmds {
+			if strings.Contains(cmd, "sudo -n") {
+				t.Fatalf("root command must not use sudo: %s", cmd)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name       string
+		setup      func(*composeTestHost)
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "sudo password required",
+			setup:      func(h *composeTestHost) { h.uidExit = 1; h.uidErr = "sudo: a password is required" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   apperr.CodeRemotePermissionDenied,
+		},
+		{
+			name:       "docker socket permission denied",
+			setup:      func(h *composeTestHost) { h.composeExit = 1; h.composeErr = "permission denied while trying to connect to the docker daemon socket" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   apperr.CodeRemotePermissionDenied,
+		},
+		{
+			name:       "docker unavailable",
+			setup:      func(h *composeTestHost) { h.composeExit = 127; h.composeErr = "docker: command not found" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   apperr.CodeDockerUnavailable,
+		},
+		{
+			name:       "compose v1 rejected",
+			setup:      func(h *composeTestHost) { h.composeVer = "1.29.2\n" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   apperr.CodeDockerUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drv, host, ref, ident := composeTestFixture()
+			tc.setup(host)
+			_, err := drv.Project(ctx, ref, ProjectCommand{
+				Op:       "inspect",
+				Identity: ident,
+				Compose:  &ComposeCommand{File: "compose.yaml"},
+			})
+			var ae *apperr.AppError
+			if !errors.As(err, &ae) || ae.Status != tc.wantStatus || ae.Code != tc.wantCode {
+				t.Fatalf("got err=%v, want status=%d code=%s", err, tc.wantStatus, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestComposeGoPathSafetyAndRestoreReceipt(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("reject traversal in compose file and entries", func(t *testing.T) {
+		drv, host, ref, ident := composeTestFixture()
+		host.dirs["/opt/stackpier/workloads/demo/state"] = 0o700
+		host.dirs["/opt/stackpier/workloads/demo/project"] = 0o755
+		idBytes, _ := json.Marshal(ident)
+		host.files["/opt/stackpier/workloads/demo/state/identity.json"] = idBytes
+
+		if _, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "sync",
+			Identity: ident,
+			Manifest: &RemoteVersion{ID: ident.ID, Task: "t1", TemplateID: ident.TemplateID, Version: 1, Entries: []artifact.Entry{{Path: "../escape", Type: "file", SHA: sha256Hex([]byte("x"))}}},
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		}); err == nil {
+			t.Fatal("expected traversal entry to be rejected")
+		}
+
+		if _, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "publish",
+			Identity: ident,
+			Desired:  "running",
+			Release:  &Release{ID: ident.ID, Task: "t1", Version: 1, Revision: 1},
+			Compose:  &ComposeCommand{File: "../../etc/compose.yaml"},
+		}); err == nil {
+			t.Fatal("expected traversal compose_file to be rejected")
+		}
+	})
+
+	t.Run("reject symlink and writable ancestor", func(t *testing.T) {
+		drv, host, ref, ident := composeTestFixture()
+		host.symlinks["/opt/stackpier/workloads/demo"] = true
+		if _, err := drv.Project(ctx, ref, ProjectCommand{Op: "inspect", Identity: ident, Compose: &ComposeCommand{File: "compose.yaml"}}); err == nil {
+			t.Fatal("expected symlink workload dir to be rejected")
+		}
+		delete(host.symlinks, "/opt/stackpier/workloads/demo")
+		host.dirs["/opt/stackpier"] = 0o777
+		if _, err := drv.Project(ctx, ref, ProjectCommand{Op: "inspect", Identity: ident, Compose: &ComposeCommand{File: "compose.yaml"}}); err == nil {
+			t.Fatal("expected group/other writable ancestor to be rejected")
+		}
+	})
+
+	t.Run("M7 restore receipt transitions", func(t *testing.T) {
+		drv, host, ref, ident := composeTestFixture()
+		stage := "/tmp/stackpier-stage-r1"
+		host.dirs[stage] = 0o700
+		composeBytes := []byte("services:\n  api:\n    image: example:v1\n")
+		composeSHA := sha256Hex(composeBytes)
+		_ = host.Upload(ctx, ref.Target, path.Join(stage, composeSHA), bytes.NewReader(composeBytes))
+
+		_, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "sync",
+			Identity: ident,
+			Stage:    stage,
+			Manifest: &RemoteVersion{ID: ident.ID, Task: "tr1", TemplateID: ident.TemplateID, Version: 1, Entries: []artifact.Entry{{Path: "compose.yaml", Type: "file", SHA: composeSHA, Mode: 0o644}}},
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		})
+		if err != nil {
+			t.Fatalf("sync failed: %v", err)
+		}
+
+		binding := RestoreBinding{ID: "11111111-1111-1111-1111-111111111111", BackupID: "bk-1", Version: 1, Revision: 1, Task: "tr1", ManifestDigest: strings.Repeat("a", 64), RestoreMode: "script"}
+		receiptBytes, _ := json.Marshal(RestoreReceipt{RestoreBinding: binding, Identity: ident, Phase: "restored"})
+		host.files["/opt/stackpier/workloads/demo/state/restore.json"] = receiptBytes
+
+		host.psOutput = `[{"ID":"c1","Name":"demo-api-1","Service":"api","State":"exited","ExitCode":0}]`
+		pub, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "publish",
+			Identity: ident,
+			Env:      "",
+			Desired:  "stopped",
+			Release:  &Release{ID: ident.ID, Task: "tr1", Version: 1, Revision: 1},
+			Restore:  &RestoreCommand{RestoreBinding: binding},
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		})
+		if err != nil {
+			t.Fatalf("restore publish failed: %v", err)
+		}
+		if pub.Restore == nil || pub.Restore.Phase != "consumed" || !pub.Restore.AwaitingStart {
+			t.Fatalf("unexpected restore receipt after stopped publish: %+v", pub.Restore)
+		}
+
+		host.psOutput = `[{"ID":"c1","Name":"demo-api-1","Service":"api","State":"running","ExitCode":0}]`
+		started, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "start",
+			Identity: ident,
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		})
+		if err != nil {
+			t.Fatalf("restore start failed: %v", err)
+		}
+		if started.Restore == nil || started.Restore.AwaitingStart {
+			t.Fatalf("expected AwaitingStart cleared after start: %+v", started.Restore)
+		}
+
+		// restore_reconcile finishes publish_intent when release matches and state is running.
+		intentBytes, _ := json.Marshal(RestoreReceipt{RestoreBinding: binding, Identity: ident, Phase: "publish_intent"})
+		host.files["/opt/stackpier/workloads/demo/state/restore.json"] = intentBytes
+		reconciled, err := drv.Project(ctx, ref, ProjectCommand{
+			Op:       "restore_reconcile",
+			Identity: ident,
+			Compose:  &ComposeCommand{File: "compose.yaml"},
+		})
+		if err != nil {
+			t.Fatalf("restore_reconcile failed: %v", err)
+		}
+		if reconciled.Restore == nil || reconciled.Restore.Phase != "consumed" {
+			t.Fatalf("expected publish_intent reconciled to consumed: %+v", reconciled.Restore)
+		}
+	})
+}

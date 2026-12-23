@@ -2,7 +2,6 @@ package driver
 
 import (
 	"context"
-	_ "embed"
 	"errors"
 	"io"
 	"path"
@@ -10,12 +9,6 @@ import (
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
 )
-
-//go:embed project_remote.py
-var projectScript string
-
-//go:embed project_restore.py
-var projectRestoreScript string
 
 type ProjectIdentity struct {
 	RestoreID       string `json:"-"`
