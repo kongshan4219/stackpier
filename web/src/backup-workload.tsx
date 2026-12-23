@@ -65,6 +65,9 @@ function ConfigSummary({ cfg, approval }: { cfg?: TemplateBackupConfig; approval
     {approval?.status === "stale" && !!approval.reasons?.length && <p className="project-warning">
       需要重审：{approval.reasons.map(describe).join("、")}
     </p>}
+    {approval?.status === "unavailable" && !!approval.reasons?.length && <p className="project-warning">
+      不可用原因：{approval.reasons.map(describe).join("、")}
+    </p>}
     {cfg && <>
       <p>执行用户 {cfg.run_as || "root"} · {cfg.container_access ? "允许访问容器" : "不访问容器"} · {cfg.requires_running ? "要求运行中" : "无需运行"}</p>
       {!!cfg.env_names?.length && <p>透传环境变量　{cfg.env_names.join("、")}</p>}
@@ -131,6 +134,9 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
       <p>当前查看版本 <strong>{version}</strong> · 模板根目录存在 <code>backup.sh</code> 即支持备份，可选 <code>restore.sh</code> 支持脚本恢复。</p>
       <ErrorNotice error={query.error?.cause ?? saveError} />
       {query.pending && !view && <p role="status">正在读取备份配置…</p>}
+      {!query.pending && !view && !!query.error && <div className="resources-actions">
+        <button type="button" className="button" onClick={query.reload}>重新读取</button>
+      </div>}
       {view && <>
         <section className="project-progress backup-stack">
           <div className="resources-toolbar">

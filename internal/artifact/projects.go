@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -38,9 +39,27 @@ type Projects struct {
 	mu            sync.Mutex
 	busy          map[string]bool
 	blocked       map[string]string
-	ctx           context.Context
-	cancel        context.CancelFunc
-	wg            sync.WaitGroup
+	ctx               context.Context
+	cancel            context.CancelFunc
+	wg                sync.WaitGroup
+	manifestReads     atomic.Int64
+	treeWalks         atomic.Int64
+	snapshotBodyReads atomic.Int64
+}
+
+// ReadStats reports cumulative template read counts for observability and testing.
+type ReadStats struct {
+	ManifestReads     int64
+	TreeWalks         int64
+	SnapshotBodyReads int64
+}
+
+func (p *Projects) ReadStats() ReadStats {
+	return ReadStats{
+		ManifestReads:     p.manifestReads.Load(),
+		TreeWalks:         p.treeWalks.Load(),
+		SnapshotBodyReads: p.snapshotBodyReads.Load(),
+	}
 }
 
 type Project struct {

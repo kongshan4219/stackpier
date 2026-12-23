@@ -5,6 +5,7 @@ import { BackupsPage } from "../../src/backups";
 import { WorkloadsPage } from "../../src/instance-workloads";
 import { ProjectsPage } from "../../src/projects";
 import { describe as describeBackup, mutate, PreviewSummary } from "../../src/backup-common";
+import { TemplateBackupDialog } from "../../src/backup-workload";
 import { mockApi } from "./component-api";
 
 it("区分空备份、尚未审批和审批失效", () => {
@@ -471,4 +472,31 @@ it("实例加入计划预填当前实例，改选另一台机器时清空实例"
   expect(screen.getByLabelText<HTMLSelectElement>("工作负载").value).toBe("one");
   fireEvent.change(screen.getByLabelText("按服务器选择"), { target: { value: "two" } });
   expect(screen.getByLabelText<HTMLSelectElement>("工作负载").value).toBe("");
+});
+
+it("模板备份配置面板展示不可用原因，并在读取失败时结束加载状态", async () => {
+  const unavailableApi = mockApi(path => {
+    if (path === "/project-templates/tpl-1/backup-config") {
+      return {
+        config: sampleConfig,
+        limits: { max_item_bytes: 1073741824, max_entries: 1000, export_timeout_sec: 3600, fetch_concurrency: 2 },
+        versions: [
+          { template_id: "tpl-1", template_version: 2, status: "unavailable", has_backup_script: false, has_restore_script: false, reasons: ["manifest_digest_mismatch"] },
+        ],
+      };
+    }
+    return {};
+  });
+  const { unmount } = render(<TemplateBackupDialog api={unavailableApi} refresh={0} selectedId="tpl-1" version={2} close={() => {}} />);
+  await screen.findByText(/不可用原因：版本清单摘要与索引不一致/);
+  expect(screen.queryByText("正在读取备份配置…")).toBeNull();
+  unmount();
+
+  const failingApi = mockApi(() => {
+    throw new ApiError(500, "INTERNAL_ERROR", "读取失败");
+  });
+  render(<TemplateBackupDialog api={failingApi} refresh={0} selectedId="tpl-1" version={2} close={() => {}} />);
+  await screen.findByText(/读取失败/);
+  expect(screen.queryByText("正在读取备份配置…")).toBeNull();
+  expect(screen.getByRole("button", { name: "重新读取" })).toBeTruthy();
 });
