@@ -540,3 +540,188 @@ func TestAckBackupCleanupIdempotentAndResetsUnit(t *testing.T) {
 		t.Fatalf("expected idempotent cleanup success, got %v", err)
 	}
 }
+
+func TestBackupPreflightRequiresRunningAndTimerExclusion(t *testing.T) {
+	type unitState struct {
+		active       string
+		fragmentPath string
+	}
+	const (
+		svcName  = "stackpier-demo.service"
+		svcPath  = "/etc/systemd/system/stackpier-demo.service"
+		tmrName  = "stackpier-demo.timer"
+		tmrPath  = "/etc/systemd/system/stackpier-demo.timer"
+		altSvc   = "/usr/lib/systemd/system/stackpier-demo.service"
+		altRunSv = "/run/systemd/system/stackpier-demo.service"
+		altTmr   = "/usr/lib/systemd/system/stackpier-demo.timer"
+	)
+
+	cases := []struct {
+		name            string
+		workloadType    string
+		requiresRunning bool
+		units           map[string]unitState
+		wantStatus      string
+		wantReason      string
+		wantErrContains string
+		wantLaunch      bool
+	}{
+		{
+			name:            "service_requires_running_active",
+			workloadType:    "systemd_service",
+			requiresRunning: true,
+			units: map[string]unitState{
+				svcName: {active: "active", fragmentPath: svcPath},
+			},
+			wantStatus: "running",
+			wantLaunch: true,
+		},
+		{
+			name:            "timer_requires_running_active",
+			workloadType:    "systemd_timer",
+			requiresRunning: true,
+			units: map[string]unitState{
+				svcName: {active: "inactive", fragmentPath: svcPath},
+				tmrName: {active: "active", fragmentPath: tmrPath},
+			},
+			wantStatus: "running",
+			wantLaunch: true,
+		},
+		{
+			name:            "service_requires_running_stopped",
+			workloadType:    "systemd_service",
+			requiresRunning: true,
+			units: map[string]unitState{
+				svcName: {active: "inactive", fragmentPath: svcPath},
+			},
+			wantStatus: "not_started",
+			wantReason: "workload_not_running",
+		},
+		{
+			name:            "timer_requires_running_stopped",
+			workloadType:    "systemd_timer",
+			requiresRunning: true,
+			units: map[string]unitState{
+				svcName: {active: "inactive", fragmentPath: svcPath},
+				tmrName: {active: "inactive", fragmentPath: tmrPath},
+			},
+			wantStatus: "not_started",
+			wantReason: "workload_not_running",
+		},
+		{
+			name:            "timer_exclusion_service_active",
+			workloadType:    "systemd_timer",
+			requiresRunning: false,
+			units: map[string]unitState{
+				svcName: {active: "active", fragmentPath: svcPath},
+				tmrName: {active: "active", fragmentPath: tmrPath},
+			},
+			wantStatus: "not_started",
+			wantReason: "timer_running",
+		},
+		{
+			name:            "timer_exclusion_service_stopped",
+			workloadType:    "systemd_timer",
+			requiresRunning: false,
+			units: map[string]unitState{
+				svcName: {active: "inactive", fragmentPath: svcPath},
+				tmrName: {active: "active", fragmentPath: tmrPath},
+			},
+			wantStatus: "running",
+			wantLaunch: true,
+		},
+		{
+			name:            "service_fragment_path_mismatch",
+			workloadType:    "systemd_service",
+			requiresRunning: true,
+			units: map[string]unitState{
+				svcName: {active: "active", fragmentPath: altSvc},
+			},
+			wantErrContains: "unit_identity",
+		},
+		{
+			name:            "timer_fragment_path_mismatch",
+			workloadType:    "systemd_timer",
+			requiresRunning: true,
+			units: map[string]unitState{
+				svcName: {active: "inactive", fragmentPath: svcPath},
+				tmrName: {active: "active", fragmentPath: altTmr},
+			},
+			wantErrContains: "unit_identity",
+		},
+		{
+			name:            "timer_service_fragment_path_mismatch",
+			workloadType:    "systemd_timer",
+			requiresRunning: false,
+			units: map[string]unitState{
+				svcName: {active: "inactive", fragmentPath: altRunSv},
+				tmrName: {active: "active", fragmentPath: tmrPath},
+			},
+			wantErrContains: "unit_identity",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ref, req := sampleBackupFixture()
+			req.Identity.Type = tc.workloadType
+			req.RequiresRunning = tc.requiresRunning
+			base := makeBackupFakeHandler(req, "", "", nil, 0)
+
+			fake := &fakeBackupExecutor{handle: func(cmd string) (remote.CommandResult, error) {
+				norm := strings.ReplaceAll(cmd, `'\''`, `'`)
+				if strings.Contains(norm, "echo LINK") && (strings.Contains(norm, svcName) || strings.Contains(norm, tmrName)) {
+					if strings.Contains(norm, "p='"+svcPath+"'\n") || strings.Contains(norm, "p='"+tmrPath+"'\n") {
+						return remote.CommandResult{Stdout: "FILE\n"}, nil
+					}
+					return remote.CommandResult{Stdout: "NONE\n"}, nil
+				}
+				if strings.Contains(norm, "systemctl show --all -p Id,LoadState,ActiveState,FragmentPath,UnitFileState,DropInPaths,NeedDaemonReload") {
+					var unitName string
+					switch {
+					case strings.Contains(norm, "'"+tmrName+"'"):
+						unitName = tmrName
+					case strings.Contains(norm, "'"+svcName+"'"):
+						unitName = svcName
+					}
+					st, ok := tc.units[unitName]
+					if !ok {
+						return remote.CommandResult{
+							Stdout: "Id=" + unitName + "\nLoadState=not-found\nActiveState=inactive\nFragmentPath=\nUnitFileState=\nDropInPaths=\nNeedDaemonReload=no\n",
+						}, nil
+					}
+					return remote.CommandResult{
+						Stdout: "Id=" + unitName + "\nLoadState=loaded\nActiveState=" + st.active + "\nFragmentPath=" + st.fragmentPath + "\nUnitFileState=enabled\nDropInPaths=\nNeedDaemonReload=no\n",
+					}, nil
+				}
+				return base(cmd)
+			}}
+
+			res, err := NewSystemdDriver(fake, nil).StartBackupExport(context.Background(), ref, req)
+			var sawLaunch bool
+			for _, c := range fake.allCmds() {
+				if strings.Contains(c, "systemd-run --unit=") {
+					sawLaunch = true
+				}
+			}
+			if tc.wantErrContains != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrContains) {
+					t.Fatalf("got err=%v (res=%+v), want error containing %q", err, res, tc.wantErrContains)
+				}
+				if sawLaunch {
+					t.Fatalf("must not launch systemd-run on error %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected err=%v", err)
+			}
+			if res.Status != tc.wantStatus || res.Reason != tc.wantReason {
+				t.Fatalf("got status=%q reason=%q, want status=%q reason=%q", res.Status, res.Reason, tc.wantStatus, tc.wantReason)
+			}
+			if sawLaunch != tc.wantLaunch {
+				t.Fatalf("sawLaunch=%v, want %v", sawLaunch, tc.wantLaunch)
+			}
+		})
+	}
+}

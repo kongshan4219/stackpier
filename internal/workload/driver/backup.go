@@ -706,7 +706,7 @@ func (r *systemdProjectRunner) backupPreflight(ctx context.Context, root string,
 
 	// Enforce requires_running and timer mutual exclusion.
 	if req.Identity.Type == "systemd_timer" {
-		svcUnit := "stackpier-" + req.Identity.Slug + ".service"
+		svcUnit := ManagedUnitPath(req.Identity.Slug)
 		state, _, err := r.systemctlStatus(ctx, svcUnit)
 		if err != nil {
 			return "", err
@@ -744,9 +744,9 @@ func (r *systemdProjectRunner) backupWorkloadRunning(ctx context.Context, id Pro
 		}
 		return res.ExitCode == 0 && strings.TrimSpace(res.Stdout) != "", nil
 	}
-	unit := "stackpier-" + id.Slug + ".service"
+	unit := ManagedUnitPath(id.Slug)
 	if id.Type == "systemd_timer" {
-		unit = "stackpier-" + id.Slug + ".timer"
+		unit = ManagedTimerUnitPath(id.Slug)
 	}
 	state, _, err := r.systemctlStatus(ctx, unit)
 	if err != nil {
