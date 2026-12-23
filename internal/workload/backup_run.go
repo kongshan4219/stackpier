@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/task"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
@@ -508,7 +509,7 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		DataAt:           &a.evidence.SealedAt,
 		StartedAt:        &a.evidence.StartedAt,
 	}
-	saved, err := a.o.library.SaveFromArchive(ctx, record, a.evidence.ArchiveSHA, a.evidence.ArchiveSize, p.source.MaxBytes, func(w io.Writer) error {
+	saved, err := a.o.library.SaveFromArchive(ctx, record, a.evidence.ArchiveSHA, a.evidence.ArchiveSize, a.evidence.UncompressedSize, p.source.MaxBytes, func(w io.Writer) error {
 		return a.o.systemd.FetchBackupArchive(ctx, p.ref, a.fetchRequest(), w, idle, func(delta int64) {
 			_, _ = a.o.workloads.db.ExecContext(ctx, "UPDATE backup_attempts SET bytes_done=min(bytes_total,bytes_done+?) WHERE id=?", delta, a.Run.AttemptID)
 		})
@@ -522,6 +523,14 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		return a.ackFailure(ctx)
 	}
 	if err != nil {
+		var app *apperr.AppError
+		if errors.As(err, &app) {
+			if details, ok := app.Details.(map[string]any); ok && details["reason"] == "insufficient_space" {
+				// Preserve the fetching stage and retained remote archive while
+				// surfacing the actual retryable storage failure in task details.
+				a.reason = "insufficient_space"
+			}
+		}
 		return err
 	}
 	return a.ack(ctx, saved.ID)

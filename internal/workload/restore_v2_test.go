@@ -102,7 +102,7 @@ func TestRestoreV2DraftBindingValidation(t *testing.T) {
 		AttemptID: uuid.NewString(), BatchID: uuid.NewString(),
 		WorkloadID: env.wlID, ServerID: env.srvID, TemplateID: tplID,
 		Version: ver, DeployedRevision: 1,
-	}, archiveSHA, int64(len(archiveData)), 1<<20, func(w io.Writer) error {
+	}, archiveSHA, int64(len(archiveData)), int64(len("payload")), 1<<20, func(w io.Writer) error {
 		_, err := w.Write(archiveData)
 		return err
 	})
@@ -194,7 +194,7 @@ func TestRestoreV2FourStepStopsBeforePublishOnFailure(t *testing.T) {
 		AttemptID: uuid.NewString(), BatchID: uuid.NewString(),
 		WorkloadID: env.wlID, ServerID: env.srvID, TemplateID: tplID,
 		Version: ver, DeployedRevision: 1,
-	}, archiveSHA, int64(len(archiveData)), 1<<20, func(w io.Writer) error {
+	}, archiveSHA, int64(len(archiveData)), int64(len("payload")), 1<<20, func(w io.Writer) error {
 		_, err := w.Write(archiveData)
 		return err
 	})

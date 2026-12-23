@@ -64,7 +64,7 @@ func normalizeTarPath(raw string) (string, bool) {
 // unpacking into payload/ (blocking traversal, absolute paths, symlinks, hard
 // links, devices/FIFOs/sockets, empty archives, entry-count overflow, and
 // decompression bombs), removes the temporary tarball, and seals the record.
-func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchiveSHA string, expectedArchiveSize, maxBytes int64, fetch func(io.Writer) error) (*Record, error) {
+func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchiveSHA string, expectedArchiveSize, expectedUncompressedSize, maxBytes int64, fetch func(io.Writer) error) (*Record, error) {
 	if err := l.ensureActiveV2(ctx); err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 	if !libraryUUID(r.AttemptID) || !libraryUUID(r.BatchID) || !libraryUUID(r.TemplateID) || !libraryUUID(r.WorkloadID) || !libraryUUID(r.ServerID) || r.PlanID != "" && !libraryUUID(r.PlanID) || r.Version < 1 {
 		return nil, invalidLibrary("source")
 	}
-	if _, err := hex.DecodeString(expectedArchiveSHA); err != nil || len(expectedArchiveSHA) != 64 || strings.ToLower(expectedArchiveSHA) != expectedArchiveSHA || expectedArchiveSize <= 0 {
+	if _, err := hex.DecodeString(expectedArchiveSHA); err != nil || len(expectedArchiveSHA) != 64 || strings.ToLower(expectedArchiveSHA) != expectedArchiveSHA || expectedArchiveSize <= 0 || expectedUncompressedSize < 0 {
 		return nil, invalidLibrary("archive")
 	}
 	limits := l.effectiveLimits()
@@ -82,7 +82,7 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 	if maxBytes > 0 && (effectiveMax == 0 || maxBytes < effectiveMax) {
 		effectiveMax = maxBytes
 	}
-	if expectedArchiveSize > effectiveMax {
+	if expectedArchiveSize > effectiveMax || expectedUncompressedSize > effectiveMax {
 		return nil, archiveReasonErr(413, apperr.CodePayloadTooLarge, "备份归档体积超过限制", "size_limit")
 	}
 	r.SourceKind, r.SourceVerified, r.ArchiveDigest = "workload", true, expectedArchiveSHA
@@ -101,7 +101,7 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 		}
 		defer rd.Close()
 		saved := rd.Record
-		if r.BatchID != saved.BatchID || r.PlanID != saved.PlanID || r.WorkloadID != saved.WorkloadID ||
+		if saved.SizeBytes != expectedUncompressedSize || r.BatchID != saved.BatchID || r.PlanID != saved.PlanID || r.WorkloadID != saved.WorkloadID ||
 			r.ServerID != saved.ServerID || r.TemplateID != saved.TemplateID || r.DeployedRevision != saved.DeployedRevision ||
 			r.Version != saved.Version || saved.ArchiveDigest != expectedArchiveSHA {
 			return nil, conflictLibrary("request_mismatch")
@@ -127,11 +127,19 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 	_ = removePrivateTree(dir, "payload")
 	_ = os.Remove(filepath.Join(dir, ".archive.tar.gz"))
 
-	reserve, err := l.reserve(l.primary, expectedArchiveSize, false)
+	// The compressed archive and expanded payload coexist on disk during
+	// extraction. Reserve each independently, using the sealed receipt's
+	// uncompressed byte count rather than the gzip length.
+	archiveReserve, err := l.reserve(l.primary, expectedArchiveSize, false)
 	if err != nil {
 		return nil, err
 	}
-	defer reserve.release()
+	defer archiveReserve.release()
+	payloadReserve, err := l.reserve(l.primary, expectedUncompressedSize, false)
+	if err != nil {
+		return nil, err
+	}
+	defer payloadReserve.release()
 
 	archivePath := filepath.Join(dir, ".archive.tar.gz")
 	tmpFile, err := os.OpenFile(archivePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -142,7 +150,7 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 	var written int64
 	limitedWriter := &boundedHashWriter{
 		w:     io.MultiWriter(tmpFile, hasher),
-		limit: effectiveMax,
+		limit: expectedArchiveSize,
 		n:     &written,
 	}
 	fetchErr := fetch(limitedWriter)
@@ -160,7 +168,10 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 		return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档摘要或长度不匹配", "unsafe_entry")
 	}
 
-	entries, err := extractVerifiedTarGz(ctx, archivePath, dir, effectiveMax, limits.MaxEntries, reserve.take)
+	// The completed archive's bytes are now accounted for by filesystem free
+	// space; release its outstanding reservation before writing the payload.
+	archiveReserve.release()
+	entries, err := extractVerifiedTarGz(ctx, archivePath, dir, effectiveMax, expectedUncompressedSize, limits.MaxEntries, payloadReserve.take)
 	_ = os.Remove(archivePath)
 	if err != nil {
 		_ = removePrivateTree(dir, "payload")
@@ -184,7 +195,7 @@ func (b *boundedHashWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, maxBytes int64, maxEntries int, take func(int64) error) ([]Entry, error) {
+func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, maxBytes, expectedUncompressedSize int64, maxEntries int, take func(int64) error) ([]Entry, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
@@ -252,6 +263,11 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 			if hdr.Size < 0 || hdr.Size > maxBytes-totalBytes {
 				return nil, archiveReasonErr(413, apperr.CodePayloadTooLarge, "备份解压体积超过限制", "size_limit")
 			}
+			if hdr.Size > expectedUncompressedSize-totalBytes {
+				// An inconsistent receipt must remain retryable and never authorize
+				// remote cleanup, even when the compressed digest is correct.
+				return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档解压长度与回执不匹配", "unsafe_entry")
+			}
 			parentDir, err := makePrivateDir(stageDir, path.Dir("payload/"+rel))
 			if err != nil {
 				return nil, err
@@ -309,6 +325,9 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 
 	if len(entries) == 0 {
 		return nil, archiveRejection{incompatibleLibrary("empty_backup")}
+	}
+	if totalBytes != expectedUncompressedSize {
+		return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档解压长度与回执不匹配", "unsafe_entry")
 	}
 	return entries, nil
 }
