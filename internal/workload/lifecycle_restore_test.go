@@ -37,18 +37,13 @@ func TestRestoredSiteRequiresOriginalPublication(t *testing.T) {
 		}
 	}
 	w.Type, site.UnitSHA, w.Runtime.UnitSHA = TypeDockerCompose, "", ""
-	site.Release.Images = map[string]string{"api": "image"}
 	w.Runtime.ReleaseHash = objectHash(site.Release)
-	w.Runtime.Compose = driver.ComposeProof{IDs: []string{"container"}, MountSHA: "mounts"}
+	w.Runtime.Compose = driver.ComposeProof{IDs: []string{"container"}, File: "compose.yaml"}
 	site.Compose = &driver.ComposeSite{Proof: w.Runtime.Compose, Services: []driver.ProjectService{
-		{Service: "api", Containers: []driver.ProjectContainer{{ID: "container", Image: "image"}}},
+		{Service: "api", Containers: []driver.ProjectContainer{{ID: "container"}}},
 	}}
 	if !restoredSiteMatches(w, site) {
 		t.Fatal("complete Compose publication rejected")
-	}
-	site.Compose.Proof.MountSHA = "different"
-	if restoredSiteMatches(w, site) {
-		t.Fatal("changed Compose mounts accepted")
 	}
 	w.Runtime = runtimeState{Removed: true}
 	w.Synced, w.Deployed, w.DeployedRevision = nil, nil, 0

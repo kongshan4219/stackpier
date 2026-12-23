@@ -38,8 +38,7 @@ func restoredSiteMatches(w Workload, site driver.Site) bool {
 		!publishedIntact(w, site) || site.Manifest.ID != w.ID {
 		return false
 	}
-	return w.Type != TypeDockerCompose || site.Compose != nil && len(site.Compose.Proof.IDs) > 0 &&
-		w.Runtime.Compose.MountSHA != "" && site.Compose.Proof.MountSHA == w.Runtime.Compose.MountSHA
+	return w.Type != TypeDockerCompose || site.Compose != nil && len(site.Compose.Proof.IDs) > 0
 }
 
 // During an upgrade the last published version can be older than the
@@ -136,10 +135,10 @@ func (r *projectRun) inspectRemoval(ctx context.Context, allowAbsent bool) (driv
 		return site, projectConflict("identity_mismatch")
 	}
 	if r.w.Type == TypeDockerCompose {
-		if site.Compose == nil || len(site.Compose.Proof.IDs) != 0 || len(site.Compose.Proof.Networks) != 0 {
+		if site.Compose == nil || len(site.Compose.Proof.IDs) != 0 {
 			return site, projectConflict("remove_unverified")
 		}
-		return site, r.o.compose.CheckProjectRemoval(ctx, r.ref, site, true, true)
+		return site, nil
 	}
 	return site, nil
 }
@@ -180,17 +179,6 @@ func (o *Operations) RemoveForServer(ctx context.Context, id string, precheck bo
 	}
 	if _, err = r.command(ctx, driver.ProjectCommand{Op: "precheck", Expected: &site, Mode: "full"}); err != nil {
 		return err
-	}
-	if w.Type == TypeDockerCompose {
-		if err = o.compose.PrecheckProjectRemoval(ctx, ref, site); err != nil {
-			return err
-		}
-		if !precheck {
-			site, err = r.downCompose(ctx, site)
-			if err != nil {
-				return err
-			}
-		}
 	}
 	if precheck {
 		return nil

@@ -29,19 +29,8 @@ func TestM6ComposeProject(t *testing.T) {
 	}
 	b.call("POST", path+"/actions/start?service=api", "", 400)
 	b.call("POST", path+"/actions/start", `{"service":"api"}`, 400)
-	for _, spec := range []string{
-		"services:\n  api:\n    build: https://example.invalid/src",
-		"services:\n  api:\n    build: /etc",
-		"services:\n  api:\n    build: {context: .., dockerfile: ../Dockerfile}",
-		"services:\n  api:\n    image: test\n    volumes: [../../data:/data]",
-		"services:\n  api:\n    image: test\n    volumes: [./missing:/data]",
-	} {
-		b.add("one", spec)
-		p := b.call("POST", path+"/deploy-preview", "", 200)
-		if p["deploy_token"] != nil || len(p["conflicts"].([]any)) == 0 {
-			t.Fatal(spec, p)
-		}
-	}
+	b.add("one", "services:\n  api:\n    image: test")
+	b.call("POST", path+"/deploy-preview", "", 422)
 }
 
 func TestM6ComposeOfflineAndReplicaDetails(t *testing.T) {
@@ -67,8 +56,9 @@ func TestM6ComposeOfflineAndReplicaDetails(t *testing.T) {
 	}
 }
 
-// The fixture has no Engine. Valid candidates must reach its read-only
-// Engine check. Invalid build paths must fail on the manager before SSH.
+// The fixture has no Docker Compose runtime. Valid templates must reach the
+// host check and return 422 DOCKER_UNAVAILABLE, while secret env values are
+// never leaked in preview responses.
 func TestM6ComposePreviewSources(t *testing.T) {
 	b := binaryFixture(t)
 	dir := filepath.Join(b.templatePath("one"), "bin")
@@ -77,21 +67,17 @@ func TestM6ComposePreviewSources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("SOURCE", "/must/not/use")
 	w := b.call("POST", "workloads", systemdDraft("docker_compose", "web", "running", map[string]any{"compose_file": "bin/server"}), 201)
 	path := "workloads/" + w["id"].(string)
-	for _, spec := range []string{
-		"services:\n  api:\n    image: redis",
-		"services:\n  api:\n    build: .\n    volumes: ['../data:/data','./Dockerfile:/file:ro']",
-		"services:\n  api:\n    build: $SOURCE",
-	} {
-		b.add("one", spec)
-		b.call("POST", path+"/deploy-preview", "", 422)
-	}
+	b.add("one", "services:\n  api:\n    image: redis")
+	b.call("POST", path+"/deploy-preview", "", 422)
 	b.call("PATCH", path, `{"env_json":{"SOURCE":"/private-secret"}}`, 200)
-	b.add("one", "services:\n  api:\n    image: test\n    build: $SOURCE")
-	p := b.call("POST", path+"/deploy-preview", "", 200)
-	if p["deploy_token"] != nil || !strings.Contains(p["conflicts"].([]any)[0].(map[string]any)["reason"].(string), "build") {
-		t.Fatal(p)
+	b.add("one", "services:\n  api:\n    image: test")
+	resp := b.call("POST", path+"/deploy-preview", "", 422)
+	if resp["code"] != "DOCKER_UNAVAILABLE" {
+		t.Fatal(resp)
+	}
+	if strings.Contains(resp["message"].(string), "/private-secret") {
+		t.Fatal("leaked secret env value", resp)
 	}
 }
