@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/kongshan4219/stackpier/internal/artifact"
 )
 
 const composeLogsMaxBytes = 524288
@@ -386,6 +388,62 @@ func (r *systemdProjectRunner) composePS(ctx context.Context, slug, composeFile 
 	return services, ComposeProof{File: composeFile, Services: svcNames, IDs: ids}, unitState, nil
 }
 
+func (r *systemdProjectRunner) composeInspectBackupScript(ctx context.Context, root string) ([]artifact.Entry, error) {
+	projectDir := path.Join(root, "project")
+	scriptPath := path.Join(projectDir, backupScriptFilename)
+	script := fmt.Sprintf(`proj=%s
+p=%s
+if [ -L "$proj" ]; then echo LINK; exit 0; fi
+if [ ! -d "$proj" ]; then echo NONE; exit 0; fi
+if [ -L "$p" ]; then echo LINK; exit 0; fi
+if [ ! -e "$p" ]; then echo NONE; exit 0; fi
+if [ -d "$p" ]; then echo DIR; exit 0; fi
+if [ ! -f "$p" ]; then echo OTHER; exit 0; fi
+meta=$(stat -c '%%h|%%a' -- "$p") || exit 1
+nlink=${meta%%%%|*}
+mode=${meta#*|}
+if [ "$nlink" != "1" ]; then echo OTHER; exit 0; fi
+sum=$(sha256sum -- "$p") || exit 1
+printf 'FILE|%%s|%%s\n' "$mode" "$sum"`, ShellQuote(projectDir), ShellQuote(scriptPath))
+	res, err := r.execPrivSh(ctx, script)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 {
+		if isPermissionDeniedOutput(res.Stdout + "\n" + res.Stderr) {
+			return nil, &projectRefused{reason: "permission_denied"}
+		}
+		return nil, &projectRefused{reason: "remote_verification_failed", path: backupScriptFilename}
+	}
+	line := strings.TrimSpace(res.Stdout)
+	switch line {
+	case "", "NONE":
+		return nil, nil
+	case "LINK":
+		return []artifact.Entry{{Path: backupScriptFilename, Type: "symlink"}}, nil
+	case "DIR":
+		return []artifact.Entry{{Path: backupScriptFilename, Type: "directory"}}, nil
+	case "OTHER":
+		return []artifact.Entry{{Path: backupScriptFilename, Type: "other"}}, nil
+	}
+	if strings.HasPrefix(line, "FILE|") {
+		parts := strings.SplitN(line, "|", 3)
+		if len(parts) != 3 {
+			return nil, &projectRefused{reason: "remote_verification_failed", path: backupScriptFilename}
+		}
+		modeVal, err := strconv.ParseUint(parts[1], 8, 32)
+		if err != nil {
+			return nil, &projectRefused{reason: "remote_verification_failed", path: backupScriptFilename}
+		}
+		fields := strings.Fields(parts[2])
+		if len(fields) == 0 || !reHexSHA256.MatchString(fields[0]) {
+			return nil, &projectRefused{reason: "remote_verification_failed", path: backupScriptFilename}
+		}
+		return []artifact.Entry{{Path: backupScriptFilename, Type: "file", Mode: uint32(modeVal & 0o777), SHA: fields[0]}}, nil
+	}
+	return nil, &projectRefused{reason: "remote_verification_failed", path: backupScriptFilename}
+}
+
 func (r *systemdProjectRunner) composeInspect(ctx context.Context, root, slug string, c ProjectCommand, composeFile string) (Site, error) {
 	exists, err := r.verifyComposeIdentity(ctx, root, c.Identity)
 	if err != nil {
@@ -394,6 +452,7 @@ func (r *systemdProjectRunner) composeInspect(ctx context.Context, root, slug st
 	var manifest *RemoteVersion
 	var release *Release
 	var receipt *RestoreReceipt
+	var entries []artifact.Entry
 	envSHA := ""
 	if exists {
 		stateDir := path.Join(root, "state")
@@ -420,6 +479,10 @@ func (r *systemdProjectRunner) composeInspect(ctx context.Context, root, slug st
 				return Site{}, err
 			}
 		}
+		entries, err = r.composeInspectBackupScript(ctx, root)
+		if err != nil {
+			return Site{}, err
+		}
 	}
 	services, proof, unitState, err := r.composePS(ctx, slug, composeFile)
 	if err != nil {
@@ -427,6 +490,7 @@ func (r *systemdProjectRunner) composeInspect(ctx context.Context, root, slug st
 	}
 	return Site{
 		Exists:       exists,
+		Entries:      entries,
 		Manifest:     manifest,
 		Release:      release,
 		Restore:      receipt,

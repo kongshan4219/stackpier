@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,6 +48,8 @@ func testExtractScript(cmd string) string {
 // DuplexExecutor or Python.
 type composeTestHost struct {
 	files        map[string][]byte
+	fileModes    map[string]uint32
+	fileLinks    map[string]int
 	dirs         map[string]uint32
 	dirUID       map[string]int
 	symlinks     map[string]bool
@@ -68,7 +71,9 @@ type composeTestHost struct {
 
 func newComposeTestHost() *composeTestHost {
 	return &composeTestHost{
-		files: map[string][]byte{},
+		files:     map[string][]byte{},
+		fileModes: map[string]uint32{},
+		fileLinks: map[string]int{},
 		dirs: map[string]uint32{
 			"/":              0o755,
 			"/opt":           0o755,
@@ -158,6 +163,31 @@ func (h *composeTestHost) Exec(_ context.Context, _ remote.Target, cmd string) (
 		}
 		return remote.CommandResult{Stdout: out.String()}, nil
 	}
+	if strings.HasPrefix(script, "proj=") && strings.Contains(script, "stat -c '%h|%a'") {
+		args := testUnquoteArgs(script)
+		proj := path.Clean(args[0])
+		p := path.Clean(args[1])
+		switch {
+		case h.symlinks[proj]:
+			return remote.CommandResult{Stdout: "LINK\n"}, nil
+		case h.dirs[proj] == 0:
+			return remote.CommandResult{Stdout: "NONE\n"}, nil
+		case h.symlinks[p]:
+			return remote.CommandResult{Stdout: "LINK\n"}, nil
+		case h.dirs[p] != 0:
+			return remote.CommandResult{Stdout: "DIR\n"}, nil
+		case h.files[p] == nil:
+			return remote.CommandResult{Stdout: "NONE\n"}, nil
+		case h.fileLinks[p] > 1:
+			return remote.CommandResult{Stdout: "OTHER\n"}, nil
+		default:
+			mode := uint32(0o644)
+			if m, ok := h.fileModes[p]; ok {
+				mode = m
+			}
+			return remote.CommandResult{Stdout: fmt.Sprintf("FILE|%o|%s  %s\n", mode&0o777, sha256Hex(h.files[p]), p)}, nil
+		}
+	}
 	if strings.Contains(script, "if [ -L \"$p\" ]; then echo LINK;") {
 		args := testUnquoteArgs(script)
 		p := path.Clean(args[0])
@@ -229,15 +259,27 @@ func (h *composeTestHost) Exec(_ context.Context, _ remote.Target, cmd string) (
 		}
 		h.ensureParents(path.Dir(dest))
 		h.files[dest] = append([]byte(nil), data...)
+		mode := uint32(0o644)
+		if fields := strings.Fields(script); len(fields) >= 3 {
+			if m, err := strconv.ParseUint(fields[2], 8, 32); err == nil {
+				mode = uint32(m & 0o777)
+			}
+		}
+		h.fileModes[dest] = mode
 		delete(h.files, destTmp)
+		delete(h.fileModes, destTmp)
 		if strings.Contains(clean, "rm -f -- "+ShellQuote(src)+" && ") {
 			delete(h.files, src)
+			delete(h.fileModes, src)
 		}
 		return remote.CommandResult{}, nil
 	}
 	if strings.HasPrefix(script, "rm -f -- ") {
 		args := testUnquoteArgs(script)
-		delete(h.files, path.Clean(args[0]))
+		p := path.Clean(args[0])
+		delete(h.files, p)
+		delete(h.fileModes, p)
+		delete(h.fileLinks, p)
 		return remote.CommandResult{}, nil
 	}
 	if strings.HasPrefix(script, "rmdir -- ") {
@@ -259,6 +301,8 @@ func (h *composeTestHost) Exec(_ context.Context, _ remote.Target, cmd string) (
 		for f := range h.files {
 			if f == p || strings.HasPrefix(f, prefix) {
 				delete(h.files, f)
+				delete(h.fileModes, f)
+				delete(h.fileLinks, f)
 			}
 		}
 		for d := range h.dirs {
@@ -743,4 +787,175 @@ func TestComposeGoPathSafetyAndRestoreReceipt(t *testing.T) {
 			t.Fatalf("expected publish_intent reconciled to consumed: %+v", reconciled.Restore)
 		}
 	})
+}
+
+func TestComposeGoInspectBackupScriptEntries(t *testing.T) {
+	drv, host, ref, ident := composeTestFixture()
+	ctx := context.Background()
+
+	stage := "/tmp/stackpier-stage-bk1"
+	host.dirs[stage] = 0o700
+	composeBytes := []byte("services:\n  api:\n    image: example:v1\n")
+	backupBytes := []byte("#!/bin/sh\necho ok > \"$STACKPIER_BACKUP_DIR/data.txt\"\n")
+	composeSHA, backupSHA := sha256Hex(composeBytes), sha256Hex(backupBytes)
+	_ = host.Upload(ctx, ref.Target, path.Join(stage, composeSHA), bytes.NewReader(composeBytes))
+	_ = host.Upload(ctx, ref.Target, path.Join(stage, backupSHA), bytes.NewReader(backupBytes))
+
+	_, err := drv.Project(ctx, ref, ProjectCommand{
+		Op:       "sync",
+		Identity: ident,
+		Stage:    stage,
+		Manifest: &RemoteVersion{
+			ID: ident.ID, Task: "t1", TemplateID: ident.TemplateID, Version: 1,
+			Entries: []artifact.Entry{
+				{Path: "compose.yaml", Type: "file", SHA: composeSHA, Mode: 0o644},
+				{Path: backupScriptFilename, Type: "file", SHA: backupSHA, Mode: 0o755},
+			},
+		},
+		Compose: &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+
+	projectDir := "/opt/stackpier/workloads/demo/project"
+	backupPath := path.Join(projectDir, backupScriptFilename)
+
+	// 1. Normal file under root.
+	site, err := drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect normal file failed: %v", err)
+	}
+	if len(site.Entries) != 1 {
+		t.Fatalf("got %d entries, want 1: %+v", len(site.Entries), site.Entries)
+	}
+	got := site.Entries[0]
+	want := artifact.Entry{Path: backupScriptFilename, Type: "file", Mode: 0o755, SHA: backupSHA}
+	if got != want {
+		t.Fatalf("got entry %+v, want %+v", got, want)
+	}
+
+	// 2. Normal file under non-root sudo -n.
+	host.cmds = nil
+	sudoRef := ref
+	sudoRef.Target.Username = "ops"
+	sudoRef.Target.UseSudo = true
+	site, err = drv.Project(ctx, sudoRef, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("sudo inspect normal file failed: %v", err)
+	}
+	if len(site.Entries) != 1 || site.Entries[0] != want {
+		t.Fatalf("sudo got entries %+v, want [%+v]", site.Entries, want)
+	}
+	var sawSudoProbe bool
+	for _, cmd := range host.cmds {
+		if strings.Contains(cmd, "sudo -n sh -c ") && strings.Contains(cmd, "stat -c") && strings.Contains(cmd, backupScriptFilename) {
+			sawSudoProbe = true
+		}
+	}
+	if !sawSudoProbe {
+		t.Fatalf("expected sudo -n probe command, got: %v", host.cmds)
+	}
+
+	// 3. Over-permissive mode (0664): inspect succeeds and surfaces mode so M7 rejects with method_changed.
+	host.fileModes[backupPath] = 0o664
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect writable backup.sh failed: %v", err)
+	}
+	if len(site.Entries) != 1 || site.Entries[0].Type != "file" || site.Entries[0].Mode != 0o664 || site.Entries[0].SHA != backupSHA {
+		t.Fatalf("unexpected writable entry: %+v", site.Entries)
+	}
+	if site.Entries[0].Mode&0o022 == 0 {
+		t.Fatalf("expected group/other writable bit set: %o", site.Entries[0].Mode)
+	}
+	host.fileModes[backupPath] = 0o755
+
+	// 4. Symlinked backup.sh.
+	host.symlinks[backupPath] = true
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect symlink backup.sh failed: %v", err)
+	}
+	if len(site.Entries) != 1 || site.Entries[0].Type != "symlink" || site.Entries[0].SHA != "" {
+		t.Fatalf("unexpected symlink entry: %+v", site.Entries)
+	}
+	delete(host.symlinks, backupPath)
+
+	// 5. Symlinked project directory.
+	host.symlinks[projectDir] = true
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect symlink project dir failed: %v", err)
+	}
+	if len(site.Entries) != 1 || site.Entries[0].Type != "symlink" || site.Entries[0].SHA != "" {
+		t.Fatalf("unexpected symlink project dir entry: %+v", site.Entries)
+	}
+	delete(host.symlinks, projectDir)
+
+	// 6. Hardlinked backup.sh (nlink > 1).
+	host.fileLinks[backupPath] = 2
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect hardlinked backup.sh failed: %v", err)
+	}
+	if len(site.Entries) != 1 || site.Entries[0].Type != "other" {
+		t.Fatalf("unexpected hardlink entry: %+v", site.Entries)
+	}
+	delete(host.fileLinks, backupPath)
+
+	// 7. Directory at backup.sh path.
+	origBackup := host.files[backupPath]
+	delete(host.files, backupPath)
+	host.dirs[backupPath] = 0o755
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect directory backup.sh failed: %v", err)
+	}
+	if len(site.Entries) != 1 || site.Entries[0].Type != "directory" {
+		t.Fatalf("unexpected directory entry: %+v", site.Entries)
+	}
+	delete(host.dirs, backupPath)
+
+	// 8. Missing backup.sh.
+	site, err = drv.Project(ctx, ref, ProjectCommand{
+		Op:       "inspect",
+		Identity: ident,
+		Compose:  &ComposeCommand{File: "compose.yaml"},
+	})
+	if err != nil {
+		t.Fatalf("inspect missing backup.sh failed: %v", err)
+	}
+	if len(site.Entries) != 0 {
+		t.Fatalf("expected empty entries for missing backup.sh, got %+v", site.Entries)
+	}
+	host.files[backupPath] = origBackup
 }

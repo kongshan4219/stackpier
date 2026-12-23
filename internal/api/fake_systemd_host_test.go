@@ -183,6 +183,25 @@ func (f *fakeLinuxFS) exec(cmd string) (remote.CommandResult, error) {
 		// checkHost parent symlink check
 		return remote.CommandResult{}, nil
 
+	case strings.HasPrefix(trimmed, "proj=") && strings.Contains(trimmed, "stat -c '%h|%a'"):
+		args := extractQuotedArgs(trimmed)
+		if len(args) < 2 {
+			return remote.CommandResult{ExitCode: 1}, nil
+		}
+		proj, p := path.Clean(args[0]), path.Clean(args[1])
+		if _, ok := f.dirs[proj]; !ok {
+			return remote.CommandResult{Stdout: "NONE\n"}, nil
+		}
+		if _, ok := f.dirs[p]; ok {
+			return remote.CommandResult{Stdout: "DIR\n"}, nil
+		}
+		fl, ok := f.files[p]
+		if !ok {
+			return remote.CommandResult{Stdout: "NONE\n"}, nil
+		}
+		sum := sha256.Sum256(fl.data)
+		return remote.CommandResult{Stdout: fmt.Sprintf("FILE|%o|%s  %s\n", fl.mode&0o777, hex.EncodeToString(sum[:]), p)}, nil
+
 	case strings.HasPrefix(trimmed, "p=") && strings.Contains(trimmed, "echo NONE"):
 		args := extractQuotedArgs(trimmed)
 		if len(args) == 0 {
