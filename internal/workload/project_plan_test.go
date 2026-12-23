@@ -9,26 +9,25 @@ import (
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
 
-func TestRestoreScopeTracksProbedEngineAcrossFirstBinding(t *testing.T) {
-	ref := driver.WorkloadRef{ComposeEngine: &driver.ComposeEngine{}}
-	site := &driver.ComposeSite{Engine: driver.ComposeEngine{ID: "prod", Endpoint: "unix:///run/docker.sock"}}
+func TestRestoreScopeTracksDestinationChanges(t *testing.T) {
+	ref := driver.WorkloadRef{Target: driver.WorkloadRef{}.Target}
+	ref.Target.HostKeyFingerprint = "SHA256:aaa"
+	ref.Target.Username = "root"
 	scope := func() map[string]string {
 		p := newPlan(Workload{})
 		p.Preview.Restore = &restorePreview{}
-		p.Compose = &driver.ComposePlan{}
-		if err := p.destinationScope(ref, site); err != nil {
+		if err := p.destinationScope(ref); err != nil {
 			t.Fatal(err)
 		}
 		return p.Scope
 	}
 	preview := scope()
-	*ref.ComposeEngine = site.Engine
 	if !maps.Equal(preview, scope()) {
-		t.Fatal("first Engine binding invalidated the restore preview")
+		t.Fatal("unchanged restore destination invalidated preview")
 	}
-	site.Engine.ID = "different"
+	ref.Target.Username = "ops"
 	if maps.Equal(preview, scope()) {
-		t.Fatal("Engine replacement did not invalidate the restore preview")
+		t.Fatal("destination user change did not invalidate restore preview")
 	}
 }
 

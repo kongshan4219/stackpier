@@ -4,19 +4,16 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
-# This task removes obsolete Python residue, not functional Python executors.
-# Keep a checked-in inventory so new Python files cannot silently appear.
+# All target-host workload, backup, restore, and certificate executors run in
+# pure Go with zero Python runtime dependency. Only offline tooling/tests are
+# permitted in the explicit inventory below.
 allowed_python_files=(
-  "internal/workload/driver/project_compose.py"
-  "internal/workload/driver/project_remote.py"
-  "internal/workload/driver/project_restore.py"
   "scripts/coverage.py"
 )
 
 is_allowed() {
   local path=$1 item
   [[ "$path" == web/test/* ]] && return 0
-  [[ "$path" == internal/*_test.py ]] && return 0
   [[ "$path" == scripts/*_test.py || "$path" == scripts/test-*.py ]] && return 0
   for item in "${allowed_python_files[@]}"; do
     [[ "$path" == "$item" ]] && return 0
@@ -32,6 +29,12 @@ while IFS= read -r -d '' path; do
   fi
 done < <(find cmd internal scripts web -type f -name '*.py' -print0)
 
+# Production Go sources must not embed Python scripts or invoke Python runtimes.
+if grep -REn --include='*.go' --exclude='*_test.go' 'go:embed.*\.py|python3|python -|project_(compose|remote|restore)\.py' cmd internal 2>/dev/null; then
+  printf 'unexpected Python runtime dependency in Go production source\n' >&2
+  fail=1
+fi
+
 # Production release inputs must not contain Python files. Test tools are checked
 # separately through the explicit inventory above.
 for path in bin/releases; do
@@ -42,7 +45,7 @@ for path in bin/releases; do
   fi
 done
 
-# Catch obsolete update.py references without banning functional executors.
+# Catch obsolete update.py references.
 if grep -RIn --exclude-dir=.git --exclude='*.py' --exclude='check-no-python-runtime.sh' 'update\.py' README.md AGENTS.md docs Makefile scripts 2>/dev/null; then
   printf 'obsolete update.py reference found\n' >&2
   fail=1
@@ -51,4 +54,4 @@ fi
 if (( fail )); then
   exit 1
 fi
-printf 'Python residue and release-boundary check passed.\n'
+printf 'Zero target-host Python runtime boundary check passed.\n'

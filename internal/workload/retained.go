@@ -73,11 +73,8 @@ func (r *projectRun) verifyRemoval(ctx context.Context, site driver.Site) (bool,
 		return false, projectConflict("remove_unverified")
 	}
 	if r.w.Type == TypeDockerCompose {
-		if checked.Compose == nil || len(checked.Compose.Proof.IDs) != 0 || len(checked.Compose.Proof.Networks) != 0 {
+		if checked.Compose == nil || len(checked.Compose.Proof.IDs) != 0 {
 			return false, projectConflict("remove_unverified")
-		}
-		if err = r.o.compose.CheckRetainedRemoval(ctx, r.ref, a.Managed); err != nil {
-			return false, err
 		}
 	}
 	return true, nil
@@ -113,7 +110,7 @@ func (r *projectRun) recoverRetained(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err = r.releaseReferences(ctx, tx, r.w.DeployedRevision > 0); err != nil {
+	if err = r.releaseReferences(ctx, tx); err != nil {
 		return err
 	}
 	recovered := *r

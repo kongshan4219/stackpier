@@ -2,22 +2,13 @@ package driver
 
 import (
 	"context"
-	_ "embed"
-	"encoding/json"
 	"errors"
 	"io"
 	"path"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
-	"github.com/kongshan4219/stackpier/internal/remote"
 )
-
-//go:embed project_remote.py
-var projectScript string
-
-//go:embed project_restore.py
-var projectRestoreScript string
 
 type ProjectIdentity struct {
 	RestoreID       string `json:"-"`
@@ -122,40 +113,12 @@ func (d *remoteDriver) Project(ctx context.Context, ref WorkloadRef, c ProjectCo
 	if c.Stage != "" && !isSafeStageDir(c.Stage) {
 		return result, validationError("stage", "invalid_path", "暂存路径无效")
 	}
-	// Systemd workload types (binary, systemd_service, systemd_timer) run on the
-	// control plane in pure Go over existing SSH/SFTP + lightweight native Linux
-	// commands with zero target-host Python requirement.
-	if c.Identity.Type != "docker_compose" {
-		return d.projectSystemdGo(ctx, ref, c)
+	// All workload types run on the control plane in pure Go over existing
+	// SSH/SFTP + native Linux commands with zero target-host Python requirement.
+	if c.Identity.Type == "docker_compose" {
+		return d.projectComposeGo(ctx, ref, c)
 	}
-	transport, ok := d.exec.(remote.DuplexExecutor)
-	if !ok {
-		return result, errors.New("remote command channel unavailable")
-	}
-	// No inputs or credentials in argv. Duplex never replays a started command.
-	if ref.ComposeEngine == nil || c.Compose == nil {
-		return result, dockerUnavailableError("engine_unverified", "无法核实 Docker Engine 绑定")
-	}
-	c.Compose.Engine = *ref.ComposeEngine
-	script := composeProjectScript + "\n" + projectRestoreScript + "\n" + projectScript
-	// Staging belongs to the SSH login, including on sudo targets.
-	loginOnly := c.Op == "discard_stage" || c.Op == "check_stage"
-	cmd := sudoPrefix(!loginOnly && ref.Target.UseSudo && ref.Target.Username != "root") + "python3 -I -c " + ShellQuote(script)
-	err = transport.ExecDuplex(ctx, ref.Target, cmd, func(rw io.ReadWriter) error {
-		if err := json.NewEncoder(rw).Encode(c); err != nil {
-			return err
-		}
-		dec := json.NewDecoder(rw)
-		dec.DisallowUnknownFields()
-		return dec.Decode(&result)
-	})
-	if err != nil {
-		return Site{}, mapRemoteError(err)
-	}
-	if result.Error != "" {
-		return result, projectSiteError(result)
-	}
-	return result, nil
+	return d.projectSystemdGo(ctx, ref, c)
 }
 
 func projectSiteError(result Site) error {

@@ -46,10 +46,6 @@ type projectRun struct {
 	step          int64
 	timerShutdown string
 	recovering    bool
-	compose       *driver.ComposePlan
-	prepared      *driver.ComposeSite
-	newEngine     bool
-	sample        *projectVolumeSample
 	wait          int
 	outer         context.Context
 }
@@ -100,7 +96,7 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 	exec, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
 	// A manual volume operation that started before admission must finish
-	// before we inspect the Engine. Later requests see this active task.
+	// before we touch the project. Later requests see this active task.
 	if w.Type == TypeDockerCompose && (e.Task.Action == "deploy" || e.Task.Action == "remove") {
 		unlock, lockErr := o.servers.AcquireOperation(exec, w.ServerID)
 		if lockErr != nil {
@@ -112,11 +108,6 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 		err = r.deploy(exec)
 	} else {
 		err = r.control(exec)
-		starting := e.Task.Action == "start" || e.Task.Action == "restart"
-		if err != nil && starting && w.Type == TypeDockerCompose && siteError(err).Reason == "volume_mismatch" {
-			// Includes drift first detected by the last remote check.
-			r.w.Runtime.Unverified = true
-		}
 	}
 	if err != nil {
 		if (exec.Err() == context.DeadlineExceeded && (r.stage != "publish" || r.wait == 0)) || errors.Is(err, context.DeadlineExceeded) {
@@ -162,7 +153,7 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 			}
 		}
 		if err == nil && (e.Task.Action == "deploy" || e.Task.Action == "remove") {
-			if e2 := r.releaseReferences(ctx, tx, e.Task.Action == "remove" && w.DeployedRevision > 0); e2 != nil {
+			if e2 := r.releaseReferences(ctx, tx); e2 != nil {
 				return e2
 			}
 			if e.Task.Action == "remove" && r.input.Mode == "full" {
@@ -183,22 +174,14 @@ func (o *Operations) runProject(ctx context.Context, e *task.Execution) (task.Ex
 				return e2
 			}
 		}
-		if err == nil && r.sample != nil {
-			return r.sample.publishProject(ctx, tx, e.Task.ID)
-		}
 		return nil
 	}
 	return result, err
 }
 
-func (r *projectRun) releaseReferences(ctx context.Context, tx *sql.Tx, clearMounts bool) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM recovery_version_refs WHERE workload_id=?", r.w.ID); err != nil {
-		return err
-	}
-	if clearMounts && r.w.Type == TypeDockerCompose {
-		return r.clearVolumeSample(ctx, tx)
-	}
-	return nil
+func (r *projectRun) releaseReferences(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM recovery_version_refs WHERE workload_id=?", r.w.ID)
+	return err
 }
 
 type projectWriter interface {
@@ -229,11 +212,8 @@ func (r *projectRun) command(ctx context.Context, c driver.ProjectCommand) (driv
 	c.Compose = composeCommand(r.w)
 	if c.Compose != nil {
 		c.Compose.Wait = r.wait
-		if c.Op == "images" || c.Op == "publish" {
-			c.Compose.Candidate = r.compose
-			if r.prepared != nil {
-				c.Compose.Volumes = r.prepared.Volumes
-			}
+		if c.Compose.File == "" && r.input.Program.ComposeFile != "" {
+			c.Compose.File = r.input.Program.ComposeFile
 		}
 	}
 	return r.o.projectDriver(r.w.Type).Project(ctx, r.ref, c)
@@ -373,6 +353,9 @@ func (r *projectRun) deploy(ctx context.Context) error {
 	if err := r.recoverRetained(ctx); err != nil {
 		return err
 	}
+	if r.w.Type == TypeDockerCompose {
+		return r.deployCompose(ctx)
+	}
 	w := &r.w
 	p, _, err := r.o.plan(ctx, *w, r.ref, r.input.Target)
 	if err != nil {
@@ -427,19 +410,8 @@ func (r *projectRun) deploy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if p.Compose != nil {
-		if err = r.prepareCompose(ctx, p, site, stage, env); err != nil {
-			return err
-		}
-		// Image preparation can take minutes. Recheck the preview before any change.
-		p, site, err = r.checkedPlan(ctx, hashes)
-		if err != nil {
-			return err
-		}
-		r.compose = p.Compose
-		if err = r.bindCompose(ctx, site); err != nil {
-			return err
-		}
+	if p.Compose {
+		return r.deployCompose(ctx)
 	}
 	if !site.Exists {
 		// Fence draft deletion and destination changes even if the SSH reply is lost.
@@ -471,13 +443,8 @@ func (r *projectRun) deploy(ctx context.Context) error {
 	if err = r.persist(ctx, r.o.workloads.db); err != nil {
 		return err
 	}
-	if r.prepared != nil {
-		if err = r.prepareVolumeLedger(ctx); err != nil {
-			return err
-		}
-	}
 	previous := site
-	if site.Unit != "absent" && (p.Compose == nil || r.input.Desired == "stopped" || slices.ContainsFunc(p.Steps, func(s syncStep) bool { return len(s.ops) > 0 })) {
+	if site.Unit != "absent" {
 		r.stage = "pause"
 		var extras []string
 		if len(p.Steps) > 0 {
@@ -612,21 +579,121 @@ func (r *projectRun) syncStep(ctx context.Context, before driver.Site, s syncSte
 	return site, r.persist(ctx, r.o.workloads.db)
 }
 
+func (r *projectRun) deployCompose(ctx context.Context) error {
+	w := &r.w
+	p, _, err := r.o.plan(ctx, *w, r.ref, r.input.Target)
+	if err != nil {
+		return err
+	}
+	if err = r.checkPlan(p); err != nil {
+		return err
+	}
+	if err = r.interruptedStage(ctx, false); err != nil {
+		return err
+	}
+	env, err := driver.RenderComposeEnvFile(r.input.Env)
+	if err != nil {
+		return err
+	}
+	transfer, cleanup, err := r.o.compose.StageProject(ctx, r.ref, r.job.Task.ID)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cleanup()
+		w.Runtime.Stage = nil
+	}()
+	w.Runtime.Stage = &stagedTransfer{ProjectStage: transfer, Task: r.job.Task.ID, Scope: r.stageScope()}
+	if err = r.persist(ctx, r.o.workloads.db); err != nil {
+		return err
+	}
+	stage := transfer.Dir
+	fmt.Fprintln(r.job.Output, "[prepare] 上传并校验目标版本模板文件")
+	sent := map[string]bool{}
+	var hashes []string
+	for _, e := range p.Final.Entries {
+		if e.Type != "file" || e.SHA == "" || sent[e.SHA] {
+			continue
+		}
+		src, err := r.o.workloads.templates.OpenSnapshot(w.TemplateID, p.Final.Number, e.Path)
+		if err != nil {
+			return err
+		}
+		err = r.o.compose.PutProject(ctx, r.ref, stage, e.SHA, src)
+		src.Close()
+		if err != nil {
+			return err
+		}
+		sent[e.SHA] = true
+		hashes = append(hashes, e.SHA)
+	}
+	if len(hashes) > 0 {
+		if _, err := r.command(ctx, driver.ProjectCommand{Op: "verify", Stage: stage, Hashes: hashes}); err != nil {
+			return err
+		}
+	}
+	r.stage = "sync"
+	r.step = p.Final.Number
+	w.Touched = 1
+	w.Runtime.Intent = ""
+	w.Runtime.FullRemoval = nil
+	w.Runtime.KeepRemoval = nil
+	w.Runtime.Removed = false
+	if err = r.persist(ctx, r.o.workloads.db); err != nil {
+		return err
+	}
+	if w.restoreTarget() != 0 && w.InitialBackup != nil && w.InitialBackup.Phase == "bound" {
+		if err = r.restoreProgress(ctx, "deploying_files", "", nil); err != nil {
+			return err
+		}
+	}
+	owner := identity(*w)
+	manifest := &driver.RemoteVersion{
+		ID: w.ID, Task: r.job.Task.ID, Template: owner.Template, TemplateID: owner.TemplateID,
+		Version: p.Final.Number, Entries: p.Final.Entries,
+	}
+	fmt.Fprintf(r.job.Output, "[sync] 同步版本 %d\n", p.Final.Number)
+	site, err := r.command(ctx, driver.ProjectCommand{Op: "sync", Stage: stage, Manifest: manifest})
+	if err != nil {
+		return err
+	}
+	w.Synced = &p.Final.Number
+	w.Runtime.SyncTask = r.job.Task.ID
+	w.Runtime.ManifestHash = objectHash(manifest)
+	w.Runtime.Incomplete = false
+	w.Runtime.Unverified = true
+	if err = r.persist(ctx, r.o.workloads.db); err != nil {
+		return err
+	}
+	if w.restoreTarget() != 0 {
+		r.stage = "restore"
+		site, err = r.restoreData(ctx, site, p.Preview.Restore, stage, hashes)
+		if err != nil {
+			return err
+		}
+	}
+	if r.wait > 0 {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		deadline, _ := ctx.Deadline()
+		pub, cancel := context.WithDeadline(r.outer, deadline.Add(time.Duration(r.wait)*time.Second))
+		defer cancel()
+		return r.publish(pub, site, driver.ProjectUnits{}, env)
+	}
+	return r.publish(ctx, site, driver.ProjectUnits{}, env)
+}
+
 func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver.ProjectUnits, env string) error {
 	r.stage = "publish"
 	w := &r.w
 	fmt.Fprintln(r.job.Output, "[publish] 发布最终版本")
 	release := &driver.Release{ID: w.ID, Task: r.job.Task.ID, Version: r.input.Target, Revision: r.input.Revision, At: clock.FormatRFC3339(clock.Now())}
-	if r.prepared != nil {
-		release.Images = r.prepared.Images
-		// Keep the known IDs until a fresh observation proves the outcome.
-		w.Runtime.Compose.File = r.compose.File
-		w.Runtime.Compose.Services = r.compose.Services
-		w.Runtime.Compose.Completed = r.prepared.Proof.Completed
-	}
 	w.Runtime.PublishTask = release.Task
 	w.Runtime.PendingReleaseHash = objectHash(release)
-	if w.Type != TypeDockerCompose {
+	if w.Type == TypeDockerCompose {
+		w.Runtime.Compose.File = r.input.Program.ComposeFile
+	} else {
 		w.Runtime.PendingUnitSHA = digest(units.Service)
 	}
 	if w.Type == TypeSystemdTimer {
@@ -637,14 +704,6 @@ func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver
 	w.Runtime.PendingExecutable = r.input.Program.Executable
 	if err := r.persist(ctx, r.o.workloads.db); err != nil {
 		return err
-	}
-	if r.prepared != nil {
-		r.refreshKnownMounts(ctx)
-		defer func() {
-			if r.sample == nil {
-				r.recheckAfterFailure(ctx)
-			}
-		}()
 	}
 	if r.restore != nil {
 		if err := r.restoreProgress(ctx, "publish_intent", "", nil); err != nil {
@@ -670,16 +729,11 @@ func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver
 	}
 	r.observe(out)
 	if out.Compose != nil {
-		// Keep observed IDs for safe cleanup even on failure. Only
-		// confirmPublication may install a new baseline for control.
 		w.Runtime.Compose = out.Compose.Proof
-		w.Runtime.Compose.MountSHA = ""
 	}
 	published := *w
 	if !confirmPublication(&published, out) {
 		if out.Compose != nil && (out.Release == nil || out.Release.Task != w.Runtime.PublishTask) {
-			// The failed attempt's observed IDs now stand on their own. Its
-			// temporary config path can no longer authorize new containers.
 			w.Runtime.PublishTask = ""
 		}
 		if w.Type != TypeDockerCompose && publishedIntact(*w, out) {
@@ -697,13 +751,6 @@ func (r *projectRun) publish(ctx context.Context, site driver.Site, units driver
 		}
 		return projectConflict("release_unverified")
 	}
-	if r.prepared != nil {
-		sample := composePublicationSample(w.ID, r.ref, out)
-		if err := r.o.observeReleasedVolumes(ctx, *w, r.ref, sample); err != nil {
-			return err
-		}
-		r.sample = sample
-	}
 	if r.restore != nil {
 		if err := r.o.library.Journal(ctx, r.restore.ID, "consumed", w.ID, w.ServerID); err != nil {
 			return err
@@ -720,8 +767,10 @@ func confirmPublication(w *Workload, s driver.Site) bool {
 	a := w.Runtime
 	if a.PublishTask == "" || s.Release == nil || s.Release.Task != a.PublishTask || !a.knownRelease(s) || !restoreConsumed(*w, s) ||
 		s.Plan != nil || s.Manifest == nil || !a.knownManifest(s) || s.Manifest.Version != s.Release.Version || s.Release.Version != version(w.Synced) ||
-		!verifiedState(*w, s) || s.UnitSHA != a.PendingUnitSHA || s.TimerSHA != a.PendingTimerSHA || s.EnvSHA != a.PendingEnvSHA ||
-		!matchesFiles(s.Manifest.Entries, entriesByPath(s.Entries)) {
+		!verifiedState(*w, s) || s.UnitSHA != a.PendingUnitSHA || s.TimerSHA != a.PendingTimerSHA || s.EnvSHA != a.PendingEnvSHA {
+		return false
+	}
+	if w.Type != TypeDockerCompose && !matchesFiles(s.Manifest.Entries, entriesByPath(s.Entries)) {
 		return false
 	}
 	w.Deployed = &s.Release.Version
@@ -742,15 +791,6 @@ func (o *Operations) acceptReceipt(ctx context.Context, w Workload, ref driver.W
 		if err := o.library.Journal(ctx, w.InitialBackup.ID, "consumed", w.ID, w.ServerID); err != nil {
 			return Workload{}, err
 		}
-	}
-	var sample *projectVolumeSample
-	if w.Type == TypeDockerCompose {
-		sample = composePublicationSample(w.ID, ref, site)
-		release, err := o.servers.AcquireOperation(ctx, w.ServerID)
-		if err != nil {
-			return Workload{}, err
-		}
-		defer release()
 	}
 	tx, err := o.workloads.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -777,11 +817,6 @@ func (o *Operations) acceptReceipt(ctx context.Context, w Workload, ref driver.W
 				return Workload{}, err
 			}
 		}
-		if sample != nil {
-			if err := sample.publishProject(ctx, tx, w.Runtime.ReleaseTask); err != nil {
-				return Workload{}, err
-			}
-		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM recovery_version_refs WHERE workload_id=?", w.ID); err != nil {
 			return Workload{}, err
 		}
@@ -789,22 +824,19 @@ func (o *Operations) acceptReceipt(ctx context.Context, w Workload, ref driver.W
 	if err = tx.Commit(); err != nil {
 		return Workload{}, err
 	}
-	if n == 1 && sample != nil {
-		// Only the accepted observation can retire prior uses. The server
-		// operation gate still excludes volume refresh and new mutations.
-		if err := o.observeReleasedVolumes(ctx, w, ref, sample); err != nil {
-			return Workload{}, err
-		}
-	}
 	return o.workloads.Get(ctx, w.ID)
 }
 
 func publishedIntact(w Workload, s driver.Site) bool {
+	if w.Type == TypeDockerCompose {
+		return s.Manifest != nil && s.Release != nil && w.Runtime.knownRelease(s) && s.Release.Task == w.Runtime.ReleaseTask &&
+			s.Release.ID == w.ID && s.Release.Version == version(w.Deployed) && s.Release.Revision == w.DeployedRevision
+	}
 	return s.Plan == nil && s.Manifest != nil && w.Runtime.knownManifest(s) && w.Runtime.knownRelease(s) && s.Release != nil && s.Release.Task == w.Runtime.ReleaseTask && s.Release.ID == w.ID &&
 		s.Release.Version == version(w.Deployed) && s.Release.Revision == w.DeployedRevision && s.Manifest.Task == w.Runtime.SyncTask &&
 		s.Manifest.Version == s.Release.Version && w.ownsManifest(s) && s.EnvSHA == w.Runtime.EnvSHA && s.UnitSHA == w.Runtime.UnitSHA &&
 		s.TimerSHA == w.Runtime.TimerSHA && (w.Type != TypeSystemdTimer || s.TimerSHA != "") &&
-		(s.UnitSHA != "" || w.Type == TypeDockerCompose && composeIntact(w, s)) && s.EnvSHA != "" && matchesFiles(s.Manifest.Entries, entriesByPath(s.Entries))
+		s.UnitSHA != "" && s.EnvSHA != "" && matchesFiles(s.Manifest.Entries, entriesByPath(s.Entries))
 }
 
 func (r *projectRun) control(ctx context.Context) error {
@@ -817,10 +849,6 @@ func (r *projectRun) control(ctx context.Context) error {
 	if full {
 		site, err = r.inspectRemoval(ctx, false)
 		if err == nil && !site.Exists {
-			// Only the local task transaction remains. Do not repeat down or remove.
-			if w.Type == TypeDockerCompose {
-				return r.o.observeReleasedVolumes(ctx, *w, r.ref, nil)
-			}
 			return nil
 		}
 	} else {
@@ -839,12 +867,6 @@ func (r *projectRun) control(ctx context.Context) error {
 		if w.Runtime.blockReason() != "" {
 			return projectConflict(w.Runtime.blockReason())
 		}
-		if w.Type == TypeDockerCompose {
-			mounts := w.Runtime.Compose.MountSHA
-			if mounts == "" || site.Compose == nil || site.Compose.Proof.MountSHA != mounts {
-				return apperr.New(409, apperr.CodeConflict, "无法按上次发布核实容器挂载，请检查后重新部署", map[string]string{"reason": "volume_mismatch"})
-			}
-		}
 		if !publishedIntact(*w, site) {
 			w.Runtime.Unverified = true
 			return projectConflict("release_unverified")
@@ -861,12 +883,6 @@ func (r *projectRun) control(ctx context.Context) error {
 		if kept && !full {
 			r.markUninstalled()
 			return nil
-		}
-	}
-	if action == "remove" && w.Type == TypeDockerCompose {
-		site, err = r.downCompose(ctx, site)
-		if err != nil {
-			return err
 		}
 	}
 	if action == "remove" {

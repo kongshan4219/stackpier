@@ -55,7 +55,7 @@ type syncStep struct {
 	extraDeletes []string
 }
 type syncPlan struct {
-	Compose  *driver.ComposePlan
+	Compose  bool
 	Final    artifact.Version
 	Preview  DeploymentPreview
 	Steps    []syncStep
@@ -348,12 +348,8 @@ func (o *Operations) plan(ctx context.Context, w Workload, ref driver.WorkloadRe
 	}
 	command := driver.ProjectCommand{Op: "inspect", Identity: identity(w), Compose: composeCommand(w)}
 	if w.Type == TypeDockerCompose {
+		p.Compose = true
 		p.Final = final
-		p.Compose, err = o.composePlan(ctx, w, final)
-		if err != nil {
-			return p, driver.Site{}, err
-		}
-		command.Compose.Candidate = p.Compose
 	}
 	if w.Type == TypeSystemdTimer {
 		var program driver.ProjectProgram
@@ -369,21 +365,39 @@ func (o *Operations) plan(ctx context.Context, w Workload, ref driver.WorkloadRe
 	if err != nil {
 		return p, site, err
 	}
-	p.simulate(w, site, chain)
+	if w.Type == TypeDockerCompose {
+		p.simulateCompose(w, site, final)
+	} else {
+		p.simulate(w, site, chain)
+	}
 	if err = o.workloads.restorePreview(ctx, w, p, site); err != nil {
 		return p, site, err
 	}
-	return p, site, p.destinationScope(ref, site.Compose)
+	return p, site, p.destinationScope(ref)
 }
 
-func (p *syncPlan) destinationScope(ref driver.WorkloadRef, site *driver.ComposeSite) error {
-	if p.Preview.Restore != nil {
-		// composeScope already signs the probed Engine. The local binding is
-		// populated only after admission on a project's first deployment.
-		p.Scope["0/restore/destination"] = objectHash([]any{destination(ref), ref.Target.HostKeyFingerprint, ref.Target.Username, ref.Target.UseSudo})
+func (p *syncPlan) simulateCompose(w Workload, site driver.Site, final artifact.Version) {
+	p.Versions = append(p.Versions, final.Number)
+	if !site.Exists && w.Runtime.Intent != "" {
+		p.issue(0, "state/identity.json", "identity_mismatch", "首次建立结果未确认，已保留原绑定。请核对原服务器和受管根目录，勿手工补建身份文件")
+		return
 	}
-	if p.Compose != nil {
-		return p.composeScope(site)
+	if !site.Exists && w.Touched != 0 || site.Exists && w.Touched == 0 && w.Runtime.Intent == "" {
+		p.issue(0, "", "identity_mismatch", "目标目录与实例建立记录不符")
+		return
+	}
+	p.Preview.Sequence = []int64{final.Number}
+	p.Steps = []syncStep{{version: final}}
+	for _, e := range final.Entries {
+		if e.Type == "file" {
+			p.Preview.Changes["added"]++
+		}
+	}
+}
+
+func (p *syncPlan) destinationScope(ref driver.WorkloadRef) error {
+	if p.Preview.Restore != nil {
+		p.Scope["0/restore/destination"] = objectHash([]any{destination(ref), ref.Target.HostKeyFingerprint, ref.Target.Username, ref.Target.UseSudo})
 	}
 	return nil
 }
