@@ -292,57 +292,74 @@ func (l *Library) effectiveLimits() config.BackupLimits {
 	return config.DefaultBackupLimits()
 }
 
-func (l *Library) CheckTemplateApproval(ctx context.Context, templateID string, version int64) (TemplateApprovalStatus, error) {
+func loadTemplateApprovals(ctx context.Context, db *sql.DB, templateID string) (map[int64]*TemplateApprovalRecord, error) {
+	rows, err := db.QueryContext(ctx, `SELECT template_id, template_version, security_config_digest, has_backup_script, has_restore_script, approved_config_json, approved_at
+		FROM backup_template_approvals WHERE template_id=?`, templateID)
+	if err != nil {
+		return nil, err
+	}
+	approvals := make(map[int64]*TemplateApprovalRecord)
+	for rows.Next() {
+		var rec TemplateApprovalRecord
+		var cfgRaw string
+		if err = rows.Scan(&rec.TemplateID, &rec.TemplateVersion, &rec.SecurityConfigDigest, &rec.HasBackupScript, &rec.HasRestoreScript, &cfgRaw, &rec.ApprovedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var approved struct {
+			RunAs           string   `json:"run_as"`
+			ContainerAccess bool     `json:"container_access"`
+			EnvNames        []string `json:"env_names"`
+		}
+		if err = json.Unmarshal([]byte(cfgRaw), &approved); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rec.RunAs = approved.RunAs
+		rec.ContainerAccess = approved.ContainerAccess
+		rec.EnvNames = approved.EnvNames
+		if rec.EnvNames == nil {
+			rec.EnvNames = []string{}
+		}
+		recCopy := rec
+		approvals[rec.TemplateVersion] = &recCopy
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return approvals, nil
+}
+
+func evaluateTemplateApproval(templateID string, version int64, entries []artifact.Entry, cfg TemplateBackupConfig, rec *TemplateApprovalRecord) TemplateApprovalStatus {
 	st := TemplateApprovalStatus{TemplateID: templateID, TemplateVersion: version, Status: "unavailable"}
-	if !libraryUUID(templateID) || version < 1 {
-		st.Reasons = []string{"snapshot_missing"}
-		return st, nil
-	}
-	if l.templates == nil {
-		st.Reasons = []string{"snapshot_missing"}
-		return st, nil
-	}
-	chain, err := l.templates.Chain(ctx, templateID, version, version)
-	if err != nil || len(chain) == 0 {
-		st.Reasons = []string{"snapshot_missing"}
-		return st, nil
-	}
-	snap := chain[len(chain)-1]
-	hasBackup, hasRestore, snapDigest, scriptErr := snapshotScriptsAndDigest(snap.Entries)
+	hasBackup, hasRestore, snapDigest, scriptErr := snapshotScriptsAndDigest(entries)
 	st.HasBackupScript = hasBackup
 	st.HasRestoreScript = hasRestore
 	if scriptErr != "" {
 		st.Reasons = []string{scriptErr}
-		return st, nil
+		return st
 	}
 	if !hasBackup {
 		st.Reasons = []string{"script_missing"}
-		return st, nil
-	}
-	cfg, err := LoadTemplateBackupConfig(ctx, l.db, templateID, l.effectiveLimits())
-	if err != nil {
-		return st, err
+		return st
 	}
 	st.SecurityConfigDigest = SecurityConfigDigest(templateID, version, snapDigest, cfg)
 	if !cfg.Enabled {
 		st.Status = "required"
 		st.Reasons = []string{"config_disabled"}
-		return st, nil
-	}
-	rec, err := loadTemplateApproval(ctx, l.db, templateID, version)
-	if err != nil {
-		return st, err
+		return st
 	}
 	if rec == nil {
 		st.Status = "required"
 		st.Reasons = []string{"approval_required"}
-		return st, nil
+		return st
 	}
 	st.ApprovedDigest = rec.SecurityConfigDigest
 	st.ApprovedAt = rec.ApprovedAt
 	if rec.SecurityConfigDigest == st.SecurityConfigDigest {
 		st.Status = "approved"
-		return st, nil
+		return st
 	}
 	st.Status = "stale"
 	var reasons []string
@@ -359,7 +376,34 @@ func (l *Library) CheckTemplateApproval(ctx context.Context, templateID string, 
 		reasons = append(reasons, "template_version")
 	}
 	st.Reasons = reasons
-	return st, nil
+	return st
+}
+
+func (l *Library) CheckTemplateApproval(ctx context.Context, templateID string, version int64) (TemplateApprovalStatus, error) {
+	st := TemplateApprovalStatus{TemplateID: templateID, TemplateVersion: version, Status: "unavailable"}
+	if !libraryUUID(templateID) || version < 1 {
+		st.Reasons = []string{"snapshot_missing"}
+		return st, nil
+	}
+	if l.templates == nil {
+		st.Reasons = []string{"snapshot_missing"}
+		return st, nil
+	}
+	chain, err := l.templates.Chain(ctx, templateID, version, version)
+	if err != nil || len(chain) == 0 {
+		st.Reasons = []string{"snapshot_missing"}
+		return st, nil
+	}
+	snap := chain[len(chain)-1]
+	cfg, err := LoadTemplateBackupConfig(ctx, l.db, templateID, l.effectiveLimits())
+	if err != nil {
+		return st, err
+	}
+	rec, err := loadTemplateApproval(ctx, l.db, templateID, version)
+	if err != nil {
+		return st, err
+	}
+	return evaluateTemplateApproval(templateID, version, snap.Entries, cfg, rec), nil
 }
 
 func (l *Library) TemplateBackupConfig(ctx context.Context, templateID string) (TemplateBackupConfigView, error) {
@@ -378,29 +422,58 @@ func (l *Library) TemplateBackupConfig(ctx context.Context, templateID string) (
 	if err != nil {
 		return TemplateBackupConfigView{}, err
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT version FROM template_versions WHERE template_id=? AND state='complete' ORDER BY version DESC`, templateID)
+	approvals, err := loadTemplateApprovals(ctx, l.db, templateID)
 	if err != nil {
 		return TemplateBackupConfigView{}, err
 	}
-	defer rows.Close()
-	var versions []int64
-	for rows.Next() {
-		var v int64
-		if err = rows.Scan(&v); err != nil {
-			return TemplateBackupConfigView{}, err
-		}
-		versions = append(versions, v)
-	}
-	if err = rows.Err(); err != nil {
-		return TemplateBackupConfigView{}, err
-	}
-	statuses := make([]TemplateApprovalStatus, 0, len(versions))
-	for _, v := range versions {
-		st, err := l.CheckTemplateApproval(ctx, templateID, v)
+	if l.templates == nil {
+		rows, err := l.db.QueryContext(ctx, `SELECT version FROM template_versions WHERE template_id=? ORDER BY version DESC`, templateID)
 		if err != nil {
 			return TemplateBackupConfigView{}, err
 		}
-		statuses = append(statuses, st)
+		var statuses []TemplateApprovalStatus
+		for rows.Next() {
+			var v int64
+			if err = rows.Scan(&v); err != nil {
+				rows.Close()
+				return TemplateBackupConfigView{}, err
+			}
+			statuses = append(statuses, TemplateApprovalStatus{
+				TemplateID:      templateID,
+				TemplateVersion: v,
+				Status:          "unavailable",
+				Reasons:         []string{"snapshot_missing"},
+			})
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return TemplateBackupConfigView{}, err
+		}
+		if statuses == nil {
+			statuses = []TemplateApprovalStatus{}
+		}
+		return TemplateBackupConfigView{Config: cfg, Limits: limits, Versions: statuses}, nil
+	}
+	manifests, err := l.templates.RegisteredManifests(ctx, templateID)
+	if err != nil {
+		return TemplateBackupConfigView{}, err
+	}
+	statuses := make([]TemplateApprovalStatus, 0, len(manifests))
+	for _, m := range manifests {
+		if m.Reason != "" || m.Manifest == nil {
+			reason := m.Reason
+			if reason == "" {
+				reason = "snapshot_missing"
+			}
+			statuses = append(statuses, TemplateApprovalStatus{
+				TemplateID:      templateID,
+				TemplateVersion: m.Version,
+				Status:          "unavailable",
+				Reasons:         []string{reason},
+			})
+			continue
+		}
+		statuses = append(statuses, evaluateTemplateApproval(templateID, m.Version, m.Manifest.Entries, cfg, approvals[m.Version]))
 	}
 	return TemplateBackupConfigView{Config: cfg, Limits: limits, Versions: statuses}, nil
 }

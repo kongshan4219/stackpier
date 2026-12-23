@@ -133,6 +133,7 @@ const (
 // readTree enumerates only verified regular files and directories. If dst is
 // given, hash the exact stream written to the private snapshot.
 func (p *Projects) readTree(ctx context.Context, base string, kind treeKind, dst string) (tree, error) {
+	p.treeWalks.Add(1)
 	var t tree
 	_, id, err := checkNode(base, true, p.mount)
 	if err != nil {
@@ -216,6 +217,9 @@ func (p *Projects) readTree(ctx context.Context, base string, kind treeKind, dst
 			if kind == listing {
 				t.Entries = append(t.Entries, e)
 				return nil
+			}
+			if kind == snapshot {
+				p.snapshotBodyReads.Add(1)
 			}
 			f, err := root.Open(filepath.FromSlash(path))
 			if err != nil {
