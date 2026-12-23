@@ -22,8 +22,8 @@
 ### 1.1 目标机前提
 
 - 目标服务器为可通过纯 SSH 直连的 Linux 主机，托管 `binary` / `systemd_service` / `systemd_timer` 时需运行 `systemd`（已确认）。
-- 托管 `docker_compose` 时目标机需运行 Docker Engine，并安装支持 `config --format json` 的 `docker compose` v2 插件。驱动只接受指向该主机的绝对 Unix socket。候选解析不能把正式 `.env` 或 `compose.yaml` 当作候选输入。驱动在私有暂存区解析受管文件引用；文件名插值、服务继承、profiles 和最终模型由 Compose 执行。无法建立一致文件视图时拒绝部署，不改正式文件，也不回退到先读正式配置再检查结果。
-- M7 备份与恢复依赖目标机系统级 `systemd-run`（由 `root` 或 `sudo -n` 发起，不依赖 `systemd --user`/lingering）及标准 POSIX/Linux 工具（`sh`、`tar`、`gzip`、`sha256sum`、`find` 等），**无 Python 依赖**。本次保证备份/恢复三步执行器与 `systemd`/`binary`/`timer` 恢复链路完全无 Python；M6 Compose 部署引擎（`project_compose.py` / `project_restore.py`）去 Python 留待后续 Issue。
+- 托管 `docker_compose` 时目标机需运行 Docker Engine 与 `docker compose` v2 插件（兼容 `root` 与非 root `sudo -n`）。驱动通过纯 Go SSH/SFTP 同步模板目录至受管路径后，直接使用模板原始 `compose.yaml` 调用 `docker compose -p stackpier-<slug>`，不做 `labels.json` 覆盖注入、私有候选 `config --format json` 解析或 `MountSHA` 摘要核验。
+- **全工作负载与 M7 零 Python**：四类工作负载（`binary`、`systemd_service`、`systemd_timer`、`docker_compose`）与 M7 备份/恢复全部由控制端纯 Go SSH/SFTP 与目标机原生命令（`sh`、`docker compose`、系统级 `systemd-run`、`tar`、`gzip`、`sha256sum`、`find` 等）编排，**目标机零 Python 依赖**。
 - 目标机不安装 StackPier Agent 或第三方监控工具（已确认）。
 
 ### 1.2 能力探测（`Probe`）输出合同
@@ -204,7 +204,13 @@
 
 四类工作负载共用 §2 的受管根目录、实例命名、身份和占用检查。M6 的正式目录布局、实例身份、同步与发布记录、卸载保留范围及各驱动发布失败时的处理已确认。
 
-**三类 systemd 工作负载执行条件。** `binary`、`systemd_service`、`systemd_timer` 由控制端 Go 通过现有纯 Go SSH/SFTP 通道直接编排，目标机仅需基础 Linux/POSIX 命令、systemd、root 或免密 sudo 以及可读的 `/proc/self/mountinfo`，**不再依赖目标机 Python、rsync 或额外远端二进制**。项目文件先经 SFTP 上传到独立暂存目录并校验 SHA-256，校验与同步完成后再写入/切换 systemd unit 并执行 `daemon-reload`/启停；上传、校验或 unit 生成失败时不改动旧版本与运行中服务，切换失败时保留现场供重试或卸载收敛。首次建立实例目录采用控制端并发控制与目标机原子 `mkdir` 碰撞防护（不再依赖 `renameat2(RENAME_NOREPLACE)`）；写入/更新/删除前执行静态符号链接与受管目录祖先权限检查（受管目录及其祖先要求 root 所有且禁止组/其他用户写入），该安全简化仅适用于 StackPier 专用受管目录，明确不提供内核级毫秒竞态（TOCTOU）防护，也不对单文件/目录强制 `fsync`（异常断电或中断后通过重试按目标机实际状态收敛）。核验失败时不接管现场。（注：`docker_compose` 仍沿用既有 Python 执行路径，不在本次迁移范围内。）
+**全工作负载纯 Go 执行条件。** `binary`、`systemd_service`、`systemd_timer` 与 `docker_compose` 均由控制端 Go 通过现有纯 Go SSH/SFTP 通道直接编排，目标机仅需基础 Linux/POSIX 命令、对应运行时（`systemd` 或 Docker Engine + `docker compose` v2）、root 或免密 `sudo -n`（systemd 类另需可读 `/proc/self/mountinfo`），**不再依赖目标机 Python、rsync 或额外远端二进制**。三类 systemd 负载项目文件先经 SFTP 上传到独立暂存目录并校验 SHA-256，校验与同步完成后再写入/切换 unit 并执行 `daemon-reload`/启停；上传、校验或 unit 生成失败时不改动旧版本与运行中服务，切换失败时保留现场供重试或卸载收敛。首次建立实例目录采用控制端并发控制与目标机原子 `mkdir` 碰撞防护（不再依赖 `renameat2(RENAME_NOREPLACE)`）；写入/更新/删除前执行静态符号链接与受管目录祖先权限检查（受管目录及其祖先要求 root 所有且禁止组/其他用户写入），该安全简化仅适用于 StackPier 专用受管目录，明确不提供内核级毫秒竞态（TOCTOU）防护，也不对单文件/目录强制 `fsync`（异常断电或中断后通过重试按目标机实际状态收敛）。核验失败时不接管现场。
+
+**极简 `docker_compose` 执行模型。** `docker_compose` 复用同一纯 Go SSH/SFTP 与受管路径安全原语（`execPrivSh`、祖先目录静态软链/权限检查、相对路径穿越拦截），去掉重型护栏（`labels.json` overlay 注入、`$$` 双美元符号转义、`MountSHA` 挂载摘要漂移拦截、逐字段 `verifyContainer`、私有副本 `docker compose config --format json` 复核以及多阶段逐版目录快照校验）：
+
+1. **受管路径与项目隔离**：固定使用 `<managed_root>/workloads/<slug>` 与 `-p stackpier-<slug>`。同步与清理严格限制在受管根目录内，拒绝 `..` 路径穿越、绝对路径和危险软链越界。
+2. **同步与发布**：将选定目标版本的模板目录通过 SFTP 暂存并校验后直接同步至 `<workload_dir>/project/`（清理旧受管文件与空目录，保留独立运行数据），写入 `<workload_dir>/.env`（`0600`）与轻量状态文件（`state/identity.json`、`state/version.json`、`state/release.json`），随后直接使用模板原始 `compose.yaml` 执行 `docker compose -p stackpier-<slug>`（若存在同目录 `.env` 与 `<workload_dir>/.env`，通过 `--env-file` 依次加载，后者优先）。
+3. **环境报错**：缺少 `docker`、Docker Engine 不可用或 Compose 主版本 `< 2` 返回 `docker_unavailable`；非 root 且免密 `sudo -n` 不可用或 Docker socket 权限不足返回 `permission_denied`。
 
 #### 目标机工作负载目录
 
@@ -290,7 +296,7 @@
 | --- | --- | --- |
 | `sync-plan.json` | `from_version`、`to_version`、`operations[]` | 每次仅记录当前一步。首次部署及卸载后重新部署的起点为 `null`。同版修复起止版本相同。升级时目标为本步相邻版。 |
 | `version.json` | 同步时的 `template_id` 或旧 `template_name`、`version`、`entries[]` | 最后核验完整的版本及项目文件清单。条目沿用[版本清单格式](data-model-spec.md#版本清单与版本链)，包括空目录。排除平台文件和独立运行数据。 |
-| `release.json` | `version`、`config_revision`、`released_at`，Compose 另存 `service_image_ids` | 最近一次成功发布的最终版、受理时配置修订和发布时间。时间沿用上海时区 RFC 3339 格式。`service_image_ids` 按服务名映射到核实的实际镜像 ID，不能用镜像标签代替。 |
+| `release.json` | `version`、`config_revision`、`released_at` | 最近一次成功发布的最终版、受理时配置修订和发布时间。时间沿用上海时区 RFC 3339 格式。 |
 
 版本号均沿用模板登记时的毫秒时间戳。`operations[]` 按执行顺序列出 `action`、相对 `project/` 的 `path` 和条目 `type`。`action` 取 `create`、`update`、`delete` 或 `repair`。写入普通文件时另记目标内容的 `sha256`。目录按路径和类型核验，删除按预期条目是否已移除核验。结合版本清单、现场归属和本次已确认范围复核路径和动作，不得直接照旧计划删除或覆盖。
 
@@ -318,24 +324,9 @@
 
 **文件准备。** 首次部署及确认卸载后的重新部署传输完整目标快照，跳过中间版本。对已有部署，以最后完整同步的 `state/version.json` 和未完成记录核对现场。在目标机上为受管范围内的普通文件计算 SHA-256，不以大小、时间戳或版本号代替。先区分清单内计划的类型变化和现场意外的类型冲突，后者阻止部署。升级时通过 SFTP 提前将各步所需的新增、变化和修复内容送至任务私有暂存区并核验。已一致的文件不重复传输，空目录与删除只记录操作。保留中间版独有的文件变化。
 
-**第四阶段实现边界。** 管理机只在内存中解析快照内所选文件和同目录 `.env`，目标机以私有副本的 `docker compose config --format json` 复核生效服务、构建和绑定挂载。当前版本不解析 `include`、`extends`、`build.additional_contexts` 或 `volumes_from`，遇到这些引用时停止部署。连接目标机的 `unix:///var/run/docker.sock`，以 Engine ID、项目名、实例标签和完整资源 ID 校验归属。首次发布的新容器还核对本次任务私有覆盖文件的来源，普通控制不会仅凭项目标签接管新增容器。
+**Compose 极简同步说明。** `docker_compose` 不执行多阶段逐版目录快照、隔离副本 `docker compose config --format json` 复核、`labels.json` overlay 注入或 `MountSHA` 核验。部署预览仅做轻量只读检查（受管目录身份、Docker Compose v2 可用性与基础路径合法性）；部署执行时直接同步目标版本模板目录至 `<workload_dir>/project/`（清理旧 `state/version.json` 中已移除的受管条目，保留独立运行数据），随后直接调用模板原始 `compose.yaml`。
 
-**Compose 镜像准备。** 目标机须具备支持本次发布所需选项的 Compose v2，含 `build` 时另需构建能力。正式写入和停容器之前完成以下步骤。
-
-1. 从本次固定的最终版快照准备隔离副本，保持相对目录结构，排除平台元数据和运行数据。只复用已核验的快照内容，不把运行目录当作构建上下文。按所选 Compose 文件同目录的 `.env` 提供插值默认值，平台环境变量优先。禁止改写项目文件或隐式引入管理机、SSH 会话的业务变量。容器内变量按 Compose 的 `environment`、`env_file` 等声明解析。
-2. 按 [Compose 构建规范](https://docs.docker.com/reference/compose-file/build/)，以所选 Compose 文件的目录为基准解析 `context`，再以构建上下文为基准解析 `dockerfile`。允许 `..` 和自定义文件名，解析后的目录和 Dockerfile 均须留在快照内。拒绝绝对路径、远程上下文和越界引用。遵循 [Docker 忽略规则](https://docs.docker.com/build/concepts/context/#dockerignore-files)。
-3. 声明 `build` 的服务在每次部署时均由目标机[执行构建](https://docs.docker.com/reference/cli/docker/compose/build/)，允许缓存。同时声明 `image` 时用指定镜像名标记本次产物，不能用拉取结果代替构建。仅有 `image` 时按 [`pull_policy`](https://docs.docker.com/reference/compose-file/container-spec/#pull_policy) 或 Compose 默认策略准备。核实所有服务镜像和对应 Engine，任一构建或拉取失败即停止部署，旧容器及正式目录保持原状。
-
-**Compose 挂载。** 绑定挂载以正式部署目录内所选 Compose 文件的所在目录为基准，禁止绑定到构建暂存区。解析后复查实际来源、归属和类型，沿用 Engine 身份与卷盘点保护。对照[绑定挂载规则](https://docs.docker.com/reference/compose-file/container-spec/#volumes)检查自动建目录行为，禁止借助短格式绕过以下限制。
-
-| 来源 | 规则 |
-| --- | --- |
-| 项目内相对路径 | 规范化后不得越出项目。按项目根目录下的顶层归属判断，成品路径随快照修复。成品目录内声明的挂载项若不在目标快照中，拒绝部署。 |
-| 独立运行数据 | 来源缺失且允许创建时，仅可在当前实例内创建目录，须在预览列明。显式 `bind.create_host_path: false` 时缺失即失败，不能推断创建文件。 |
-| 绝对路径 | 允许已存在且与受管区域隔离的外部来源。受管区域内仅允许只读挂载已存在的 `<managed_root>/cert/` 或其任意层级的子目录，禁止直接挂载文件。挂载整个目录会让容器读取其中所有证书和私钥。预览和发布均须核验来源路径，拒绝符号链接、从 `cert/` 到来源路径上的挂载点及来源目录内的嵌套挂载点。发布时复核 Compose 实际解析的只读标记。工作负载禁止自动创建、同步或删除这些来源。 |
-| Docker 卷 | 按 Compose 卷声明处理，卸载始终保留。 |
-
-**暂停和复查。** 二进制与 systemd 常驻服务在全部所需文件备妥后才停一次，停服失败不改正式目录。定时任务在预检查时和暂停定时器后均检查执行状态。若正在执行，拒绝部署并恢复被本次暂停的定时器，不终止在途执行。同步期间禁止手动及自动触发。Compose 如需修改正式目录或期望停止，先停止本项目全部运行容器，不删除容器。停容器失败时禁止写入。期望运行且无文件变化时无需额外停容器。正式写入前再次核对现场，若需重新确认且尚未写入，恢复本次暂停前的状态。
+**暂停和复查。** 二进制与 systemd 常驻服务在全部所需文件备妥后才停一次，停服失败不改正式目录。定时任务在预检查时和暂停定时器后均检查执行状态。若正在执行，拒绝部署并恢复被本次暂停的定时器，不终止在途执行。同步期间禁止手动及自动触发。Compose 期望停止时先执行 `stop` 再执行 `up --no-start`。
 
 **写入计划。** 每步修改正式 `project/` 内容前，按[同步与发布记录](#同步与发布记录)保存本步 `state/sync-plan.json`。
 
@@ -361,7 +352,7 @@
 | --- | --- |
 | 二进制服务、systemd 常驻服务 | 写入平台环境文件、安装单元、重载、启停或核验失败时停止后续发布步骤，保留现场，报告具体阶段和可获取的 systemd 日志。期望停止时核实服务已停止且禁用开机自启，不试启动。 |
 | systemd 定时任务 | 期望停用时核实定时器已停止且未启用开机自启，不试触发。发布失败时尽量保持定时器停用。若本次已启用后确认发布失败，在归属可核实的前提下尝试停止并禁用该定时器，回读并报告结果。不终止已开始的任务。停用失败或无法确认时明确提示仍可能触发。 |
-| Docker Compose | 构建或拉取失败保留原容器和正式目录。创建、替换、等待就绪或后续资源核验失败时，保留实际容器、镜像、卷及可用日志，核实并报告各服务现场，不推定旧容器仍在。期望停止时按[Compose 发布与控制](#compose-发布与控制)核实容器保持停止及实际重启策略与项目声明一致，不试启动，不改写项目声明。 |
+| Docker Compose | 同步文件后直接调用 `docker compose` 执行发布。发布、等待就绪或后续状态查询失败时保留现场容器与可用日志，不覆盖上次成功的 `release.json`，不自动回滚或销毁。 |
 
 **控制条件。** 受理动作时检查已知限制，执行启动、重启或手动触发前复查现场能否按上次成功发布的文件和配置运行。检查实例身份、受管文件、平台环境与实际单元或 Compose 项目、容器及镜像归属。只有旧发布仍完整可用、没有未解除的同步限制且其他检查均通过时，才能继续正常控制。仅凭旧发布记录、相同版本号或进程仍在运行均不足以认定旧发布可用。
 
@@ -377,7 +368,7 @@
 | `project/` 内独立的顶层运行数据 | 原地保留 | 仅移除确认属于本实例的受管运行数据 |
 | `state/identity.json` | 保留，即使没有剩余运行数据 | 移除 |
 | `state/version.json`、`state/sync-plan.json`、`state/release.json` | 移除 | 移除 |
-| 所有 Docker 卷及外部挂载来源 | 保留 | 保留 |
+| 所有 Docker 卷及外部挂载来源 | 保留（`keep_data` 执行 `down --remove-orphans` 不传 `-v`） | `full` 执行 `down --remove-orphans -v` 清理本项目 Compose 卷，外部挂载来源仍保留 |
 
 保留运行数据卸载后，`state/` 只保留 `identity.json`。原实例重新部署或继续完全卸载时，须重新核实目标机、实例身份和保留路径的归属，复查路径和占用。不得仅凭相同的 `slug` 或目录名复用或删除数据。管理机保留的上次部署版本仅供追溯。完全卸载须移除本实例的受管目录，不能留下阻止同一标识重新使用的空目录。
 
@@ -389,24 +380,20 @@
 
 #### Compose 发布与控制
 
-使用已核验的 Engine、Compose 项目名和 Compose 文件。下表只列 [`docker compose up` 的发布参数](https://docs.docker.com/reference/cli/docker/compose/up/#options)，两种模式都禁止在发布阶段重新构建或拉取镜像。
+直接使用受管路径 `<workload_dir>/project/` 下的原始 `compose.yaml`、项目名 `-p stackpier-<slug>` 以及 `--project-directory`、`--env-file`（若存在同目录 `.env` 与 `<workload_dir>/.env`，后者覆盖前者）。不生成临时 `labels.json` overlay，不做 `$$` 转义。
 
 | 期望状态 | 发布参数 | 通过条件 |
 | --- | --- | --- |
-| 运行 | `up -d --no-build --pull never --remove-orphans --wait --wait-timeout <秒数>` | Compose 原生等待成功后，写入发布记录前复查各副本，管理端确认回执时也核对观测结果。除已正常完成的明确依赖外，副本须为 `running` 且健康检查为健康或未配置，至少有一个运行副本。重启中、异常退出或无法确认就绪时发布失败，不推进成功部署版本。 |
-| 停止 | `up --no-start --no-build --pull never --remove-orphans` | 先停止原有运行容器，创建或更新成功且保持停止。无需等待健康检查。 |
+| 运行 | `up -d --build --remove-orphans [--wait --wait-timeout <秒数>]` | 命令成功且 `ps -a --format json` 聚合状态为 `running`。 |
+| 停止 | 先 `stop`（若存在运行容器），再 `up --no-start --build --remove-orphans` | 命令成功且容器保持停止。无需等待健康检查。 |
 
-等待秒数取自[数据模型 §1.1](data-model-spec.md#11-配置字段)的 `compose_wait_timeout_sec`。只传给运行模式的 `--wait-timeout`，不用于文件传输、构建、拉取或普通启停。就绪超时保留现场与日志，记录失败。期望停止时，`--no-start` 不替代对既有运行容器的停止操作。
+等待秒数取自[数据模型 §1.1](data-model-spec.md#11-配置字段)的 `compose_wait_timeout_sec`，仅在运行模式下传入 `--wait --wait-timeout`。就绪超时保留现场与日志，记录失败。
 
-两种模式均在发布前复核 `--remove-orphans` 范围。逐项核实待清理容器归属，确保它们均在已确认的清理清单中。范围扩大或归属不明时停止发布，禁止越权删除。保留所有卷、外部挂载来源和镜像。
+正常控制直接执行 `docker compose -p stackpier-<slug>` 的 `start`、`stop`、`restart`（`start`/`restart` 在 `compose.yaml` 存在时附带对应文件参数）。卸载直接执行 `down --remove-orphans`：`keep_data` 不传 `-v`，保留 Docker 卷、独立运行数据与 `state/identity.json`；`full` 追加 `-v`，清理本项目 Compose 卷并安全删除 `<workload_dir>`。不再执行 `MountSHA` 挂载摘要校验或重型 `verifyContainer` 逐字段核验。
 
-正常控制使用已发布项目的 `start`、`stop`、`restart`。发布失败时仅对可核实归属的项目执行获准的控制动作。卸载用 `down`，不请求删除卷或镜像。不根据历史执行结果排除或阻止任何服务。对由 `depends_on` 明确要求 `service_completed_successfully` 的依赖，退出码为零时视为已完成，复查时允许其退出并展示「已完成」，不按名称、命令或重启策略猜测。
+**状态与日志。** 通过 `docker compose -p stackpier-<slug> ps -a --format json` 读取容器观测（兼容 JSON 数组与 NDJSON，忽略 `com.docker.compose.oneoff=True` 的临时容器），按[服务与容器字段](api-protocol-spec.md#compose-服务状态与日志)汇总 `services` 与聚合状态（`running` / `stopped` / `failed` / `absent`）。`running` 且未返回健康状态时标记为 `none`。
 
-**启动与重启前的挂载核验。** 按 §3.3 逐副本核实实际挂载。管理机在已发布项目的运行记录中保存挂载清单的 SHA-256 摘要，覆盖服务名、容器完整 ID、目标路径、类型、来源及读写方式。卷按实际卷名核对，包含匿名卷。绑定挂载按宿主来源路径核对。忽略枚举顺序。状态刷新不更新发布凭据。凭据缺失或挂载不符时拒绝启动和重启，重新部署并核验成功后恢复控制。
-
-**状态与日志。** 在工作负载绑定的 Engine 上按已核实的 Compose 项目名查询。使用 [`docker compose ps --all --format json`](https://docs.docker.com/reference/cli/docker/compose/ps/) 取得含已退出容器的观测，排除 `compose run` 临时容器，按[服务与容器字段](api-protocol-spec.md#compose-服务状态与日志)保留各副本的真实状态。健康值缺失时，只有确认容器未配置健康检查才能标记「未配置」。
-
-读取日志前核实项目和服务归属。同一 Engine 上其他项目的同名服务不得混入。服务筛选只传经核实的单个服务名，不能把输入当作命令选项或改写项目范围。按 [`docker compose logs`](https://docs.docker.com/reference/cli/docker/compose/logs/) 的 `--tail` 语义对每个容器取最近指定行数，关闭颜色并保留容器前缀。合并输出沿用默认尾部 512 KiB 限制，日志和错误均须脱敏。同步中断或就绪超时后，仍允许查看归属可核实的现存容器状态及日志。
+日志直接调用 `docker compose -p stackpier-<slug> logs --no-color --tail <lines> [service]`。指定 `service` 时须校验名称格式并属于当前项目的服务列表；输出按默认尾部 512 KiB 限制截断并脱敏。
 
 ---
 
@@ -472,7 +459,7 @@
 4. **成功后启动服务**：仅在第 3 步退出码为 `0` 且状态落稳后，平台按部署期望配置启动服务、记录 `release.json` 并将 `state/restore.json` 标记为 `consumed`。
 
 - **失败与中断处理**：任一步骤失败或断线后记录阶段与受控原因（`restore.json` 转 `needs_review` 或失败）。管理员可定向核实当前现场，或确认影响后完全卸载并另建新实例，禁止盲目重跑。恢复成功或以停止状态完成创建后即消费绑定，后续重部署不再重复恢复。
-- **无 Python 边界**：`systemd`/`binary`/`timer` 工作负载的备份、取回、清理与四步恢复链路完全无 Python；Compose 部署引擎（`project_compose.py` / `project_restore.py`）去 Python 留待后续 Issue。
+- **无 Python 边界**：四类工作负载（`binary`、`systemd_service`、`systemd_timer`、`docker_compose`）的部署、控制、卸载以及 M7 备份、取回、清理与四步恢复链路（含 `requires_running=true` 与 `restore.sh`/安全解压）均完全无 Python 依赖，目标机零 Python。
 
 ---
 

@@ -59,9 +59,9 @@ uv run --script test/browser-trust.py --monitor-offline
 
 按[验收规范 §4.4](acceptance/acceptance-spec.md#两台目标机的交叉验证)验证 M6 两台独立目标机之间的版本保护与操作隔离时，使用[开发机临时管理端和双目标机脚本](../web/test/README.md#m6-双目标机验收)。复查[第五阶段验证记录](acceptance/m6-lifecycle-verification.md)了解环境、场景及未测范围。
 
-### M7 备份管理
+### M6 Compose 与 M7 备份管理
 
-先做常规两端测试、`go test -race ./...`、带控制台的 `go test -tags webui ./...` 以及 `bash scripts/check-no-python-runtime.sh`（确认已移除 Python 备份执行器）。测试库和副本目录均单独建立。需要大文件及挂载证据时另跑以下命令。挂载用例仅限授权的 Linux 测试机，在系统盘有足够空间的全新临时目录中执行。命名空间建立失败时终止该组测试。
+先做常规测试、`go test -race -count=1 ./internal/workload/driver ./internal/workload ./internal/backup ./internal/api`、带控制台的 `go test -tags webui ./...` 以及 `bash scripts/check-no-python-runtime.sh`（确认 `cmd/` 与 `internal/` 零 `.py` 文件、生产 Go 代码零 Python 运行时引用，覆盖全部四类工作负载与 M7 备份/恢复）。测试库和副本目录均单独建立。需要大文件及挂载证据时另跑以下命令。挂载用例仅限授权的 Linux 测试机，在系统盘有足够空间的全新临时目录中执行。命名空间建立失败时终止该组测试。
 
 ```bash
 go test ./internal/backup -count=1
@@ -73,7 +73,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o bin/backup.test ./internal/b
 unshare --mount --propagation private -- env STACKPIER_TEST_PRIVATE_MOUNTS=1 STACKPIER_TEST_LARGE_STREAM=1 TMPDIR="$PWD" ./backup.test -test.v -test.timeout=300s -test.run '^(TestLinuxLibraryMounts|TestLibraryLargeStreamManySmallFiles)$'
 ```
 
-**无 Python Debian 双身份验收**：在隔离且无 Python 的 Debian 环境分别以 **`root`** 和 **非 `root + sudo -n`** 执行验收，覆盖多实例编排备份、三步导出/取回/入库后清理、断线续取不重跑、`systemd-run` 超时整树强杀、安全拦截、审批绑定与重审、四步顺序恢复（含 `restore.sh` 及无 `restore.sh` 指定空相对子目录安全解压）及旧 M7 只读冻结态显式切换。
+**无 Python Debian 双身份验收**：在隔离且无 Python 的 Debian 环境分别以 **`root`** 和 **非 `root + sudo -n`** 执行验收，覆盖：
+- **M6 极简 Compose**：纯 Go 同步与直接调用 `docker compose -p stackpier-<slug>`（`up -d --build`、停止态 `up --no-start`、`start`/`stop`/`restart`、`ps -a --format json`、`logs --tail`、`keep_data` 保留卷卸载与 `full` `-v` 卸载）、路径越界拦截、`docker_unavailable` / `permission_denied` 报错。
+- **M7 备份与恢复**：多实例编排备份（含 Compose `requires_running=true`）、三步导出/取回/入库后清理、断线续取不重跑、`systemd-run` 超时整树强杀、安全拦截、审批绑定与重审、四步顺序恢复（含 `restore.sh` 及无 `restore.sh` 指定空相对子目录安全解压）及旧 M7 只读冻结态显式切换。
 
 用独立的打包版程序按下列步骤复验控制台与本轮隔离环境（浏览器夹具见[备份管理回环检查](../web/test/README.md#备份管理回环检查)）。完整判据见[验收规范 §4.6](acceptance/acceptance-spec.md#46-m7-备份管理)。
 
