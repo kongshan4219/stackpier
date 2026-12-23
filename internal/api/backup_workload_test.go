@@ -266,7 +266,7 @@ func TestM7EmptyBackupResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := backup.Record{AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(), ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1}
-	_, err := lib.SaveFromArchive(t.Context(), rec, fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())), int64(buf.Len()), 1<<20, func(w io.Writer) error {
+	_, err := lib.SaveFromArchive(t.Context(), rec, fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())), int64(buf.Len()), 0, 1<<20, func(w io.Writer) error {
 		_, e := w.Write(buf.Bytes())
 		return e
 	})

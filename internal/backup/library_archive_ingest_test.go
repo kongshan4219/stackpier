@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -91,14 +93,14 @@ func TestSaveFromArchiveAndWriteTarGz(t *testing.T) {
 		DeployedRevision: 1,
 	}
 	// A truncated transfer must not authorize cleanup of the remote archive.
-	_, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), 1024*1024, func(w io.Writer) error {
+	_, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), int64(len("sqlite-content")+len("ok")), 1024*1024, func(w io.Writer) error {
 		_, err := w.Write(archive[:len(archive)-1])
 		return err
 	})
 	if libraryReason(err) != "unsafe_entry" || ArchiveRejectionReason(err) != "" {
 		t.Fatalf("truncated transfer should remain retryable: %v", err)
 	}
-	saved, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), 1024*1024, func(w io.Writer) error {
+	saved, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), int64(len("sqlite-content")+len("ok")), 1024*1024, func(w io.Writer) error {
 		_, err := w.Write(archive)
 		return err
 	})
@@ -118,7 +120,7 @@ func TestSaveFromArchiveAndWriteTarGz(t *testing.T) {
 	}
 
 	// Idempotent replay with same AttemptID
-	replayed, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), 1024*1024, func(w io.Writer) error {
+	replayed, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), int64(len("sqlite-content")+len("ok")), 1024*1024, func(w io.Writer) error {
 		t.Fatalf("fetch should not be called on idempotent replay")
 		return nil
 	})
@@ -228,7 +230,13 @@ func TestSaveFromArchiveRejectsUnsafeEntries(t *testing.T) {
 				Version:          1,
 				DeployedRevision: 1,
 			}
-			_, err := l.SaveFromArchive(ctx, rec, sha, int64(len(archive)), tc.maxBytes, func(w io.Writer) error {
+			var payloadSize int64
+			for _, item := range tc.items {
+				if item.typeflag == tar.TypeReg {
+					payloadSize += int64(len(item.body))
+				}
+			}
+			_, err := l.SaveFromArchive(ctx, rec, sha, int64(len(archive)), payloadSize, tc.maxBytes, func(w io.Writer) error {
 				_, err := w.Write(archive)
 				return err
 			})
@@ -243,4 +251,152 @@ func TestSaveFromArchiveRejectsUnsafeEntries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A highly compressible archive must reserve space for the unpacked payload,
+// not merely the much smaller gzip file saved during transfer.
+func TestSaveFromArchiveCompressedPayloadReservation(t *testing.T) {
+	c, _, _, _ := planFixture(t)
+	l := c.lib
+	ctx := t.Context()
+	body := strings.Repeat("stackpier-backup\n", 256*1024)
+	archive, sha := buildTestTarGz(t, []struct {
+		name     string
+		typeflag byte
+		body     string
+		linkname string
+		mode     int64
+	}{
+		{"./", tar.TypeDir, "", "", 0o755},
+		{"data.txt", tar.TypeReg, body, "", 0o644},
+	})
+	if int64(len(archive))*10 >= int64(len(body)) {
+		t.Fatalf("expected high compression ratio: archive=%d payload=%d", len(archive), len(body))
+	}
+	rec := Record{AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(), ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1, DeployedRevision: 1}
+	fetch := func(w io.Writer) error {
+		_, err := w.Write(archive)
+		return err
+	}
+	assertNoRecordOrReservation := func() {
+		t.Helper()
+		var count int
+		if err := l.db.QueryRow("SELECT count(*) FROM workload_backups WHERE attempt_id=?", rec.AttemptID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("failed ingest was indexed: count=%d err=%v", count, err)
+		}
+		for device, reserved := range l.reserved {
+			if reserved != 0 {
+				t.Fatalf("reservation leaked on %s: %d", device, reserved)
+			}
+		}
+	}
+	// Low and high receipt sizes must not be accepted or authorize cleanup.
+	for _, declared := range []int64{int64(len(body)) - 1, int64(len(body)) + 1} {
+		_, err := l.SaveFromArchive(ctx, rec, sha, int64(len(archive)), declared, 8<<20, fetch)
+		if err == nil || libraryReason(err) != "unsafe_entry" || ArchiveRejectionReason(err) != "" {
+			t.Fatalf("inconsistent declared length %d should remain retryable: %v", declared, err)
+		}
+		assertNoRecordOrReservation()
+	}
+	// Simulate an occupied destination: the gzip size fits, the payload does not.
+	v, err := l.primary.check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMinFree := l.primary.minFree
+	l.primary.minFree = v.Free - int64(len(archive)) - (1 << 20)
+	_, err = l.SaveFromArchive(ctx, rec, sha, int64(len(archive)), int64(len(body)), 8<<20, func(w io.Writer) error {
+		t.Fatal("must reserve both stages before fetching")
+		return nil
+	})
+	l.primary.minFree = oldMinFree
+	if err == nil || libraryReason(err) != "insufficient_space" || ArchiveRejectionReason(err) != "" {
+		t.Fatalf("actual insufficient space must remain retryable: %v", err)
+	}
+	assertNoRecordOrReservation()
+	// After space becomes available, the same attempt can ingest and index.
+	saved, err := l.SaveFromArchive(ctx, rec, sha, int64(len(archive)), int64(len(body)), 8<<20, fetch)
+	if err != nil {
+		t.Fatalf("compressed=%d uncompressed=%d: archive ingest failed: %v (%s)", len(archive), len(body), err, libraryReason(err))
+	}
+	if saved.SizeBytes != int64(len(body)) || saved.ArchiveDigest != sha || saved.EntryCount != 1 {
+		t.Fatalf("unexpected record: %+v", saved)
+	}
+	reader, err := l.Open(ctx, saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	f, err := reader.OpenFile("payload", "data.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	if err != nil || string(got) != body {
+		t.Fatalf("payload readback mismatch: bytes=%d err=%v", len(got), err)
+	}
+	for device, reserved := range l.reserved {
+		if reserved != 0 {
+			t.Fatalf("reservation leaked on %s: %d", device, reserved)
+		}
+	}
+}
+
+// Opt-in disk-scale regression matching a real static website backup. The
+// repeated payload is written directly into gzip to avoid holding the full
+// uncompressed tree in memory.
+func TestSaveFromArchiveLargeCompressedPayload(t *testing.T) {
+	if os.Getenv("STACKPIER_TEST_LARGE_STREAM") != "1" {
+		t.Skip("set STACKPIER_TEST_LARGE_STREAM=1 for large archive acceptance")
+	}
+	c, _, _, _ := planFixture(t)
+	l := c.lib
+	const files = 7320
+	block := bytes.Repeat([]byte("x"), 64<<10)
+	payloadSize := int64(files * len(block))
+	var compressed bytes.Buffer
+	gz := gzip.NewWriter(&compressed)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "data/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < files; i++ {
+		if err := tw.WriteHeader(&tar.Header{Name: fmt.Sprintf("data/file-%05d.txt", i), Typeflag: tar.TypeReg, Size: int64(len(block)), Mode: 0o644}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sha := sha256.Sum256(compressed.Bytes())
+	rec := Record{AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(), ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1, DeployedRevision: 1}
+	saved, err := l.SaveFromArchive(t.Context(), rec, hex.EncodeToString(sha[:]), int64(compressed.Len()), payloadSize, 1<<30, func(w io.Writer) error { _, e := w.Write(compressed.Bytes()); return e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.SizeBytes != payloadSize || saved.EntryCount != files+1 || saved.ArchiveDigest != hex.EncodeToString(sha[:]) {
+		t.Fatalf("unexpected record: %+v", saved)
+	}
+	rd, err := l.Open(t.Context(), saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	f, err := rd.OpenFile("payload", fmt.Sprintf("data/file-%05d.txt", files-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	if err != nil || !bytes.Equal(got, block) {
+		t.Fatalf("last file mismatch: bytes=%d err=%v", len(got), err)
+	}
+	t.Logf("compressed=%d expanded=%d entries=%d; archive indexed and file readback verified", compressed.Len(), payloadSize, saved.EntryCount)
 }

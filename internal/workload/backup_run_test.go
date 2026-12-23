@@ -676,6 +676,55 @@ func TestBackupRunDisconnectResumeDoesNotRerunScript(t *testing.T) {
 	}
 }
 
+func TestBackupRunCompressedArchiveResume(t *testing.T) {
+	env := setupBackupRunEnv(t, true)
+	ctx := t.Context()
+	body := strings.Repeat("compressible backup data\n", 16384)
+	f := env.fake
+	f.archive, f.archiveSHA = makeBackupRunArchive(t, map[string]string{"data.txt": body})
+	if len(f.archive)*10 >= len(body) {
+		t.Fatal("fixture requires high compression ratio")
+	}
+	receipt, err := json.Marshal(map[string]any{
+		"status": "sealed", "archive_sha256": f.archiveSHA, "archive_size": len(f.archive),
+		"uncompressed_size": len(body), "entry_count": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.receiptJSON = string(receipt)
+	f.failAfterRun = true
+	task1, err := env.ops.EnqueueBackup(ctx, env.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.runTaskDirectly(t, task1, false); err == nil {
+		t.Fatal("expected interrupted export")
+	}
+	if f.launchCount != 1 || f.ackCount != 0 {
+		t.Fatalf("unexpected launch=%d ack=%d", f.launchCount, f.ackCount)
+	}
+	f.failAfterRun = false
+	task2, err := env.ops.ReconcileBackup(ctx, env.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.runTaskDirectly(t, task2, true); err != nil {
+		t.Fatal(err)
+	}
+	var size int64
+	var status, stage string
+	if err := env.db.QueryRow("SELECT size_bytes,status FROM workload_backups WHERE attempt_id=?", env.run.AttemptID).Scan(&size, &status); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.QueryRow("SELECT stage FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&stage); err != nil {
+		t.Fatal(err)
+	}
+	if size != int64(len(body)) || status != "available" || stage != "acknowledged" || f.launchCount != 1 || f.ackCount != 1 {
+		t.Fatalf("size=%d status=%s stage=%s launch=%d ack=%d", size, status, stage, f.launchCount, f.ackCount)
+	}
+}
+
 func TestBackupRunCleanupFailureDoesNotRollbackAndRetriesAckOnly(t *testing.T) {
 	env := setupBackupRunEnv(t, true)
 	ctx := context.Background()
