@@ -186,6 +186,9 @@ func (l *Library) downloadArchiveMember(ctx context.Context, r *Record, o Object
 	if !ok || item.Digest != r.ManifestDigest {
 		return incompatibleLibrary("source_unverified")
 	}
+	if _, err = l.verifyIndependentMetadata(ctx, dir, d, r.ID); err != nil {
+		return err
+	}
 	actual, err := resolveArchiveMemberTarget(r, item)
 	if err != nil {
 		return err
@@ -259,8 +262,10 @@ func (l *Library) objectDownloadScope(ctx context.Context, objectID string) (map
 	if err != nil {
 		return scope, o, archiveManifest{}, DownloadTarget{}, err
 	}
-	if d.isIndependent() && d.StoreID != l.primary.ID {
-		return scope, o, archiveManifest{}, DownloadTarget{}, incompatibleLibrary("source_unverified")
+	if d.isIndependent() {
+		if _, err := l.verifyIndependentMetadata(ctx, dir, d, ""); err != nil {
+			return scope, o, archiveManifest{}, DownloadTarget{}, err
+		}
 	}
 	scope["archive_layout"] = d.layoutName()
 	scope["compression"] = d.Compression
@@ -385,10 +390,7 @@ func (l *Library) DownloadObject(ctx context.Context, objectID string, in Object
 		return raw.finish()
 	}
 
-	if d.StoreID != l.primary.ID {
-		return incompatibleLibrary("source_unverified")
-	}
-	if err = l.verifyIndependentLayoutTree(ctx, dir, d); err != nil {
+	if _, err = l.verifyIndependentMetadata(ctx, dir, d, ""); err != nil {
 		return err
 	}
 	// Pre-flight check that every member manifest and compressed file exists

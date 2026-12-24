@@ -815,7 +815,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 **下载合同与归档布局。** 新建归档组默认采用按工作负载独立归档布局（`format_version=3`、`layout=independent_members`），组目录内包含顶层 `manifest.json`、各成员原始清单 `manifests/<backup_id>.json` 及标准可独立解压的 `members/<backup_id>.tar.gz`（显式 `compression=none` 时为 `.tar`），外部副本按原字节复制不重压；旧版组合归档（`format_version=1/2`、`layout=combined_legacy`，单 `payload.tar[.gz]`）继续兼容查询、校验、恢复、复制与下载，但混合布局或未知版本严格失败。
 
-`download-preview` 的 `scope` 返回 `download_filename`、`download_format`（`raw` / `tar_gz` / `tar`）、`download_mode`（单备份接口为 `files` / `archive_member`）及可选 `download_size_bytes`（仅已知精确字节长度的单文件或独立归档成员）。这些字段与已选对象、备份及清单摘要共同绑定确认凭据，正式下载复核。
+`download-preview` 的 `scope` 返回 `download_filename`、`download_format`（`raw` / `tar_gz` / `tar`）、`download_mode`（单备份接口为 `files` / `archive_member`）及可选 `download_size_bytes`（仅已知精确字节长度的单文件或独立归档成员）。这些字段与已选对象、备份及清单摘要共同绑定确认凭据，正式下载复核。 独立布局的预览和执行均核对组目录声明的精确文件集合及类型，以及所选成员原始清单的大小、摘要与身份；单成员操作只枚举目录元数据，不读取其他成员的清单或压缩正文。整组下载和复制则核对全部成员原始清单，复制同时在源目录验证布局，拒绝缺失、混合或额外未声明文件。预览发现异常时返回 `source_unverified` 阻塞项且不签发凭据，执行复核失败返回 `BACKUP_INCOMPATIBLE`。
 
 | 场景与内容 | 文件名 | 类型与长度 |
 | --- | --- | --- |

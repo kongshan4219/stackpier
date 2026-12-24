@@ -347,14 +347,7 @@ func (l *Library) loadVerifiedObjectManifest(ctx context.Context, r *Record, o O
 		return nil, incompatibleLibrary("source_unverified")
 	}
 	if d.isIndependent() {
-		if d.StoreID != l.primary.ID {
-			return nil, incompatibleLibrary("source_unverified")
-		}
-		raw, err := readPrivate(dir, item.ManifestPath, maxLibraryManifest)
-		if err != nil || int64(len(raw)) != item.ManifestSize {
-			return nil, incompatibleLibrary("source_unverified")
-		}
-		return l.parseManifest(raw, r.ID, r.ManifestDigest)
+		return l.verifyIndependentMetadata(ctx, dir, d, r.ID)
 	}
 	// Fast path: if an available original object with the exact same verified
 	// manifest digest exists, read manifest.json directly without scanning the archive.
@@ -448,6 +441,9 @@ func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput
 			}
 			item, ok := d.findMember(r.ID)
 			if !ok || item.Digest != r.ManifestDigest {
+				continue
+			}
+			if _, err := l.verifyIndependentMetadata(ctx, dir, d, r.ID); err != nil {
 				continue
 			}
 			target, tErr := resolveArchiveMemberTarget(r, item)

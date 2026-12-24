@@ -520,23 +520,39 @@ func (l *Library) verifyIndependentLayoutTree(ctx context.Context, dir string, d
 		declared[item.ArchivePath] = false
 		declared[item.ManifestPath] = false
 	}
-	return filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
+	invalid := incompatibleLibrary("source_unverified")
+	err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			return invalid
+		}
+		if err = ctx.Err(); err != nil {
 			return err
 		}
 		if name == dir {
+			if !entry.IsDir() {
+				return invalid
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(dir, name)
 		if err != nil {
-			return err
+			return invalid
 		}
-		isDir, ok := declared[filepath.ToSlash(rel)]
+		rel = filepath.ToSlash(rel)
+		isDir, ok := declared[rel]
 		if !ok || isDir != entry.IsDir() || (!isDir && !entry.Type().IsRegular()) {
-			return incompatibleLibrary("source_unverified")
+			return invalid
 		}
-		return ctx.Err()
+		delete(declared, rel)
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if len(declared) != 0 {
+		return invalid
+	}
+	return nil
 }
 
 func (l *Library) scanIndependentArchive(ctx context.Context, dir string, o Object, d archiveManifest, selected, extract string, visitor *archiveVisitor) (*manifest, error) {
@@ -562,18 +578,20 @@ func (l *Library) scanIndependentArchive(ctx context.Context, dir string, o Obje
 	return nil, nil
 }
 
-func (l *Library) verifyIndependentMember(ctx context.Context, dir string, d archiveManifest, item archiveMember, isSelected bool, extract string, visitor *archiveVisitor) (*manifest, error) {
+// readIndependentMemberManifest verifies the separate original manifest and
+// its identity against the group descriptor without opening the member archive.
+func (l *Library) readIndependentMemberManifest(ctx context.Context, dir string, d archiveManifest, item archiveMember) (*manifest, []byte, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	invalid := incompatibleLibrary("source_unverified")
 	raw, err := readPrivate(dir, item.ManifestPath, maxLibraryManifest)
 	if err != nil || int64(len(raw)) != item.ManifestSize {
-		return nil, invalid
+		return nil, nil, invalid
 	}
 	m, err := l.parseManifest(raw, item.ID, item.Digest)
 	if err != nil {
-		return nil, err
+		return nil, nil, invalid
 	}
 	if m.Record.WorkloadID != item.WorkloadID ||
 		m.Record.TemplateID != item.TemplateID ||
@@ -583,7 +601,42 @@ func (l *Library) verifyIndependentMember(ctx context.Context, dir string, d arc
 		m.Record.BatchID != d.BatchID ||
 		m.Record.SizeBytes != item.SizeBytes ||
 		m.Record.EntryCount != item.EntryCount {
-		return nil, invalid
+		return nil, nil, invalid
+	}
+	return m, raw, nil
+}
+
+// verifyIndependentMetadata checks the exact directory layout and only the
+// required manifest contents. For a single-member operation sibling archive
+// bodies (and sibling manifest contents) are never opened.
+func (l *Library) verifyIndependentMetadata(ctx context.Context, dir string, d archiveManifest, selected string) (*manifest, error) {
+	if !d.isIndependent() || d.StoreID != l.primary.ID {
+		return nil, incompatibleLibrary("source_unverified")
+	}
+	if err := l.verifyIndependentLayoutTree(ctx, dir, d); err != nil {
+		return nil, err
+	}
+	if selected != "" {
+		item, ok := d.findMember(selected)
+		if !ok {
+			return nil, incompatibleLibrary("source_unverified")
+		}
+		m, _, err := l.readIndependentMemberManifest(ctx, dir, d, item)
+		return m, err
+	}
+	for _, item := range d.Members {
+		if _, _, err := l.readIndependentMemberManifest(ctx, dir, d, item); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+func (l *Library) verifyIndependentMember(ctx context.Context, dir string, d archiveManifest, item archiveMember, isSelected bool, extract string, visitor *archiveVisitor) (*manifest, error) {
+	invalid := incompatibleLibrary("source_unverified")
+	m, raw, err := l.readIndependentMemberManifest(ctx, dir, d, item)
+	if err != nil {
+		return nil, err
 	}
 	if isSelected {
 		var indexed string
@@ -871,6 +924,19 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 		return nil, err
 	}
 	defer l.release("copy", op)
+	src, err := privatePath(l.primary.path, o.Path)
+	if err != nil {
+		return nil, err
+	}
+	desc, raw, err := archiveDescriptor(src, *o)
+	if err != nil {
+		return nil, err
+	}
+	if desc.isIndependent() {
+		if _, err = l.verifyIndependentMetadata(ctx, src, desc, ""); err != nil {
+			return nil, err
+		}
+	}
 	existing, err := l.libraryIDs(ctx, "SELECT id FROM backup_objects WHERE parent_id=? AND store_id=? AND status='available'", id, root.ID)
 	if err != nil {
 		return nil, err
@@ -883,14 +949,6 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 		if _, e = l.verifyObject(ctx, *saved, "", ""); e == nil {
 			return saved, nil
 		}
-	}
-	src, err := privatePath(l.primary.path, o.Path)
-	if err != nil {
-		return nil, err
-	}
-	desc, raw, err := archiveDescriptor(src, *o)
-	if err != nil {
-		return nil, err
 	}
 	reserveBytes := desc.Size + int64(len(raw))
 	if desc.isIndependent() {
@@ -964,6 +1022,11 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 	o.Path = l.primary.ID + "/" + o.ID
 	if _, err = l.verifyArchive(ctx, dir, *o, "", ""); err != nil {
 		return nil, err
+	}
+	if desc.isIndependent() {
+		if _, err = l.verifyIndependentMetadata(ctx, src, desc, ""); err != nil {
+			return nil, err
+		}
 	}
 	if err = l.publish(ctx, root, op, *o, nil); err != nil {
 		return nil, err

@@ -114,8 +114,8 @@ func TestIndependentMultiWorkloadArchiveMemberAndGroupDownload(t *testing.T) {
 					key:  "mysql",
 					name: "MySQL 生产",
 					files: map[string][]byte{
-						"dump.sql":      []byte("CREATE TABLE t(id INT);\nINSERT INTO t VALUES (1);\n"),
-						"conf/my.cnf":   []byte("[mysqld]\nmax_connections=200\n"),
+						"dump.sql":    []byte("CREATE TABLE t(id INT);\nINSERT INTO t VALUES (1);\n"),
+						"conf/my.cnf": []byte("[mysqld]\nmax_connections=200\n"),
 					},
 					dirs: []string{"conf", "empty_dir"},
 				},
@@ -123,7 +123,7 @@ func TestIndependentMultiWorkloadArchiveMemberAndGroupDownload(t *testing.T) {
 					key:  "nginx",
 					name: "MySQL 生产", // Intentionally duplicate display name to verify no collision
 					files: map[string][]byte{
-						"dump.sql":           []byte("nginx-same-basename-different-content\n"),
+						"dump.sql":         []byte("nginx-same-basename-different-content\n"),
 						"sites/中文 配置.conf": []byte("server { listen 80; }\n"),
 					},
 					dirs: []string{"sites", "empty_dir/nested"},
@@ -529,6 +529,31 @@ func TestIndependentArchiveCorruptionAbortsAndReleasesRefs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A sibling's original manifest body is not required for single-member
+	// download, but must block a download of the entire group.
+	siblingManifest := filepath.Join(cfg.WorkloadBackupDir, arch.Path, memberManifestPath(r2.ID))
+	manifestBytes, err := os.ReadFile(siblingManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(siblingManifest, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	healthy, err := l.PreviewDownload(ctx, r1.ID, DownloadInput{ObjectID: arch.ID, Mode: DownloadModeArchiveMember})
+	if err != nil || healthy["confirm_token"] == nil {
+		t.Fatalf("healthy member must not depend on sibling manifest contents: %v %v", healthy, err)
+	}
+	if err = l.Download(ctx, r1.ID, DownloadInput{ObjectID: arch.ID, Mode: DownloadModeArchiveMember, Token: healthy["confirm_token"].(string)}, func(DownloadTarget) io.Writer { return io.Discard }); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := l.PreviewObjectDownload(ctx, arch.ID)
+	if err != nil || blocked["confirm_token"] != nil {
+		t.Fatalf("damaged group manifest must block group preview: %v %v", blocked, err)
+	}
+	if err = os.WriteFile(siblingManifest, manifestBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	// Corrupt member 2 mid-stream (same length, flipped byte) -> group download must fail and release refs.
 	m2Path := filepath.Join(cfg.WorkloadBackupDir, arch.Path, memberArchivePath(r2.ID, "gzip"))
 	origBytes, err := os.ReadFile(m2Path)
@@ -577,5 +602,103 @@ func TestIndependentArchiveCorruptionAbortsAndReleasesRefs(t *testing.T) {
 	var refs int
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM backup_refs").Scan(&refs); err != nil || refs != 0 {
 		t.Fatalf("backup_refs leaked: %d %v", refs, err)
+	}
+}
+
+// Independent archives must reject inconsistent metadata without opening the
+// compressed bodies of unrelated members. A previously issued token must not
+// authorize a download after the source layout changes.
+func TestIndependentArchiveMetadataFailClosed(t *testing.T) {
+	for _, kind := range []string{"archive", "copy"} {
+		for _, fault := range []string{"manifest_tampered", "manifest_missing", "undeclared_member"} {
+			t.Run(kind+"/"+fault, func(t *testing.T) {
+				ctx := t.Context()
+				db, cfg := libraryFixture(t)
+				l, err := OpenLibrary(ctx, db, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer l.Close()
+				plan, batch := uuid.NewString(), uuid.NewString()
+				r, err := sampleSave(ctx, l, sampleSource(plan, batch, uuid.NewString()), "selected")
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, err := l.Archive(ctx, plan, batch, Rule{ID: uuid.NewString(), MemberIDs: []string{"a"}, Compression: "gzip"}, map[string]string{"a": r.ID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				source, dir := a, filepath.Join(cfg.WorkloadBackupDir, a.Path)
+				if kind == "copy" {
+					source, err = l.Copy(ctx, a.ID, "disk")
+					if err != nil {
+						t.Fatal(err)
+					}
+					dir = filepath.Join(cfg.BackupDestinations[0].Path, source.Path)
+				}
+				in := DownloadInput{ObjectID: source.ID, Mode: DownloadModeArchiveMember}
+				p, err := l.PreviewDownload(ctx, r.ID, in)
+				if err != nil || p["confirm_token"] == nil {
+					t.Fatalf("healthy preview: %v %v", p, err)
+				}
+				in.Token = p["confirm_token"].(string)
+				gp, err := l.PreviewObjectDownload(ctx, source.ID)
+				if err != nil || gp["confirm_token"] == nil {
+					t.Fatalf("healthy group preview: %v %v", gp, err)
+				}
+				switch fault {
+				case "manifest_tampered":
+					err = os.WriteFile(filepath.Join(dir, memberManifestPath(r.ID)), []byte("{}"), 0600)
+				case "manifest_missing":
+					err = os.Remove(filepath.Join(dir, memberManifestPath(r.ID)))
+				case "undeclared_member":
+					err = os.WriteFile(filepath.Join(dir, "members", "rogue.tar.gz"), []byte("unknown"), 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = l.verifyObject(ctx, *source, "", ""); err == nil {
+					t.Fatal("full verify accepted invalid archive")
+				}
+				assertBlocked := func(p map[string]any, err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatalf("preview must return blockers: %v", err)
+					}
+					blockers, ok := p["blockers"].([]map[string]any)
+					if p["confirm_token"] != nil || !ok || len(blockers) != 1 || blockers[0]["reason"] != "source_unverified" {
+						t.Errorf("expected source_unverified and no token, got %v", p)
+					}
+				}
+				assertBlocked(l.PreviewDownload(ctx, r.ID, in))
+				assertBlocked(l.PreviewDownload(ctx, r.ID, DownloadInput{ObjectID: source.ID}))
+				assertBlocked(l.PreviewObjectDownload(ctx, source.ID))
+				var started bool
+				begin := func(DownloadTarget) io.Writer {
+					started = true
+					return io.Discard
+				}
+				if err = l.Download(ctx, r.ID, in, begin); libraryReason(err) != "source_unverified" || started {
+					t.Errorf("stale token authorized member: started=%v err=%v", started, err)
+				}
+				started = false
+				if err = l.DownloadObject(ctx, source.ID, ObjectDownloadInput{Token: gp["confirm_token"].(string)}, begin); libraryReason(err) != "source_unverified" || started {
+					t.Errorf("stale token authorized group: started=%v err=%v", started, err)
+				}
+				if kind == "archive" {
+					if _, err = l.Copy(ctx, a.ID, "disk"); libraryReason(err) != "source_unverified" {
+						t.Errorf("copy must reject invalid source: %v", err)
+					}
+					var copies int
+					if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM backup_objects WHERE kind='copy' AND parent_id=? AND status='available'", a.ID).Scan(&copies); err != nil || copies != 0 {
+						t.Errorf("unexpected available copies: %d %v", copies, err)
+					}
+				}
+				var refs int
+				if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM backup_refs").Scan(&refs); err != nil || refs != 0 {
+					t.Errorf("leaked refs: %d %v", refs, err)
+				}
+			})
+		}
 	}
 }

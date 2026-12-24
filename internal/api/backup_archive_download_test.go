@@ -256,4 +256,55 @@ func TestBackupObjectDetailAndMemberGroupHTTPDownloads(t *testing.T) {
 	if badResp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid mode status = %d, want 400", badResp.StatusCode)
 	}
+	// A previously valid token must be rejected before attachment headers
+	// after the selected original manifest is damaged.
+	t.Run("damaged_member_manifest", func(t *testing.T) {
+		path := "workload-backups/" + r1.ID
+		body := `{"object_id":"` + arch.ID + `","mode":"archive_member"}`
+		pResp := doReq(http.MethodPost, path+"/download-preview", body)
+		var good struct {
+			Data struct {
+				Token string `json:"confirm_token"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(pResp.Body).Decode(&good); err != nil || good.Data.Token == "" {
+			t.Fatalf("healthy preview: %v", err)
+		}
+		pResp.Body.Close()
+		manifestPath := filepath.Join(cfg.WorkloadBackupDir, arch.Path, "manifests", r1.ID+".json")
+		if err := os.WriteFile(manifestPath, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		resp := doReq(http.MethodPost, path+"/download-preview", body)
+		defer resp.Body.Close()
+		var preview struct {
+			Data struct {
+				Token    string `json:"confirm_token"`
+				Blockers []struct {
+					Reason string `json:"reason"`
+				} `json:"blockers"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&preview); err != nil || resp.StatusCode != 200 || preview.Data.Token != "" ||
+			len(preview.Data.Blockers) != 1 || preview.Data.Blockers[0].Reason != "source_unverified" {
+			t.Errorf("invalid preview: status=%d data=%+v err=%v", resp.StatusCode, preview, err)
+		}
+		resp = doReq(http.MethodPost, path+"/download", `{"object_id":"`+arch.ID+`","mode":"archive_member","confirm_token":"`+good.Data.Token+`"}`)
+		defer resp.Body.Close()
+		if resp.StatusCode != 422 || resp.Header.Get("Content-Disposition") != "" {
+			t.Errorf("invalid source returned attachment: status=%d headers=%v", resp.StatusCode, resp.Header)
+		}
+		var failure struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details struct {
+					Reason string `json:"reason"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil || failure.Error.Code != "BACKUP_INCOMPATIBLE" || failure.Error.Details.Reason != "source_unverified" {
+			t.Errorf("expected source_unverified response: %+v %v", failure, err)
+		}
+	})
+
 }
