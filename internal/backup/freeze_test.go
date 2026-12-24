@@ -249,7 +249,7 @@ func TestFreezeBlocksWritesAllowsReadExportAndSwitchV2PreservesArchives(t *testi
 		t.Fatalf("expected download confirm_token, got %+v", preview)
 	}
 	var buf bytes.Buffer
-	if err = lib.Download(t.Context(), backupID, DownloadInput{Token: tok}, func(string, int64) io.Writer { return &buf }); err != nil {
+	if err = lib.Download(t.Context(), backupID, DownloadInput{Token: tok}, func(DownloadTarget) io.Writer { return &buf }); err != nil {
 		t.Fatalf("Download in frozen mode: %v", err)
 	}
 	if !bytes.Equal(buf.Bytes(), wantBytes) {
