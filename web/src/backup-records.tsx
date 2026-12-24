@@ -8,7 +8,7 @@ import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 
 type StoredObject = {
   id: string; kind: string; store_id: string; destination_id?: string; status: string; size_bytes: number;
-  digest: string; backup_ids: string[];
+  digest: string; backup_ids: string[]; layout?: string; compression?: string; member_size_bytes?: number; member_sha256?: string;
 };
 export type BackupRecord = {
   id: string; source_kind: string; workload_id?: string; workload_name?: string; server_id?: string; server_name?: string;
@@ -70,10 +70,10 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
   </>;
 }
 
-type DownloadFormat = "raw" | "tar_gz";
+export type DownloadFormat = "raw" | "tar_gz" | "tar";
 type SavePickerType = { description: string; accept: Record<string, string[]> };
 type SavePickerOptions = { suggestedName: string; types?: SavePickerType[] };
-type DownloadProgress = { objectId: string; format: DownloadFormat; bytesDone: number; totalBytes?: number };
+type DownloadProgress = { key: string; format: DownloadFormat; bytesDone: number; totalBytes?: number };
 
 function isSafeFilename(name: string): boolean {
   if (!name || name === "." || name === "..") return false;
@@ -121,7 +121,7 @@ function extractDownloadPreview(review: Preview | undefined): { filename: string
   const sizeBytes = typeof scope?.download_size_bytes === "number" && Number.isFinite(scope.download_size_bytes) && scope.download_size_bytes >= 0
     ? scope.download_size_bytes
     : undefined;
-  if (!isSafeFilename(filename) || (format !== "raw" && format !== "tar_gz")) {
+  if (!isSafeFilename(filename) || (format !== "raw" && format !== "tar_gz" && format !== "tar")) {
     throw new Error("下载预览缺少有效的文件名或格式信息，请重新预览后重试。");
   }
   return { filename, format, sizeBytes };
@@ -131,6 +131,9 @@ function pickerTypes(filename: string, format: DownloadFormat): SavePickerType[]
   if (format === "tar_gz") {
     return [{ description: "Gzip TAR 归档", accept: { "application/gzip": [".gz"] } }];
   }
+  if (format === "tar") {
+    return [{ description: "TAR 归档", accept: { "application/x-tar": [".tar"] } }];
+  }
   const ext = filename.match(/(\.[a-zA-Z0-9]{1,16})$/)?.[1];
   if (ext) {
     return [{ description: "备份文件", accept: { "application/octet-stream": [ext] } }];
@@ -138,7 +141,7 @@ function pickerTypes(filename: string, format: DownloadFormat): SavePickerType[]
   return undefined;
 }
 
-async function download(
+export async function streamBackupDownload(
   api: Api,
   url: string,
   body: object,
@@ -147,7 +150,7 @@ async function download(
   onProgress: (format: DownloadFormat, bytesDone: number, totalBytes?: number) => void,
 ) {
   const { filename, format, sizeBytes } = extractDownloadPreview(review);
-  const expectedMime = format === "tar_gz" ? "application/gzip" : "application/octet-stream";
+  const expectedMime = format === "tar_gz" ? "application/gzip" : format === "tar" ? "application/x-tar" : "application/octet-stream";
   const picker = (window as Window & { showSaveFilePicker?: (opts: SavePickerOptions) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
   const limit = 32 * 1024 * 1024;
   const tooLarge = new Error("此浏览器无法流式保存大文件。请在 HTTPS 或本机地址使用支持文件保存选择器的浏览器。");
@@ -162,7 +165,7 @@ async function download(
   try {
     const request = jsonBody(body);
     const headers = new Headers(request.headers);
-    headers.set("Accept", "application/gzip, application/octet-stream");
+    headers.set("Accept", "application/gzip, application/x-tar, application/octet-stream");
     headers.set("Idempotency-Key", requestKey());
     const { data } = await api<Response>(url, { ...request, headers, method: "POST" });
     if (!data.body) throw new Error("下载中断，请检查审计记录。");
@@ -183,7 +186,7 @@ async function download(
       throw new Error("下载响应格式与预览不一致，已中止保存，请重新预览后重试。");
     }
     const contentLength = data.headers.get("Content-Length")?.trim();
-    if (format === "raw" && sizeBytes != null && contentLength && contentLength !== String(sizeBytes)) {
+    if (sizeBytes != null && contentLength && contentLength !== String(sizeBytes)) {
       await data.body.cancel().catch(() => undefined);
       throw new Error("下载响应长度与预览不一致，已中止保存，请重新预览后重试。");
     }
@@ -201,7 +204,7 @@ async function download(
           onProgress(format, bytesDone, sizeBytes);
         }
       }
-      if (format === "raw" && sizeBytes != null && bytesDone !== sizeBytes) {
+      if (sizeBytes != null && bytesDone !== sizeBytes) {
         throw new Error("下载流提前结束，文件不完整，已中止保存。");
       }
       await writable.close();
@@ -219,7 +222,7 @@ async function download(
           onProgress(format, total, sizeBytes);
         }
       }
-      if (format === "raw" && sizeBytes != null && total !== sizeBytes) {
+      if (sizeBytes != null && total !== sizeBytes) {
         throw new Error("下载流提前结束，文件不完整，已中止保存。");
       }
       const link = document.createElement("a");
@@ -243,40 +246,54 @@ async function download(
 function Objects({ record, api, disabled, done }: { record: BackupRecord; api: Api; disabled: boolean; done: () => void }) {
   const root = path + "/" + encodeURIComponent(record.id);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const renderDownloadAction = (o: StoredObject, mode: "files" | "archive_member", label: string, primary = false) => {
+    const key = o.id + ":" + mode;
+    const activeProgress = progress?.key === key ? progress : null;
+    const isDynamic = activeProgress && activeProgress.totalBytes == null;
+    const busyLabel = activeProgress ? (isDynamic ? "正在打包并下载…" : "正在下载…") : undefined;
+    const previewBody = mode === "archive_member" ? { object_id: o.id, mode } : { object_id: o.id };
+    const fallbackSize = mode === "archive_member" ? (o.member_size_bytes || o.size_bytes || record.size_bytes) : (o.size_bytes || record.size_bytes);
+    return <BackupAction key={key} api={api} path={root + "/download"} previewPath={root + "/download-preview"} previewBody={previewBody}
+      label={label} confirm="确认下载" busyLabel={busyLabel} primary={primary} disabled={disabled || o.status !== "available"}
+      done={done} submit={async (token, review) => {
+        try {
+          return await streamBackupDownload(
+            api,
+            root + "/download",
+            { ...previewBody, confirm_token: token },
+            fallbackSize,
+            review,
+            (format, bytesDone, totalBytes) => setProgress({ key, format, bytesDone, totalBytes }),
+          );
+        } finally {
+          setProgress(current => (current?.key === key ? null : current));
+        }
+      }}>
+      <p className="project-warning">{plainRisk}</p>
+      {activeProgress && <p role="status">
+        {isDynamic ? "正在打包并下载…" : "正在下载…"} 已传输 {formatSize(activeProgress.bytesDone)}
+        {activeProgress.totalBytes != null ? ` / ${formatSize(activeProgress.totalBytes)}` : ""}
+      </p>}
+    </BackupAction>;
+  };
   return <section className="panel resources-panel"><header className="resources-toolbar"><h2>文件与副本</h2></header>
     {record.objects?.map(o => {
-      const activeProgress = progress?.objectId === o.id ? progress : null;
-      const busyLabel = activeProgress ? (activeProgress.format === "tar_gz" ? "正在压缩并下载…" : "正在下载…") : undefined;
+      const independent = o.kind !== "original" && o.layout === "independent_members";
       return <div className="backup-section backup-stack" key={o.id}>
         <div className="resources-toolbar">
-          <div><strong>{describe(o.kind)} · {o.destination_id || "主库"}</strong>　{formatSize(o.size_bytes)}　<Badge value={o.status} /></div>
+          <div>
+            <strong>{describe(o.kind)} · {o.destination_id || "主库"}</strong>
+            　{formatSize(independent && o.member_size_bytes ? o.member_size_bytes : o.size_bytes)}
+            　<Badge value={o.status} />
+            {o.layout && <>　<small className="muted">{describe(o.layout)}</small></>}
+          </div>
           <div className="resources-actions">
-            <BackupAction api={api} path={root + "/download"} previewPath={root + "/download-preview"} previewBody={{ object_id: o.id }}
-              label="下载归档" confirm="确认下载" busyLabel={busyLabel} disabled={disabled || o.status !== "available"}
-              done={done} submit={async (token, review) => {
-                try {
-                  return await download(
-                    api,
-                    root + "/download",
-                    { object_id: o.id, confirm_token: token },
-                    o.size_bytes || record.size_bytes,
-                    review,
-                    (format, bytesDone, totalBytes) => setProgress({ objectId: o.id, format, bytesDone, totalBytes }),
-                  );
-                } finally {
-                  setProgress(current => (current?.objectId === o.id ? null : current));
-                }
-              }}>
-              <p className="project-warning">{plainRisk}</p>
-              {activeProgress && <p role="status">
-                {activeProgress.format === "tar_gz" ? "正在压缩并下载…" : "正在下载…"} 已传输 {formatSize(activeProgress.bytesDone)}
-                {activeProgress.totalBytes != null ? ` / ${formatSize(activeProgress.totalBytes)}` : ""}
-              </p>}
-            </BackupAction>
+            {independent && renderDownloadAction(o, "archive_member", "下载归档成员", true)}
+            {renderDownloadAction(o, "files", "下载业务文件")}
           </div>
         </div>
-        <small>存储 ID　{o.store_id} · 共 {o.backup_ids?.length ?? 1} 份备份</small>
-        <code className="muted">SHA-256　{o.digest}</code>
+        <small>存储 ID　{o.store_id} · 共 {o.backup_ids?.length ?? 1} 份备份{independent ? ` · 组总大小 ${formatSize(o.size_bytes)}` : ""}</small>
+        <code className="muted">{independent && o.member_sha256 ? `成员 SHA-256　${o.member_sha256}` : `SHA-256　${o.digest}`}</code>
       </div>;
     })}
     {!record.objects?.length && <p className="muted">没有可读取的文件。</p>}

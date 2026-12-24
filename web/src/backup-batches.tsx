@@ -4,6 +4,7 @@ import {
   BackupAction, Pagination, Progress, Scope, active, backupRoute, describe, mutate, plainRisk, useOperation, utcTime,
   type BackupProps, type Receipt,
 } from "./backup-common";
+import { streamBackupDownload, type DownloadFormat } from "./backup-records";
 import { ResourceTable, useResource } from "./resources";
 import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 import type { Storage } from "./backups";
@@ -19,6 +20,14 @@ type Item = {
 };
 type Result = { status: string; reason?: string };
 type Archive = Result & { rule_id: string; object_id?: string; copies: (Result & { destination_id: string; object_id?: string })[] };
+type ObjectMember = {
+  backup_id: string; workload_id?: string; workload_name?: string; template_id?: string; template_version?: number;
+  compression?: string; archive_size?: number; archive_sha256?: string; manifest_digest: string; size_bytes?: number; entry_count?: number;
+};
+type ObjectDetail = {
+  id: string; kind: string; store_id: string; destination_id?: string; status: string; digest: string; size_bytes: number;
+  backup_ids: string[]; layout?: string; compression?: string; archive_id?: string; members: ObjectMember[];
+};
 type Notification = Result & { event_id: string; destination_id: string; tries: number };
 type Batch = {
   id: string; plan_id?: string; plan_revision: number; trigger: string; status: string; snapshot?: { name: string }; counts?: Record<string, number>;
@@ -153,6 +162,89 @@ function Attempts({ item, api, disabled, done }: { item: Item; api: Api; disable
   </div>)}</>;
 }
 
+
+function ArchiveObjectPanel({ api, objectId, label, refresh, disabled }: {
+  api: Api; objectId: string; label: string; refresh: number; disabled: boolean;
+}) {
+  const detailQuery = useResource<ObjectDetail>(api, "/backup-objects/" + encodeURIComponent(objectId), refresh);
+  const detail = detailQuery.result?.data;
+  const [progress, setProgress] = useState<{ key: string; format: DownloadFormat; bytesDone: number; totalBytes?: number } | null>(null);
+  const available = detail?.status === "available";
+  const independent = detail?.layout === "independent_members";
+  const groupProgress = progress?.key === "group" ? progress : null;
+  const groupBusy = groupProgress ? (groupProgress.totalBytes == null ? "正在打包并下载…" : "正在下载…") : undefined;
+
+  return <div className="project-progress backup-stack">
+    <div className="resources-toolbar">
+      <div className="resources-actions">
+        <strong>{label}</strong>
+        {detail && <Badge value={detail.status} />}
+        {detail?.layout && <span>{describe(detail.layout)}</span>}
+        {detail?.compression && <span>{detail.compression}</span>}
+        {detail && <span>{formatSize(detail.size_bytes)} · {detail.members.length} 个成员</span>}
+      </div>
+      {available && <BackupAction api={api} path={"/backup-objects/" + encodeURIComponent(objectId) + "/download"}
+        previewPath={"/backup-objects/" + encodeURIComponent(objectId) + "/download-preview"}
+        label="打包下载整组" confirm="确认下载" busyLabel={groupBusy} primary disabled={disabled}
+        submit={async (token, review) => {
+          try {
+            return await streamBackupDownload(
+              api,
+              "/backup-objects/" + encodeURIComponent(objectId) + "/download",
+              { confirm_token: token },
+              detail.size_bytes,
+              review,
+              (format, bytesDone, totalBytes) => setProgress({ key: "group", format, bytesDone, totalBytes }),
+            );
+          } finally {
+            setProgress(cur => (cur?.key === "group" ? null : cur));
+          }
+        }}>
+        <p className="project-warning">{plainRisk}</p>
+        {groupProgress && <p role="status">
+          {groupProgress.totalBytes == null ? "正在打包并下载…" : "正在下载…"} 已传输 {formatSize(groupProgress.bytesDone)}
+          {groupProgress.totalBytes != null ? ` / ${formatSize(groupProgress.totalBytes)}` : ""}
+        </p>}
+      </BackupAction>}
+    </div>
+    <code className="muted">{objectId}</code>
+    {independent && available && <div className="backup-stack">
+      {detail.members.map(m => {
+        const key = "member:" + m.backup_id;
+        const mp = progress?.key === key ? progress : null;
+        return <div className="resources-toolbar" key={m.backup_id}>
+          <div className="resources-actions">
+            <a className="resources-link" href={backupRoute("records", m.backup_id)}>{m.workload_name || m.workload_id || m.backup_id}</a>
+            {m.archive_size != null && <span>{formatSize(m.archive_size)}</span>}
+            {m.entry_count != null && <small className="muted">{m.entry_count} 项</small>}
+          </div>
+          <BackupAction api={api} path={"/workload-backups/" + encodeURIComponent(m.backup_id) + "/download"}
+            previewPath={"/workload-backups/" + encodeURIComponent(m.backup_id) + "/download-preview"}
+            previewBody={{ object_id: objectId, mode: "archive_member" }}
+            label="下载成员" confirm="确认下载" busyLabel={mp ? "正在下载…" : undefined} disabled={disabled}
+            submit={async (token, review) => {
+              try {
+                return await streamBackupDownload(
+                  api,
+                  "/workload-backups/" + encodeURIComponent(m.backup_id) + "/download",
+                  { object_id: objectId, mode: "archive_member", confirm_token: token },
+                  m.archive_size || m.size_bytes || detail.size_bytes,
+                  review,
+                  (format, bytesDone, totalBytes) => setProgress({ key, format, bytesDone, totalBytes }),
+                );
+              } finally {
+                setProgress(cur => (cur?.key === key ? null : cur));
+              }
+            }}>
+            <p className="project-warning">{plainRisk}</p>
+            {mp && <p role="status">正在下载… 已传输 {formatSize(mp.bytesDone)}{mp.totalBytes != null ? ` / ${formatSize(mp.totalBytes)}` : ""}</p>}
+          </BackupAction>
+        </div>;
+      })}
+    </div>}
+  </div>;
+}
+
 export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }: BackupProps) {
   const base = path + "/" + encodeURIComponent(selectedId!);
   const query = useResource<Batch>(api, base, refresh, watching);
@@ -233,10 +325,16 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
         {!batch.archives?.length && <p className="muted">暂无归档结果。</p>}
         {batch.archives?.map(a => <div className="backup-stack backup-section" key={a.rule_id}>
           <div className="resources-actions"><strong>规则 {a.rule_id}</strong><Badge value={a.status} />{a.reason && describe(a.reason)}</div>
-          {a.object_id && <code>{a.object_id}</code>}
-          {a.copies?.map(c => <div className="resources-actions" key={c.destination_id}>
-            <span>副本 · {c.destination_id}</span><Badge value={c.status} />{c.reason && describe(c.reason)}
-            {c.status === "failed" && a.object_id && retry("重试复制", { scope: "copy", object_id: a.object_id, destination_id: c.destination_id }, "将已有归档复制到指定位置，不重新采集。")}
+          {a.object_id && a.status === "succeeded"
+            ? <ArchiveObjectPanel api={api} objectId={a.object_id} label="主库归档组" refresh={refresh} disabled={!!query.error || query.pending} />
+            : a.object_id && <code>{a.object_id}</code>}
+          {a.copies?.map(c => <div className="backup-stack" key={c.destination_id}>
+            <div className="resources-actions">
+              <span>副本 · {c.destination_id}</span><Badge value={c.status} />{c.reason && describe(c.reason)}
+              {c.status === "failed" && a.object_id && retry("重试复制", { scope: "copy", object_id: a.object_id, destination_id: c.destination_id }, "将已有归档复制到指定位置，不重新采集。")}
+            </div>
+            {c.object_id && c.status === "succeeded" &&
+              <ArchiveObjectPanel api={api} objectId={c.object_id} label={"副本归档组 · " + c.destination_id} refresh={refresh} disabled={!!query.error || query.pending} />}
           </div>)}
         </div>)}
       </section>
