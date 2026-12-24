@@ -269,7 +269,7 @@ it("旧版只读冻结态禁用写操作、保留下载并支持 SWITCH_TO_V2 �
   render(<BackupsPage api={api} refresh={0} selectedId="records:legacy-rec" />);
   await screen.findByText(/旧版 M7 备份已进入只读冻结态/);
   expect(screen.getByRole("button", { name: "删除备份" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "下载归档" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "下载业务文件" }).hasAttribute("disabled")).toBe(false);
   await click("切换到新版");
   const confirmBtn = await screen.findByRole("button", { name: "确认切换" });
   expect(confirmBtn.hasAttribute("disabled")).toBe(true);
