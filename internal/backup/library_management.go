@@ -443,7 +443,7 @@ func (l *Library) PreviewDownload(ctx context.Context, id string, in DownloadInp
 }
 
 func (l *Library) Download(ctx context.Context, id string, in DownloadInput, begin func(target DownloadTarget) io.Writer) (err error) {
-	scope, _, target, err := l.downloadScope(ctx, id, in)
+	scope, r, target, err := l.downloadScope(ctx, id, in)
 	if err != nil {
 		return err
 	}
@@ -462,6 +462,11 @@ func (l *Library) Download(ctx context.Context, id string, in DownloadInput, beg
 		}
 		err = errors.Join(err, libraryEvent(context.WithoutCancel(ctx), l.db, op, id, "download", result))
 	}()
+	for _, o := range r.Objects {
+		if o.ID == objectID && o.Kind != "original" {
+			return l.downloadArchive(ctx, r, o, target, begin)
+		}
+	}
 	rd, err := l.openReader(ctx, id, objectID, "download")
 	if err != nil {
 		return err

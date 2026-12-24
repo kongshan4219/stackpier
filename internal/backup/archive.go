@@ -237,6 +237,20 @@ func archiveDescriptor(dir string, o Object) (archiveManifest, []byte, error) {
 }
 
 func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selected, extract string) (*manifest, error) {
+	return l.scanArchive(ctx, dir, o, selected, extract, nil)
+}
+
+// archiveVisitor receives only the selected member, after the corresponding
+// manifest/header is checked. Other members still undergo full verification.
+type archiveVisitor struct {
+	manifest func(*manifest) error
+	entry    func(Entry) (io.Writer, error)
+}
+
+func (l *Library) scanArchive(ctx context.Context, dir string, o Object, selected, extract string, visitor *archiveVisitor) (*manifest, error) {
+	if visitor != nil && (selected == "" || extract != "") {
+		return nil, invalidLibrary("archive")
+	}
 	d, _, err := archiveDescriptor(dir, o)
 	if err != nil {
 		return nil, err
@@ -249,15 +263,18 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 	invalid := incompatibleLibrary("source_unverified")
 	// Authenticate the exact compressed byte stream before parsing any headers.
 	h := sha256.New()
-	if n, err := io.Copy(h, io.LimitReader(f, d.Size+1)); err != nil || n != d.Size || hex.EncodeToString(h.Sum(nil)) != d.SHA256 {
+	if n, err := io.Copy(h, &contextReader{ctx: ctx, r: io.LimitReader(f, d.Size+1)}); err != nil || n != d.Size || hex.EncodeToString(h.Sum(nil)) != d.SHA256 {
 		return nil, invalid
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	var src io.Reader = f
+	// Recheck the compressed bytes read during parsing as well. A changed
+	// source must not produce a clean download even after the first check.
+	h.Reset()
+	var src io.Reader = io.TeeReader(&contextReader{ctx: ctx, r: io.LimitReader(f, d.Size+1)}, h)
 	if d.Compression == "gzip" {
-		gz, e := gzip.NewReader(f)
+		gz, e := gzip.NewReader(src)
 		if e != nil {
 			return nil, invalid
 		}
@@ -295,6 +312,11 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 					return nil, e
 				}
 			}
+			if visitor != nil {
+				if e = visitor.manifest(m); e != nil {
+					return nil, e
+				}
+			}
 		}
 		for _, ent := range m.Entries {
 			rel := "payload/" + ent.Path
@@ -311,6 +333,11 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 						return nil, e
 					}
 				}
+				if visitor != nil && item.ID == selected {
+					if _, e = visitor.entry(ent); e != nil {
+						return nil, e
+					}
+				}
 			} else {
 				if h.Typeflag != tar.TypeReg {
 					return nil, invalid
@@ -322,8 +349,25 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 					}
 				} else {
 					sum := sha256.New()
-					n, e := io.Copy(sum, tr)
-					if e != nil || n != ent.Size || hex.EncodeToString(sum.Sum(nil)) != ent.SHA256 {
+					var dst io.Writer = sum
+					if visitor != nil && item.ID == selected {
+						w, e := visitor.entry(ent)
+						if e != nil {
+							return nil, e
+						}
+						if w == nil {
+							return nil, invalidLibrary("download")
+						}
+						dst = io.MultiWriter(w, sum)
+					}
+					n, e := io.Copy(dst, &contextReader{ctx: ctx, r: tr})
+					if e != nil {
+						if visitor != nil {
+							return nil, e
+						}
+						return nil, invalid
+					}
+					if n != ent.Size || hex.EncodeToString(sum.Sum(nil)) != ent.SHA256 {
 						return nil, invalid
 					}
 				}
@@ -333,7 +377,7 @@ func (l *Library) verifyArchive(ctx context.Context, dir string, o Object, selec
 	if _, err = tr.Next(); err != io.EOF || selected != "" && result == nil {
 		return nil, invalid
 	}
-	if n, e := io.Copy(io.Discard, io.LimitReader(src, 1)); e != nil || n != 0 {
+	if n, e := io.Copy(io.Discard, io.LimitReader(src, 1)); e != nil || n != 0 || hex.EncodeToString(h.Sum(nil)) != d.SHA256 {
 		return nil, invalid
 	}
 	return result, nil

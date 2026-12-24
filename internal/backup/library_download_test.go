@@ -118,9 +118,9 @@ func TestLibraryDownloadMultiFileTarGzAcrossPrimaryArchiveAndCopy(t *testing.T) 
 	defer l.Close()
 
 	files := map[string][]byte{
-		"conf/nginx.conf":        []byte("worker_processes auto;\n"),
-		"data/中文 文件.txt":         []byte("hello 中文 backup payload\n"),
-		"scripts/run.sh":         []byte("#!/bin/sh\necho ok\n"),
+		"conf/nginx.conf": []byte("worker_processes auto;\n"),
+		"data/中文 文件.txt":  []byte("hello 中文 backup payload\n"),
+		"scripts/run.sh":  []byte("#!/bin/sh\necho ok\n"),
 	}
 	entries := []Entry{
 		{Type: "directory", Path: "conf", Mode: 0o750},
@@ -175,6 +175,10 @@ func TestLibraryDownloadMultiFileTarGzAcrossPrimaryArchiveAndCopy(t *testing.T) 
 		var gotTarget DownloadTarget
 		err = l.Download(ctx, rec.ID, DownloadInput{ObjectID: objectID, Token: preview["confirm_token"].(string)}, func(target DownloadTarget) io.Writer {
 			gotTarget = target
+			staged, e := os.ReadDir(filepath.Join(cfg.WorkloadBackupDir, ".staging"))
+			if e != nil || len(staged) != 0 {
+				t.Fatalf("download expanded payload on disk: %v, %v", staged, e)
+			}
 			return &out
 		})
 		if err != nil {
@@ -238,6 +242,18 @@ func TestLibraryDownloadMultiFileTarGzAcrossPrimaryArchiveAndCopy(t *testing.T) 
 
 	t.Run("primary original", func(t *testing.T) { verifyTarGzDownload(t, rec.Objects[0].ID) })
 	t.Run("archive object", func(t *testing.T) { verifyTarGzDownload(t, arch.ID) })
+	t.Run("archive and copy with no writable space budget", func(t *testing.T) {
+		// Model a primary volume that can still be read but cannot reserve even
+		// one additional payload byte. No mutation of the real filesystem quota.
+		old := l.primary.minFree
+		l.primary.minFree = 1 << 62
+		defer func() { l.primary.minFree = old }()
+		if err := l.CheckDestination("", rec.SizeBytes); libraryReason(err) != "insufficient_space" {
+			t.Fatalf("fixture still permits staging: %v", err)
+		}
+		verifyTarGzDownload(t, arch.ID)
+		verifyTarGzDownload(t, replica.ID)
+	})
 	t.Run("copy replica", func(t *testing.T) { verifyTarGzDownload(t, replica.ID) })
 
 	// Verify copy replica preview & download even when original object is unavailable.
@@ -445,5 +461,149 @@ func TestSafeDownloadFilenameRejectsInjection(t *testing.T) {
 		if err != nil || got != name {
 			t.Fatalf("safeDownloadFilename(%q) = %q, %v", name, got, err)
 		}
+	}
+}
+
+func TestLibraryDownloadGroupedArchiveRawNoStaging(t *testing.T) {
+	for _, compression := range []string{"gzip", "none"} {
+		t.Run(compression, func(t *testing.T) {
+			ctx := t.Context()
+			db, cfg := libraryFixture(t)
+			l, err := OpenLibrary(ctx, db, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			plan, batch := uuid.NewString(), uuid.NewString()
+			var records []*Record
+			data := map[string][]byte{}
+			for _, content := range [][]byte{[]byte("member one SQL"), []byte("member two SQL"), {}} {
+				entry := Entry{Type: "file", Path: "data/生产 备份.sql", Mode: 0600, Size: int64(len(content)), SHA256: libraryDigest(content)}
+				r, err := l.Save(ctx, sampleSource(plan, batch, uuid.NewString()), []Entry{entry}, func(_ string, _ int, w io.Writer) error { _, e := w.Write(content); return e })
+				if err != nil {
+					t.Fatal(err)
+				}
+				records = append(records, r)
+				data[r.ID] = content
+			}
+			rule := Rule{ID: uuid.NewString(), MemberIDs: []string{"one", "two", "empty"}, Compression: compression, DestinationIDs: []string{"disk"}}
+			o, err := l.Archive(ctx, plan, batch, rule, map[string]string{"one": records[0].ID, "two": records[1].ID, "empty": records[2].ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyObj, err := l.Copy(ctx, o.ID, "disk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range records {
+				if _, err := db.ExecContext(ctx, "UPDATE backup_objects SET status='deleted' WHERE id=?", rec.Objects[0].ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.primary.minFree = 1 << 62
+			for _, id := range []string{o.ID, copyObj.ID} {
+				for _, rec := range records {
+					p, err := l.PreviewDownload(ctx, rec.ID, DownloadInput{ObjectID: id})
+					if err != nil {
+						t.Fatal(err)
+					}
+					token, ok := p["confirm_token"].(string)
+					if !ok || token == "" {
+						t.Fatalf("preview: %+v", p)
+					}
+					var out bytes.Buffer
+					err = l.Download(ctx, rec.ID, DownloadInput{ObjectID: id, Token: token}, func(target DownloadTarget) io.Writer {
+						if target.Format != DownloadFormatRaw || target.Filename != "生产 备份.sql" || target.SizeBytes != int64(len(data[rec.ID])) {
+							t.Fatalf("wrong target: %+v", target)
+						}
+						staged, e := os.ReadDir(filepath.Join(cfg.WorkloadBackupDir, ".staging"))
+						if e != nil || len(staged) != 0 {
+							t.Fatalf("staging: %v %v", staged, e)
+						}
+						return &out
+					})
+					if err != nil || !bytes.Equal(out.Bytes(), data[rec.ID]) {
+						t.Fatalf("raw grouped member: %v %q", err, out.Bytes())
+					}
+				}
+			}
+			var refs int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM backup_refs").Scan(&refs); err != nil || refs != 0 {
+				t.Fatalf("refs: %d %v", refs, err)
+			}
+		})
+	}
+}
+
+func TestLibraryDownloadArchiveRawLateCorruptionDoesNotComplete(t *testing.T) {
+	ctx := t.Context()
+	db, cfg := libraryFixture(t)
+	l, err := OpenLibrary(ctx, db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	plan, batch := uuid.NewString(), uuid.NewString()
+	data := map[string][]byte{}
+	members := map[string]string{}
+	for _, key := range []string{"a", "b"} {
+		payload := bytes.Repeat([]byte(key), 65536)
+		rec, err := l.Save(ctx, sampleSource(plan, batch, uuid.NewString()), []Entry{{Type: "file", Path: "data.bin", Size: int64(len(payload)), Mode: 0600, SHA256: libraryDigest(payload)}}, func(_ string, _ int, w io.Writer) error { _, e := w.Write(payload); return e })
+		if err != nil {
+			t.Fatal(err)
+		}
+		members[key] = rec.ID
+		data[rec.ID] = payload
+	}
+	o, err := l.Archive(ctx, plan, batch, Rule{ID: uuid.NewString(), MemberIDs: []string{"a", "b"}, Compression: "none"}, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := o.BackupIDs[0]
+	late := data[o.BackupIDs[1]]
+	archivePath := filepath.Join(cfg.WorkloadBackupDir, o.Path, "payload.tar")
+	archiveBytes, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset := bytes.Index(archiveBytes, late)
+	if offset < 0 {
+		t.Fatal("fixture missing second member")
+	}
+	preview, err := l.PreviewDownload(ctx, id, DownloadInput{ObjectID: o.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err = l.Download(ctx, id, DownloadInput{ObjectID: o.ID, Token: preview["confirm_token"].(string)}, func(_ DownloadTarget) io.Writer {
+		f, e := os.OpenFile(archivePath, os.O_WRONLY, 0600)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = f.WriteAt([]byte{'X'}, int64(offset))
+		f.Close()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return &out
+	})
+	if err == nil || out.Len() >= len(data[id]) {
+		t.Fatalf("corrupt later member yielded complete raw response: len=%d err=%v", out.Len(), err)
+	}
+	var refs int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM backup_refs").Scan(&refs); err != nil || refs != 0 {
+		t.Fatalf("refs: %d %v", refs, err)
+	}
+	if err := os.WriteFile(archivePath, archiveBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	preview, err = l.PreviewDownload(ctx, id, DownloadInput{ObjectID: o.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = l.Download(ctx, id, DownloadInput{ObjectID: o.ID, Token: preview["confirm_token"].(string)}, func(_ DownloadTarget) io.Writer { return &out })
+	if err != nil || !bytes.Equal(out.Bytes(), data[id]) {
+		t.Fatalf("retry: %v", err)
 	}
 }

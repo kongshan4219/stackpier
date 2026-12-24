@@ -35,6 +35,12 @@ func TestBackupLibraryHTTPDownloadHeadersAndProdMiddleware(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.BackupLimits.MinFreeBytes = 1
+	copyDir := t.TempDir()
+	if err := os.Chmod(copyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.BackupDestinations = []config.BackupDestination{{ID: "disk", Kind: "directory", Path: copyDir, MinFreeBytes: 1}}
+	planID, batchID := uuid.NewString(), uuid.NewString()
 	db, err := store.Open(ctx, filepath.Join(cfg.DataDir, "db"))
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +83,7 @@ func TestBackupLibraryHTTPDownloadHeadersAndProdMiddleware(t *testing.T) {
 	singleData := []byte("SELECT 1;\n")
 	singleSum := sha256.Sum256(singleData)
 	singleRec, err := l.Save(ctx, backup.Record{
-		AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(),
+		AttemptID: uuid.NewString(), PlanID: planID, BatchID: batchID, WorkloadID: uuid.NewString(),
 		ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1,
 	}, []backup.Entry{{
 		Type: "file", Path: "db/生产 备份.sql", Size: int64(len(singleData)),
@@ -141,7 +147,7 @@ func TestBackupLibraryHTTPDownloadHeadersAndProdMiddleware(t *testing.T) {
 	aSum := sha256.Sum256(aBytes)
 	bSum := sha256.Sum256(bBytes)
 	multiRec, err := l.Save(ctx, backup.Record{
-		AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(),
+		AttemptID: uuid.NewString(), PlanID: planID, BatchID: batchID, WorkloadID: uuid.NewString(),
 		ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1,
 	}, []backup.Entry{
 		{Type: "directory", Path: "empty", Mode: 0o700},
@@ -222,6 +228,87 @@ func TestBackupLibraryHTTPDownloadHeadersAndProdMiddleware(t *testing.T) {
 	if gotFiles["empty/"] != "" || gotFiles["dir/a.txt"] != "alpha-data" || gotFiles["dir/b.txt"] != "beta-data" {
 		t.Fatalf("unexpected tar contents: %+v", gotFiles)
 	}
+	// Exercise legacy grouped archive and external copy through the same
+	// production HTTP router, including selection with no original available.
+	arch, err := l.Archive(ctx, planID, batchID, backup.Rule{ID: uuid.NewString(), MemberIDs: []string{"single", "multi"}, Compression: "gzip", DestinationIDs: []string{"disk"}}, map[string]string{"single": singleRec.ID, "multi": multiRec.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica, err := l.Copy(ctx, arch.ID, "disk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []*backup.Record{singleRec, multiRec} {
+		if _, err := db.ExecContext(ctx, "UPDATE backup_objects SET status='deleted' WHERE id=?", record.Objects[0].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, source := range []*backup.Object{arch, replica} {
+		t.Run(source.Kind, func(t *testing.T) {
+			for _, record := range []*backup.Record{singleRec, multiRec} {
+				base := "workload-backups/" + record.ID
+				resp := doReq("POST", base+"/download-preview", `{"object_id":"`+source.ID+`"}`, false)
+				var preview struct {
+					Data struct {
+						Token string `json:"confirm_token"`
+					} `json:"data"`
+				}
+				err := json.NewDecoder(resp.Body).Decode(&preview)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != 200 || preview.Data.Token == "" {
+					t.Fatalf("archive preview: %d %v", resp.StatusCode, err)
+				}
+				resp = doReq("POST", base+"/download", `{"object_id":"`+source.ID+`","confirm_token":"`+preview.Data.Token+`"}`, true)
+				body, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "" {
+					t.Fatalf("archive download: %d %v", resp.StatusCode, err)
+				}
+				if record.ID == singleRec.ID {
+					if resp.Header.Get("Content-Length") != "10" || !bytes.Equal(body, singleData) {
+						t.Fatal("archive raw mismatch")
+					}
+					continue
+				}
+				if resp.Header.Get("Content-Length") != "" || resp.Header.Get("Content-Type") != "application/gzip" {
+					t.Fatal("archive attachment headers")
+				}
+				z, err := gzip.NewReader(bytes.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tr := tar.NewReader(z)
+				seen := map[string]string{}
+				for {
+					h, e := tr.Next()
+					if errors.Is(e, io.EOF) {
+						break
+					}
+					if e != nil {
+						t.Fatal(e)
+					}
+					b, e := io.ReadAll(tr)
+					if e != nil {
+						t.Fatal(e)
+					}
+					seen[h.Name] = string(b)
+				}
+				if _, err := io.Copy(io.Discard, z); err != nil {
+					t.Fatal(err)
+				}
+				z.Close()
+				if len(seen) != len(gotFiles) {
+					t.Fatalf("unexpected member scope: %+v", seen)
+				}
+				for name, want := range gotFiles {
+					if v, ok := seen[name]; !ok || v != want {
+						t.Fatalf("member %s mismatch", name)
+					}
+				}
+			}
+		})
+	}
+
 }
 
 func TestBackupLibraryHTTPDownloadAbortsMidStreamThroughProdMiddleware(t *testing.T) {
