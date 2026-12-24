@@ -138,6 +138,7 @@ func (l *Library) Record(ctx context.Context, id string) (*Record, error) {
 		if err != nil {
 			return nil, err
 		}
+		l.enrichObject(o, id)
 		r.Objects = append(r.Objects, *o)
 	}
 	return &r, nil

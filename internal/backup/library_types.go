@@ -50,17 +50,45 @@ type Record struct {
 }
 
 type Object struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	StoreID       string   `json:"store_id"`
-	DestinationID string   `json:"destination_id,omitempty"`
-	ParentID      string   `json:"parent_id,omitempty"`
-	RuleID        string   `json:"rule_id,omitempty"`
-	Status        string   `json:"status"`
-	Digest        string   `json:"digest"`
-	SizeBytes     int64    `json:"size_bytes"`
-	BackupIDs     []string `json:"backup_ids"`
-	Path          string   `json:"-"`
+	ID              string   `json:"id"`
+	Kind            string   `json:"kind"`
+	StoreID         string   `json:"store_id"`
+	DestinationID   string   `json:"destination_id,omitempty"`
+	ParentID        string   `json:"parent_id,omitempty"`
+	RuleID          string   `json:"rule_id,omitempty"`
+	Status          string   `json:"status"`
+	Digest          string   `json:"digest"`
+	SizeBytes       int64    `json:"size_bytes"`
+	BackupIDs       []string `json:"backup_ids"`
+	Layout          string   `json:"layout,omitempty"`
+	Compression     string   `json:"compression,omitempty"`
+	MemberSizeBytes int64    `json:"member_size_bytes,omitempty"`
+	MemberSHA256    string   `json:"member_sha256,omitempty"`
+	Path            string   `json:"-"`
+}
+
+type ObjectMember struct {
+	BackupID         string `json:"backup_id"`
+	WorkloadID       string `json:"workload_id,omitempty"`
+	WorkloadName     string `json:"workload_name,omitempty"`
+	TemplateID       string `json:"template_id,omitempty"`
+	TemplateVersion  int64  `json:"template_version,omitempty"`
+	DeployedRevision int64  `json:"deployed_revision,omitempty"`
+	Compression      string `json:"compression,omitempty"`
+	ArchiveSize      int64  `json:"archive_size,omitempty"`
+	ArchiveSHA256    string `json:"archive_sha256,omitempty"`
+	ManifestDigest   string `json:"manifest_digest"`
+	SizeBytes        int64  `json:"size_bytes,omitempty"`
+	EntryCount       int    `json:"entry_count,omitempty"`
+}
+
+type ObjectDetail struct {
+	Object
+	ArchiveID     string         `json:"archive_id,omitempty"`
+	PlanID        string         `json:"plan_id,omitempty"`
+	BatchID       string         `json:"batch_id,omitempty"`
+	FormatVersion int            `json:"format_version,omitempty"`
+	Members       []ObjectMember `json:"members"`
 }
 
 type Entry struct {

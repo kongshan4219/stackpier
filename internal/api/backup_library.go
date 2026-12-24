@@ -73,6 +73,12 @@ func RegisterBackupLibraryRoutes(mux *http.ServeMux, l *backup.Library) {
 	mux.HandleFunc("PUT /api/v1/workload-backups/{id}/protection", h.protection)
 	mux.HandleFunc("POST /api/v1/workload-backups/{id}/download-preview", h.downloadPreview)
 	mux.HandleFunc("POST /api/v1/workload-backups/{id}/download", h.download)
+	mux.HandleFunc("GET /api/v1/backup-objects/{id}", func(w http.ResponseWriter, r *http.Request) {
+		detail, err := l.ObjectDetail(r.Context(), r.PathValue("id"))
+		libraryResponse(w, 200, detail, err)
+	})
+	mux.HandleFunc("POST /api/v1/backup-objects/{id}/download-preview", h.objectDownloadPreview)
+	mux.HandleFunc("POST /api/v1/backup-objects/{id}/download", h.objectDownload)
 	mux.HandleFunc("POST /api/v1/workload-backups/{id}/delete-preview", func(w http.ResponseWriter, r *http.Request) {
 		if !libraryBody(w, r, &struct{}{}) {
 			return
@@ -115,6 +121,9 @@ func libraryBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 			return true
 		}
 		if _, ok := dst.(*backup.DownloadInput); ok {
+			return true
+		}
+		if _, ok := dst.(*backup.ObjectDownloadInput); ok {
 			return true
 		}
 	}
@@ -258,13 +267,9 @@ func (h libraryHandlers) downloadPreview(w http.ResponseWriter, r *http.Request)
 	libraryResponse(w, 200, preview, err)
 }
 
-func (h libraryHandlers) download(w http.ResponseWriter, r *http.Request) {
-	var in backup.DownloadInput
-	if !libraryBody(w, r, &in) {
-		return
-	}
+func writeDownloadResponse(w http.ResponseWriter, run func(begin func(backup.DownloadTarget) io.Writer) error) {
 	started := false
-	err := h.l.Download(r.Context(), r.PathValue("id"), in, func(target backup.DownloadTarget) io.Writer {
+	err := run(func(target backup.DownloadTarget) io.Writer {
 		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": target.Filename})
 		if disposition == "" {
 			return nil
@@ -295,6 +300,34 @@ func (h libraryHandlers) download(w http.ResponseWriter, r *http.Request) {
 		}
 		panic(http.ErrAbortHandler)
 	}
+}
+
+func (h libraryHandlers) download(w http.ResponseWriter, r *http.Request) {
+	var in backup.DownloadInput
+	if !libraryBody(w, r, &in) {
+		return
+	}
+	writeDownloadResponse(w, func(begin func(backup.DownloadTarget) io.Writer) error {
+		return h.l.Download(r.Context(), r.PathValue("id"), in, begin)
+	})
+}
+
+func (h libraryHandlers) objectDownloadPreview(w http.ResponseWriter, r *http.Request) {
+	if !libraryBody(w, r, &struct{}{}) {
+		return
+	}
+	preview, err := h.l.PreviewObjectDownload(r.Context(), r.PathValue("id"))
+	libraryResponse(w, 200, preview, err)
+}
+
+func (h libraryHandlers) objectDownload(w http.ResponseWriter, r *http.Request) {
+	var in backup.ObjectDownloadInput
+	if !libraryBody(w, r, &in) {
+		return
+	}
+	writeDownloadResponse(w, func(begin func(backup.DownloadTarget) io.Writer) error {
+		return h.l.DownloadObject(r.Context(), r.PathValue("id"), in, begin)
+	})
 }
 
 func (h libraryHandlers) remove(w http.ResponseWriter, r *http.Request) {
