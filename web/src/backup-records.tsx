@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { jsonBody, type Api } from "./api";
-import { BackupAction, Pagination, Progress, backupRoute, describe, plainRisk, requestKey, useOperation, type BackupProps, type Receipt } from "./backup-common";
+import { BackupAction, Pagination, Progress, backupRoute, describe, plainRisk, requestKey, useOperation, type BackupProps, type Preview, type Receipt } from "./backup-common";
 import { ImportDialog } from "./backup-import";
 import { RestoreButtons } from "./backup-restore";
 import { ResourceTable, useResource } from "./resources";
@@ -70,54 +70,215 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
   </>;
 }
 
-async function download(api: Api, url: string, body: object, size: number, id: string) {
-  const picker = (window as Window & { showSaveFilePicker?: (opts: { suggestedName: string }) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
+type DownloadFormat = "raw" | "tar_gz";
+type SavePickerType = { description: string; accept: Record<string, string[]> };
+type SavePickerOptions = { suggestedName: string; types?: SavePickerType[] };
+type DownloadProgress = { objectId: string; format: DownloadFormat; bytesDone: number; totalBytes?: number };
+
+function isSafeFilename(name: string): boolean {
+  if (!name || name === "." || name === "..") return false;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (name[i] === "/" || name[i] === "\\" || code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+export function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header || !/^attachment\b/i.test(header.trim())) return null;
+  const rest = header.trim().replace(/^attachment\b/i, "");
+  let extFilename: string | null = null;
+  let plainFilename: string | null = null;
+  const paramRe = /;\s*([^=;\s]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))/g;
+  let match: RegExpExecArray | null;
+  while ((match = paramRe.exec(rest)) !== null) {
+    const key = match[1].toLowerCase();
+    const rawValue = match[2] !== undefined ? match[2].replace(/\\(.)/g, "$1") : match[3].trim();
+    if (key === "filename*") {
+      const parts = rawValue.match(/^([^']*)'[^']*'(.*)$/);
+      if (!parts) return null;
+      const charset = parts[1].toLowerCase();
+      if (charset !== "utf-8" && charset !== "utf8") return null;
+      try {
+        extFilename = decodeURIComponent(parts[2]);
+      } catch {
+        return null;
+      }
+    } else if (key === "filename" && plainFilename === null) {
+      plainFilename = rawValue;
+    }
+  }
+  const chosen = extFilename ?? plainFilename;
+  return chosen && isSafeFilename(chosen) ? chosen : null;
+}
+
+function extractDownloadPreview(review: Preview | undefined): { filename: string; format: DownloadFormat; sizeBytes?: number } {
+  const scope = review?.scope && typeof review.scope === "object" && !Array.isArray(review.scope)
+    ? (review.scope as Record<string, unknown>)
+    : undefined;
+  const filename = typeof scope?.download_filename === "string" ? scope.download_filename : "";
+  const format = scope?.download_format;
+  const sizeBytes = typeof scope?.download_size_bytes === "number" && Number.isFinite(scope.download_size_bytes) && scope.download_size_bytes >= 0
+    ? scope.download_size_bytes
+    : undefined;
+  if (!isSafeFilename(filename) || (format !== "raw" && format !== "tar_gz")) {
+    throw new Error("下载预览缺少有效的文件名或格式信息，请重新预览后重试。");
+  }
+  return { filename, format, sizeBytes };
+}
+
+function pickerTypes(filename: string, format: DownloadFormat): SavePickerType[] | undefined {
+  if (format === "tar_gz") {
+    return [{ description: "Gzip TAR 归档", accept: { "application/gzip": [".gz"] } }];
+  }
+  const ext = filename.match(/(\.[a-zA-Z0-9]{1,16})$/)?.[1];
+  if (ext) {
+    return [{ description: "备份文件", accept: { "application/octet-stream": [ext] } }];
+  }
+  return undefined;
+}
+
+async function download(
+  api: Api,
+  url: string,
+  body: object,
+  fallbackSize: number,
+  review: Preview | undefined,
+  onProgress: (format: DownloadFormat, bytesDone: number, totalBytes?: number) => void,
+) {
+  const { filename, format, sizeBytes } = extractDownloadPreview(review);
+  const expectedMime = format === "tar_gz" ? "application/gzip" : "application/octet-stream";
+  const picker = (window as Window & { showSaveFilePicker?: (opts: SavePickerOptions) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
   const limit = 32 * 1024 * 1024;
   const tooLarge = new Error("此浏览器无法流式保存大文件。请在 HTTPS 或本机地址使用支持文件保存选择器的浏览器。");
-  if (!picker && size > limit) throw tooLarge;
-  const handle = await picker?.call(window, { suggestedName: id + ".backup" });
-  const request = jsonBody(body);
-  const headers = new Headers(request.headers);
-  headers.set("Accept", "application/octet-stream");
-  headers.set("Idempotency-Key", requestKey());
-  const { data } = await api<Response>(url, { ...request, headers, method: "POST" });
-  if (!data.body) throw new Error("下载中断，请检查审计记录。");
-  if (handle) {
-    await data.body.pipeTo(await handle.createWritable());
-  } else {
-    const blocks: BlobPart[] = [];
-    let total = 0;
-    await data.body.pipeTo(new WritableStream({ write(chunk: Uint8Array) {
-      total += chunk.byteLength;
-      if (total > limit) throw tooLarge;
-      blocks.push(chunk.slice());
-    } }));
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob(blocks, { type: "application/octet-stream" }));
-    link.download = data.headers.get("Content-Disposition")?.match(/filename="?([^";]+)/i)?.[1] || id + ".backup";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  if (!picker && (sizeBytes ?? fallbackSize) > limit) throw tooLarge;
+
+  const types = pickerTypes(filename, format);
+  const handle = await picker?.call(window, types ? { suggestedName: filename, types } : { suggestedName: filename });
+  onProgress(format, 0, sizeBytes);
+
+  let writable: FileSystemWritableFileStream | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const request = jsonBody(body);
+    const headers = new Headers(request.headers);
+    headers.set("Accept", "application/gzip, application/octet-stream");
+    headers.set("Idempotency-Key", requestKey());
+    const { data } = await api<Response>(url, { ...request, headers, method: "POST" });
+    if (!data.body) throw new Error("下载中断，请检查审计记录。");
+
+    const encoding = data.headers.get("Content-Encoding")?.trim().toLowerCase();
+    if (encoding && encoding !== "identity") {
+      await data.body.cancel().catch(() => undefined);
+      throw new Error("下载响应包含异常的内容编码，已中止保存，请重新预览后重试。");
+    }
+    const actualFilename = parseContentDispositionFilename(data.headers.get("Content-Disposition"));
+    if (!actualFilename || actualFilename !== filename) {
+      await data.body.cancel().catch(() => undefined);
+      throw new Error("下载响应文件名与预览不一致，已中止保存，请重新预览后重试。");
+    }
+    const mediaType = data.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+    if (mediaType !== expectedMime) {
+      await data.body.cancel().catch(() => undefined);
+      throw new Error("下载响应格式与预览不一致，已中止保存，请重新预览后重试。");
+    }
+    const contentLength = data.headers.get("Content-Length")?.trim();
+    if (format === "raw" && sizeBytes != null && contentLength && contentLength !== String(sizeBytes)) {
+      await data.body.cancel().catch(() => undefined);
+      throw new Error("下载响应长度与预览不一致，已中止保存，请重新预览后重试。");
+    }
+
+    reader = data.body.getReader();
+    if (handle) {
+      writable = await handle.createWritable();
+      let bytesDone = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          await writable.write(value as BufferSource);
+          bytesDone += value.byteLength;
+          onProgress(format, bytesDone, sizeBytes);
+        }
+      }
+      if (format === "raw" && sizeBytes != null && bytesDone !== sizeBytes) {
+        throw new Error("下载流提前结束，文件不完整，已中止保存。");
+      }
+      await writable.close();
+      writable = undefined;
+    } else {
+      const blocks: BlobPart[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          total += value.byteLength;
+          if (total > limit) throw tooLarge;
+          blocks.push(value.slice());
+          onProgress(format, total, sizeBytes);
+        }
+      }
+      if (format === "raw" && sizeBytes != null && total !== sizeBytes) {
+        throw new Error("下载流提前结束，文件不完整，已中止保存。");
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob(blocks, { type: expectedMime }));
+      link.download = actualFilename;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    }
+    return {};
+  } catch (err) {
+    if (writable) await writable.abort().catch(() => undefined);
+    if (reader) await reader.cancel().catch(() => undefined);
+    if (handle && !(err instanceof DOMException && err.name === "AbortError")) {
+      const base = err instanceof Error ? err.message : "下载中断，请检查审计记录。";
+      throw new Error(`${base} 未写入完整文件；若浏览器在目标位置创建了空占位文件，请删除后重新预览再试。`);
+    }
+    throw err;
   }
-  return {};
 }
 
 function Objects({ record, api, disabled, done }: { record: BackupRecord; api: Api; disabled: boolean; done: () => void }) {
   const root = path + "/" + encodeURIComponent(record.id);
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
   return <section className="panel resources-panel"><header className="resources-toolbar"><h2>文件与副本</h2></header>
-    {record.objects?.map(o => <div className="backup-section backup-stack" key={o.id}>
-      <div className="resources-toolbar">
-        <div><strong>{describe(o.kind)} · {o.destination_id || "主库"}</strong>　{formatSize(o.size_bytes)}　<Badge value={o.status} /></div>
-        <div className="resources-actions">
-          <BackupAction api={api} path={root + "/download"} previewPath={root + "/download-preview"} previewBody={{ object_id: o.id }}
-            label="下载归档" confirm="确认下载" disabled={disabled || o.status !== "available"}
-            done={done} submit={token => download(api, root + "/download", { object_id: o.id, confirm_token: token }, o.size_bytes || record.size_bytes, record.id)}>
-            <p className="project-warning">{plainRisk}</p>
-          </BackupAction>
+    {record.objects?.map(o => {
+      const activeProgress = progress?.objectId === o.id ? progress : null;
+      const busyLabel = activeProgress ? (activeProgress.format === "tar_gz" ? "正在压缩并下载…" : "正在下载…") : undefined;
+      return <div className="backup-section backup-stack" key={o.id}>
+        <div className="resources-toolbar">
+          <div><strong>{describe(o.kind)} · {o.destination_id || "主库"}</strong>　{formatSize(o.size_bytes)}　<Badge value={o.status} /></div>
+          <div className="resources-actions">
+            <BackupAction api={api} path={root + "/download"} previewPath={root + "/download-preview"} previewBody={{ object_id: o.id }}
+              label="下载归档" confirm="确认下载" busyLabel={busyLabel} disabled={disabled || o.status !== "available"}
+              done={done} submit={async (token, review) => {
+                try {
+                  return await download(
+                    api,
+                    root + "/download",
+                    { object_id: o.id, confirm_token: token },
+                    o.size_bytes || record.size_bytes,
+                    review,
+                    (format, bytesDone, totalBytes) => setProgress({ objectId: o.id, format, bytesDone, totalBytes }),
+                  );
+                } finally {
+                  setProgress(current => (current?.objectId === o.id ? null : current));
+                }
+              }}>
+              <p className="project-warning">{plainRisk}</p>
+              {activeProgress && <p role="status">
+                {activeProgress.format === "tar_gz" ? "正在压缩并下载…" : "正在下载…"} 已传输 {formatSize(activeProgress.bytesDone)}
+                {activeProgress.totalBytes != null ? ` / ${formatSize(activeProgress.totalBytes)}` : ""}
+              </p>}
+            </BackupAction>
+          </div>
         </div>
-      </div>
-      <small>存储 ID　{o.store_id} · 共 {o.backup_ids?.length ?? 1} 份备份</small>
-      <code className="muted">SHA-256　{o.digest}</code>
-    </div>)}
+        <small>存储 ID　{o.store_id} · 共 {o.backup_ids?.length ?? 1} 份备份</small>
+        <code className="muted">SHA-256　{o.digest}</code>
+      </div>;
+    })}
     {!record.objects?.length && <p className="muted">没有可读取的文件。</p>}
   </section>;
 }

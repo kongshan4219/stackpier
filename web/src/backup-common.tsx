@@ -124,6 +124,8 @@ const labels: Record<string, string> = {
   stopped_no_output: "已停止且无输出", restore_id: "恢复 ID", destination_digest: "目的地摘要", object_digest: "对象摘要",
   verification_required: "须先完成业务验证", cancel_requested: "已申请取消", id: "标识", kind: "类型",
   switch_v2: "切换到新版备份模型", approve_template_backup: "审批模板版本备份",
+  download_filename: "下载文件名", download_format: "下载格式", download_size_bytes: "下载大小",
+  raw: "原始文件", tar_gz: "tar.gz 压缩归档",
 };
 export const describe = (value?: string) => value ? labels[value] ?? value : "—";
 
@@ -140,7 +142,7 @@ export function Scope({ value, field = "" }: { value: unknown; field?: string })
   if (typeof value === "boolean") return value ? "是" : "否";
   if (typeof value === "number" && field.endsWith("bytes")) return formatSize(value);
   if (typeof value === "number" && field === "permissions") return "0" + value.toString(8);
-  return ["status", "kind", "stage", "mode", "on_failure", "restore_mode", "type", "scope", "reason"].includes(field) ? describe(String(value)) : String(value);
+  return ["status", "kind", "stage", "mode", "on_failure", "restore_mode", "type", "scope", "reason", "download_format"].includes(field) ? describe(String(value)) : String(value);
 }
 
 function Message({ warning }: { warning: Warning }) {
@@ -158,9 +160,9 @@ export function PreviewSummary({ preview }: { preview: Preview }) {
   </>;
 }
 
-export function BackupAction({ api, path, label, confirm, previewPath, previewBody, body, method, repeat, disabled, danger, primary,
+export function BackupAction({ api, path, label, confirm, busyLabel, previewPath, previewBody, body, method, repeat, disabled, danger, primary,
   children, done, submit }: {
-  api: Api; path: string; label: string; confirm: string; previewPath?: string; previewBody?: object;
+  api: Api; path: string; label: string; confirm: string; busyLabel?: string; previewPath?: string; previewBody?: object;
   body?: object; method?: string; repeat?: string; disabled?: boolean; danger?: boolean; primary?: boolean;
   children?: ReactNode; done?: (receipt: Receipt) => void; submit?: (token: string, review?: Preview) => Promise<Receipt>;
 }) {
@@ -208,7 +210,7 @@ export function BackupAction({ api, path, label, confirm, previewPath, previewBo
         <button type="button" className="button" disabled={busy} onClick={() => show(false)}>取消</button>
         {previewPath && !!error && <button type="button" className="button" disabled={busy} onClick={preview}>重新预览</button>}
         <button type="button" className={"button " + (danger ? "danger" : "primary")} disabled={blocked} onClick={run}>
-          {busy ? "正在处理…" : confirm}
+          {busy ? (busyLabel || "正在处理…") : confirm}
         </button>
       </footer>
     </Dialog>}
