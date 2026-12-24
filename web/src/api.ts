@@ -56,7 +56,7 @@ export function makeApi(token?: string, onUnauthorized?: () => void, sessionSign
     }
     if (response.status === 401) onUnauthorized?.();
     const accept = headers.get("Accept") ?? "";
-    const isBinaryDownload = accept === "application/octet-stream" || accept.includes("application/gzip");
+    const isBinaryDownload = accept === "application/octet-stream" || accept.includes("application/gzip") || accept.includes("application/x-tar");
     if (isBinaryDownload && response.ok &&
         /^attachment\b/i.test(response.headers.get("Content-Disposition") ?? "") && response.body) {
       return { data: response as T };

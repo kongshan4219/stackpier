@@ -560,16 +560,16 @@ func TestLibraryDownloadArchiveRawLateCorruptionDoesNotComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := o.BackupIDs[0]
-	late := data[o.BackupIDs[1]]
-	archivePath := filepath.Join(cfg.WorkloadBackupDir, o.Path, "payload.tar")
+	archivePath := filepath.Join(cfg.WorkloadBackupDir, o.Path, memberArchivePath(id, "none"))
 	archiveBytes, err := os.ReadFile(archivePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	offset := bytes.Index(archiveBytes, late)
+	offset := bytes.Index(archiveBytes, data[id])
 	if offset < 0 {
-		t.Fatal("fixture missing second member")
+		t.Fatal("fixture missing member payload")
 	}
+	offset += len(data[id]) - 16
 	preview, err := l.PreviewDownload(ctx, id, DownloadInput{ObjectID: o.ID})
 	if err != nil {
 		t.Fatal(err)

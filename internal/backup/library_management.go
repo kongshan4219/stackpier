@@ -261,6 +261,10 @@ func (l *Library) Verify(ctx context.Context, id string) (string, error) {
 const (
 	DownloadFormatRaw   = "raw"
 	DownloadFormatTarGz = "tar_gz"
+	DownloadFormatTar   = "tar"
+
+	DownloadModeFiles         = "files"
+	DownloadModeArchiveMember = "archive_member"
 )
 
 type DownloadTarget struct {
@@ -272,6 +276,7 @@ type DownloadTarget struct {
 
 type DownloadInput struct {
 	ObjectID string `json:"object_id"`
+	Mode     string `json:"mode,omitempty"`
 	Token    string `json:"confirm_token,omitempty"`
 }
 
@@ -337,15 +342,12 @@ func (l *Library) loadVerifiedObjectManifest(ctx context.Context, r *Record, o O
 	if err != nil {
 		return nil, err
 	}
-	memberMatch := false
-	for _, item := range d.Members {
-		if item.ID == r.ID && item.Digest == r.ManifestDigest {
-			memberMatch = true
-			break
-		}
-	}
-	if !memberMatch {
+	item, ok := d.findMember(r.ID)
+	if !ok || item.Digest != r.ManifestDigest {
 		return nil, incompatibleLibrary("source_unverified")
+	}
+	if d.isIndependent() {
+		return l.verifyIndependentMetadata(ctx, dir, d, r.ID)
 	}
 	// Fast path: if an available original object with the exact same verified
 	// manifest digest exists, read manifest.json directly without scanning the archive.
@@ -400,11 +402,21 @@ func (l *Library) loadVerifiedObjectManifest(ctx context.Context, r *Record, o O
 }
 
 func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput) (map[string]any, *Record, DownloadTarget, error) {
+	mode := in.Mode
+	if mode == "" {
+		mode = DownloadModeFiles
+	}
+	if mode != DownloadModeFiles && mode != DownloadModeArchiveMember {
+		return nil, nil, DownloadTarget{}, invalidLibrary("mode")
+	}
 	r, err := l.Record(ctx, id)
 	if err != nil {
 		return nil, nil, DownloadTarget{}, err
 	}
 	scope := map[string]any{"backup_id": id, "revision": r.Revision, "manifest_digest": r.ManifestDigest, "size_bytes": r.SizeBytes, "store_id": l.StoreID()}
+	if mode == DownloadModeArchiveMember {
+		scope["download_mode"] = mode
+	}
 	if err = l.Ready(); err != nil {
 		return scope, r, DownloadTarget{}, err
 	}
@@ -414,6 +426,37 @@ func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput
 	for _, o := range r.Objects {
 		if in.ObjectID != "" && o.ID != in.ObjectID || o.Status != "available" {
 			continue
+		}
+		if mode == DownloadModeArchiveMember {
+			if o.Kind == "original" {
+				continue
+			}
+			dir, dirErr := l.objectDirectory(o)
+			if dirErr != nil {
+				continue
+			}
+			d, _, dErr := archiveDescriptor(dir, o)
+			if dErr != nil || !d.isIndependent() || d.StoreID != l.primary.ID {
+				continue
+			}
+			item, ok := d.findMember(r.ID)
+			if !ok || item.Digest != r.ManifestDigest {
+				continue
+			}
+			if _, err := l.verifyIndependentMetadata(ctx, dir, d, r.ID); err != nil {
+				continue
+			}
+			target, tErr := resolveArchiveMemberTarget(r, item)
+			if tErr != nil {
+				return scope, r, DownloadTarget{}, tErr
+			}
+			scope["object_id"], scope["object_digest"], scope["destination_id"] = o.ID, o.Digest, o.DestinationID
+			scope["archive_layout"] = ArchiveLayoutIndependentMembers
+			scope["member_archive_sha256"] = item.ArchiveSHA256
+			scope["download_filename"] = target.Filename
+			scope["download_format"] = target.Format
+			scope["download_size_bytes"] = target.SizeBytes
+			return scope, r, target, nil
 		}
 		m, mErr := l.loadVerifiedObjectManifest(ctx, r, o)
 		if mErr != nil {
@@ -464,6 +507,9 @@ func (l *Library) Download(ctx context.Context, id string, in DownloadInput, beg
 	}()
 	for _, o := range r.Objects {
 		if o.ID == objectID && o.Kind != "original" {
+			if in.Mode == DownloadModeArchiveMember {
+				return l.downloadArchiveMember(ctx, r, o, target, begin)
+			}
 			return l.downloadArchive(ctx, r, o, target, begin)
 		}
 	}
@@ -652,6 +698,9 @@ func validObjectPath(o Object) bool {
 	prefix := parts[0]
 	switch o.Kind {
 	case "original":
+		if len(parts) != 1+len(parts[1:]) {
+			return false
+		}
 		if len(o.BackupIDs) != 1 || parts[len(parts)-1] != o.BackupIDs[0] || !(prefix == "imports" && len(parts) == 2 || prefix == "manual" && len(parts) == 3 || prefix == "plans" && len(parts) == 5) {
 			return false
 		}

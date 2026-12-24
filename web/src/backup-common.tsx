@@ -125,7 +125,10 @@ const labels: Record<string, string> = {
   verification_required: "须先完成业务验证", cancel_requested: "已申请取消", id: "标识", kind: "类型",
   switch_v2: "切换到新版备份模型", approve_template_backup: "审批模板版本备份",
   download_filename: "下载文件名", download_format: "下载格式", download_size_bytes: "下载大小",
-  raw: "原始文件", tar_gz: "tar.gz 压缩归档",
+  raw: "原始文件", tar_gz: "tar.gz 压缩归档", tar: "TAR 归档",
+  download_mode: "下载方式", files: "业务文件", archive_member: "归档成员", download_group: "整组下载",
+  archive_layout: "归档格式", independent_members: "按工作负载独立压缩", combined_legacy: "旧版组合归档",
+  member_archive_sha256: "成员归档 SHA-256", member_count: "成员数", archive_id: "归档组 ID",
 };
 export const describe = (value?: string) => value ? labels[value] ?? value : "—";
 
@@ -142,7 +145,7 @@ export function Scope({ value, field = "" }: { value: unknown; field?: string })
   if (typeof value === "boolean") return value ? "是" : "否";
   if (typeof value === "number" && field.endsWith("bytes")) return formatSize(value);
   if (typeof value === "number" && field === "permissions") return "0" + value.toString(8);
-  return ["status", "kind", "stage", "mode", "on_failure", "restore_mode", "type", "scope", "reason", "download_format"].includes(field) ? describe(String(value)) : String(value);
+  return ["status", "kind", "stage", "mode", "on_failure", "restore_mode", "type", "scope", "reason", "download_format", "download_mode", "archive_layout", "compression"].includes(field) ? describe(String(value)) : String(value);
 }
 
 function Message({ warning }: { warning: Warning }) {

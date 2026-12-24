@@ -134,7 +134,7 @@ it("流式保存使用预览文件名（不再使用 .backup）并在写入完�
   );
 
   render(<BackupsPage api={api} refresh={0} selectedId="records:bk-100" />);
-  fireEvent.click(await screen.findByRole("button", { name: "下载归档" }));
+  fireEvent.click(await screen.findByRole("button", { name: "下载业务文件" }));
   await screen.findByText("bk-100.tar.gz");
   await screen.findByText("tar.gz 压缩归档");
   fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
@@ -159,7 +159,7 @@ it("保存选择器取消（AbortError）时不报错且退出加载状态", asy
   );
 
   render(<BackupsPage api={api} refresh={0} selectedId="records:bk-100" />);
-  fireEvent.click(await screen.findByRole("button", { name: "下载归档" }));
+  fireEvent.click(await screen.findByRole("button", { name: "下载业务文件" }));
   fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
 
   await waitFor(() => expect(picker).toHaveBeenCalledTimes(1));
@@ -188,7 +188,7 @@ it("断流或写入失败时中止保存句柄、不提交半成品并给出重�
   );
 
   render(<BackupsPage api={api} refresh={0} selectedId="records:bk-100" />);
-  fireEvent.click(await screen.findByRole("button", { name: "下载归档" }));
+  fireEvent.click(await screen.findByRole("button", { name: "下载业务文件" }));
   fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
 
   await screen.findByText(/未写入完整文件/);
@@ -214,7 +214,7 @@ it("响应头与预览不一致时中止保存且不写入文件", async () => {
   );
 
   render(<BackupsPage api={api} refresh={0} selectedId="records:bk-100" />);
-  fireEvent.click(await screen.findByRole("button", { name: "下载归档" }));
+  fireEvent.click(await screen.findByRole("button", { name: "下载业务文件" }));
   fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
 
   await screen.findByText(/文件名与预览不一致/);
@@ -246,7 +246,7 @@ it("小文件 Blob fallback 保留中文文件名，且超过 32 MiB 时拒绝�
     );
 
     const { unmount } = render(<BackupsPage api={api} refresh={0} selectedId="records:bk-100" />);
-    fireEvent.click(await screen.findByRole("button", { name: "下载归档" }));
+    fireEvent.click(await screen.findByRole("button", { name: "下载业务文件" }));
     fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
     await waitFor(() => expect(clicked).toEqual(["生产 备份.sql"]));
     unmount();
@@ -259,10 +259,185 @@ it("小文件 Blob fallback 保留中文文件名，且超过 32 MiB 时拒绝�
       bigSize,
     );
     render(<BackupsPage api={bigApi} refresh={0} selectedId="records:bk-100" />);
-    fireEvent.click(await screen.findByRole("button", { name: "下载归档" }));
+    fireEvent.click(await screen.findByRole("button", { name: "下载业务文件" }));
     fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
     await screen.findByText(/此浏览器无法流式保存大文件/);
   } finally {
     HTMLAnchorElement.prototype.click = origClick;
   }
+});
+
+it("独立归档对象同时展示下载归档成员与下载业务文件入口并支持精确长度流式保存", async () => {
+  const written: Uint8Array[] = [];
+  const close = vi.fn().mockResolvedValue(undefined);
+  const abort = vi.fn().mockResolvedValue(undefined);
+  const write = vi.fn().mockImplementation(async (chunk: Uint8Array) => { written.push(chunk); });
+  const picker = vi.fn().mockResolvedValue({
+    createWritable: vi.fn().mockResolvedValue({ write, close, abort }),
+  });
+  (window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker = picker;
+
+  const chunk = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x11, 0x22]);
+  const api = (async (path: string, options?: RequestInit) => {
+    if (path === "/backup-system/status") return { data: v2Active };
+    if (path === "/workload-backups/bk-100") {
+      return {
+        data: {
+          ...makeRecord(1024),
+          objects: [{
+            id: "obj-arch-1",
+            kind: "archive",
+            store_id: "store-1",
+            status: "available",
+            size_bytes: 2048,
+            digest: "digest-arch",
+            backup_ids: ["bk-100", "bk-200"],
+            layout: "independent_members",
+            compression: "gzip",
+            member_size_bytes: chunk.byteLength,
+            member_sha256: "deadbeef",
+          }],
+        },
+      };
+    }
+    if (path.startsWith("/workload-backups/bk-100/events")) return { data: [], meta: { total: 0 } };
+    if (path === "/workload-backups/bk-100/download-preview") {
+      const body = JSON.parse(String(options?.body ?? "{}"));
+      expect(body).toEqual({ object_id: "obj-arch-1", mode: "archive_member" });
+      return {
+        data: {
+          confirm_token: "tok-member",
+          expires_at: "2026-12-24T01:00:00Z",
+          blockers: [],
+          warnings: [],
+          scope: {
+            download_mode: "archive_member",
+            archive_layout: "independent_members",
+            download_filename: "生产库-bk-100.tar.gz",
+            download_format: "tar_gz",
+            download_size_bytes: chunk.byteLength,
+          },
+        },
+      };
+    }
+    if (path === "/workload-backups/bk-100/download") {
+      return {
+        data: new Response(makeStream([chunk]), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/gzip",
+            "Content-Length": String(chunk.byteLength),
+            "Content-Disposition": `attachment; filename*=utf-8''%E7%94%9F%E4%BA%A7%E5%BA%93-bk-100.tar.gz`,
+          },
+        }),
+      };
+    }
+    throw new Error("unexpected api path: " + path);
+  }) as Api;
+
+  render(<BackupsPage api={api} refresh={0} selectedId="records:bk-100" />);
+  await screen.findByRole("button", { name: "下载业务文件" });
+  fireEvent.click(await screen.findByRole("button", { name: "下载归档成员" }));
+  await screen.findByText("生产库-bk-100.tar.gz");
+  fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
+
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(abort).not.toHaveBeenCalled();
+  expect(Array.from(written[0])).toEqual(Array.from(chunk));
+});
+
+it("批次归档详情支持查看独立成员并打包下载整组 TAR", async () => {
+  const written: Uint8Array[] = [];
+  const close = vi.fn().mockResolvedValue(undefined);
+  const write = vi.fn().mockImplementation(async (chunk: Uint8Array) => { written.push(chunk); });
+  const picker = vi.fn().mockResolvedValue({
+    createWritable: vi.fn().mockResolvedValue({ write, close, abort: vi.fn() }),
+  });
+  (window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker = picker;
+
+  const tarChunk = new Uint8Array([0x75, 0x73, 0x74, 0x61, 0x72, 0x00]);
+  const api = (async (path: string, options?: RequestInit) => {
+    if (path === "/backup-system/status") return { data: v2Active };
+    if (path === "/backup-batches/batch-1") {
+      return {
+        data: {
+          id: "batch-1",
+          plan_revision: 1,
+          trigger: "manual",
+          status: "succeeded",
+          created_at: "2026-12-24T00:00:00Z",
+          cancel_requested: false,
+          items: [],
+          cleanup: "skipped",
+          archives: [{ rule_id: "rule-1", object_id: "arch-1", status: "succeeded", copies: [] }],
+          notifications: [],
+        },
+      };
+    }
+    if (path === "/backup-objects/arch-1") {
+      return {
+        data: {
+          id: "arch-1",
+          kind: "archive",
+          store_id: "store-1",
+          status: "available",
+          digest: "d-arch",
+          size_bytes: 4096,
+          backup_ids: ["bk-1", "bk-2"],
+          layout: "independent_members",
+          compression: "gzip",
+          archive_id: "arch-1",
+          members: [
+            { backup_id: "bk-1", workload_name: "MySQL", archive_size: 2048, manifest_digest: "m1", entry_count: 2 },
+            { backup_id: "bk-2", workload_name: "Redis", archive_size: 2048, manifest_digest: "m2", entry_count: 1 },
+          ],
+        },
+      };
+    }
+    if (path === "/backup-objects/arch-1/download-preview") {
+      return {
+        data: {
+          confirm_token: "tok-group",
+          expires_at: "2026-12-24T01:00:00Z",
+          blockers: [],
+          warnings: [],
+          scope: {
+            object_id: "arch-1",
+            archive_layout: "independent_members",
+            download_filename: "arch-1.tar",
+            download_format: "tar",
+            member_count: 2,
+          },
+        },
+      };
+    }
+    if (path === "/backup-objects/arch-1/download") {
+      const headers = new Headers(options?.headers);
+      expect(headers.get("Accept")).toContain("application/x-tar");
+      return {
+        data: new Response(makeStream([tarChunk]), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/x-tar",
+            "Content-Disposition": `attachment; filename="arch-1.tar"`,
+          },
+        }),
+      };
+    }
+    throw new Error("unexpected api path: " + path);
+  }) as Api;
+
+  render(<BackupsPage api={api} refresh={0} selectedId="batches:batch-1" />);
+  await screen.findByText("MySQL");
+  await screen.findByText("Redis");
+  fireEvent.click(await screen.findByRole("button", { name: "打包下载整组" }));
+  await screen.findByText("arch-1.tar");
+  fireEvent.click(await screen.findByRole("button", { name: "确认下载" }));
+
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(picker).toHaveBeenCalledWith({
+    suggestedName: "arch-1.tar",
+    types: [{ description: "TAR 归档", accept: { "application/x-tar": [".tar"] } }],
+  });
+  expect(Array.from(written[0])).toEqual(Array.from(tarChunk));
 });

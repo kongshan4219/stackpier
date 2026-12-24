@@ -807,18 +807,24 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | `GET /workload-backups`、`GET /workload-backups/{id}` | 支持实例、服务器、模板、计划、批次、保护和状态过滤。返回来源、采集与保存时间、实际版本、大小、条目数、摘要、对象及副本、恢复依赖、文件校验和业务验证（**无 `method_id`/`format`/`content_mode`**）。 |
 | `GET /workload-backups/{id}/events`、`POST /workload-backups/{id}/verify` | 分页查看脱敏审计。异步重读归档、核对摘要和可提取性，不启动应用，不改变业务验证结果。 |
 | `PUT /workload-backups/{id}/protection` | `protected` 布尔值与修订。解除须显示影响并提交 `confirm=true`，不能解除任务引用。 |
-| `POST /workload-backups/{id}/download-preview`、`POST /workload-backups/{id}/download` | 可指定 `object_id` 选择原件、归档或副本。预览列出内容范围、明文风险及下述下载目标，经 `confirm_token` 确认后流式导出选中备份。无 `scope=package` 灾备包分支。 |
+| `POST /workload-backups/{id}/download-preview`、`POST /workload-backups/{id}/download` | 可指定 `object_id` 选择原件、归档或副本，并通过可选 `mode`（默认 `files`；新独立成员归档/副本支持 `archive_member`）区分业务文件下载与单成员归档直出。预览列出内容范围、明文风险及下述下载目标，经 `confirm_token` 确认后流式导出。无 `scope=package` 灾备包分支。 |
+| `GET /backup-objects/{id}` | 查询归档组或外部副本对象详情，返回布局类型（`independent_members` / `combined_legacy`）、压缩方式、成员列表及各成员独立归档大小与 SHA-256。 |
+| `POST /backup-objects/{id}/download-preview`、`POST /backup-objects/{id}/download` | 预览并经 `confirm_token` 确认后按整组流式打包导出为 `<archive_id>.tar`（`application/x-tar`）。独立成员归档直接顺序封装 `manifest.json`、`manifests/<backup_id>.json` 与已落盘的 `members/<backup_id>.tar[.gz]`，不解压、不二次 gzip、不落盘中间文件；兼容旧组合归档的整组流式导出。 |
 | `POST /workload-backups/{id}/delete-preview`、`POST /workload-backups/{id}/delete` | 列出对象、所有引用、剩余副本、共享包及不可回收空间。手动删除需 `revision`、`confirm_token` 与复述备份 ID 的 `confirm_id`。受保护或被引用时拒绝。 |
 | `POST /backup-plans/{id}/cleanup-preview`、`POST /backup-plans/{id}/cleanup` | 逐条展示保留原因、候选及估计释放量。确认后异步逐项复核，变化时缩小或停止。 |
 
-**下载合同。** `download-preview` 的 `scope` 返回 `download_filename`、`download_format`（`raw` / `tar_gz`）及可选 `download_size_bytes`（仅单文件精确大小）。这些字段与已选对象、备份及清单摘要共同绑定确认凭据，正式下载复核。
+**下载合同与归档布局。** 新建归档组默认采用按工作负载独立归档布局（`format_version=3`、`layout=independent_members`），组目录内包含顶层 `manifest.json`、各成员原始清单 `manifests/<backup_id>.json` 及标准可独立解压的 `members/<backup_id>.tar.gz`（显式 `compression=none` 时为 `.tar`），外部副本按原字节复制不重压；旧版组合归档（`format_version=1/2`、`layout=combined_legacy`，单 `payload.tar[.gz]`）继续兼容查询、校验、恢复、复制与下载，但混合布局或未知版本严格失败。
 
-| 内容 | 文件名 | 类型与长度 |
+`download-preview` 的 `scope` 返回 `download_filename`、`download_format`（`raw` / `tar_gz` / `tar`）、`download_mode`（单备份接口为 `files` / `archive_member`）及可选 `download_size_bytes`（仅已知精确字节长度的单文件或独立归档成员）。这些字段与已选对象、备份及清单摘要共同绑定确认凭据，正式下载复核。 独立布局的预览和执行均核对组目录声明的精确文件集合及类型，以及所选成员原始清单的大小、摘要与身份；单成员操作只枚举目录元数据，不读取其他成员的清单或压缩正文。整组下载和复制则核对全部成员原始清单，复制同时在源目录验证布局，拒绝缺失、混合或额外未声明文件。预览发现异常时返回 `source_unverified` 阻塞项且不签发凭据，执行复核失败返回 `BACKUP_INCOMPATIBLE`。
+
+| 场景与内容 | 文件名 | 类型与长度 |
 | --- | --- | --- |
-| 清单仅含一个普通文件 | 安全原始 basename（含中文/空格） | `application/octet-stream`，精确 `Content-Length`，原字节 |
-| 多条目或含目录 | `<backup_id>.tar.gz` | `application/gzip`，不预设 `Content-Length`，流式 TAR→gzip |
+| `mode=files` 且清单仅含一个普通文件 | 安全原始 basename（含中文/空格） | `application/octet-stream`，精确 `Content-Length`，原字节 |
+| `mode=files` 且多条目或含目录 | `<backup_id>.tar.gz` | `application/gzip`，不预设 `Content-Length`，流式 TAR→gzip |
+| `mode=archive_member`（独立成员归档/副本） | `<workload>-<short_id>.tar.gz` 或 `.tar` | `application/gzip` 或 `application/x-tar`，精确 `Content-Length`，原字节直出不重压 |
+| 整组下载 `POST /backup-objects/{id}/download` | `<archive_id>.tar` | `application/x-tar`，不预设 `Content-Length`，流式外层 TAR |
 
-附件响应使用标准 `Content-Disposition` 文件名编码（拒绝路径分隔符和控制字符）、`no-store`、`nosniff`，不设置 `Content-Encoding`。主库和已有组合归档/副本均按清单流式输出选中备份，不落全量解压文件或中间 TAR/Gzip；组合归档仍核对完整压缩摘要、成员清单、顺序、长度、逐文件摘要和归档结尾。归档/恢复/入库布局不变。预览不预压缩；无原件时可顺序扫描已有组合归档取得选中清单。响应前错误使用标准 JSON；响应开始后读取/校验/写入失败或取消则中止 HTTP 流、记 `download/failed`、释放引用，不拼接 JSON 或标记请求完成；重新预览可重试。
+附件响应使用标准 `Content-Disposition` 文件名编码（含 RFC 5987 UTF-8 文件名，拒绝路径分隔符和控制字符）、`no-store`、`nosniff`，不设置 `Content-Encoding`。主库、独立成员归档与旧组合归档均按流式输出，不落全量解压文件或中间 TAR/Gzip；单成员下载/校验/恢复仅读取目标成员不扫描无关成员，旧组合归档仍核对完整压缩摘要、成员清单、顺序、长度、逐文件摘要和归档结尾。响应前错误使用标准 JSON；响应开始后读取/校验/写入失败或取消则中止 HTTP 流、记 `download/failed`、释放引用，不拼接 JSON 或标记请求完成；重新预览可重试。
 
 **导入。** `POST /backup-imports/preview` 提交 `template_id`、`version`、来源说明 `source`、可空数据时间 `data_at` 和文件树 `entries`（**移除 `format_id`/`format_version`**）。每项为规范相对路径、类型、长度及可选摘要。通过后 `POST /backup-imports` 创建会话，`PUT /backup-imports/{id}/files/{index}` 流式上传，`GET /backup-imports/{id}` 查进度，`POST /backup-imports/{id}/commit` 异步校验封存，`DELETE /backup-imports/{id}` 取消未提交会话。24 小时无进度清理未提交暂存。
 

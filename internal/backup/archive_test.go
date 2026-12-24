@@ -56,7 +56,7 @@ func TestSharedArchiveRecoversOneMemberFromSecondDisk(t *testing.T) {
 			if _, err = r.OpenFile("payload", "../"+members["b"]+"/payload/all_databases.sql"); err == nil {
 				t.Fatal("read other member")
 			}
-			if err = os.Truncate(filepath.Join(cfg.WorkloadBackupDir, obj.Path, archiveName(compression)), 16); err != nil {
+			if err = os.Truncate(filepath.Join(cfg.WorkloadBackupDir, obj.Path, memberArchivePath(members["a"], compression)), 16); err != nil {
 				t.Fatal(err)
 			}
 			if rd, e := l.openReader(ctx, members["a"], obj.ID, "read"); e == nil {
@@ -111,7 +111,11 @@ func TestSyncDirectoryLocalCopyAndOfflineRecovery(t *testing.T) {
 	if err = db.QueryRow(`SELECT s.role,o.verified_at FROM backup_objects o JOIN backup_stores s ON o.store_id=s.id WHERE o.id=?`, obj.ID).Scan(&role, &verified); err != nil || role != "sync" || verified == "" {
 		t.Fatalf("missing local verification role=%s verified=%s err=%v", role, verified, err)
 	}
-	for _, file := range []string{"manifest.json", "payload.tar.gz"} {
+	files := []string{"manifest.json"}
+	for _, id := range pack.BackupIDs {
+		files = append(files, memberManifestPath(id), memberArchivePath(id, "gzip"))
+	}
+	for _, file := range files {
 		from, e := os.ReadFile(filepath.Join(cfg.WorkloadBackupDir, pack.Path, file))
 		if e != nil {
 			t.Fatal(e)
