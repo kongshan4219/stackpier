@@ -370,7 +370,7 @@ func TestArchiveRotationChecksAllRequiredCopies(t *testing.T) {
 		t.Fatal("valid replica blocked", e)
 	}
 	// A damaged last object must be detected before deleting the first one.
-	dataFile := filepath.Join(missing, "payload.tar.gz")
+	dataFile := filepath.Join(missing, memberArchivePath(records[0].ID, "gzip"))
 	data, e := os.ReadFile(dataFile)
 	if e != nil {
 		t.Fatal(e)
