@@ -2,14 +2,17 @@ package backup
 
 import (
 	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -255,46 +258,192 @@ func (l *Library) Verify(ctx context.Context, id string) (string, error) {
 	})
 }
 
+const (
+	DownloadFormatRaw   = "raw"
+	DownloadFormatTarGz = "tar_gz"
+)
+
+type DownloadTarget struct {
+	Filename    string
+	Format      string
+	ContentType string
+	SizeBytes   int64
+}
+
 type DownloadInput struct {
 	ObjectID string `json:"object_id"`
 	Token    string `json:"confirm_token,omitempty"`
 }
 
-func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput) (map[string]any, *Record, error) {
+func safeDownloadFilename(name string) (string, error) {
+	if name == "" || name == "." || name == ".." || !utf8.ValidString(name) {
+		return "", incompatibleLibrary("source_unverified")
+	}
+	for _, r := range name {
+		if r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
+			return "", incompatibleLibrary("source_unverified")
+		}
+	}
+	return name, nil
+}
+
+func resolveDownloadTarget(backupID string, entries []Entry) (DownloadTarget, error) {
+	if len(entries) == 0 {
+		return DownloadTarget{}, incompatibleLibrary("empty_backup")
+	}
+	if len(entries) == 1 && entries[0].Type == "file" {
+		name, err := safeDownloadFilename(path.Base(entries[0].Path))
+		if err != nil {
+			return DownloadTarget{}, err
+		}
+		return DownloadTarget{
+			Filename:    name,
+			Format:      DownloadFormatRaw,
+			ContentType: "application/octet-stream",
+			SizeBytes:   entries[0].Size,
+		}, nil
+	}
+	name, err := safeDownloadFilename(backupID + ".tar.gz")
+	if err != nil {
+		return DownloadTarget{}, err
+	}
+	return DownloadTarget{
+		Filename:    name,
+		Format:      DownloadFormatTarGz,
+		ContentType: "application/gzip",
+		SizeBytes:   -1,
+	}, nil
+}
+
+func (l *Library) loadVerifiedObjectManifest(ctx context.Context, r *Record, o Object) (*manifest, error) {
+	if o.Status != "available" {
+		return nil, incompatibleLibrary("source_unverified")
+	}
+	dir, err := l.objectDirectory(o)
+	if err != nil {
+		return nil, err
+	}
+	if o.Kind == "original" {
+		if o.Digest != r.ManifestDigest {
+			return nil, incompatibleLibrary("source_unverified")
+		}
+		raw, err := readPrivate(dir, "manifest.json", maxLibraryManifest)
+		if err != nil || libraryDigest(raw) != o.Digest {
+			return nil, incompatibleLibrary("source_unverified")
+		}
+		return l.parseManifest(raw, r.ID, r.ManifestDigest)
+	}
+	d, _, err := archiveDescriptor(dir, o)
+	if err != nil {
+		return nil, err
+	}
+	memberMatch := false
+	for _, item := range d.Members {
+		if item.ID == r.ID && item.Digest == r.ManifestDigest {
+			memberMatch = true
+			break
+		}
+	}
+	if !memberMatch {
+		return nil, incompatibleLibrary("source_unverified")
+	}
+	// Fast path: if an available original object with the exact same verified
+	// manifest digest exists, read manifest.json directly without scanning the archive.
+	for _, cand := range r.Objects {
+		if cand.Kind == "original" && cand.Status == "available" && cand.Digest == r.ManifestDigest {
+			if origDir, e := l.objectDirectory(cand); e == nil {
+				if raw, e := readPrivate(origDir, "manifest.json", maxLibraryManifest); e == nil {
+					if m, e := l.parseManifest(raw, r.ID, r.ManifestDigest); e == nil {
+						return m, nil
+					}
+				}
+			}
+		}
+	}
+	// Fallback when only archive/copy objects remain: stream tar headers until
+	// the selected member's manifest.json is found and verified against r.ManifestDigest.
+	f, err := openPrivate(dir, archiveName(d.Compression))
+	if err != nil {
+		return nil, incompatibleLibrary("source_unverified")
+	}
+	defer f.Close()
+	var src io.Reader = &contextReader{ctx: ctx, r: f}
+	if d.Compression == "gzip" {
+		gz, e := gzip.NewReader(src)
+		if e != nil {
+			return nil, incompatibleLibrary("source_unverified")
+		}
+		defer gz.Close()
+		src = gz
+	}
+	tr := tar.NewReader(src)
+	wantName := r.ID + "/manifest.json"
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		h, e := tr.Next()
+		if errors.Is(e, io.EOF) {
+			return nil, incompatibleLibrary("source_unverified")
+		}
+		if e != nil {
+			return nil, incompatibleLibrary("source_unverified")
+		}
+		if h.Name == wantName && h.Typeflag == tar.TypeReg && h.Size <= maxLibraryManifest {
+			raw, e := io.ReadAll(io.LimitReader(tr, maxLibraryManifest))
+			if e != nil {
+				return nil, incompatibleLibrary("source_unverified")
+			}
+			return l.parseManifest(raw, r.ID, r.ManifestDigest)
+		}
+	}
+}
+
+func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput) (map[string]any, *Record, DownloadTarget, error) {
 	r, err := l.Record(ctx, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, DownloadTarget{}, err
 	}
 	scope := map[string]any{"backup_id": id, "revision": r.Revision, "manifest_digest": r.ManifestDigest, "size_bytes": r.SizeBytes, "store_id": l.StoreID()}
 	if err = l.Ready(); err != nil {
-		return scope, r, err
+		return scope, r, DownloadTarget{}, err
 	}
 	if r.Status != "available" {
-		return scope, r, incompatibleLibrary("source_unverified")
+		return scope, r, DownloadTarget{}, incompatibleLibrary("source_unverified")
 	}
 	for _, o := range r.Objects {
 		if in.ObjectID != "" && o.ID != in.ObjectID || o.Status != "available" {
 			continue
 		}
-		if err = l.checkObjectManifest(o); err != nil {
+		m, mErr := l.loadVerifiedObjectManifest(ctx, r, o)
+		if mErr != nil {
 			continue
 		}
+		target, tErr := resolveDownloadTarget(id, m.Entries)
+		if tErr != nil {
+			return scope, r, DownloadTarget{}, tErr
+		}
 		scope["object_id"], scope["object_digest"], scope["destination_id"] = o.ID, o.Digest, o.DestinationID
-		return scope, r, nil
+		scope["download_filename"] = target.Filename
+		scope["download_format"] = target.Format
+		if target.SizeBytes >= 0 {
+			scope["download_size_bytes"] = target.SizeBytes
+		}
+		return scope, r, target, nil
 	}
-	return scope, r, incompatibleLibrary("source_unverified")
+	return scope, r, DownloadTarget{}, incompatibleLibrary("source_unverified")
 }
 
 func (l *Library) PreviewDownload(ctx context.Context, id string, in DownloadInput) (map[string]any, error) {
-	scope, r, err := l.downloadScope(ctx, id, in)
+	scope, r, _, err := l.downloadScope(ctx, id, in)
 	if r == nil {
 		return nil, err
 	}
 	return Preview("download", scope, previewIssues(err), plainWarnings(false)), nil
 }
 
-func (l *Library) Download(ctx context.Context, id string, in DownloadInput, begin func(name string, size int64) io.Writer) (err error) {
-	scope, _, err := l.downloadScope(ctx, id, in)
+func (l *Library) Download(ctx context.Context, id string, in DownloadInput, begin func(target DownloadTarget) io.Writer) (err error) {
+	scope, _, target, err := l.downloadScope(ctx, id, in)
 	if err != nil {
 		return err
 	}
@@ -318,15 +467,23 @@ func (l *Library) Download(ctx context.Context, id string, in DownloadInput, beg
 		return err
 	}
 	defer rd.Close()
-	if len(rd.Entries) == 1 && rd.Entries[0].Type == "file" {
-		e := rd.Entries[0]
-		return rd.streamFile(begin(filepath.Base(e.Path), e.Size), "payload", e)
-	}
-	tw := tar.NewWriter(begin(id+".tar", -1))
-	if err = writeMember(tw, rd, "", false); err != nil {
+	actualTarget, err := resolveDownloadTarget(id, rd.Entries)
+	if err != nil {
 		return err
 	}
-	return tw.Close()
+	if actualTarget != target {
+		return incompatibleLibrary("source_unverified")
+	}
+	dst := begin(actualTarget)
+	if dst == nil {
+		return invalidLibrary("download")
+	}
+	ctxDst := &contextWriter{ctx: ctx, w: dst}
+	if actualTarget.Format == DownloadFormatRaw {
+		return rd.streamFile(ctxDst, "payload", rd.Entries[0])
+	}
+	_, _, err = rd.writeTarGz(ctx, ctxDst, 0, true, false)
+	return err
 }
 
 func (l *Library) deleteScope(ctx context.Context, id string) (map[string]any, error) {
