@@ -55,8 +55,10 @@ export function makeApi(token?: string, onUnauthorized?: () => void, sessionSign
       throw new ApiError(response.status, "UNEXPECTED_REDIRECT", "API 请求被重定向，请检查站点配置并核对操作结果。");
     }
     if (response.status === 401) onUnauthorized?.();
-    if (headers.get("Accept") === "application/octet-stream" && response.ok &&
-        response.headers.get("Content-Disposition")?.startsWith("attachment") && response.body) {
+    const accept = headers.get("Accept") ?? "";
+    const isBinaryDownload = accept === "application/octet-stream" || accept.includes("application/gzip");
+    if (isBinaryDownload && response.ok &&
+        /^attachment\b/i.test(response.headers.get("Content-Disposition") ?? "") && response.body) {
       return { data: response as T };
     }
     const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();

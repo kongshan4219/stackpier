@@ -92,6 +92,16 @@ func (w *acceptedResponse) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
+func (w *acceptedResponse) Unwrap() http.ResponseWriter { return w.out }
+
+func (w *acceptedResponse) Flush() {
+	if w.stream && w.status < 400 {
+		if f, ok := w.out.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
 func backupGuard(db *sql.DB, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !requiresKey(r) {

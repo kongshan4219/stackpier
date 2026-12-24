@@ -807,9 +807,18 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | `GET /workload-backups`、`GET /workload-backups/{id}` | 支持实例、服务器、模板、计划、批次、保护和状态过滤。返回来源、采集与保存时间、实际版本、大小、条目数、摘要、对象及副本、恢复依赖、文件校验和业务验证（**无 `method_id`/`format`/`content_mode`**）。 |
 | `GET /workload-backups/{id}/events`、`POST /workload-backups/{id}/verify` | 分页查看脱敏审计。异步重读归档、核对摘要和可提取性，不启动应用，不改变业务验证结果。 |
 | `PUT /workload-backups/{id}/protection` | `protected` 布尔值与修订。解除须显示影响并提交 `confirm=true`，不能解除任务引用。 |
-| `POST /workload-backups/{id}/download-preview`、`POST /workload-backups/{id}/download` | 可指定 `object_id` 选择原件、归档或副本。预览列出内容范围和明文风险，凭据确认后流式下载单一归档（移除 `scope=package` 灾备包分支）。 |
+| `POST /workload-backups/{id}/download-preview`、`POST /workload-backups/{id}/download` | 可指定 `object_id` 选择原件、归档或副本。预览列出内容范围、明文风险及下述下载目标，经 `confirm_token` 确认后流式导出选中备份。无 `scope=package` 灾备包分支。 |
 | `POST /workload-backups/{id}/delete-preview`、`POST /workload-backups/{id}/delete` | 列出对象、所有引用、剩余副本、共享包及不可回收空间。手动删除需 `revision`、`confirm_token` 与复述备份 ID 的 `confirm_id`。受保护或被引用时拒绝。 |
 | `POST /backup-plans/{id}/cleanup-preview`、`POST /backup-plans/{id}/cleanup` | 逐条展示保留原因、候选及估计释放量。确认后异步逐项复核，变化时缩小或停止。 |
+
+**下载合同。** `download-preview` 的 `scope` 返回 `download_filename`、`download_format`（`raw` / `tar_gz`）及可选 `download_size_bytes`（仅单文件精确大小）。这些字段与已选对象、备份及清单摘要共同绑定确认凭据，正式下载复核。
+
+| 内容 | 文件名 | 类型与长度 |
+| --- | --- | --- |
+| 清单仅含一个普通文件 | 安全原始 basename（含中文/空格） | `application/octet-stream`，精确 `Content-Length`，原字节 |
+| 多条目或含目录 | `<backup_id>.tar.gz` | `application/gzip`，不预设 `Content-Length`，流式 TAR→gzip |
+
+附件响应使用标准 `Content-Disposition` 文件名编码（拒绝路径分隔符和控制字符）、`no-store`、`nosniff`，不设置 `Content-Encoding`。主库和已有组合归档/副本均按清单流式输出选中备份，不落全量解压文件或中间 TAR/Gzip；组合归档仍核对完整压缩摘要、成员清单、顺序、长度、逐文件摘要和归档结尾。归档/恢复/入库布局不变。预览不预压缩；无原件时可顺序扫描已有组合归档取得选中清单。响应前错误使用标准 JSON；响应开始后读取/校验/写入失败或取消则中止 HTTP 流、记 `download/failed`、释放引用，不拼接 JSON 或标记请求完成；重新预览可重试。
 
 **导入。** `POST /backup-imports/preview` 提交 `template_id`、`version`、来源说明 `source`、可空数据时间 `data_at` 和文件树 `entries`（**移除 `format_id`/`format_version`**）。每项为规范相对路径、类型、长度及可选摘要。通过后 `POST /backup-imports` 创建会话，`PUT /backup-imports/{id}/files/{index}` 流式上传，`GET /backup-imports/{id}` 查进度，`POST /backup-imports/{id}/commit` 异步校验封存，`DELETE /backup-imports/{id}` 取消未提交会话。24 小时无进度清理未提交暂存。
 

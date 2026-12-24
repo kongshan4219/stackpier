@@ -93,8 +93,8 @@ func TestLibraryLargeStream(t *testing.T) {
 	}
 	input.Token = view["confirm_token"].(string)
 	h.Reset()
-	if err = l.Download(ctx, record.ID, input, func(_ string, n int64) io.Writer {
-		if n != total {
+	if err = l.Download(ctx, record.ID, input, func(target DownloadTarget) io.Writer {
+		if target.SizeBytes != total {
 			t.Fatal("unexpected length")
 		}
 		return h

@@ -296,13 +296,13 @@ func TestLibraryDownloadReleasesRefsOnDisconnect(t *testing.T) {
 	}
 	in.Token = preview["confirm_token"].(string)
 	var out strings.Builder
-	if e = l.Download(ctx, r.ID, in, func(string, int64) io.Writer { return &out }); e != nil {
+	if e = l.Download(ctx, r.ID, in, func(DownloadTarget) io.Writer { return &out }); e != nil {
 		t.Fatal(e)
 	}
 	if out.String() != "business" {
 		t.Fatalf("unexpected download payload: %q", out.String())
 	}
-	if e = l.Download(ctx, r.ID, in, func(string, int64) io.Writer { return failingOutput{} }); e == nil {
+	if e = l.Download(ctx, r.ID, in, func(DownloadTarget) io.Writer { return failingOutput{} }); e == nil {
 		t.Fatal("ignored client disconnect")
 	}
 	var count int

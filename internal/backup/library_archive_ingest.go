@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
@@ -335,18 +334,40 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 // WriteTarGz deterministically packs the reader's verified payload/ entries
 // into a gzip-compressed tar stream, returning its SHA-256 hex digest and size.
 func (r *Reader) WriteTarGz(dst io.Writer, maxBytes int64) (string, int64, error) {
+	return r.writeTarGz(context.Background(), dst, maxBytes, false, true)
+}
+
+func (r *Reader) writeTarGz(ctx context.Context, dst io.Writer, maxBytes int64, verifyEntrySHA256, needOutputDigest bool) (string, int64, error) {
 	if r == nil || dst == nil {
 		return "", 0, invalidLibrary("archive")
 	}
-	hasher := sha256.New()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
+	var out io.Writer = &contextWriter{ctx: ctx, w: dst}
+	var hasher io.Writer
+	var sumHash interface{ Sum([]byte) []byte }
+	if needOutputDigest {
+		h := sha256.New()
+		hasher = h
+		sumHash = h
+		out = io.MultiWriter(out, hasher)
+	}
 	var written int64
-	counter := &countingWriter{w: io.MultiWriter(dst, hasher), limit: maxBytes, n: &written}
+	counter := &countingWriter{w: out, limit: maxBytes, n: &written}
 	gzw := gzip.NewWriter(counter)
 	tw := tar.NewWriter(gzw)
 
 	sorted := sortEntries(r.Entries)
-	slices.SortFunc(sorted, func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
+	copyBuf := make([]byte, 32*1024)
+	fileHash := sha256.New()
 	for _, e := range sorted {
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
+		}
 		if e.Type == "directory" {
 			mode := int64(e.Mode & 0o777)
 			if mode == 0 {
@@ -378,7 +399,12 @@ func (r *Reader) WriteTarGz(dst io.Writer, maxBytes int64) (string, int64, error
 			f.Close()
 			return "", 0, err
 		}
-		n, copyErr := io.Copy(tw, io.LimitReader(f, e.Size+1))
+		var targetWriter io.Writer = tw
+		if verifyEntrySHA256 {
+			fileHash.Reset()
+			targetWriter = io.MultiWriter(tw, fileHash)
+		}
+		n, copyErr := io.CopyBuffer(targetWriter, &contextReader{ctx: ctx, r: io.LimitReader(f, e.Size+1)}, copyBuf)
 		closeErr := f.Close()
 		if copyErr != nil {
 			return "", 0, copyErr
@@ -389,6 +415,12 @@ func (r *Reader) WriteTarGz(dst io.Writer, maxBytes int64) (string, int64, error
 		if n != e.Size {
 			return "", 0, incompatibleLibrary("source_unverified")
 		}
+		if verifyEntrySHA256 && hex.EncodeToString(fileHash.Sum(nil)) != e.SHA256 {
+			return "", 0, incompatibleLibrary("source_unverified")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
 	}
 	if err := tw.Close(); err != nil {
 		return "", 0, err
@@ -396,7 +428,34 @@ func (r *Reader) WriteTarGz(dst io.Writer, maxBytes int64) (string, int64, error
 	if err := gzw.Close(); err != nil {
 		return "", 0, err
 	}
-	return hex.EncodeToString(hasher.Sum(nil)), written, nil
+	if sumHash == nil {
+		return "", written, nil
+	}
+	return hex.EncodeToString(sumHash.Sum(nil)), written, nil
+}
+
+type contextWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c *contextWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.w.Write(p)
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 type countingWriter struct {

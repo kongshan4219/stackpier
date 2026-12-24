@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -265,20 +264,36 @@ func (h libraryHandlers) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := false
-	err := h.l.Download(r.Context(), r.PathValue("id"), in, func(name string, size int64) io.Writer {
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-		w.Header().Set("Content-Type", "application/octet-stream")
+	err := h.l.Download(r.Context(), r.PathValue("id"), in, func(target backup.DownloadTarget) io.Writer {
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": target.Filename})
+		if disposition == "" {
+			return nil
+		}
+		w.Header().Set("Content-Disposition", disposition)
+		w.Header().Set("Content-Type", target.ContentType)
+		w.Header().Del("Content-Encoding")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if size >= 0 {
-			w.Header().Set("Content-Length", fmt.Sprint(size))
+		if target.SizeBytes >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(target.SizeBytes, 10))
+		} else {
+			w.Header().Del("Content-Length")
 		}
-		w.WriteHeader(200)
+		w.WriteHeader(http.StatusOK)
+		if target.SizeBytes < 0 {
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
 		started = true
 		return w
 	})
-	if err != nil && !started {
-		WriteError(w, err)
+	if err != nil {
+		if !started {
+			WriteError(w, err)
+			return
+		}
+		panic(http.ErrAbortHandler)
 	}
 }
 

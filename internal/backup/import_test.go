@@ -2,6 +2,7 @@ package backup
 
 import (
 	"archive/tar"
+	"compress/gzip"
 	"bytes"
 	"io"
 	"os"
@@ -166,11 +167,23 @@ func TestImportDirectoryResumeAfterCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err = l.Download(ctx, result.ResultID, DownloadInput{Token: preview["confirm_token"].(string)}, func(string, int64) io.Writer { return &out }); err != nil {
+	var gotTarget DownloadTarget
+	if err = l.Download(ctx, result.ResultID, DownloadInput{Token: preview["confirm_token"].(string)}, func(target DownloadTarget) io.Writer {
+		gotTarget = target
+		return &out
+	}); err != nil {
 		t.Fatal(err)
 	}
-	tr := tar.NewReader(&out)
-	expected := map[string]string{"tree": "", "tree/empty": "", "tree/a": "aa", "tree/b": "bb"}
+	if gotTarget.Format != DownloadFormatTarGz || gotTarget.Filename != result.ResultID+".tar.gz" || gotTarget.SizeBytes != -1 {
+		t.Fatalf("unexpected download target: %+v", gotTarget)
+	}
+	gz, err := gzip.NewReader(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	expected := map[string]string{"tree/": "", "tree/empty/": "", "tree/a": "aa", "tree/b": "bb"}
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
