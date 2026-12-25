@@ -10,17 +10,18 @@ import (
 )
 
 type Attempt struct {
-	ID             string `json:"attempt_id"`
-	TaskID         string `json:"task_id,omitempty"`
-	SystemdUnit    string `json:"systemd_unit,omitempty"`
-	Stage          string `json:"stage"`
-	Reason         string `json:"reason,omitempty"`
-	Progress       int64  `json:"bytes_done"`
-	Total          *int64 `json:"bytes_total"`
-	RetryAt        string `json:"retry_at,omitempty"`
-	ReconcileCount int    `json:"reconcile_count"`
-	TaskStatus     string `json:"task_status,omitempty"`
-	Updated        string `json:"updated_at"`
+	ID             string               `json:"attempt_id"`
+	TaskID         string               `json:"task_id,omitempty"`
+	SystemdUnit    string               `json:"systemd_unit,omitempty"`
+	Stage          string               `json:"stage"`
+	Reason         string               `json:"reason,omitempty"`
+	Progress       int64                `json:"bytes_done"`
+	Total          *int64               `json:"bytes_total"`
+	RetryAt        string               `json:"retry_at,omitempty"`
+	ReconcileCount int                  `json:"reconcile_count"`
+	TaskStatus     string               `json:"task_status,omitempty"`
+	Updated        string               `json:"updated_at"`
+	Observation    *ProgressObservation `json:"progress,omitempty"`
 	available      string
 }
 
@@ -82,12 +83,13 @@ type Batch struct {
 	Counts     map[string]int `json:"counts"`
 	Items      []Item         `json:"items"`
 	Results
-	Notifications []Notification `json:"notifications"`
+	PostprocessProgress []ProgressObservation `json:"postprocess_progress,omitempty"`
+	Notifications       []Notification        `json:"notifications"`
 }
 
 func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) {
-	var raw, summary string
-	err = c.db.QueryRowContext(ctx, `SELECT id,coalesce(plan_id,''),plan_revision,trigger,coalesce(scheduled_at,''),coalesce(origin_id,''),status,cancelled,snapshot_json,created_at,coalesce(started_at,''),coalesce(finished_at,''),summary_json FROM backup_batches WHERE id=?`, id).Scan(&b.ID, &b.PlanID, &b.Revision, &b.Trigger, &b.Scheduled, &b.Origin, &b.Status, &b.Cancelled, &raw, &b.Created, &b.Started, &b.Finished, &summary)
+	var raw, summary, progress string
+	err = c.db.QueryRowContext(ctx, `SELECT id,coalesce(plan_id,''),plan_revision,trigger,coalesce(scheduled_at,''),coalesce(origin_id,''),status,cancelled,snapshot_json,created_at,coalesce(started_at,''),coalesce(finished_at,''),summary_json,progress_json FROM backup_batches WHERE id=?`, id).Scan(&b.ID, &b.PlanID, &b.Revision, &b.Trigger, &b.Scheduled, &b.Origin, &b.Status, &b.Cancelled, &raw, &b.Created, &b.Started, &b.Finished, &summary, &progress)
 	if err != nil {
 		return b, planRead(err)
 	}
@@ -107,8 +109,9 @@ func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) 
 	if err = json.Unmarshal([]byte(summary), &b.Results); err != nil {
 		return
 	}
+	_ = json.Unmarshal([]byte(progress), &b.PostprocessProgress)
 	rows, err := c.db.QueryContext(ctx, `SELECT i.id,i.member_id,i.workload_id,i.server_id,i.status,i.reason,i.blocked_by,coalesce(i.backup_id,''),i.source_json,
- coalesce(a.id,''),coalesce(a.task_id,''),coalesce(a.systemd_unit,''),coalesce(a.stage,''),coalesce(a.reason,''),coalesce(a.bytes_done,0),a.bytes_total,coalesce(a.retry_at,''),coalesce(a.reconcile_count,0),coalesce(t.status,''),coalesce(a.updated_at,''),coalesce(w.id,'')
+ coalesce(a.id,''),coalesce(a.task_id,''),coalesce(a.systemd_unit,''),coalesce(a.stage,''),coalesce(a.reason,''),coalesce(a.bytes_done,0),a.bytes_total,coalesce(a.retry_at,''),coalesce(a.reconcile_count,0),coalesce(t.status,''),coalesce(a.updated_at,''),coalesce(w.id,''),coalesce(a.progress_json,'null')
  FROM backup_items i LEFT JOIN backup_attempts a ON a.item_id=i.id LEFT JOIN tasks t ON a.task_id=t.id LEFT JOIN workload_backups w ON a.id=w.attempt_id AND w.status='available'
  WHERE i.batch_id=? ORDER BY i.rowid,a.seq`, id)
 	if err != nil {
@@ -119,7 +122,7 @@ func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) 
 	for rows.Next() {
 		var i Item
 		var a Attempt
-		err = rows.Scan(&i.ID, &i.MemberID, &i.WorkloadID, &i.ServerID, &i.Status, &i.Reason, &i.BlockedBy, &i.BackupID, &raw, &a.ID, &a.TaskID, &a.SystemdUnit, &a.Stage, &a.Reason, &a.Progress, &a.Total, &a.RetryAt, &a.ReconcileCount, &a.TaskStatus, &a.Updated, &a.available)
+		err = rows.Scan(&i.ID, &i.MemberID, &i.WorkloadID, &i.ServerID, &i.Status, &i.Reason, &i.BlockedBy, &i.BackupID, &raw, &a.ID, &a.TaskID, &a.SystemdUnit, &a.Stage, &a.Reason, &a.Progress, &a.Total, &a.RetryAt, &a.ReconcileCount, &a.TaskStatus, &a.Updated, &a.available, &progress)
 		if err != nil {
 			return
 		}
@@ -132,6 +135,7 @@ func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) 
 			b.Counts[i.Status]++
 		}
 		if a.ID != "" {
+			_ = json.Unmarshal([]byte(progress), &a.Observation)
 			cur := &b.Items[len(b.Items)-1]
 			cur.Attempts = append(cur.Attempts, a)
 		}
@@ -192,6 +196,12 @@ func (c *Controller) Batches(ctx context.Context, filters map[string]string, lim
 		b, err := c.Batch(ctx, id)
 		if err != nil {
 			return nil, 0, err
+		}
+		b.PostprocessProgress = nil
+		for i := range b.Items {
+			for j := range b.Items[i].Attempts {
+				b.Items[i].Attempts[j].Observation = nil
+			}
 		}
 		list = append(list, b)
 	}

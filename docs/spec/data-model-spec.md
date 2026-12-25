@@ -537,14 +537,16 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 
 #### 迁移、只读冻结态与表结构
 
-沿用 §5.3 写入前只读识别和精确结构核对。支持的旧库（`schema_version` 6–8）升至 **`9`**，全新库直接建立相同最终结构。旧版不得直接打开 `9`。
+沿用 §5.3 写入前只读识别和精确结构核对。支持的旧库（`schema_version` 6–9）升至 **`10`**，全新库直接建立相同最终结构。旧版不得直接打开 `10`。
 
 **升级只读冻结与显式切换**：不做旧版 M7 备份定义、旧备份记录或旧计划的自动迁移。升级至 `schema_version=9` 时检测是否存在已有旧 M7 数据（如旧计划、旧备份记录、旧模板定义启用记录、旧恢复记录或旧业务库标记）：
 
 - **检测到旧 M7 数据**：自动将 `backup_system_state.mode` 置为 `'frozen_legacy'`，记录检测时间与汇总统计（`legacy_summary_json`），**立即将所有旧计划置为停用**，保留旧备份记录与归档对象原样可读、可下载导出，**绝不静默删除任何旧归档**。冻结态下所有新备份/计划/配置/导入/恢复写入均返回 `409 CONFLICT`（`reason=backup_legacy_frozen`）。管理员在控制台或接口显式确认“已导出并切换到新版备份模型”后，清理旧索引元数据并将 `mode` 切换为 `'v2_active'`，启用新版表结构运行。
 - **未检测到旧 M7 数据（全新安装或未使用旧 M7）**：直接初始化 `backup_system_state.mode='v2_active'`。
 
-以下为 `schema_version=9` 的核心表及约束。资源 ID 用 UUID 文本，预配置目的地等标识沿用配置值。修订、计数、字节数为整数，布尔值仅 `0`/`1`。时刻使用 UTC RFC 3339 文本，摘要为 SHA-256 小写十六进制，结构化快照使用 JSON 文本。业务历史不以外键级联到服务器、工作负载、模板或任务。删除计划不抹除批次和备份历史。
+**进度观测增量（#25）**：`schema_version=10` 在 9 上事务增加 `backup_attempts.progress_json`（默认 null JSON）与 `backup_batches.progress_json`（默认空数组）。仅保存最新阶段、计数、观测时刻和身份；不修改业务库格式、不重跑、不清理原数据。旧版 9 不能打开 10。
+
+以下为 `schema_version=10` 的核心表及约束（其余合同沿用 9）。资源 ID 用 UUID 文本，预配置目的地等标识沿用配置值。修订、计数、字节数为整数，布尔值仅 `0`/`1`。时刻使用 UTC RFC 3339 文本，摘要为 SHA-256 小写十六进制，结构化快照使用 JSON 文本。业务历史不以外键级联到服务器、工作负载、模板或任务。删除计划不抹除批次和备份历史。
 
 | 表 | 关键列与约束 |
 | --- | --- |
@@ -558,7 +560,7 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 | `backup_triggers` | `(plan_id,scheduled_at)` 主键，`status` 记录触发结果。`from_at` 标明缺口起点，`batch_id` 可空。游标、触发和批次在同一事务内推进。 |
 | `backup_batches` | `id` 主键。`plan_id` 可空，`plan_revision` 非空。保存 `trigger`（`scheduled/manual/catch_up/retry`）、`scheduled_at`、`origin_id`、冻结的 `snapshot_json`、`status`、`cancelled`、`summary_json` 及创建、开始、完成时刻。`queued/running/needs_review` 按计划设部分唯一索引。 |
 | `backup_items` | `id` 主键，`(batch_id,member_id)` 唯一。保存 `workload_id`、`server_id`、`source_json`、`status`、`reason`、`blocked_by` 和可空 `backup_id`。 |
-| `backup_attempts` | `id` 主键兼远端操作号，`(item_id,seq)` 唯一，`task_id` 非空时唯一。保存 `systemd_unit`、`run_json`、`stage`、`bytes_done`、可空 `bytes_total`、`reason`、`retry_at`、`reconcile_count` 及创建、更新时间。 |
+| `backup_attempts` | `id` 主键兼远端操作号，`(item_id,seq)` 唯一，`task_id` 非空时唯一。保存 `systemd_unit`、`run_json`、`stage`、`bytes_done`、可空 `bytes_total`（本轮压缩归档字节；入库后不覆盖为原始大小）、`progress_json`、`reason`、`retry_at`、`reconcile_count` 及创建、更新时间。 |
 | `backup_claims` | `workload_id` 主键，`operation_id` 唯一。保存 `server_id`、`reason`、`evidence` 和 `exporting`。`exporting=1` 时 `server_id` 唯一。占用阻止绕过队列的整机删除和实例变更，任务中断不级联清除。 |
 | `backup_abandonments` | `operation_id` 主键，`workload_id`、`server_id` 非空。管理员确认机器已销毁后登记，后台核对并补写 `server_destroyed` 日志后删除匹配行。 |
 | `workload_backups` | `id` 主键，`attempt_id` 非空时唯一。`source_kind` 为 `workload/import`。保存来源、计划、批次、模板与版本、部署修订 `deployed_revision`、记录修订 `revision`、`data_at`、`source_verified`、`saved_at`、`manifest_digest`、`archive_digest`、`size_bytes`、`entry_count`、`status`、`protected`、`verified_at`、`metadata_json`。**移除旧 `method_id`、`format`、`format_version`、`content_mode` 列。** |

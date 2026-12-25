@@ -33,3 +33,7 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
   .backup-tabs { column-gap: 12px; font-size: 13px; }
   .backup-scope > div { display: block; }
 }
+
+.backup-phase-progress { display: grid; gap: 6px; min-width: 0; font-variant-numeric: tabular-nums; }
+.backup-phase-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .backup-phase-progress progress:indeterminate { animation: none; } }

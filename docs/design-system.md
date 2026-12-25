@@ -47,6 +47,8 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 - [图表](https://supabase.com/design-system/docs/ui-patterns/charts)标明对象、时间范围、单位和采样时间。缺失采样显示断点或「暂无数据」，保留真实零值。参考[资源趋势](../web/src/usage-chart.tsx)，让鼠标、触摸和键盘都能读取采样值。
 - [空状态](https://supabase.com/design-system/docs/ui-patterns/empty-states)用 `Empty` 说明原因和下一步。首次进入空列表时引导创建，筛选无结果时引导清除筛选。加载中显示进度，读取失败用 `ErrorNotice` 说明原因，避免误报资源为空。
 
+- **分阶段进度**：采用原生 `progress` 与共享语义变量；数值附单位、阶段文字和最后观测时间。未知总量使用不确定进度，零总量显示零值而不计算百分比。业务终态由 Badge 和实际回执单独表达；历史、失败或陈旧观测不继续动画或展示 ETA。
+
 ## 5. 表单与弹层
 
 按 [Supabase 弹层指南](https://supabase.com/design-system/docs/ui-patterns/modality)选择容器，按[表单指南](https://supabase.com/design-system/docs/ui-patterns/forms)组织字段。

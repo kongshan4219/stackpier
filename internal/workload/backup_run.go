@@ -196,6 +196,7 @@ func (o *Operations) runBackup(ctx context.Context, e *task.Execution) (task.Exe
 	if err != nil || json.Unmarshal([]byte(raw), &a.evidence) != nil || a.evidence.RequestID == "" || a.evidence.Scope != a.Run.Source.ApprovalDigest {
 		return result, projectConflict("result_unknown")
 	}
+	ctx = backup.ObserveAttempt(ctx, o.workloads.db, a.Run.AttemptID, a.jobID)
 	err = a.execute(ctx)
 	if err != nil && a.reason == "" {
 		a.reason = "result_unknown"
@@ -341,6 +342,7 @@ func (a *exportAttempt) pollUntilTerminal(ctx context.Context) (driver.BackupSta
 		if res.Status != "running" {
 			return res, nil
 		}
+		a.observeRemote(pollCtx, res)
 		wait := delays[idx]
 		if idx < len(delays)-1 {
 			idx++
@@ -353,7 +355,16 @@ func (a *exportAttempt) pollUntilTerminal(ctx context.Context) (driver.BackupSta
 	}
 }
 
+func (a *exportAttempt) observeRemote(ctx context.Context, res driver.BackupStatusResult) {
+	phase := res.ProgressPhase
+	if phase == "" {
+		phase = "remote_running"
+	}
+	backup.ReportProgress(ctx, backup.ProgressObservation{Phase: phase, BytesDone: res.ProgressBytes})
+}
+
 func (a *exportAttempt) execute(ctx context.Context) error {
+	backup.ReportProgress(ctx, backup.ProgressObservation{Phase: "preflight"})
 	if err := backup.EnsureActiveV2(ctx, a.o.workloads.db); err != nil {
 		return err
 	}
@@ -397,6 +408,7 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 			a.stage = "prepared"
 			return err
 		}
+		backup.ReportProgress(ctx, backup.ProgressObservation{Phase: "remote_starting"})
 		result, err = a.o.systemd.StartBackupExport(ctx, p.ref, expReq)
 		if err != nil {
 			return err
@@ -485,7 +497,7 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		return projectConflict("result_unknown")
 	}
 
-	if _, err = a.o.workloads.db.ExecContext(ctx, `UPDATE backup_attempts SET bytes_total=? WHERE id=?`, a.evidence.ArchiveSize, a.Run.AttemptID); err != nil {
+	if _, err = a.o.workloads.db.ExecContext(ctx, `UPDATE backup_attempts SET bytes_total=?,bytes_done=0 WHERE id=? AND task_id=?`, a.evidence.ArchiveSize, a.Run.AttemptID, a.jobID); err != nil {
 		return err
 	}
 	if err = a.advance(ctx, "fetching"); err != nil {
@@ -509,10 +521,9 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		DataAt:           &a.evidence.SealedAt,
 		StartedAt:        &a.evidence.StartedAt,
 	}
+	ctx = backup.WithExpectedProgressEntries(ctx, int64(a.evidence.EntryCount))
 	saved, err := a.o.library.SaveFromArchive(ctx, record, a.evidence.ArchiveSHA, a.evidence.ArchiveSize, a.evidence.UncompressedSize, p.source.MaxBytes, func(w io.Writer) error {
-		return a.o.systemd.FetchBackupArchive(ctx, p.ref, a.fetchRequest(), w, idle, func(delta int64) {
-			_, _ = a.o.workloads.db.ExecContext(ctx, "UPDATE backup_attempts SET bytes_done=min(bytes_total,bytes_done+?) WHERE id=?", delta, a.Run.AttemptID)
-		})
+		return a.o.systemd.FetchBackupArchive(ctx, p.ref, a.fetchRequest(), w, idle, nil)
 	})
 	if reason := backup.ArchiveRejectionReason(err); reason != "" {
 		// Persist the terminal rejection before cleanup so a retry only repeats ACK.
@@ -545,6 +556,7 @@ func (a *exportAttempt) ackFailure(ctx context.Context) error {
 }
 
 func (a *exportAttempt) ack(ctx context.Context, id string) error {
+	backup.ReportProgress(ctx, backup.ProgressObservation{Phase: "cleanup"})
 	if id != "" {
 		a.stage = "indexed"
 	}

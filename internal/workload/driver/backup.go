@@ -172,6 +172,8 @@ type BackupStatusResult struct {
 	ArchiveSize      int64  `json:"archive_size,omitempty"`
 	UncompressedSize int64  `json:"uncompressed_size,omitempty"`
 	EntryCount       int    `json:"entry_count,omitempty"`
+	ProgressPhase    string `json:"progress_phase,omitempty"`
+	ProgressBytes    *int64 `json:"progress_bytes,omitempty"`
 }
 
 type backupIntent struct {
@@ -355,6 +357,11 @@ SCRIPT_PATH="$PROJECT_DIR/%s"
 MAX_BYTES=%d
 MAX_ENTRIES=%d
 
+# Observation is optional, never used to authorize sealing or cleanup.
+mark_phase() {
+  marker=$(mktemp "$WORK_DIR/.phase.XXXXXXXX") || return 0
+  chmod 600 "$marker" && mv -Tf -- "$marker" "$WORK_DIR/progress.$1" || rm -f -- "$marker"
+}
 write_fail() {
   reason="$1"
   tmp="$RECEIPT_PATH.tmp.$$"
@@ -363,6 +370,7 @@ write_fail() {
   exit 1
 }
 
+mark_phase script
 if [ ! -f "$SCRIPT_PATH" ] || [ -L "$SCRIPT_PATH" ]; then
   write_fail "unsafe_script"
 fi
@@ -379,6 +387,7 @@ if [ "$rc" -ne 0 ]; then
   write_fail "export_failed"
 fi
 
+mark_phase validate
 # Verify export directory itself is a real directory owned by run_as.
 if [ ! -d "$EXPORT_DIR" ] || [ -L "$EXPORT_DIR" ]; then
   write_fail "unsafe_entry"
@@ -412,8 +421,10 @@ if [ -z "$uncompressed_size" ] || [ "$uncompressed_size" -gt "$MAX_BYTES" ]; the
   write_fail "size_limit"
 fi
 
-tmp_archive="$ARCHIVE_PATH.tmp.$$"
+tmp_archive="$ARCHIVE_PATH.part"
+mark_phase compress
 umask 077
+if ! (set -C; : > "$tmp_archive") 2>/dev/null; then write_fail "unsafe_entry"; fi
 if ! tar -czf "$tmp_archive" -C "$EXPORT_DIR" -- . >/dev/null 2>&1; then
   rm -f -- "$tmp_archive"
   write_fail "export_failed"
@@ -429,6 +440,7 @@ if [ "$archive_size" -gt "$MAX_BYTES" ]; then
   write_fail "size_limit"
 fi
 
+mark_phase digest
 archive_sha=$(sha256sum -- "$tmp_archive" 2>/dev/null | awk '{print $1}')
 if [ -z "$archive_sha" ] || [ "${#archive_sha}" -ne 64 ]; then
   rm -f -- "$tmp_archive"
@@ -755,13 +767,74 @@ func (r *systemdProjectRunner) backupWorkloadRunning(ctx context.Context, id Pro
 	return state == "running" || state == "enabled", nil
 }
 
-func (r *systemdProjectRunner) queryTransientUnit(ctx context.Context, unitName string) (loadState, activeState, subState, result string, err error) {
-	res, err := r.execPrivSh(ctx, "systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p Result -- "+ShellQuote(unitName))
+func backupProgressProbe(workDir, runAs string) string {
+	return fmt.Sprintf(`
+work=%s
+owner=$(id --user -- %s 2>/dev/null) || exit 0
+[ "$(stat -c '%%F|%%u|%%a' -- "$work" 2>/dev/null)" = "directory|$owner|700" ] || exit 0
+for phase in digest compress validate script; do
+  marker=$(stat -c '%%F|%%h|%%u|%%a|%%s' -- "$work/progress.$phase" 2>/dev/null) || continue
+  if [ "$marker" = "regular empty file|1|$owner|600|0" ] || [ "$marker" = "regular file|1|$owner|600|0" ]; then
+    printf 'BackupPhase=%%s\n' "$phase"
+    if [ "$phase" = compress ]; then
+      stat -c 'BackupArchive=%%F|%%h|%%u|%%a|%%s' -- "$work/archive.tar.gz.part" 2>/dev/null || :
+      printf 'BackupOwner=%%s\n' "$owner"
+    fi
+    break
+  fi
+done
+:
+`, ShellQuote(workDir), ShellQuote(runAs))
+}
+
+func parseBackupProgress(output string, maxBytes int64) (string, *int64) {
+	var phase, owner, archive string
+	for _, line := range strings.Split(output, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "BackupPhase":
+			phase = v
+		case "BackupOwner":
+			owner = v
+		case "BackupArchive":
+			archive = v
+		}
+	}
+	switch phase {
+	case "script", "validate", "compress", "digest":
+	default:
+		return "", nil
+	}
+	if phase == "compress" {
+		parts := strings.Split(archive, "|")
+		if len(parts) == 5 && (parts[0] == "regular file" || parts[0] == "regular empty file") && parts[1] == "1" && owner != "" && parts[2] == owner && parts[3] == "600" {
+			n, err := strconv.ParseInt(parts[4], 10, 64)
+			if err == nil && n >= 0 && n <= maxBytes {
+				return "remote_" + phase, &n
+			}
+		}
+	}
+	return "remote_" + phase, nil
+}
+
+func (r *systemdProjectRunner) queryTransientUnit(ctx context.Context, unitName string) (string, string, string, string, error) {
+	l, a, s, result, _, _, err := r.queryTransientUnitWithProgress(ctx, unitName, "", "", 0)
+	return l, a, s, result, err
+}
+func (r *systemdProjectRunner) queryTransientUnitWithProgress(ctx context.Context, unitName, workDir, runAs string, maxBytes int64) (loadState, activeState, subState, result, phase string, progressBytes *int64, err error) {
+	cmd := "systemctl show --no-pager -p LoadState -p ActiveState -p SubState -p Result -- " + ShellQuote(unitName)
+	if workDir != "" {
+		cmd += " || exit $?; " + backupProgressProbe(workDir, runAs)
+	}
+	res, err := r.execPrivSh(ctx, cmd)
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", "", nil, err
 	}
 	if res.ExitCode != 0 {
-		return "not-found", "inactive", "dead", "", nil
+		return "not-found", "inactive", "dead", "", "", nil, nil
 	}
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
@@ -779,7 +852,8 @@ func (r *systemdProjectRunner) queryTransientUnit(ctx context.Context, unitName 
 			result = v
 		}
 	}
-	return loadState, activeState, subState, result, nil
+	phase, progressBytes = parseBackupProgress(res.Stdout, maxBytes)
+	return loadState, activeState, subState, result, phase, progressBytes, nil
 }
 
 func (r *systemdProjectRunner) verifyRunAsRegularFile(ctx context.Context, filePath string, expectedUID int) (int64, bool, error) {
@@ -822,7 +896,7 @@ func (d *SystemdDriver) QueryBackupStatus(ctx context.Context, ref WorkloadRef, 
 	if err := r.verifyBackupIdentity(ctx, root, req.Identity); err != nil {
 		return BackupStatusResult{}, mapRemoteError(err)
 	}
-	_, attemptDir, intentPath, envPath, _, _, _, archivePath, receiptPath := backupAttemptPaths(root, req.AttemptID)
+	_, attemptDir, intentPath, envPath, _, workDir, _, archivePath, receiptPath := backupAttemptPaths(root, req.AttemptID)
 	if k, err := r.pathKind(ctx, attemptDir); err != nil {
 		return BackupStatusResult{}, mapRemoteError(err)
 	} else if k == "" {
@@ -834,12 +908,12 @@ func (d *SystemdDriver) QueryBackupStatus(ctx context.Context, ref WorkloadRef, 
 		return BackupStatusResult{}, err
 	}
 
-	_, activeState, _, unitResult, err := r.queryTransientUnit(ctx, unitName)
+	_, activeState, _, unitResult, phase, progressBytes, err := r.queryTransientUnitWithProgress(ctx, unitName, workDir, req.RunAs, req.MaxBytes)
 	if err != nil {
 		return BackupStatusResult{}, mapRemoteError(err)
 	}
 	if activeState == "activating" || activeState == "active" || activeState == "deactivating" {
-		return BackupStatusResult{Status: "running", SystemdUnit: unitName}, nil
+		return BackupStatusResult{Status: "running", SystemdUnit: unitName, ProgressPhase: phase, ProgressBytes: progressBytes}, nil
 	}
 
 	// Unit has stopped: remove the 0600 temporary EnvironmentFile immediately.

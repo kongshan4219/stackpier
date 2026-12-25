@@ -41,6 +41,8 @@ type fakeBackupRunExec struct {
 	unitStates   []string
 	statusIdx    int
 	failAfterRun bool
+	failFetch    bool
+	fetchAt      func()
 	archive      []byte
 	archiveSHA   string
 	receiptJSON  string
@@ -198,7 +200,18 @@ func (f *fakeBackupRunExec) FetchHostKey(_ context.Context, _ remote.Target) (st
 func (f *fakeBackupRunExec) ExecStreamSplit(_ context.Context, _ remote.Target, _ string, stdout, _ io.Writer, _ int) (string, int, error) {
 	f.mu.Lock()
 	data := append([]byte(nil), f.archive...)
+	fail, onFetch := f.failFetch, f.fetchAt
 	f.mu.Unlock()
+	if onFetch != nil {
+		onFetch()
+	}
+	if fail {
+		_, err := stdout.Write(data[:len(data)/2])
+		if err != nil {
+			return "", 1, err
+		}
+		return "", 1, errors.New("ssh fetch interrupted")
+	}
 	_, err := stdout.Write(data)
 	return "", 0, err
 }
@@ -838,5 +851,41 @@ func TestBackupRunBlockedWhenUnapprovedOrFrozen(t *testing.T) {
 	}
 	if _, err := envFrozen.ops.EnqueueBackup(ctx, envFrozen.run); err == nil {
 		t.Fatalf("expected frozen_legacy mode to block EnqueueBackup")
+	}
+}
+
+func TestBackupRunPartialFetchResetsProgress(t *testing.T) {
+	env := setupBackupRunEnv(t, true)
+	ctx := t.Context()
+	env.fake.failFetch = true
+	task1, err := env.ops.EnqueueBackup(ctx, env.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.runTaskDirectly(t, task1, false); err == nil {
+		t.Fatal("expected interrupted fetch")
+	}
+	var done int64
+	if err := env.db.QueryRow("SELECT bytes_done FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&done); err != nil || done != int64(len(env.fake.archive)/2) {
+		t.Fatalf("partial bytes=%d %v", done, err)
+	}
+	env.fake.failFetch = false
+	env.fake.fetchAt = func() {
+		if err := env.db.QueryRow("SELECT bytes_done FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&done); err != nil || done != 0 {
+			t.Errorf("retry initial bytes=%d %v", done, err)
+		}
+	}
+	task2, err := env.ops.ReconcileBackup(ctx, env.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.runTaskDirectly(t, task2, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.QueryRow("SELECT bytes_done FROM backup_attempts WHERE id=?", env.run.AttemptID).Scan(&done); err != nil || done != int64(len(env.fake.archive)) {
+		t.Fatalf("final bytes=%d %v", done, err)
+	}
+	if env.fake.launchCount != 1 || env.fake.ackCount != 1 {
+		t.Fatalf("launch=%d ack=%d", env.fake.launchCount, env.fake.ackCount)
 	}
 }

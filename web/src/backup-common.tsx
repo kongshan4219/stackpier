@@ -223,7 +223,7 @@ export function BackupAction({ api, path, label, confirm, busyLabel, previewPath
 type Operation = { operation_id: string; kind: string; status: string; stage: string; bytes_done: number; bytes_total?: number; reason?: string; result_id?: string };
 export function active(value: { status: string }) { return ["queued", "running", "pending"].includes(value.status); }
 export function Progress({ api, id, refresh, finished }: { api: Api; id: string; refresh: number; finished?: () => void }) {
-  const progress = useResource<Operation>(api, "/backup-operations/" + encodeURIComponent(id), refresh, active);
+  const progress = useResource<Operation>(api, "/backup-operations/" + encodeURIComponent(id), refresh, active, 1_000);
   const data = progress.result?.data;
   const notified = useRef("");
   useEffect(() => {
@@ -237,8 +237,8 @@ export function Progress({ api, id, refresh, finished }: { api: Api; id: string;
       <button className="button" disabled={progress.pending} onClick={progress.reload}><Icon name="refresh" size={14} />刷新进度</button></div>
     <ErrorNotice error={progress.error?.cause} />
     {data && <div className="resources-actions" role="status">
-      <Badge value={data.status} /><strong>{describe(data.kind)}</strong><span>{describe(data.stage)}</span>
-      {!!data.bytes_total && <span>{formatSize(data.bytes_done)} / {formatSize(data.bytes_total)}</span>}
+      <Badge value={data.status} /><strong>{describe(data.kind)}</strong><span>{({copy_precheck:"核验源归档",copying:"复制到备份盘",copy_verify:"校验副本",copy_publish:"发布副本"} as Record<string,string>)[data.stage] || describe(data.stage)}</span>
+      {data.bytes_total != null && <span>{formatSize(data.bytes_done)} / {formatSize(data.bytes_total)}</span>}
       {data.reason && <span className="project-warning">{describe(data.reason)}</span>}
       {data.kind === "import" && data.result_id && <a href={backupRoute("records", data.result_id)}>查看备份</a>}
       {data.kind === "recover_template" && data.result_id && <a href={"#/project-templates/" + encodeURIComponent(data.result_id)}>审核新模板</a>}

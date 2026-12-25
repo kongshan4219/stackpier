@@ -32,7 +32,7 @@ func indexPublication(ctx context.Context, tx *sql.Tx, j journalEntry) error {
 			return unavailableLibrary("reconciliation_required")
 		}
 		if r.AttemptID != "" {
-			if _, err = tx.ExecContext(ctx, "UPDATE backup_attempts SET stage='indexed',bytes_done=?,bytes_total=?,updated_at=? WHERE id=? AND stage!='acknowledged'", r.SizeBytes, r.SizeBytes, j.CreatedAt, r.AttemptID); err != nil {
+			if _, err = tx.ExecContext(ctx, "UPDATE backup_attempts SET stage='indexed',bytes_done=coalesce(bytes_total,?),bytes_total=coalesce(bytes_total,?),updated_at=? WHERE id=? AND stage!='acknowledged'", r.SizeBytes, r.SizeBytes, j.CreatedAt, r.AttemptID); err != nil {
 				return err
 			}
 		}

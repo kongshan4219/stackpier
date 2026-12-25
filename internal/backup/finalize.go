@@ -15,6 +15,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 	if terminal(b.Status) {
 		return nil
 	}
+	ctx = observeBatch(ctx, c.db, id)
 	ids := map[string]string{}
 	for _, i := range b.Items {
 		if i.Status == "succeeded" {
@@ -27,6 +28,8 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 	if !b.Cancelled {
 		for _, rule := range b.Snapshot.Rules {
 			result := ArchiveResult{RuleID: rule.ID, Status: "skipped", Copies: []CopyResult{}}
+			ruleCtx := scopeProgress(ctx, rule.ID, "")
+			ReportProgress(ruleCtx, ProgressObservation{Phase: "archive_precheck", Status: "running"})
 			members := map[string]string{}
 			for _, key := range rule.MemberIDs {
 				if ids[key] != "" {
@@ -37,7 +40,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 				result.Reason = "missing_member"
 				all = false
 			} else {
-				obj, e := c.lib.Archive(ctx, b.PlanID, b.ID, rule, members)
+				obj, e := c.lib.Archive(ruleCtx, b.PlanID, b.ID, rule, members)
 				if e != nil {
 					result.Status = "failed"
 					result.Reason = libraryReason(e)
@@ -45,9 +48,11 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 				} else {
 					result.Status = "succeeded"
 					result.ObjectID = obj.ID
+					ReportProgress(ruleCtx, ProgressObservation{Phase: "archive_done", Status: "succeeded"})
 					for _, dest := range rule.DestinationIDs {
 						copyResult := CopyResult{ID: dest, Status: "succeeded"}
-						replica, e := c.copyWithRetry(ctx, b, obj.ID, dest)
+						copyCtx := scopeProgress(ctx, rule.ID, dest)
+						replica, e := c.copyWithRetry(copyCtx, b, obj.ID, dest)
 						if e != nil {
 							copyResult.Status = "failed"
 							copyResult.Reason = libraryReason(e)
@@ -55,9 +60,13 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 						} else {
 							copyResult.ObjectID = replica.ID
 						}
+						ReportProgress(copyCtx, ProgressObservation{Phase: "copy_done", Status: copyResult.Status, Reason: copyResult.Reason})
 						result.Copies = append(result.Copies, copyResult)
 					}
 				}
+			}
+			if result.Status != "succeeded" {
+				ReportProgress(ruleCtx, ProgressObservation{Phase: "archive_done", Status: result.Status, Reason: result.Reason})
 			}
 			b.Archives = append(b.Archives, result)
 		}
@@ -84,6 +93,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 		if err == nil && latest.Revision == b.Revision {
 			zone, retention, rules, err := LoadRetention(ctx, c.db, b.PlanID)
 			if err == nil && planHash(rules) == planHash(b.Snapshot.Rules) {
+				ReportProgress(ctx, ProgressObservation{Phase: "retention", Status: "running"})
 				err = c.lib.CleanupBatch(ctx, b, zone, retention, rules)
 				b.Cleanup = "succeeded"
 			}
@@ -92,6 +102,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 			}
 		}
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "finalizing"})
 	stamp := at(c.now())
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -120,6 +131,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 
 func (c *Controller) copyWithRetry(ctx context.Context, b Batch, object, dest string) (*Object, error) {
 	for n := 0; ; n++ {
+		ReportProgress(ctx, ProgressObservation{Phase: "copy_retry", Status: "running"})
 		o, err := c.lib.Copy(ctx, object, dest)
 		if err == nil || n >= b.Snapshot.Retry.MaxRetries {
 			return o, err

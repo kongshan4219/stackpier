@@ -148,6 +148,7 @@ func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, me
 		}
 		return saved, nil
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "archive_precheck"})
 	archiveID := uuid.NewString()
 	var readers []*Reader
 	memberBounds := make([]int64, 0, len(ids))
@@ -224,7 +225,13 @@ func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, me
 		}
 
 		aRelPath := memberArchivePath(r.Record.ID, rule.Compression)
-		aSize, aSHA, err := writeIndependentMemberArchive(ctx, dir, aRelPath, rule.Compression, r, memberBounds[i], res.take)
+		var memberBytes int64
+		memberReport := func(force bool) {
+			reportProgress(ctx, ProgressObservation{Phase: "archiving", MemberID: r.Record.ID, BytesDone: ptr64(memberBytes), BytesTotal: ptr64(r.Record.SizeBytes), MembersDone: ptr64(int64(i)), MembersTotal: ptr64(int64(len(readers)))}, force)
+		}
+		memberReport(true)
+		aSize, aSHA, err := writeIndependentMemberArchive(ctx, dir, aRelPath, rule.Compression, r, memberBounds[i], res.take, func(n int64) { memberBytes += n; memberReport(false) })
+		memberReport(true)
 		if err != nil {
 			return nil, err
 		}
@@ -268,9 +275,11 @@ func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, me
 		SizeBytes: desc.Size,
 		Path:      "archives/" + plan + "/" + batch + "/" + rule.ID + "/" + archiveID,
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "archive_verify", MembersDone: ptr64(int64(len(readers))), MembersTotal: ptr64(int64(len(readers)))})
 	if _, err = l.verifyArchive(ctx, dir, o, "", ""); err != nil {
 		return nil, err
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "archive_publish", MembersDone: ptr64(int64(len(readers))), MembersTotal: ptr64(int64(len(readers)))})
 	if err = l.publish(ctx, l.primary, op, o, nil); err != nil {
 		return nil, err
 	}
@@ -279,7 +288,7 @@ func (l *Library) Archive(ctx context.Context, plan, batch string, rule Rule, me
 	return &o, nil
 }
 
-func writeIndependentMemberArchive(ctx context.Context, dir, relPath, compression string, r *Reader, bound int64, check func(int64) error) (int64, string, error) {
+func writeIndependentMemberArchive(ctx context.Context, dir, relPath, compression string, r *Reader, bound int64, check func(int64) error, progress ...func(int64)) (int64, string, error) {
 	file, err := os.OpenFile(filepath.Join(dir, filepath.FromSlash(relPath)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return 0, "", err
@@ -293,7 +302,7 @@ func writeIndependentMemberArchive(ctx context.Context, dir, relPath, compressio
 		sink = compressed
 	}
 	tw := tar.NewWriter(sink)
-	err = writeIndependentMember(tw, r)
+	err = writeIndependentMember(tw, r, progress...)
 	if closeErr := tw.Close(); err == nil {
 		err = closeErr
 	}
@@ -316,7 +325,7 @@ func writeIndependentMemberArchive(ctx context.Context, dir, relPath, compressio
 
 // writeIndependentMember emits only the member's business files and directories
 // at their relative paths with preserved permissions, without management metadata.
-func writeIndependentMember(tw *tar.Writer, r *Reader) error {
+func writeIndependentMember(tw *tar.Writer, r *Reader, progress ...func(int64)) error {
 	for _, e := range r.Entries {
 		mode := int64(e.Mode & 0o777)
 		h := &tar.Header{Name: e.Path, Mode: mode, Typeflag: tar.TypeReg, Size: e.Size}
@@ -333,7 +342,11 @@ func writeIndependentMember(tw *tar.Writer, r *Reader) error {
 			return err
 		}
 		if e.Type == "file" {
-			if err := r.streamFile(tw, "payload", e); err != nil {
+			var dst io.Writer = tw
+			if len(progress) > 0 && progress[0] != nil {
+				dst = progressWriter{dst: tw, onWrite: progress[0]}
+			}
+			if err := r.streamFile(dst, "payload", e); err != nil {
 				return err
 			}
 		}
@@ -891,6 +904,7 @@ func (l *Library) scanLegacyArchive(ctx context.Context, dir string, d archiveMa
 }
 
 func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
+	ReportProgress(ctx, ProgressObservation{Phase: "copy_precheck"})
 	if err := l.ensureActiveV2(ctx); err != nil {
 		return nil, err
 	}
@@ -959,6 +973,14 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 			}
 		}
 	}
+	var copied int64
+	copyReport := func(force bool) {
+		reportProgress(ctx, ProgressObservation{Phase: "copying", BytesDone: ptr64(copied), BytesTotal: ptr64(reserveBytes)}, force)
+	}
+	copyReport(true)
+	countCopy := func(w io.Writer) io.Writer {
+		return progressWriter{dst: w, onWrite: func(n int64) { copied += n; copyReport(false) }}
+	}
 	res, err := l.reserve(root, reserveBytes, false)
 	if err != nil {
 		return nil, err
@@ -982,7 +1004,7 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			_, copyErr := writeStream(ctx, dir, item.ManifestPath, Entry{Size: item.ManifestSize, SHA256: item.Digest}, func(w io.Writer) error { _, e := io.Copy(w, mf); return e }, res.take)
+			_, copyErr := writeStream(ctx, dir, item.ManifestPath, Entry{Size: item.ManifestSize, SHA256: item.Digest}, func(w io.Writer) error { _, e := io.Copy(countCopy(w), mf); return e }, res.take)
 			mf.Close()
 			if copyErr != nil {
 				return nil, copyErr
@@ -991,7 +1013,7 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 			if err != nil {
 				return nil, err
 			}
-			_, copyErr = writeStream(ctx, dir, item.ArchivePath, Entry{Size: item.ArchiveSize, SHA256: item.ArchiveSHA256}, func(w io.Writer) error { _, e := io.Copy(w, af); return e }, res.take)
+			_, copyErr = writeStream(ctx, dir, item.ArchivePath, Entry{Size: item.ArchiveSize, SHA256: item.ArchiveSHA256}, func(w io.Writer) error { _, e := io.Copy(countCopy(w), af); return e }, res.take)
 			af.Close()
 			if copyErr != nil {
 				return nil, copyErr
@@ -1010,7 +1032,7 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 			return nil, err
 		}
 		defer f.Close()
-		_, err = writeStream(ctx, dir, name, Entry{Size: desc.Size, SHA256: desc.SHA256}, func(w io.Writer) error { _, e := io.Copy(w, f); return e }, res.take)
+		_, err = writeStream(ctx, dir, name, Entry{Size: desc.Size, SHA256: desc.SHA256}, func(w io.Writer) error { _, e := io.Copy(countCopy(w), f); return e }, res.take)
 		if err != nil {
 			return nil, err
 		}
@@ -1018,6 +1040,9 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 			return nil, err
 		}
 	}
+	copied += int64(len(raw))
+	copyReport(true)
+	ReportProgress(ctx, ProgressObservation{Phase: "copy_verify"})
 	o.ParentID, o.ID, o.StoreID, o.DestinationID, o.Kind = o.ID, uuid.NewString(), root.ID, dest, "copy"
 	o.Path = l.primary.ID + "/" + o.ID
 	if _, err = l.verifyArchive(ctx, dir, *o, "", ""); err != nil {
@@ -1028,6 +1053,7 @@ func (l *Library) Copy(ctx context.Context, id, dest string) (*Object, error) {
 			return nil, err
 		}
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "copy_publish"})
 	if err = l.publish(ctx, root, op, *o, nil); err != nil {
 		return nil, err
 	}

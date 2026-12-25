@@ -9,9 +9,15 @@ import { ResourceTable, useResource } from "./resources";
 import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 import type { Storage } from "./backups";
 
+export type BackupObservation = {
+ phase: string; generation: string; started_at: string; observed_at: string;
+ bytes_done?: number | null; bytes_total?: number | null; entries_done?: number; entries_total?: number;
+ rate_bytes_per_sec?: number; eta_sec?: number; rule_id?: string; destination_id?: string; member_id?: string;
+ members_done?: number; members_total?: number; status?: string; reason?: string;
+};
 type Attempt = {
   attempt_id: string; task_id?: string; task_status?: string; systemd_unit?: string; stage: string; bytes_done: number; bytes_total: number | null;
-  reason?: string; updated_at: string; retry_at?: string; reconcile_count: number;
+  progress?: BackupObservation; reason?: string; updated_at: string; retry_at?: string; reconcile_count: number;
 };
 type Item = {
   item_id: string; member_id: string; workload_id: string; server_id: string; status: string;
@@ -32,11 +38,11 @@ type Notification = Result & { event_id: string; destination_id: string; tries: 
 type Batch = {
   id: string; plan_id?: string; plan_revision: number; trigger: string; status: string; snapshot?: { name: string }; counts?: Record<string, number>;
   created_at: string; started_at?: string; finished_at?: string; scheduled_at?: string; missed_from?: string; origin_id?: string; cancel_requested: boolean;
-  items: Item[]; cleanup?: string; archives: Archive[]; notifications: Notification[];
+  items: Item[]; postprocess_progress?: BackupObservation[]; cleanup?: string; archives: Archive[]; notifications: Notification[];
 };
 const path = "/backup-batches";
 const pending = (b: Batch) => active(b) || b.status === "needs_review";
-const watching = (b: Batch) => pending(b) || !!b.notifications?.some(active);
+const watching = (b: Batch) => active(b) || !!b.notifications?.some(active) || b.items?.some(i => i.attempts?.some(a => active({status:a.task_status ?? ""})));
 const watchList = (batches: Batch[]) => batches.some(watching);
 const retryable = (item: Item) => ["failed", "skipped", "cancelled"].includes(item.status);
 const statuses: Record<string, string> = {
@@ -147,19 +153,59 @@ function Resolve({ api, attempt, disabled, done }: { api: Api; attempt: Attempt;
   </div>;
 }
 
+const progressLabels: Record<string,string> = {
+ preflight:"前置检查", remote_starting:"目标机：启动备份执行", remote_running:"目标机：运行中（阶段未知）", remote_script:"目标机：执行备份脚本", remote_validate:"目标机：校验产物",
+ remote_compress:"目标机：压缩备份", remote_digest:"目标机：计算摘要并封存",
+ waiting_fetch:"管理机：等待取回", fetch_precheck:"管理机：核验远端归档", fetching:"管理机：拉取备份",
+ extracting:"管理机：解压并校验", ingesting:"管理机：提交入库", cleanup:"确认目标机清理",
+ archive_precheck:"归档：核验输入", archiving:"独立归档：压缩成员", archive_verify:"归档：校验", archive_publish:"归档：发布", archive_done:"归档结果",
+ copy_retry:"复制准备或重试", copy_precheck:"复制：核验源", copying:"复制到备份盘", copy_verify:"副本：校验", copy_publish:"副本：发布", copy_done:"副本结果", retention:"保留清理", finalizing:"批次收尾"
+};
+export function BackupPhaseProgress({ progress: p, live, stale = false }: {progress: BackupObservation; live: boolean; stale?: boolean}) {
+ const known = p.bytes_done != null && p.bytes_total != null && p.bytes_total > 0;
+ const pct = known ? Math.min(100, Math.max(0, Math.floor(100 * p.bytes_done! / p.bytes_total!))) : undefined;
+ const elapsed = Math.max(0, Math.floor((Date.parse(p.observed_at) - Date.parse(p.started_at)) / 1000));
+ const duration = (n: number) => n < 60 ? n + " 秒" : Math.floor(n / 60) + " 分 " + (n % 60) + " 秒";
+ const label = progressLabels[p.phase] || p.phase;
+ return <div className="backup-phase-progress">
+  <div className="resources-actions"><strong>{label}</strong>{p.status && <Badge value={p.status} />}{p.reason && <span>{describe(p.reason)}</span>}
+   {pct !== undefined && <span>{pct}%</span>}
+   {p.bytes_done != null && <span>{formatSize(p.bytes_done)}{p.bytes_total != null ? " / " + formatSize(p.bytes_total) : " · 总量未知"}</span>}
+   {p.entries_done != null && <span>{p.entries_done}{p.entries_total != null ? " / " + p.entries_total : ""} 项</span>}
+   {p.members_done != null && <span>成员 {p.members_done}{p.members_total != null ? " / " + p.members_total : ""}</span>}
+  </div>
+  {known ? <progress max={p.bytes_total!} value={Math.min(p.bytes_done!,p.bytes_total!)} aria-label={label} /> : live && !stale && p.bytes_total == null && <progress aria-label={label + "，总量未知"} />}
+  <div className="resources-actions muted"><span>阶段耗时 {Number.isFinite(elapsed) ? duration(elapsed) : "—"}</span>
+   {live && !stale && p.rate_bytes_per_sec != null && p.phase === "fetching" && <span>{formatSize(p.rate_bytes_per_sec)}/s</span>}
+   {live && !stale && p.eta_sec != null && p.phase === "fetching" && <span>预计剩余 {duration(p.eta_sec)}</span>}
+   <span>{live && !stale ? "更新于" : "最后观测"} {formatDate(p.observed_at)}</span>{stale && <span>观测可能已过期</span>}
+  </div>
+ </div>;
+}
+
 function Attempts({ item, api, disabled, done }: { item: Item; api: Api; disabled: boolean; done: () => void }) {
-  return <>{item.attempts?.map((a, i) => <div key={a.attempt_id} className="project-progress">
+  return <>{item.attempts?.map((a, i) => {
+    const latest = i === item.attempts.length - 1;
+    const content = <div className="project-progress">
     <div className="resources-actions">
       <strong>第 {i + 1} 次尝试</strong><span>{describe(a.stage)}</span>
       {a.task_id && <a href={"#/tasks/" + encodeURIComponent(a.task_id)}>查看任务</a>}
       {a.task_status && <Badge value={a.task_status} />}
       <span>{formatSize(a.bytes_done)}{a.bytes_total != null ? " / " + formatSize(a.bytes_total) : " · 总量未知"}</span>
     </div>
+    {a.progress && <BackupPhaseProgress progress={a.progress} live={active({status:a.task_status ?? ""})}
+      stale={disabled || Date.now()-Date.parse(a.progress.observed_at)>10_000} />}
     <p className="muted">{a.attempt_id}{a.systemd_unit ? " · " + a.systemd_unit : ""} · 核实 {a.reconcile_count ?? 0} 次 · {formatDate(a.updated_at)}</p>
     {a.retry_at && <p>下次重试　{formatDate(a.retry_at)}</p>}
     {a.reason && <p className="project-warning">{describe(a.reason)}</p>}
-    {item.status === "needs_review" && i === item.attempts.length - 1 && <Resolve api={api} attempt={a} disabled={disabled} done={done} />}
-  </div>)}</>;
+    {latest && a.progress && <details><summary>查看采集阶段流程</summary>
+      <ol>{["preflight","remote_starting","remote_script","remote_validate","remote_compress","remote_digest","waiting_fetch","fetch_precheck","fetching","extracting","ingesting","cleanup"].map(phase =>
+        <li key={phase} aria-current={a.progress?.phase === phase ? "step" : undefined}>{progressLabels[phase]}{a.progress?.phase === phase ? " · 最后观测阶段" : ""}</li>)}</ol>
+    </details>}
+    {item.status === "needs_review" && latest && <Resolve api={api} attempt={a} disabled={disabled} done={done} />}
+  </div>;
+    return latest ? <div key={a.attempt_id}>{content}</div> : <details key={a.attempt_id}><summary>第 {i+1} 次尝试 · {describe(a.stage)}</summary>{content}</details>;
+  })}</>;
 }
 
 
@@ -247,7 +293,7 @@ function ArchiveObjectPanel({ api, objectId, label, refresh, disabled }: {
 
 export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }: BackupProps) {
   const base = path + "/" + encodeURIComponent(selectedId!);
-  const query = useResource<Batch>(api, base, refresh, watching);
+  const query = useResource<Batch>(api, base, refresh, watching, 1_000);
   const batch = query.result?.data;
   const [ids, select] = useState<string[]>([]);
   const [operation, track] = useOperation("batches", selectedId, operationId);
@@ -273,6 +319,7 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
       </div>
     </div>
     <ErrorNotice error={query.error?.cause} />
+    {query.error && batch && <p className="project-warning">暂时无法更新 · 上次读取 {query.updatedAt ? formatDate(new Date(query.updatedAt).toISOString()) : "—"}</p>}
     {query.pending && !batch && <p role="status">正在读取批次…</p>}
     {operation && <Progress api={api} id={operation} refresh={refresh} finished={query.reload} />}
     {batch && <>
@@ -297,6 +344,7 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
         {batch.missed_from && batch.scheduled_at && batch.missed_from !== batch.scheduled_at &&
           <p className="project-warning">错过区间　{utcTime(batch.missed_from)} 至 {utcTime(batch.scheduled_at)}</p>}
         <Counts batch={batch} />
+        <p className="muted">成员共 {batch.items.length} 个 · 采集成功 {batch.counts?.succeeded ?? 0} 个（不代表归档或副本成功）</p>
         {batchIssues(batch).map(message => <p key={message} className="project-warning">{message}</p>)}
         {batch.snapshot && <details><summary>本次执行配置</summary><Scope value={batch.snapshot} /></details>}
       </section>
@@ -322,7 +370,13 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
       </section>
       <section className="panel resources-panel">
         <header className="resources-toolbar"><h2>归档、副本与清理</h2><span>清理　{describe(batch.cleanup)}</span></header>
-        {!batch.archives?.length && <p className="muted">暂无归档结果。</p>}
+        {active(batch) && batch.postprocess_progress?.length ? <div className="backup-stack" aria-label="批次实时后处理进度">
+          {batch.postprocess_progress.map(p => <div key={(p.rule_id || "batch") + ":" + (p.destination_id || "")} className="project-progress">
+            {p.rule_id && <span>规则 {p.rule_id}{p.destination_id && " · 副本 " + p.destination_id}</span>}
+            {p.member_id && <span>成员 {batch.items.find(i=>i.backup_id===p.member_id)?.source.workload_name || p.member_id}</span>}
+            <BackupPhaseProgress progress={p} live={active(batch) && !["succeeded","failed","skipped"].includes(p.status || "")} stale={!!query.error || (active(batch) && Date.now()-Date.parse(p.observed_at)>10_000)} />
+          </div>)}
+        </div> : !batch.archives?.length && <p className="muted">暂无归档结果。</p>}
         {batch.archives?.map(a => <div className="backup-stack backup-section" key={a.rule_id}>
           <div className="resources-actions"><strong>规则 {a.rule_id}</strong><Badge value={a.status} />{a.reason && describe(a.reason)}</div>
           {a.object_id && a.status === "succeeded"
