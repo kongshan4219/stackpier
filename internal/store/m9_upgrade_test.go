@@ -31,7 +31,7 @@ func TestM9MigrationFromVersion7AndConstraints(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		if err = db.QueryRow(`SELECT schema_version=9
+		if err = db.QueryRow(`SELECT schema_version=10
  AND NOT EXISTS(SELECT 1 FROM certificate_sync_targets)
  AND NOT EXISTS(SELECT 1 FROM certificate_sync_pending)
  AND NOT EXISTS(SELECT 1 FROM certificate_sync_tasks)

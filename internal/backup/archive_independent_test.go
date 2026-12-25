@@ -173,9 +173,20 @@ func TestIndependentMultiWorkloadArchiveMemberAndGroupDownload(t *testing.T) {
 				Compression:    compression,
 				DestinationIDs: []string{"disk"},
 			}
-			arch, err := l.Archive(ctx, plan, batch, rule, members)
+			var observed []ProgressObservation
+			observedCtx := withProgress(ctx, func(p ProgressObservation, _ bool) { observed = append(observed, p) })
+			arch, err := l.Archive(observedCtx, plan, batch, rule, members)
 			if err != nil {
 				t.Fatal(err)
+			}
+			doneMembers := map[string]bool{}
+			for _, p := range observed {
+				if p.Phase == "archiving" && p.BytesDone != nil && p.BytesTotal != nil && *p.BytesDone == *p.BytesTotal {
+					doneMembers[p.MemberID] = true
+				}
+			}
+			if len(doneMembers) != len(members) {
+				t.Fatalf("missing archive member progress: %+v", doneMembers)
 			}
 			if arch.Layout != ArchiveLayoutIndependentMembers || arch.Compression != compression {
 				t.Fatalf("unexpected archive metadata: %+v", arch)
@@ -195,9 +206,19 @@ func TestIndependentMultiWorkloadArchiveMemberAndGroupDownload(t *testing.T) {
 			}
 
 			// Copy to external destination and verify byte-for-byte match.
-			replica, err := l.Copy(ctx, arch.ID, "disk")
+			observed = nil
+			replica, err := l.Copy(observedCtx, arch.ID, "disk")
 			if err != nil {
 				t.Fatal(err)
+			}
+			var copied bool
+			for _, p := range observed {
+				if p.Phase == "copying" && p.BytesDone != nil && p.BytesTotal != nil && *p.BytesDone == *p.BytesTotal {
+					copied = true
+				}
+			}
+			if !copied {
+				t.Fatalf("copy count did not converge")
 			}
 			copyDir := filepath.Join(cfg.BackupDestinations[0].Path, replica.Path)
 			for _, rel := range []string{"manifest.json"} {

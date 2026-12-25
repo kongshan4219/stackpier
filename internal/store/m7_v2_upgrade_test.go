@@ -21,7 +21,7 @@ func TestM7V2FreshInstallActive(t *testing.T) {
 		FROM stackpier_metadata m, backup_system_state s WHERE m.id=1 AND s.id=1`).Scan(&version, &mode, &detected, &switched, &gen); err != nil {
 		t.Fatal(err)
 	}
-	if version != 9 || mode != "v2_active" || detected != "" || switched != "" || gen != 2 {
+	if version != 10 || mode != "v2_active" || detected != "" || switched != "" || gen != 2 {
 		t.Fatalf("unexpected fresh state: version=%d mode=%q detected=%q switched=%q gen=%d", version, mode, detected, switched, gen)
 	}
 
@@ -51,7 +51,7 @@ func TestM7V2UpgradeEmptyLegacyActive(t *testing.T) {
 	if err = db.QueryRow(`SELECT m.schema_version, s.mode FROM stackpier_metadata m, backup_system_state s WHERE m.id=1 AND s.id=1`).Scan(&version, &mode); err != nil {
 		t.Fatal(err)
 	}
-	if version != 9 || mode != "v2_active" {
+	if version != 10 || mode != "v2_active" {
 		t.Fatalf("empty legacy upgrade should be v2_active: version=%d mode=%q", version, mode)
 	}
 }
@@ -88,7 +88,7 @@ INSERT INTO backup_restores(id,workload_id,backup_id,template_id,target_version,
 		Scan(&version, &mode, &detected, &summaryRaw, &enabled, &nextAt, &bkDigest, &restorePhase); err != nil {
 		t.Fatal(err)
 	}
-	if version != 9 || mode != "frozen_legacy" || detected == "" {
+	if version != 10 || mode != "frozen_legacy" || detected == "" {
 		t.Fatalf("expected frozen_legacy v9: version=%d mode=%q detected=%q", version, mode, detected)
 	}
 	if enabled != 0 || nextAt != "" {

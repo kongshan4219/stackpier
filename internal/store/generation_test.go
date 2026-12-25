@@ -94,7 +94,7 @@ func TestM6BaselineReopensWithCommittedWAL(t *testing.T) {
 	defer db.Close()
 	var gen string
 	var version int
-	if err = db.QueryRow("SELECT format_generation,schema_version FROM stackpier_metadata").Scan(&gen, &version); err != nil || gen != "M6" || version != 9 {
+	if err = db.QueryRow("SELECT format_generation,schema_version FROM stackpier_metadata").Scan(&gen, &version); err != nil || gen != "M6" || version != 10 {
 		t.Fatalf("metadata %q %d %v", gen, version, err)
 	}
 	if _, err = db.Exec("INSERT INTO project_templates(template_name,template_id) VALUES('站点','5d2d2329-72ad-4a4a-ae4c-51cb5618122b')"); err != nil {

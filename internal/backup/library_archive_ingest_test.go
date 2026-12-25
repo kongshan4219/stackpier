@@ -69,6 +69,8 @@ func TestSaveFromArchiveAndWriteTarGz(t *testing.T) {
 	c, _, _, _ := planFixture(t)
 	l := c.lib
 	ctx := context.Background()
+	var observations []ProgressObservation
+	ctx = withProgress(ctx, func(p ProgressObservation, _ bool) { observations = append(observations, p) })
 
 	archive, archiveSHA := buildTestTarGz(t, []struct {
 		name     string
@@ -100,12 +102,25 @@ func TestSaveFromArchiveAndWriteTarGz(t *testing.T) {
 	if libraryReason(err) != "unsafe_entry" || ArchiveRejectionReason(err) != "" {
 		t.Fatalf("truncated transfer should remain retryable: %v", err)
 	}
+	observations = nil
 	saved, err := l.SaveFromArchive(ctx, rec, archiveSHA, int64(len(archive)), int64(len("sqlite-content")+len("ok")), 1024*1024, func(w io.Writer) error {
 		_, err := w.Write(archive)
 		return err
 	})
 	if err != nil {
 		t.Fatalf("SaveFromArchive failed: %v", err)
+	}
+	var fetched, extracted bool
+	for _, p := range observations {
+		if p.Phase == "fetching" && p.BytesDone != nil && *p.BytesDone == int64(len(archive)) {
+			fetched = true
+		}
+		if p.Phase == "extracting" && p.BytesDone != nil && *p.BytesDone == int64(len("sqlite-content")+len("ok")) {
+			extracted = true
+		}
+	}
+	if !fetched || !extracted || observations[len(observations)-1].Phase != "ingesting" {
+		t.Fatalf("incomplete observations %+v", observations)
 	}
 	if saved.ArchiveDigest != archiveSHA {
 		t.Fatalf("expected archive_digest %s, got %s", archiveSHA, saved.ArchiveDigest)

@@ -75,8 +75,11 @@ var certificateSyncSchema string
 //go:embed backup_v2.sql
 var backupV2Schema string
 
+//go:embed backup_progress.sql
+var backupProgressSchema string
+
 var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema, templateUUIDSchema,
-	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n"), certificateSchema, certificateSyncSchema, backupV2Schema}
+	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n"), certificateSchema, certificateSyncSchema, backupV2Schema, backupProgressSchema}
 
 // A pre-v0.6 rename may have stopped while changing a legacy remote
 // identity. Only the original version can finish that operation safely.

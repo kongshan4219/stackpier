@@ -111,6 +111,7 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 		return nil, err
 	}
 
+	ReportProgress(ctx, ProgressObservation{Phase: "waiting_fetch"})
 	select {
 	case l.fetching <- struct{}{}:
 		defer func() { <-l.fetching }()
@@ -152,7 +153,14 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 		limit: expectedArchiveSize,
 		n:     &written,
 	}
-	fetchErr := fetch(limitedWriter)
+	ReportProgress(ctx, ProgressObservation{Phase: "fetch_precheck"})
+	reportFetch := func(force bool) {
+		reportProgress(ctx, ProgressObservation{Phase: "fetching", BytesDone: ptr64(written), BytesTotal: ptr64(expectedArchiveSize)}, force)
+	}
+	fetchErr := fetch(progressWriter{dst: limitedWriter, onWrite: func(int64) { reportFetch(false) }})
+	if written > 0 || fetchErr == nil {
+		reportFetch(true)
+	}
 	closeErr := tmpFile.Close()
 	if fetchErr != nil {
 		_ = os.Remove(archivePath)
@@ -167,6 +175,7 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 		return nil, archiveReasonErr(409, apperr.CodeConflict, "备份归档摘要或长度不匹配", "unsafe_entry")
 	}
 
+	ReportProgress(ctx, ProgressObservation{Phase: "extracting", BytesDone: ptr64(0), BytesTotal: ptr64(expectedUncompressedSize), EntriesDone: ptr64(0), EntriesTotal: expectedProgressEntries(ctx)})
 	// The completed archive's bytes are now accounted for by filesystem free
 	// space; release its outstanding reservation before writing the payload.
 	archiveReserve.release()
@@ -176,6 +185,7 @@ func (l *Library) SaveFromArchive(ctx context.Context, r Record, expectedArchive
 		_ = removePrivateTree(dir, "payload")
 		return nil, err
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "ingesting"})
 	return l.seal(ctx, r.AttemptID, r, entries)
 }
 
@@ -211,6 +221,9 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 	seen := make(map[string]string)
 	entries := make([]Entry, 0)
 	var totalBytes int64
+	reportExtract := func(force bool) {
+		reportProgress(ctx, ProgressObservation{Phase: "extracting", BytesDone: ptr64(totalBytes), BytesTotal: ptr64(expectedUncompressedSize), EntriesDone: ptr64(int64(len(entries))), EntriesTotal: expectedProgressEntries(ctx)}, force)
+	}
 
 	if _, err := makePrivateDir(stageDir, "payload"); err != nil {
 		return nil, err
@@ -299,6 +312,7 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 					hasher.Write(buf[:nr])
 					fileBytes += int64(nr)
 					totalBytes += int64(nr)
+					reportExtract(false)
 				}
 				if er != nil {
 					if errors.Is(er, io.EOF) {
@@ -320,7 +334,9 @@ func extractVerifiedTarGz(ctx context.Context, archivePath, stageDir string, max
 				Mode:   mode,
 			})
 		}
+		reportExtract(false)
 	}
+	reportExtract(true)
 
 	if len(entries) == 0 {
 		return nil, archiveRejection{incompatibleLibrary("empty_backup")}

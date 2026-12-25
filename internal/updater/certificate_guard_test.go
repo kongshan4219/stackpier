@@ -31,7 +31,7 @@ func TestCertificateSnapshotAuthority(t *testing.T) {
 	}
 	// An open WAL may contain all certificate state.
 	state, err := inspectCertificates(dir, "stackpier.db", true)
-	if err != nil || !state.used || state.schema != 9 || state.keyID == "" {
+	if err != nil || !state.used || state.schema != 10 || state.keyID == "" {
 		t.Fatalf("live inspection: %+v %v", state, err)
 	}
 	if !state.permits(state) {
@@ -54,7 +54,7 @@ func TestCertificateSnapshotAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	syncState, err := inspectCertificates(dir, "stackpier.db", true)
-	if err != nil || !syncState.syncUsed || syncState.schema != 9 {
+	if err != nil || !syncState.syncUsed || syncState.schema != 10 {
 		t.Fatalf("sync inspection: %+v %v", syncState, err)
 	}
 	if syncState.permits(certificateState{schema: 7, used: true, keyID: syncState.keyID}) {
@@ -72,7 +72,7 @@ func TestCertificateSnapshotAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	v2State, err := inspectCertificates(dir, "stackpier.db", true)
-	if err != nil || !v2State.backupV2Used || v2State.schema != 9 {
+	if err != nil || !v2State.backupV2Used || v2State.schema != 10 {
 		t.Fatalf("backup v2 inspection: %+v %v", v2State, err)
 	}
 	if v2State.permits(certificateState{schema: 8, used: true, syncUsed: true, keyID: v2State.keyID}) {

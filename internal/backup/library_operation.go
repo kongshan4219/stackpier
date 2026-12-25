@@ -60,7 +60,19 @@ func (l *Library) startJob(ctx context.Context, id, kind string, prepare func(*s
 		if _, err := l.db.Exec(`UPDATE backup_operations SET status='running',stage=?,updated_at=? WHERE id=?`, kind, libraryNow(), id); err != nil {
 			return
 		}
-		result, err := run(l.ctx)
+		runCtx := l.ctx
+		// A manual copy retry has its own operation; never rewrite the original
+		// batch’s historical progress or result while the retry is in flight.
+		if kind == "retry_copy" {
+			reporter := newProgressReporter(func(p ProgressObservation) {
+				_, _ = l.db.ExecContext(l.ctx, `UPDATE backup_operations SET stage=?,
+ bytes_done=CASE WHEN ?='copying' THEN coalesce(?,0) ELSE bytes_done END,
+ bytes_total=CASE WHEN ?='copying' THEN ? ELSE bytes_total END,updated_at=? WHERE id=? AND status='running'`,
+					p.Phase, p.Phase, p.BytesDone, p.Phase, p.BytesTotal, libraryNow(), id)
+			})
+			runCtx = withProgress(runCtx, reporter.observe)
+		}
+		result, err := run(runCtx)
 		status, stage, reason := "succeeded", "completed", ""
 		if err != nil {
 			status, stage, reason = "failed", kind, libraryReason(err)

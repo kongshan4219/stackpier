@@ -764,6 +764,8 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 `frozen_legacy` 模式下，**仅保留旧记录查询与流式下载导出**；所有模板配置/审批写入、计划管理、手动备份、导入及恢复绑定接口一律返回 `409 CONFLICT`（`details.reason = "backup_legacy_frozen"`）。
 
+**实时进度（#25）**：批次详情的 attempt 可选 `progress` 对象，批次可选 `postprocess_progress` 数组（按规则及目的地最新观测）。对象字段：`phase`、`started_at`、`observed_at`（管理机 UTC）、`generation`、可选 `bytes_done/bytes_total`、`entries_done/entries_total`、`rate_bytes_per_sec/eta_sec`、`rule_id/destination_id/member_id`、`members_done/members_total`、`status/reason`。缺失字段表示未知，不以零填补；历史记录允许缺失。观测不是成功凭据，stage、status、正式结果及回执仍是依据。attempt 原 bytes 字段仍仅表示本轮压缩归档实际接收量，重新从零接收时重置。手动重试副本仍通过现有操作记录展示 `copy_precheck/copying/copy_verify/copy_publish` 与本次实际复制字节，不改原批次历史观测。批次列表省略最新观测详情。批次详情活动时约 1 秒短轮询，隐藏页降频、失败退避、离开取消。
+
 #### 模板备份配置与版本审批
 
 | 请求 | 结果及限制 |

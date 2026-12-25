@@ -5,6 +5,10 @@
 - 本说明供 `web/` 的 API 客户端、状态管理、表单和前后端联调共用。前端命令见 [Web README](../web/README.md)。当前工作负载使用项目模板版本、部署预览和实例目录模型。历史版本的验收结果见 [M5 Linux 验收记录](../docs/acceptance/m5-linux-verification.md)。
 - 按目标后端版本核对 [HTTP 协议](../docs/spec/api-protocol-spec.md)、[配置与状态](../docs/spec/data-model-spec.md)、[负载字段与远端限制](../docs/spec/remote-runtime-spec.md)、[验收场景](../docs/acceptance/acceptance-spec.md)及 [API 实现](../internal/api/)。遇到未提供的能力，将其列为待确认项，避免用模拟成功代替后端结果。
 
+## M7 实时备份进度
+
+批次详情沿用 GET 接口；attempt.progress 与 postprocess_progress 是独立观测，不能据此判定成功。已知总量显示阶段进度，未知量显示计数或耗时；失败保留最后观测，刷新不清空已选中或展开的项目。
+
 ## M10 Cloudflare DNS 管理
 
 - 侧边栏「资源与任务」提供 `#/dns` 入口（页签含「域名解析」和「Cloudflare 凭据」），复用 `/cloudflare/credentials` 与 `/cloudflare/credentials/{id}/zones`（含只读 `name_servers`）以及既有凭据维护组件。按[产品 §4.12](../docs/product/product-design.md#412-m10-cloudflare-dns-管理)与[HTTP §4.13](../docs/spec/api-protocol-spec.md#413-m10-cloudflare-dns-管理接口)对接。

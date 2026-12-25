@@ -12,6 +12,7 @@ type RequestState<T> = {
   api: Api;
   path: string;
   pending: boolean;
+  updatedAt?: number;
   result?: Envelope<T>;
   error?: { cause: unknown };
 };
@@ -26,7 +27,7 @@ const taskStatuses = [
   ["failed", "失败"],
 ] as const;
 
-export function useResource<T>(api: Api, path: string, refresh: number, shouldPoll?: (data: T) => boolean) {
+export function useResource<T>(api: Api, path: string, refresh: number, shouldPoll?: (data: T) => boolean, interval = pollInterval) {
   const [request, setRequest] = useState<RequestState<T>>();
   const [attempt, setAttempt] = useState(0);
   const activeRequest = useRef<{ api: Api; path: string } | undefined>(undefined);
@@ -34,44 +35,57 @@ export function useResource<T>(api: Api, path: string, refresh: number, shouldPo
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
+    let failures = 0;
+    let loading = false;
     let polling = activeRequest.current?.api === api && activeRequest.current.path === path;
     const previousResult = (previous?: RequestState<T>) =>
       previous?.api === api && previous.path === path ? previous.result : undefined;
 
-    setRequest((previous) => ({ api, path, pending: true, result: previousResult(previous) }));
+    setRequest((previous) => ({ api, path, pending: true, updatedAt: previous?.api === api && previous.path === path ? previous.updatedAt : undefined, result: previousResult(previous) }));
 
     async function load() {
+      if (loading || controller.signal.aborted) return;
+      loading = true;
       try {
         const result = await api<T>(path, { signal: controller.signal });
         if (controller.signal.aborted) return;
         polling = shouldPoll?.(result.data) ?? false;
-        setRequest({ api, path, pending: false, result });
+        failures = 0;
+        setRequest({ api, path, pending: false, result, updatedAt: Date.now() });
       } catch (cause) {
         if (controller.signal.aborted) return;
         const status = cause instanceof ApiError ? cause.status : 0;
+        failures++;
+        if (interval < pollInterval && (!status || status >= 500 || status === 429)) polling = true;
         if (status >= 400 && status < 500 && status !== 429) polling = false;
         setRequest((previous) => ({
           api,
           path,
           pending: false,
+          updatedAt: previous?.api === api && previous.path === path ? previous.updatedAt : undefined,
           result: status === 401 || status === 404 ? undefined : previousResult(previous),
           error: { cause },
         }));
       }
+      loading = false;
       activeRequest.current = polling ? { api, path } : undefined;
-      if (polling) timer = window.setTimeout(load, pollInterval);
+      if (polling) timer = window.setTimeout(load, Math.max(document.hidden && interval < pollInterval ? 10_000 : interval, failures ? Math.min(30_000, interval * 2 ** Math.min(failures, 5)) : 0));
     }
 
+    const onVisible = () => { if (!document.hidden && polling && !loading) { window.clearTimeout(timer); void load(); } };
+    if (interval < pollInterval) document.addEventListener("visibilitychange", onVisible);
     void load();
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [api, path, refresh, attempt, shouldPoll]);
+  }, [api, path, refresh, attempt, shouldPoll, interval]);
 
   const current = request?.api === api && request.path === path ? request : undefined;
   return {
     result: current?.result,
+    updatedAt: current?.updatedAt,
     error: current?.error,
     pending: current?.pending ?? true,
     reload: () => setAttempt((previous) => previous + 1),
