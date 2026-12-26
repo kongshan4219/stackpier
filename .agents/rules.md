@@ -1,37 +1,25 @@
-# 技能索引与 StackPier 项目映射
+# 技能选择与 StackPier 项目映射
 
-`.agents/skills/` 中存放**项目无关的通用工程技能**；StackPier 的开发约束、目录归宿与验收门禁以 [AGENTS.md](../AGENTS.md) 及其引用的 `docs/` 规范为准。任务匹配以下技能时，读取对应的 `.agents/skills/<skill-name>/SKILL.md`。
+按任务主要意图选读 `.agents/skills/<name>/SKILL.md`，有明确需要时再叠加辅助技能。简单查询、文案调整和纯文档维护无需强制选择主技能。通用方法由技能提供，项目约束见[开发规范](../AGENTS.md)。工具和技能不扩大用户授权。
 
-## 通用自维护技能
+## 技能选择
 
-参考来源见各 `SKILL.md` frontmatter，不纳入 `skills-lock.json`：
-
-| 技能 | 适用场景 |
+| 主要任务 | 技能 |
 | --- | --- |
-| **domain-modeling** | 澄清业务术语、消除歧义、用边界场景压测概念关系，以及维护术语表或架构决策（仅在歧义影响行为或契约时触发） |
-| **implement** | 实现新功能或功能改造；按风险分级叠加最少必要保障，遵循实现经济性与深模块原则 |
-| **debug-fix** | 诊断或修复 bug、报错、性能回退或行为异常；严格区分只读诊断与获授权修复 |
-| **refactor** | 行为等价的结构调整、模块拆分与内部性能优化；严禁夹带新需求或行为变更 |
-| **tdd** | 测试驱动开发（红-绿-重构）与高质量隔离测试编写 |
-| **code-review** | 只读叶子双轴审查（`diff` / `design` / `contract` / `audit`），以及处理审查反馈时的核实纪律 |
+| 新功能或功能改造 | [implement](skills/implement/SKILL.md) |
+| 诊断或修复异常 | [debug-fix](skills/debug-fix/SKILL.md)，区分只读诊断与修复 |
+| 行为等价的结构或性能调整 | [refactor](skills/refactor/SKILL.md) |
+| 审查差异、设计、契约或指定范围 | [code-review](skills/code-review/SKILL.md) |
 
-## 外部锁定技能
-
-来源与版本见 [skills-lock.json](../skills-lock.json)：
-
-| 技能 | 适用场景 |
-| --- | --- |
-| **grilling** | 通过设计树分轮追问对计划、决定或想法做压力测试 |
-| **grill-with-docs** | 手动组合入口，串联 `grilling` 与 `domain-modeling` 打磨设计并同步沉淀文档 |
+- 编写测试或为新增功能、缺陷修复建立回归保护时用 [tdd](skills/tdd/SKILL.md)。术语歧义影响行为、状态或契约时用 [domain-modeling](skills/domain-modeling/SKILL.md)。
+- 用户明确要求深入追问时用 [grilling](skills/grilling/SKILL.md)。[grill-with-docs](skills/grill-with-docs/SKILL.md) 仅手动调用，组合追问与领域建模。两者由 [skills-lock.json](../skills-lock.json) 锁定，其余六项由仓库自维护。
 
 ## StackPier 项目映射
 
-通用技能不硬编码特定仓库路径；在 StackPier 中执行时，按以下规则映射到本项目唯一事实来源：
-
-| 通用技能中的概念 | StackPier 本项目归宿 / 依据 |
+| 通用概念 | 归属 |
 | --- | --- |
-| 术语表 | [docs/glossary.md](../docs/glossary.md) |
-| 架构决策（ADR） | [docs/architecture/architecture-design.md](../docs/architecture/architecture-design.md#9-关键架构决定)（沿用 `D*` 编号） |
-| 设计过程稿 / 实现计划 | `docs/drafts/designs/` 与 `docs/drafts/plans/`（落地同步后清理，见[规范维护](../docs/documentation.md#文档分层与过程稿)） |
-| 高风险边界、契约同步与验证证据 | [docs/development-workflow.md](../docs/development-workflow.md)（HTTP 契约同步另见 [frontend-integration.md](frontend-integration.md)） |
-| 分支、工作区、本地提交与推送门禁 | [AGENTS.md](../AGENTS.md#强制完成门) 与 [docs/workspace.md](../docs/workspace.md) |
+| 术语、架构决策 | [术语表](../docs/glossary.md)、[架构 §9](../docs/architecture/architecture-design.md#9-关键架构决定)（沿用 `D*` 编号） |
+| 设计过程稿、实施计划 | [规范维护](../docs/documentation.md#文档分层与过程稿) |
+| 风险、合同与验证 | [开发流程](../docs/development-workflow.md)、[测试指南](../docs/testing.md) |
+| 控制台设计、实现与联调 | [Web 规范](../web/AGENTS.md) |
+| 分支、提交与推送 | [强制完成门](../AGENTS.md#强制完成门)、[工作区与版本管理](../docs/workspace.md) |

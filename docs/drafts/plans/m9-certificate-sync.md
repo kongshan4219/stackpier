@@ -1,16 +1,16 @@
 # M9 服务器证书同步实施计划
 
-> 已定方案，待实现和独立验收。以正式主题文档为准。本计划只安排开发与交接，验收通过且长期规则同步后按[规范维护](../../documentation.md#文档分层与过程稿)清理，并移除文档目录中的过程稿链接。
+> 已完成[本地复验](../../acceptance/m9-local-verification.md)和[双机主流程复验](../../acceptance/m9-linux-verification.md)，未测范围见对应记录。此计划只供剩余验收交接，以正式主题文档为准。完成验收与长期规则同步后按[规范维护](../../documentation.md#文档分层与过程稿)清理。
 
 ## 交接入口
 
-从包含本计划的提交开始，按仓库 [AGENTS.md](../../../AGENTS.md) 建立实现分支。基线为 v0.8.2（`7fa039c`）及本次文档提交。先看[产品 §4.11](../../product/product-design.md#411-m9-服务器证书同步)与[验收 §4.8](../../acceptance/acceptance-spec.md#48-m9-服务器证书同步)。M8 基线证据见[验收记录](../../acceptance/m8-final-verification.md)。
+按当前待验版本核对[产品 §4.11](../../product/product-design.md#411-m9-服务器证书同步)与[验收 §4.8](../../acceptance/acceptance-spec.md#48-m9-服务器证书同步)。M8 基线证据见[验收记录](../../acceptance/m8-final-verification.md)。
 
 **完成目标**　用户选定 A、B 两台服务器。泛域名证书续签后，A 文件已核验，B 离线可单独重试。两台机器均无需登记工作负载。交付止于文件，不操作服务，不调整 Compose、证书签发方式或管理机发布目录。
 
 ## 实施顺序
 
-每步先写可判定的失败场景，再实现并复验。下表路径为阅读起点。
+下表保留原切片与验收 ID 的对应关系，供定位复验范围。
 
 | 顺序 | 交付切片与起点 | 需求 | 验收 |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@
 | 2 | 对照 `internal/api/certificates.go`、`internal/server` 和[HTTP §4.12](../../spec/api-protocol-spec.md#412-m9-服务器证书同步)，实现关系、预览确认、去重回执、删除和身份保护。 | `CERT-09` | `AT-37`, `AR-17`, `SEC-12` |
 | 3 | 从 `internal/remote/duplex.go`、`internal/remote/ssh` 和 `internal/certificate/material` 实现受控传输。按[远端 §2.4](../../spec/remote-runtime-spec.md#24-m9-目标机证书目录)验证首次交付、切换、回滚和只读核实。 | `CERT-11` | `AT-38`, `AR-16`, `SEC-12`, `SEC-13` |
 | 4 | 串联 `internal/certificate/execute.go`、`recovery.go`、`notify.go` 与 `internal/task/worker.go`、`internal/updater`。按[架构 §9.5](../../architecture/architecture-design.md#95-m9-服务器证书同步)覆盖正常及补记发布、手动同步、恢复和通知，不能仅挂在 ACME 成功分支。 | `CERT-10`, `CERT-11` | `AT-38`, `AT-39`, `AR-15`, `AR-16`, `AR-17`, `SEC-13` |
-| 5 | 从 `web/src/certificates.tsx`、服务器详情和任务记录接入，遵循 [Web 规范](../../../web/AGENTS.md)和[前端对接](../../../.agents/frontend-integration.md#m9-服务器证书同步待实现)。核对多选、跳过原因、路径、错误和断线恢复。 | `CERT-09`, `CERT-10` | `AT-37`, `AT-39`, `AT-40`, `SEC-13` |
+| 5 | 从 `web/src/certificates.tsx`、服务器详情和任务记录接入，遵循 [Web 规范](../../../web/AGENTS.md)和[前端对接](../../../.agents/frontend-integration.md#m9-服务器证书同步)。核对多选、跳过原因、路径、错误和断线恢复。 | `CERT-09`, `CERT-10` | `AT-37`, `AT-39`, `AT-40`, `SEC-13` |
 | 6 | 隔离环境跑通 [WF-06](../../product/product-design.md#wf-06将泛域名证书同步到两台服务器)。更新待实现标记，整理逐项证据，提交后交回独立验收。 | `CERT-09`–`CERT-11` | `AT-37`–`AT-40`, `AR-15`–`AR-17`, `SEC-12`, `SEC-13` |
 
 ## 验收交接
