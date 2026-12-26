@@ -78,6 +78,48 @@ it("待部署筛选能与搜索组合，重置后展示全部实例和列名", a
   expect(screen.getByText("夜间备份")).toBeTruthy();
 });
 
+it("运行状态和部署提示独立展示，版本对照可在原行展开收起", async () => {
+  const item = { ...workloads[0], remote_touched: true, observed_state: "failed",
+    start_block_reason: "sync_incomplete", latest_version: 30, synced_version: 30, deployed_version: 20 };
+  render(<WorkloadsPage api={mockApi(() => [item])} refresh={0} readOnly />);
+  await screen.findByText("夜间备份");
+  expect(screen.getAllByRole("columnheader").map(th => th.textContent))
+    .toEqual(["工作负载", "运行状态", "部署提示", "项目模板", "服务器", "已部署版本"]);
+  const cells = screen.getAllByRole("cell");
+  expect(cells[1].textContent).toBe("失败");
+  expect(cells[2].textContent).toBe("需重新部署");
+  const toggle = screen.getByRole("button", { name: /夜间备份.*版本.*20/, expanded: false });
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("最新登记").textContent).toContain("30");
+  expect(screen.getByText("完整同步").textContent).toContain("30");
+  expect(screen.getByText("成功部署").textContent).toContain("20");
+  expect(screen.getByText(/完整同步.*成功部署.*不同/)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(screen.queryByText("成功部署")).toBeNull();
+});
+
+it("版本不同不产生部署提示，缺失值不参与比较，配置待部署可与版本一致并存", async () => {
+  const items = [
+    { ...workloads[1], latest_version: 11, synced_version: 10, deployed_version: null },
+    { ...workloads[0], latest_version: 11, synced_version: 11, deployed_version: 11 },
+  ];
+  render(<WorkloadsPage api={mockApi(() => items)} refresh={0} />);
+  const row = within(await screen.findByRole("row", { name: /前台/ }));
+  expect(row.getAllByRole("cell")[2].textContent).toBe("—");
+  expect(row.getByRole("link", { name: "查看服务器 edge/eu" }).getAttribute("href")).toBe("#/servers/edge%2Feu");
+  fireEvent.click(row.getByRole("button", { name: /未部署/ }));
+  expect(screen.getByText("成功部署").textContent).toContain("—");
+  expect(screen.getByText(/最新登记.*完整同步.*不同/)).toBeTruthy();
+  expect(screen.queryByText(/成功部署.*不同/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "仅待部署" }));
+  expect(screen.queryByText("前台")).toBeNull();
+  expect(screen.getByText("配置待部署")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /夜间备份.*版本/ }));
+  expect(screen.getByText("成功部署").textContent).toContain("11");
+  expect(screen.queryByText(/不同/)).toBeNull();
+});
+
 it("空实例给出接入与部署入口，不请求没有目标的监控", async () => {
   const paths: string[] = [];
   render(<Overview api={mockApi(path => { paths.push(path); return []; })} refresh={0} />);

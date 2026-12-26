@@ -27,12 +27,19 @@ type Preview = {
 };
 const pathFor = (id: string) => "/workloads/" + encodeURIComponent(id);
 const label = (w: ProjectWorkload) => w.server_deleting ? "服务器删除中" : !w.remote_touched ? "草稿" : w.uninstalled ? "已卸载" : undefined;
-function Versions({ item }: { item: ProjectWorkload }) {
-  return <div className="instance-versions">
-    <div>最新登记<code>{item.latest_version ?? "—"}</code></div>
-    <div>完整同步<code>{item.synced_version ?? "—"}</code></div>
-    <div>成功部署<code>{item.deployed_version ?? "—"}</code></div>
-  </div>;
+function Versions({ item, compare = false }: { item: ProjectWorkload; compare?: boolean }) {
+  const { latest_version: latest, synced_version: synced, deployed_version: deployed } = item;
+  const syncDiff = compare && latest != null && synced != null && latest !== synced;
+  const deployDiff = compare && synced != null && deployed != null && synced !== deployed;
+  return <>
+    <div className="instance-versions">
+      <div>最新登记<code>{latest ?? "—"}</code></div>
+      <div data-different={syncDiff}>完整同步<code>{synced ?? "—"}</code></div>
+      <div data-different={deployDiff}>成功部署<code>{deployed ?? "—"}</code></div>
+    </div>
+    {syncDiff && <p>最新登记的版本与完整同步的版本不同。</p>}
+    {deployDiff && <p>完整同步的版本与上次成功部署的版本不同。</p>}
+  </>;
 }
 
 function Changes({ title, items }: { title: string; items: Change[] }) {
@@ -113,35 +120,48 @@ function List({ api, refresh, readOnly }: Props) {
     {query.loading && !query.data && <p role="status">正在读取工作负载…</p>}
     {query.data?.length === 0 && <Empty title="暂无工作负载" description="从项目模板创建服务或定时任务，先保存草稿，再预览部署。" />}
     {!!query.data?.length && !visible?.length && <Empty title="没有匹配的工作负载" />}
-    {!!visible?.length && <div className="panel table-scroll instance-table">
+    {!!visible?.length && <div className="instance-table">
       <table className="data-table" aria-label="工作负载列表">
-        <thead><tr>{["工作负载", "状态", "项目模板", "服务器", "已部署版本"].map(label =>
+        <thead><tr>{["工作负载", "运行状态", "部署提示", "项目模板", "服务器", "已部署版本"].map(label =>
           <th scope="col" key={label}>{label}</th>)}</tr></thead>
-        <tbody>{visible.map(item => <tr key={item.id}>
-          <td><div className="resource-name">
-            <span className="resource-icon"><Icon name={item.type === "systemd_timer" ? "clock" : item.type === "docker_compose" ? "box" : "square-terminal"} size={17} /></span>
-            <div className="project-name"><a href={"#" + pathFor(item.id)} className="resources-link">{item.name}</a>
-              <small>{kinds[item.type]} · {item.slug}</small></div>
-          </div></td>
-          <td><div className="instance-status">
-            <Badge value={item.observed_state} label={label(item)} />
-            {item.start_block_reason ? <small className="project-warning">需重新部署</small>
-              : item.has_pending_changes && <small className="project-warning">配置待部署</small>}
-          </div></td>
-          <td><a className="instance-location" aria-label={"查看模板 " + item.template_name} href={"#/project-templates/" + encodeURIComponent(item.template_name)}><Icon name="package" size={14} />{item.template_name}</a></td>
-          <td><a className="instance-location" aria-label={"查看服务器 " + item.server_id} href={"#/servers/" + encodeURIComponent(item.server_id)}><Icon name="server" size={14} />{item.server_id}</a></td>
-          <td><details className="row-versions">
-            <summary aria-label={item.name + " 版本信息，已部署 " + (item.deployed_version ?? "—")}>
-              <span>已部署版本</span><code>{item.deployed_version ?? "—"}</code><Icon name="chevron-down" size={14} />
-            </summary><Versions item={item} />
-          </details></td>
-        </tr>)}</tbody>
+        {visible.map(item => <WorkloadRow key={item.id} item={item} />)}
       </table>
     </div>}
     {adding && <ProjectEditor api={api} close={() => add(false)} saved={item => {
       add(false); window.location.hash = pathFor(item.id);
     }} />}
   </section>;
+}
+
+function WorkloadRow({ item }: { item: ProjectWorkload }) {
+  const [expanded, setExpanded] = useState(false);
+  const hint = item.start_block_reason ? "需重新部署" : item.has_pending_changes ? "配置待部署" : null;
+  const deployed = item.deployed_version;
+  return <tbody>
+    <tr className="instance-row">
+      <td><div className="resource-name">
+        <span className="resource-icon"><Icon name={item.type === "systemd_timer" ? "clock" : item.type === "docker_compose" ? "box" : "square-terminal"} size={17} /></span>
+        <div className="project-name"><a href={"#" + pathFor(item.id)} className="resources-link">{item.name}</a>
+          <small>{kinds[item.type]} · {item.slug}</small></div>
+      </div></td>
+      <td><Badge value={item.observed_state} label={label(item)} /></td>
+      <td className="instance-hint">{hint
+        ? <span><Icon name="circle-alert" size={14} />{hint}</span>
+        : <span className="muted">—</span>}</td>
+      <td className="instance-location"><span aria-hidden="true">项目模板</span>
+        <a aria-label={"查看模板 " + item.template_name} href={"#/project-templates/" + encodeURIComponent(item.template_name)}>{item.template_name}</a></td>
+      <td className="instance-location"><span aria-hidden="true">服务器</span>
+        <a aria-label={"查看服务器 " + item.server_id} href={"#/servers/" + encodeURIComponent(item.server_id)}>{item.server_id}</a></td>
+      <td className="instance-location"><span aria-hidden="true">已部署版本</span>
+        <button type="button" className="version-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+          aria-label={item.name + " 版本信息，" + (deployed == null ? "未部署" : "已部署 " + deployed)}>
+          {deployed ?? "—"}<Icon name="chevron-down" size={15} />
+        </button></td>
+    </tr>
+    {expanded && <tr className="version-comparison"><td colSpan={6}>
+      <Versions item={item} compare />
+    </td></tr>}
+  </tbody>;
 }
 
 const health = { starting: "检查中", healthy: "健康", unhealthy: "不健康", none: "未配置" };
