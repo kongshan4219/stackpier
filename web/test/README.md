@@ -1,6 +1,28 @@
 # 前端测试与浏览器验收
 
-前端、后端和跨端测试的命令与适用范围见[统一测试指南](../../docs/testing.md)。本页是双机浏览器验收手册，开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
+前端、后端和跨端测试的命令与适用范围见[统一测试指南](../../docs/testing.md)。本页涵盖本机回环与授权实机验收，开发机上的 `test/` 路径均相对于 `web/`。源码基线、逐文件明细、模拟 API 用例、独立 SSH 夹具的复跑命令和 WF-01 至 WF-04 实测结果见[前端覆盖率与工作流验收](frontend-coverage.md)。
+
+## 视觉证据
+
+- 按[可视化验收](../../docs/testing.md#可视化验收)选择场景。日常检查可通过浏览器直接采集，无需修改脚本。仅使用合成或已脱敏数据，避开密钥输入、环境变量、真实地址、私钥、请求头和原始日志，交付前逐张或逐段检查。
+- 需要落盘时，在仓库根的 `bin/evidence/<本轮标识>/` 使用本轮独立空目录，以页面、状态、视口和主题命名，区分设计稿与实测图。日常证据不提交 Git，不单独编写验收文档。正式里程碑按[验收规范](../../docs/acceptance/acceptance-spec.md#11-一条验收如何判定通过)记录。
+- [证书管理脚本](browser-certificates.py)支持下文的 `STACKPIER_CERT_EVIDENCE`，保留 `list.png`、`detail.png` 和 `narrow.png`。该开关仅适用于[证书管理回环检查](#证书管理回环检查)，执行仍需授权环境。其他场景按实际脚本能力或手动操作采集。
+
+## 项目与工作负载回环检查
+
+从 `web/` 选择下列命令。默认使用 Playwright Chromium，使用本机 Chrome 时可设置 `STACKPIER_BROWSER=chrome`。脚本使用临时打包版和隔离夹具。
+
+```bash
+uv run --with playwright --with asyncssh python -B test/browser-projects.py
+uv run --with playwright --with asyncssh python -B test/browser-binary.py
+uv run --with playwright --with asyncssh python -B test/browser-compose.py
+```
+
+- 项目目录流程在回环地址验证，用浏览器私有目录代替系统文件对话框。
+- 三类 systemd 负载覆盖草稿、预览、部署、控制、中断恢复和卸载。定时任务还检查日历、手动触发、执行中拒绝部署、暂停竞争和发布失败后的停用。SSH/SFTP 在本机回环，systemd、日历解析、日志、宿主路径检查、Linux 原子移动和目录刷盘由夹具替代。
+- Compose 覆盖混合项目、服务状态与日志、镜像准备失败、容器清理预览、发布失败、控制与保卷卸载。使用模拟 Docker 命令和只读 Engine 响应。可将 `STACKPIER_TEST_COMPOSE` 指向独立 Compose v2 可执行文件，离线解析 `config --format json`。
+
+实际 systemd 行为、镜像构建与拉取、健康检查和卷操作另需授权 Linux 实机验证。
 
 ## 服务器证书同步双机检查
 

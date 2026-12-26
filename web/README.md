@@ -1,8 +1,8 @@
 # StackPier Web
 
-`web/` 是 StackPier 的 React + TypeScript 控制台，与 Go 后端在同一仓库维护。提供项目模板与历史清理、运行总览、服务器与监控、整机彻底删除、Docker 卷、二进制服务、systemd 常驻服务、定时任务、Docker Compose、任务查询和工作负载备份管理。
+`web/` 是 StackPier 的 React + TypeScript 控制台。开发入口见[本地开发](#本地开发)、[Web 规范](AGENTS.md)和[设计规范](../docs/design-system.md)。测试见[前端回归](../docs/testing.md#前端测试)、[可视化验收](../docs/testing.md#可视化验收)与[浏览器脚本](test/README.md)。
 
-控制台采用 Supabase Design System 作为设计基准。页面布局、组件选用和交互细节见 [StackPier Web 设计规范](../docs/design-system.md)。
+## 项目模板与编辑器
 
 在「项目模板」中选择或拖入一个目录，确认上传后点击「立即扫描」登记版本。选择目录需要浏览器支持完整枚举，浏览器的目录选择器通常需要 HTTPS 或本机地址。模板的任何一层包含 `.history`、`.pruned`、`.stackpier-scan`、`.stackpier-lock` 或 `version.json` 都会导致整次上传被拒绝。版本页仅展示清单，不提供下载。
 
@@ -23,11 +23,7 @@
 
 在模板列表点击「重命名」可修改显示名。管理机模板目录按 UUID 命名，工作负载按 UUID 关联模板。改名保留历史与工作配置，无需连接目标机。请勿手动移动受管目录。
 
-在 `web/` 下可用 `uv run --with playwright --with asyncssh python -B test/browser-projects.py` 验证打包版目录流程。默认使用 Playwright Chromium，可将环境变量 `STACKPIER_BROWSER` 设为 `chrome` 使用已安装的 Chrome。测试在临时目录构建后端并绑定回环地址，用浏览器私有目录替代系统文件对话框。
-
-在同一目录执行 `uv run --with playwright --with asyncssh python -B test/browser-binary.py`，验证三类 systemd 负载的草稿、预览、部署、控制、中断恢复和卸载。定时任务覆盖日历规则、手动触发、执行中拒绝部署、暂停竞争和发布失败后的停用结果。使用打包版、临时回环 SSH/SFTP 和隔离目录。测试替代目标机的 systemd、日历解析、日志、宿主路径检查及 Linux 原子移动和目录刷盘操作。仍需在独立 Linux 目标机验收系统级行为。
-
-在 `web/` 执行 `uv run --with playwright --with asyncssh python -B test/browser-compose.py`，验证打包版的混合项目、服务状态与日志、镜像准备失败、容器清理预览、发布失败、控制与保卷卸载。测试共用临时 SSH/SFTP 目标，使用模拟 Docker 命令和只读 Engine 响应。设置 `STACKPIER_TEST_COMPOSE` 为独立 Compose v2 可执行文件的绝对路径可用真实 `config --format json` 离线解析。实际构建、拉取、健康检查和卷操作另需 Linux 实机验收。
+项目目录、systemd 与 Compose 的测试命令和模拟范围见[回环检查](test/README.md#项目与工作负载回环检查)。
 
 ## 访问控制台
 
