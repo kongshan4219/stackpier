@@ -71,4 +71,6 @@
 
 ## 过程稿
 
+[#15 服务器文件管理与工作负载目录快捷访问](drafts/designs/server-files.md)已确认，暂留供双机验收交接，配套[交互原型](../artifacts/README.md#服务器文件管理)。
+
 [M9 服务器证书同步计划](drafts/plans/m9-certificate-sync.md)仅供验收交接。当前范围与复验结果见[里程碑索引](#里程碑索引)。过程稿的存放与清理见[规范维护](documentation.md#文档分层与过程稿)。

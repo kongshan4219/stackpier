@@ -87,3 +87,7 @@
 ### root SSH 连接（#28）
 
 服务器创建、编辑固定 root，删除 sudo 开关及能力标签；旧记录 status=root_required 展示「需要迁移至 root SSH」，在原记录输入 root 新凭据，主机、端口、受管目录保持原值。
+
+## 服务器文件管理
+
+按 [API 协议](../docs/spec/api-protocol-spec.md#服务器文件管理)走服务器资源。路径只放请求体，上传使用原始流，下载请求 Accept 为 application/octet-stream。编辑冲突保留草稿。确认绑定当前操作，丢失回执先核对现场，禁止自动重试写入。

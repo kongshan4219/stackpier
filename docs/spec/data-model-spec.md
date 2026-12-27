@@ -293,6 +293,7 @@ M0–M5 的迁移脚本与连接标记仅适用于原有数据库。M6 使用独
 ### 5.2 历史脱敏密钥与存储锁
 
 - **`<data_dir>/.env-history.key`**：32 字节本地随机 AES-GCM 密钥文件（独立于 SQLite 与 `master_key`，文件权限 `0600`），用于加解密 `workload_env_history` 中的历史环境变量值。当 `workload_env_history` 已有记录但缺失该密钥文件时，服务必须拒绝启动；备份与恢复数据时须将 `.env-history.key` 与 SQLite 数据库文件一并保留。
+- **`<data_dir>/.file-staging/`**：文件管理临时传输的私有操作凭据目录（`0700`，JSON 文件 `0600`）。只记录操作 ID、服务器及已核验目录身份，不保存正文或连接密钥；重启后按同一主机身份核对清理，不能作为文件操作重放授权。
 - **单实例存储锁**：启动时在 `<data_dir>/.stackpier.lock` 与 `<db_path>.lock` 持有非阻塞文件锁直至进程退出，防止多个进程并发共用同一数据目录或 SQLite 数据库。
 
 ---

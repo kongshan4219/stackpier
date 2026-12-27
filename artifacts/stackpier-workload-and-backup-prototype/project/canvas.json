@@ -61,6 +61,10 @@
     {
       "id": "access",
       "name": "登录与访问"
+    },
+    {
+      "id": "files",
+      "name": "服务器文件管理 · #15"
     }
   ],
   "boards": {
@@ -1187,6 +1191,46 @@
       "page": "servers",
       "expand": "fill",
       "is_interactive": true
+    },
+    "ServerFiles.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "服务器 · 根目录",
+      "page": "files",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "InstanceFiles.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "工作负载 · 实例目录",
+      "page": "files",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "FileEdit.dc.html": {
+      "x": 0,
+      "y": 990,
+      "w": 1440,
+      "h": 900,
+      "title": "编辑模板文件",
+      "page": "files",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "MobileFiles.dc.html": {
+      "x": 1520,
+      "y": 990,
+      "w": 390,
+      "h": 844,
+      "title": "窄屏 · 实例目录",
+      "page": "files",
+      "expand": "fill",
+      "is_interactive": true
     }
   },
   "order": [
@@ -1302,7 +1346,11 @@
     "TaskRunning.dc.html",
     "TaskSuccess.dc.html",
     "BackupRestoreExtract.dc.html",
-    "ServerRootMigration.dc.html"
+    "ServerRootMigration.dc.html",
+    "ServerFiles.dc.html",
+    "InstanceFiles.dc.html",
+    "FileEdit.dc.html",
+    "MobileFiles.dc.html"
   ],
   "notes": {},
   "designSystems": [

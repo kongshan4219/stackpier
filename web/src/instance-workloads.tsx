@@ -260,6 +260,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
 
   return <section className="panel resources-panel instance-panel">
     <header className="resources-toolbar"><h2>{w?.name ?? "工作负载详情"}</h2>
+      {w && !readOnly && <a className="button" href={`#/servers/${encodeURIComponent(w.server_id)}/files/${encodeURIComponent(id)}`}>打开目录</a>}
       <a className="button" href="#/workloads"><Icon name="arrow-left" size={16} />返回列表</a></header>
     <ErrorNotice error={error ?? query.error} />
     {w && <>

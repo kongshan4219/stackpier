@@ -46,7 +46,7 @@ const pages = {
 } as const;
 
 type Page = keyof typeof pages;
-type Route = { page: Page; versions?: boolean; id?: string };
+type Route = { page: Page; versions?: boolean; id?: string; files?: string };
 type Session = { token: string; abort: AbortController };
 type Theme = "light" | "dark";
 
@@ -57,11 +57,12 @@ const navigation: { label: string; pages: Page[] }[] = [
 ];
 
 function readRoute(): Route {
-  const [name, item, section] = location.hash.replace(/^#\/?/, "").split("/");
+  const [name, item, section, instance] = location.hash.replace(/^#\/?/, "").split("/");
   if (!Object.hasOwn(pages, name)) return { page: "overview" };
   const page = name as Page;
   if (!item || page === "overview" || page === "system-settings" || page === "system-update") return { page };
-  try { return { page, id: decodeURIComponent(item), versions: page === "project-templates" && section === "versions" }; }
+  try { return { page, id: decodeURIComponent(item), versions: page === "project-templates" && section === "versions",
+    files: page === "servers" && section === "files" ? decodeURIComponent(instance ?? "") : undefined }; }
   catch { return { page }; }
 }
 
@@ -178,7 +179,7 @@ function App() {
   const restoring = Boolean(restoringKey);
   const status = restoring ? "正在验证密钥" : connected ? "密钥已验证" : devDemoApi && demo ? "只读演示" : "等待验证";
   const current = pages[route.page];
-  const title = route.versions ? "版本历史" : route.id ? current.detail : current.title;
+  const title = route.files !== undefined ? "文件管理" : route.versions ? "版本历史" : route.id ? current.detail : current.title;
 
   useEffect(trackScrollbars, []);
 
@@ -330,7 +331,7 @@ function App() {
       </header>
       <main className="main-content" id="main-content">
         <Suspense fallback={<p role="status">正在加载页面…</p>}>
-          <View key={[route.page, route.id ?? ""].join(":")} api={api} refresh={refresh} selectedId={route.id} versions={route.versions} readOnly={!connected} />
+          <View key={[route.page, route.id ?? "", route.files ?? "-"].join(":")} api={api} refresh={refresh} selectedId={route.id} files={route.files} versions={route.versions} readOnly={!connected} />
         </Suspense>
       </main>
     </div>

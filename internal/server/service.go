@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/clock"
+	"github.com/kongshan4219/stackpier/internal/filegate"
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
@@ -27,6 +28,9 @@ type ConnectionInvalidator interface {
 
 // Service orchestrates server inventory CRUD, validation, probing, and host key trust.
 type Service struct {
+	files                     fileOperations
+	fileStagingDir            string
+	FileOwners                func(context.Context, string, int64) ([]string, error)
 	repo                      *Repository
 	exec                      remote.Executor
 	offlineMu                 sync.Mutex
@@ -220,6 +224,9 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 		return Server{}, err
 	}
 	defer release()
+	if err := filegate.Check(s.repo.db, id, ""); err != nil {
+		return Server{}, err
+	}
 	var (
 		endpointChanged   bool
 		connectionChanged bool
@@ -385,6 +392,9 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
+	if err := filegate.Check(s.repo.db, id, ""); err != nil {
+		return err
+	}
 	err = s.repo.deleteLocked(ctx, id)
 	if errors.Is(err, ErrNotFound) {
 		return notFoundError(id)
@@ -739,6 +749,14 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 	dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
 	defer dbCancel()
 	now := clock.FormatRFC3339(clock.Now())
+	unlock, err := s.repo.AcquireOperation(dbCtx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	defer unlock()
+	if err = filegate.Check(s.repo.db, id, ""); err != nil {
+		return Server{}, err
+	}
 	if err := s.repo.TrustHostKeyFingerprint(dbCtx, srv.ID, srv.Host, srv.Port, fp, now); err != nil {
 		if errors.Is(err, ErrEndpointChanged) {
 			return Server{}, endpointChangedError()
