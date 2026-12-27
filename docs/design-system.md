@@ -11,7 +11,7 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 5. [表单与弹层](#5-表单与弹层)
 6. [操作反馈与无障碍](#6-操作反馈与无障碍)
 7. [界面检查](#7-界面检查)
-8. [Penpot 设计探索](#8-penpot-设计探索)
+8. [Open Artifacts 设计探索](#8-open-artifacts-设计探索)
 
 ## 1. 适用范围
 
@@ -80,13 +80,19 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 - **滚动**　用足以溢出的内容滚到末尾再返回，核对标题与操作区位置、两侧留白、滚动条显隐和最后一个字段的可见性。
 - **操作**　用键盘完成打开、填写、纠错、取消和返回。检查加载、空数据、失败和成功状态，确认界面与任务实际结果一致。
 
-## 8. Penpot 设计探索
+## 8. Open Artifacts 设计探索
 
-已有明确方案的局部改动直接复用现有组件。用户要求先看设计，或页面层级、复杂表单、确认流程有多种合理选择时，可用 Penpot 对比方案。只读分析保持设计文件不变。
+已有明确方案的局部改动直接复用现有组件。用户要求先看设计，或页面层级、复杂表单、确认流程有多种合理选择时，使用 Open Artifacts 对比方案。只读分析保持设计文件不变。
 
-1. **核对范围**　先看相关页面、组件与业务约束。使用 Penpot MCP 前确认插件已连接目标文件，核对页面和选区。未连接时说明缺口，可先用文字梳理方案。用户指定的画板未读取时不得声称已对照。
-2. **绘制方案**　在获准的范围内新建探索画板，保留已确认稿。使用合成数据、可编辑文本和布局，按需复用样式变量与组件。对比方案使用相同视口和数据，突出需要选择的差异，例如长路径、失败状态或危险操作的影响范围。
-3. **检查与交付**　导出并检查画板，提供文件、页面、画板定位和预览，说明差异与建议。仅获设计授权时交付到此为止。存在未决选项时由用户选择，业务合同变化按[开发流程](development-workflow.md#需求与决策)处理。
+1. **核对范围**　先看相关页面、组件与业务约束。按需读取项目 `artifacts/` 内现有设计系统与原型。未安装或未连接 Open Artifacts 时说明缺口，可先用文字梳理方案；未读取用户指定的设计稿不得声称已对照。
+2. **绘制方案**　在获准的范围内新建探索画板，保留已确认稿。使用合成数据、可编辑文本和布局，复用已有设计系统。对比方案使用相同视口和数据，突出需要选择的差异，例如长路径、失败状态或危险操作的影响范围。
+3. **检查与交付**　用 Open Artifacts 检查设计并提供作品、画板定位和预览，说明差异与建议。仅获设计授权时交付到此为止。存在未决选项时由用户选择，业务合同变化按[开发流程](development-workflow.md#需求与决策)处理。
 4. **实现与复核**　获准实现后，以选定画板为本次视觉目标，沿用本文的通用规则和源码中的组件行为。按[可视化验收](testing.md#可视化验收)对照浏览器实测，说明响应式布局等必要差异。
 
-同一设计文件可按需使用 Foundations、Components、Explorations 和 Approved 分页。只沉淀有复用价值的资产，无需全量复刻页面、双向同步变量或将画板复制进仓库。
+### 设计资产与版本管理
+
+- 项目级 `.agents/open-artifacts/settings.json` 统一采用官方 workspace 存放方式，设计资产保存在根目录 `artifacts/`。现有[设计系统](../artifacts/stackpier-web-design-system/project/design-system.json)和[交互原型](../artifacts/stackpier-workload-and-backup-prototype/project/canvas.json)的源文件随代码一同纳入 Git；原型内安装的设计系统副本及所需字体、资源也随原型提交。Manrope 字体许可证见 [LICENSE-Manrope.txt](../artifacts/LICENSE-Manrope.txt)。
+- 按 [Open Artifacts 官方设置](https://github.com/openartifactsai/open-artifacts/blob/v0.38.0/docs/settings.md#choosing)跟踪设计源文件；本地服务元数据、版本快照、Agent 请求通道、分享凭据、日志与临时导出不提交，保留在本地。设计稿不得包含真实密钥、私有生产数据或敏感评论。
+- Git 记录已确认设计与代码的版本，Open Artifacts 负责本地编辑和远程预览、协作。远程共享作品与 Git 提交是独立机制；编辑前核对当前版本，完成后检查差异，存在同步冲突先解决，不重建已存在的共享作品。
+- 远程服务数据通过 StackPier 独立备份；备份与恢复遵循实际部署的模板及 [Open Artifacts 官方备份说明](https://github.com/openartifactsai/open-artifacts/blob/v0.38.0/docs/hosting-server.md#backup-and-restore)。同步不能代替备份，Git 不保存远程账号、权限及分享关系。
+- 本文及产品/API 规范仍为正式规则，设计系统与原型是可编辑的视觉参考；不要求每次修改全量复刻页面。

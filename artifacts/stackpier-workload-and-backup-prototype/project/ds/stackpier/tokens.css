@@ -1,0 +1,136 @@
+/* StackPier Web Design System — generated from tokens.json */
+:root, [data-theme="light"] {
+  --canvas: #fcfcfc; /* 页面背景 */
+  --sidebar: #f6f7f7; /* 导航侧栏底色 */
+  --surface: #fff; /* 内容和控件表面 */
+  --soft: #f4f5f5; /* 表头和局部柔和背景 */
+  --surface-hover: #f8faf9; /* 可交互行悬停 */
+  --ink: #191c1b; /* 主要文字和数值 */
+  --muted: #606765; /* 辅助文字 */
+  --subtle: #757d7a; /* 次级说明与分组 */
+  --border: #e2e5e4; /* 内容分隔线 */
+  --control: #d4d8d6; /* 控件边界 */
+  --accent: #087e6a; /* 主操作按钮 */
+  --accent-hover: #076954; /* 主按钮悬停 */
+  --accent-soft: #ddf4ec; /* 选中背景 */
+  --accent-text: #08735f; /* 链接、选中及焦点 */
+  --green: #097852; /* 成功、运行中 */
+  --green-soft: #e9f8f0; /* 成功状态背景 */
+  --blue: #305daa; /* 处理中 */
+  --blue-soft: #eff5ff; /* 处理中背景 */
+  --amber: #97570a; /* 警告、待处理 */
+  --amber-soft: #fff5df; /* 警告背景 */
+  --red: #b13438; /* 失败与危险操作 */
+  --red-soft: #fff0ef; /* 失败背景 */
+  --cpu: #0b9f82; /* CPU 指标 */
+  --memory: #6175d8; /* 内存指标 */
+  --danger: var(--red); /* 源码兼容别名：var(--red) */
+  --surface-alt: var(--soft); /* 源码兼容别名：var(--soft) */
+  --teal: var(--accent-text); /* 源码兼容别名：var(--accent-text) */
+  --teal-soft: var(--accent-soft); /* 源码兼容别名：var(--accent-soft) */
+  --color-text: var(--ink); /* 源码兼容别名：var(--ink) */
+  --color-text-muted: var(--muted); /* 源码兼容别名：var(--muted) */
+  --color-surface: var(--surface); /* 源码兼容别名：var(--surface) */
+  --color-border: var(--border); /* 源码兼容别名：var(--border) */
+  --color-accent: var(--accent); /* 源码兼容别名：var(--accent) */
+  --line: var(--border); /* 分隔线兼容别名 */
+  --shadow: 0 18px 55px #111c1821, 0 2px 6px #111c180c; /* 对话框浮层阴影 */
+}
+[data-theme="dark"] {
+  --canvas: #121414;
+  --sidebar: #151717;
+  --surface: #1b1d1d;
+  --soft: #242727;
+  --surface-hover: #222625;
+  --ink: #f1f3f2;
+  --muted: #a7afac;
+  --subtle: #949c98;
+  --border: #303433;
+  --control: #434846;
+  --accent: #087c67;
+  --accent-hover: #076f59;
+  --accent-soft: #163c31;
+  --accent-text: #65dcbc;
+  --green: #6ae2ac;
+  --green-soft: #173629;
+  --blue: #9bbfff;
+  --blue-soft: #213048;
+  --amber: #f7bf6f;
+  --amber-soft: #3a2d1a;
+  --red: #ff9f98;
+  --red-soft: #402223;
+  --cpu: #34d2ad;
+  --memory: #97a7ff;
+  --danger: var(--red);
+  --surface-alt: var(--soft);
+  --teal: var(--accent-text);
+  --teal-soft: var(--accent-soft);
+  --color-text: var(--ink);
+  --color-text-muted: var(--muted);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --line: var(--border);
+  --shadow: 0 18px 54px #0006;
+}
+:root {
+  --sidebar-width: 216px; /* 桌面侧栏宽度 */
+  --gutter-min: 14px; /* gutter clamp 下限 */
+  --gutter-max: 22px; /* gutter clamp 上限 */
+  --inset-min: 22px; /* inset clamp 下限 */
+  --inset-max: 44px; /* inset clamp 上限 */
+  --radius: 9px; /* 面板圆角 */
+  --control-radius: 6px; /* 按钮、输入框等控件 */
+  --badge-radius: 5px; /* 状态标签 */
+  --font-sans: "Manrope Variable", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: ui-monospace, monospace;
+  --text-h1: 700 21px/1.3 var(--font-sans);
+  --text-h2: 700 16px/1.5 var(--font-sans);
+  --text-body: 400 14px/1.55 var(--font-sans);
+  --text-control-text: 600 13px/1.3 var(--font-sans);
+  --text-table-label: 600 12px/1.5 var(--font-sans);
+  --text-badge-label: 600 12px/1.5 var(--font-sans);
+}
+.h1 {
+  font-family: var(--font-sans);
+  font-size: 21px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.h2 {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.control-text {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.table-label {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.badge-label {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+@font-face { font-family: "Manrope Variable"; src: url("fonts/manrope-latin-wght-normal.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }

@@ -1,0 +1,10 @@
+# Open Artifacts 本地运行状态；保留 project/、_blobs/ 等设计内容
+/*/_agent/
+/*/history/
+/*/.artifact*
+/*/.sharing.json
+/*/exports/
+*.log
+*.tmp
+*.temp
+.DS_Store\n

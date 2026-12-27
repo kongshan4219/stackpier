@@ -1,0 +1,139 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-27T07:35:35.542Z"
+  },
+  "title": "StackPier Workload and Backup Prototype",
+  "launch": {
+    "view": "canvas",
+    "page": "workloads"
+  },
+  "pages": [
+    {
+      "id": "workloads",
+      "name": "工作负载与部署"
+    },
+    {
+      "id": "backup",
+      "name": "备份与实时进度"
+    },
+    {
+      "id": "mobile",
+      "name": "窄屏适配"
+    }
+  ],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "工作负载列表",
+      "page": "workloads",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Detail.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "工作负载详情",
+      "page": "workloads",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "DeployPreview.dc.html": {
+      "x": 0,
+      "y": 1020,
+      "w": 1440,
+      "h": 900,
+      "title": "部署预览与确认",
+      "page": "workloads",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Deployed.dc.html": {
+      "x": 1520,
+      "y": 1020,
+      "w": 1440,
+      "h": 900,
+      "title": "部署完成",
+      "page": "workloads",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "BackupPreview.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "备份预览与确认",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "ProgressUnknown.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "实时备份 · 总量未知",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "ProgressKnown.dc.html": {
+      "x": 0,
+      "y": 1020,
+      "w": 1440,
+      "h": 900,
+      "title": "实时备份 · 总量已知",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "ProgressDone.dc.html": {
+      "x": 1520,
+      "y": 1020,
+      "w": 1440,
+      "h": 900,
+      "title": "备份完成与清理确认",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Mobile.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "窄屏 390 · 工作负载列表",
+      "page": "mobile",
+      "expand": "fill",
+      "is_interactive": true
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Detail.dc.html",
+    "DeployPreview.dc.html",
+    "Deployed.dc.html",
+    "BackupPreview.dc.html",
+    "ProgressUnknown.dc.html",
+    "ProgressKnown.dc.html",
+    "ProgressDone.dc.html",
+    "Mobile.dc.html"
+  ],
+  "notes": {},
+  "designSystems": [
+    {
+      "title": "StackPier Web Design System",
+      "namespace": "stackpier",
+      "artifact": "open-artifacts://artifact/art_0my5j586g2a3e18202bf0079c",
+      "version": null,
+      "copiedAt": "2026-12-27T07:35:35.544Z"
+    }
+  ]
+}

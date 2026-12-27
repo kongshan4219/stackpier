@@ -1,0 +1,99 @@
+{
+  "manifestVersion": 3,
+  "name": "StackPier Web Design System",
+  "namespace": "StackPier",
+  "files": [
+    "Web-设计规则.md",
+    "assets/Illustrations/README.md",
+    "assets/Logos/README.md",
+    "components/Badge/Badge.d.ts",
+    "components/Badge/README.md",
+    "components/Buttons/README.md",
+    "components/Empty/Empty.d.ts",
+    "components/Empty/README.md",
+    "components/ErrorNotice/ErrorNotice.d.ts",
+    "components/ErrorNotice/README.md",
+    "components/FilterToggle/FilterToggle.d.ts",
+    "components/FilterToggle/README.md",
+    "components/Icon/Icon.d.ts",
+    "components/Icon/README.md",
+    "components/Progress/README.md",
+    "components/SearchField/README.md",
+    "components/SearchField/SearchField.d.ts",
+    "components/Table/README.md",
+    "components/TimerShutdown/README.md",
+    "components/TimerShutdown/TimerShutdown.d.ts",
+    "components/bundle.css",
+    "fonts/manrope-latin-wght-normal.woff2",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [
+    {
+      "name": "Badge",
+      "group": "状态",
+      "summary": "使用状态值决定语义色，保留明确文案，不将颜色作为唯一线索。"
+    },
+    {
+      "name": "Buttons",
+      "group": "操作",
+      "summary": "CSS .button 族；主按钮、次要按钮、危险、禁用各有明确操作名称。"
+    },
+    {
+      "name": "Empty",
+      "group": "反馈",
+      "summary": "空状态解释原因并提供下一步。加载失败不是空数据。"
+    },
+    {
+      "name": "ErrorNotice",
+      "group": "反馈",
+      "summary": "错误需提供可以核对的原因及后续操作。"
+    },
+    {
+      "name": "FilterToggle",
+      "group": "表单",
+      "summary": "切换过滤条件，使用 aria-pressed 反映当前状态。"
+    },
+    {
+      "name": "Icon",
+      "group": "图标",
+      "summary": "使用 lucide-react 的 Icon，18px / strokeWidth 1.8，装饰图标 aria-hidden，图标按钮必须有可访问名称。"
+    },
+    {
+      "name": "Progress",
+      "group": "反馈",
+      "summary": "真实业务阶段与进度分开。总量未知时不展示百分比、ETA；过时观察不展示实时速度。"
+    },
+    {
+      "name": "SearchField",
+      "group": "表单",
+      "summary": "常驻可访问标签，搜索名称、标识、模板或服务器 ID。"
+    },
+    {
+      "name": "Table",
+      "group": "数据",
+      "summary": "关键名称、状态、版本独立列；窄屏优先可读，不用颜色或截断藏关键数据。"
+    },
+    {
+      "name": "TimerShutdown",
+      "group": "反馈",
+      "summary": "定时计划停用结果有明确确认，失败时提示目标机核实。"
+    }
+  ],
+  "assetGroups": [
+    {
+      "name": "Logos",
+      "tile": "l"
+    },
+    {
+      "name": "Illustrations",
+      "tile": "l"
+    }
+  ],
+  "lastChange": {
+    "by": "ruby kong",
+    "at": "2026-12-27T07:33:42.222Z",
+    "via": "StackPier main@91b8d4f",
+    "note": "Initial native design system from actual source tokens and component rules"
+  }
+}

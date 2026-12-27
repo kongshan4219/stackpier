@@ -1,0 +1,41 @@
+{
+  "v": 3,
+  "layout": "files",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-27T07:33:42.222Z"
+  },
+  "title": "StackPier Web Design System",
+  "namespace": "StackPier",
+  "libraries": [],
+  "sections": {},
+  "groups": [
+    "Logos",
+    "Illustrations"
+  ],
+  "assetGroups": {
+    "Logos": {
+      "name": "Logos",
+      "tile": "l",
+      "order": [],
+      "files": {}
+    },
+    "Illustrations": {
+      "name": "Illustrations",
+      "tile": "l",
+      "order": [],
+      "files": {}
+    }
+  },
+  "blobs": {},
+  "docs": {
+    "readme": "project/README.md",
+    "sections": []
+  },
+  "lastChange": {
+    "by": "ruby kong",
+    "at": "2026-12-27T07:33:42.222Z",
+    "via": "StackPier main@91b8d4f",
+    "note": "Initial native design system from actual source tokens and component rules"
+  }
+}
