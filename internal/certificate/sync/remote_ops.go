@@ -17,7 +17,6 @@ type certRunner struct {
 	exec     remote.Executor
 	uploader remote.Uploader
 	target   remote.Target
-	needSudo bool
 }
 
 type fileStat struct {
@@ -109,9 +108,6 @@ type intentRecord struct {
 
 func (r *certRunner) execPrivSh(ctx context.Context, script string) (remote.CommandResult, error) {
 	cmd := "sh -c " + shellQuote(script)
-	if r.needSudo {
-		cmd = "sudo -n -- " + cmd
-	}
 	return r.exec.Exec(ctx, r.target, "LC_ALL=C "+cmd)
 }
 
@@ -120,16 +116,6 @@ func (r *certRunner) execLoginSh(ctx context.Context, script string) (remote.Com
 }
 
 func (r *certRunner) checkPrivilege(ctx context.Context) error {
-	if r.needSudo {
-		res, err := r.exec.Exec(ctx, r.target, "LC_ALL=C sudo -n id -u")
-		if err != nil {
-			return err
-		}
-		if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "0" {
-			return syncErr(ReasonPermissionDenied)
-		}
-		return nil
-	}
 	res, err := r.exec.Exec(ctx, r.target, "LC_ALL=C id -u")
 	if err != nil {
 		return err

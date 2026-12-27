@@ -43,9 +43,9 @@ func (o *Operations) ReconcileBackup(ctx context.Context, run backup.Run) (strin
 	return o.admitBackup(ctx, run, true)
 }
 
-func frozenSource(p publishedInputs, r backup.Run) bool {
+func frozenSource(p publishedInputs, r backup.Run, resume bool) bool {
 	s := r.Source
-	return p.source.ApprovalDigest == s.ApprovalDigest &&
+	return (p.source.ApprovalDigest == s.ApprovalDigest || resume && p.legacyApprovalDigest != "" && p.legacyApprovalDigest == s.ApprovalDigest) &&
 		p.source.Version == s.Version &&
 		p.source.Revision == s.Revision &&
 		p.work.ServerID == s.ServerID &&
@@ -64,7 +64,7 @@ func (o *Operations) admitBackup(ctx context.Context, r backup.Run, resume bool)
 	if err != nil {
 		return "", err
 	}
-	if !frozenSource(p, r) {
+	if !frozenSource(p, r, resume) {
 		return "", projectConflict("method_changed")
 	}
 	unitName := driver.BackupSystemdUnitName(r.AttemptID)
@@ -376,7 +376,7 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !frozenSource(p, a.Run) {
+	if !frozenSource(p, a.Run, a.Resume) {
 		return projectConflict("method_changed")
 	}
 	a.pub = p
@@ -579,17 +579,17 @@ func (o *Operations) DiscardBackup(ctx context.Context, run backup.Run) error {
 	if err != nil {
 		return err
 	}
-	if !frozenSource(p, run) {
+	if !frozenSource(p, run, true) {
 		return projectConflict("method_changed")
 	}
 	var raw string
 	var evidence attemptEvidence
 	err = o.workloads.db.QueryRowContext(ctx, `SELECT evidence FROM backup_claims WHERE workload_id=? AND operation_id=? AND NOT EXISTS(SELECT 1 FROM tasks WHERE workload_id=? AND status IN ('running','pending'))`,
 		run.Source.WorkloadID, run.AttemptID, run.Source.WorkloadID).Scan(&raw)
-	if err != nil || json.Unmarshal([]byte(raw), &evidence) != nil || !evidence.Resolvable || evidence.RequestID == "" || evidence.Scope != p.source.ApprovalDigest || evidence.ArchiveSHA != "" {
+	if err != nil || json.Unmarshal([]byte(raw), &evidence) != nil || !evidence.Resolvable || evidence.RequestID == "" || evidence.Scope != run.Source.ApprovalDigest || evidence.ArchiveSHA != "" {
 		return projectConflict("result_unknown")
 	}
-	s := p.source
+	s := run.Source
 	return o.systemd.AckBackupCleanup(ctx, p.ref, driver.BackupAckRequest{
 		AttemptID:      run.AttemptID,
 		RequestID:      evidence.RequestID,

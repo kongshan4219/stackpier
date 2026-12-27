@@ -24,7 +24,7 @@ func TestUnboundDraftExplicitPurge(t *testing.T) {
 		return f.Exec(ctx, t, cmd)
 	}}
 	d := driver.NewDockerComposeDriver(rm, nil)
-	ref := driver.WorkloadRef{ComposeEngine: &driver.ComposeEngine{}, ManagedRoot: "/opt/stackpier", Slug: "blog"}
+	ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: &driver.ComposeEngine{}, ManagedRoot: "/opt/stackpier", Slug: "blog"}
 	r := driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}}
 	if err := d.Remove(t.Context(), r); err != nil {
 		t.Fatalf("ordinary empty draft removal: %v", err)
@@ -137,7 +137,7 @@ func TestMissingComposePlainDownPreservesVolumes(t *testing.T) {
 			}
 			f := &rvFixture{files: map[string]string{}, owners: map[string]string{name: ""}, running: true}
 			host := removalHost(t, f, containers...)
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			err := driver.NewDockerComposeDriver(host, f).Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}})
 			_, volumePresent := f.owners[name]
 			var removed, verified bool
@@ -204,7 +204,7 @@ func TestComposeDownAutoRemove(t *testing.T) {
 					c.Mounts = []replicaMount{}
 				}
 				d := driver.NewDockerComposeDriver(removalHost(t, f, c), f)
-				ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+				ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 				err := d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: tc.purge})
 				if !tc.success {
 					var e *apperr.AppError
@@ -254,7 +254,7 @@ func TestComposeDownRejectsIncompleteInspect(t *testing.T) {
 				return base(ctx, target, cmd)
 			}
 			d := driver.NewDockerComposeDriver(host, f)
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			err := d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}})
 			var e *apperr.AppError
 			if !errors.As(err, &e) || e.Code != apperr.CodeValidationError || len(f.down) != 0 {
@@ -268,7 +268,7 @@ func TestComposeDownRejectsIncompleteInspect(t *testing.T) {
 func TestComposeOrdinaryRemovePreservesRetiredVolumes(t *testing.T) {
 	owners := map[string]string{rvOld: rvProject, rvCurrent: rvProject, rvExternal: "", rvForeign: "neighbor"}
 	f := &rvFixture{files: map[string]string{rvDir + "/compose.yaml": rvRevision(t, false)}, owners: maps.Clone(owners), running: true}
-	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+	ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 	err := driver.NewDockerComposeDriver(publishedVolumeHost(t, f), f).Remove(t.Context(), driver.RemoveComposeRequest{
 		ControlRequest: driver.ControlRequest{WorkloadRef: ref},
 	})

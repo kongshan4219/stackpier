@@ -27,7 +27,7 @@ func TestDirectoryReadPrivilege(t *testing.T) {
 		{"transport failure veto", "transport", "ok", "D", true, true, false, false},
 		{"retry mismatch veto", "denied", "mismatch", "DS", true, true, false, false},
 		{"retry warning veto", "denied", "warning", "DS", true, true, false, false},
-		{"mount alias veto after retry", "denied", "ok", "DS", true, true, true, false},
+		{"mount alias veto", "ok", "ok", "D", false, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := &mockStreamRemote{directoryReply: func(uri string) (int, any) {
@@ -42,7 +42,7 @@ func TestDirectoryReadPrivilege(t *testing.T) {
 				var r remote.CommandResult
 				switch {
 				case isDockerProbeCmd(cmd):
-					return formatDockerProbeOutput(dockerProbeSpec{uid: 1000, capSudo: tc.capSudo, dockerBin: true, directCompose: true, directInfoOK: true}), nil
+					return formatDockerProbeOutput(dockerProbeSpec{uid: 0, capSudo: tc.capSudo, dockerBin: true, directCompose: true, directInfoOK: true}), nil
 				case isComposePathCheckCmd(cmd):
 					r.Stdout = "COMPOSE_FILE_EXISTS=false\nENV_FILE_EXISTS=false\n"
 				case strings.Contains(cmd, "realpath -e -P -z --"):
@@ -88,10 +88,11 @@ func TestDirectoryReadPrivilege(t *testing.T) {
 				}
 				return r, nil
 			}
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog", Target: remote.Target{UseSudo: tc.useSudo}}
+			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog", Target: remote.Target{Username: "root"}}
 			req := driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, ObservedVolumes: []string{"data"}}
 			err := driver.NewDockerComposeDriver(host, host).Remove(t.Context(), req)
-			if reads != tc.wantReads || removed != tc.wantRemove || (err == nil) != tc.wantRemove {
+			wantRemove := tc.direct == "ok" && !tc.mountAlias
+			if reads != "D" || removed != wantRemove || (err == nil) != wantRemove {
 				t.Fatalf("reads=%s removed=%t err=%v", reads, removed, err)
 			}
 		})

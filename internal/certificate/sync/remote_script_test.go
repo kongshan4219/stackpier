@@ -562,7 +562,6 @@ func TestGoCertSyncLifecycleAndRetention(t *testing.T) {
 		target remote.Target
 	}{
 		{"root", remote.Target{Username: "root", UseSudo: false, HostKeyFingerprint: "trusted"}},
-		{"sudo_non_root", remote.Target{Username: "kongshan", UseSudo: true, HostKeyFingerprint: "trusted"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newMockCertHost(t)

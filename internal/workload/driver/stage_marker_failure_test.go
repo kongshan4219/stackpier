@@ -30,7 +30,7 @@ func TestStageMarkerFailure(t *testing.T) {
 				}
 			}
 			d := newRemoteDriver(nil, nil)
-			err := d.createStageDirUsing(t.Context(), remote.Target{}, stage, nil, func(script string) (string, int, error) {
+			err := d.createStageDirUsing(t.Context(), remote.Target{Username: "root"}, stage, nil, func(script string) (string, int, error) {
 				// Redirect the marker to a missing fixture directory to inject a write failure.
 				script = strings.ReplaceAll(script, stage, "stage")
 				cmd := exec.Command(sh, "-c", strings.ReplaceAll(script, "stage/.owner-", "stage/missing/.owner-"))

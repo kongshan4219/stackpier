@@ -113,7 +113,7 @@ func (d *DockerComposeDriver) prepareResourceEnv(ctx context.Context, target rem
 	if err := d.requireExecAndUploader(); err != nil {
 		return err
 	}
-	res, err := d.exec.Exec(ctx, target, sudoPrefix(priv.dockerSudo)+"cat -- "+ShellQuote(envPath))
+	res, err := d.exec.Exec(ctx, target, "cat -- "+ShellQuote(envPath))
 	if err != nil {
 		return mapRemoteError(safeComposeExecError(err))
 	}
@@ -234,7 +234,7 @@ func (d *DockerComposeDriver) checkBindSources(ctx context.Context, target remot
 		return nil
 	}
 	if insidePaths.Len() > 0 {
-		if err := d.checkWorkloadMounts(ctx, target, priv.fileSudo, ns.WorkloadDir); err != nil {
+		if err := d.checkWorkloadMounts(ctx, target, false, ns.WorkloadDir); err != nil {
 			return err
 		}
 	}
@@ -244,11 +244,7 @@ func (d *DockerComposeDriver) checkBindSources(ctx context.Context, target remot
 
 	var script strings.Builder
 	if insidePaths.Len() > 0 {
-		checks := composeUserPathChecks
-		if priv.isRoot || priv.fileSudo || priv.dockerSudo {
-			checks = pathChecks
-		}
-		script.WriteString(checks)
+		script.WriteString(pathChecks)
 	} else {
 		script.WriteString("set -eu\n")
 	}
@@ -387,8 +383,7 @@ END {
 	}
 
 	script.WriteString("printf 'BIND_CHECK_OK\\n'")
-	sudo := priv.fileSudo || priv.dockerSudo
-	res, err := d.exec.Exec(ctx, target, cLocaleCompoundCmd(sudoPrefix(sudo)+"sh -c "+ShellQuote(script.String())))
+	res, err := d.exec.Exec(ctx, target, cLocaleCompoundCmd("sh -c "+ShellQuote(script.String())))
 	if err != nil {
 		return mapRemoteError(err)
 	}

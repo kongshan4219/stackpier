@@ -29,49 +29,13 @@ check_file() {
 }
 `
 
-// composeUserPathChecks mirrors pathChecks for non-root Docker Compose operations
-// running without file-level sudo: every directory from / downwards must be non-symlink,
-// have no group/other write bits (022), and be owned by either root (0) or the current UID.
-// If an existing root-owned directory is not traversable by the current user (e.g. 0700),
-// it reports NEEDS_FILE_SUDO=true and TRAVERSE_NEEDS_SUDO=true so the caller can escalate
-// to strict root-only checks under sudo -n when permitted.
-const composeUserPathChecks = `set -eu
-CUR_UID=$(id -u)
-check_dir() {
- if [ "$1" != / ]; then
-  parent=${1%/*}
-  check_dir "${parent:-/}"
- fi
- [ ! -L "$1" ] || exit 1
- if [ -e "$1" ]; then
-  [ -d "$1" ] || exit 1
-  meta=$(stat -c '%u:%a' -- "$1")
-  owner=${meta%%:*}
-  mode=${meta#*:}
-  { [ "$owner" = 0 ] || [ "$owner" = "$CUR_UID" ]; } && [ $((0$mode & 022)) -eq 0 ] || exit 1
-  if ! test -x "$1"; then
-   if [ "$owner" = 0 ] && [ "$CUR_UID" != 0 ]; then
-    printf 'NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true\n'
-    exit 0
-   fi
-   exit 1
-  fi
- fi
-}
-check_file() {
- parent=${1%/*}
- check_dir "${parent:-/}"
- [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; } || exit 1
-}
-`
-
 // mountinfo field 5 is the mount point, including same-device bind mounts.
 // Validated workload directories contain only unescaped ASCII path characters.
 func (d *remoteDriver) checkWorkloadMounts(ctx context.Context, target remote.Target, sudo bool, workloadDir string) error {
 	const check = ` 'NF < 10 || $5 !~ /^\// || $0 !~ / - / {exit 1}
 $5 == dir || index($5, dir "/") == 1 {exit 1}
 END {if (!NR) exit 1}' /proc/self/mountinfo`
-	res, err := d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(sudo)+"awk -v dir="+ShellQuote(workloadDir)+check))
+	res, err := d.exec.Exec(ctx, target, cLocaleCmd("awk -v dir="+ShellQuote(workloadDir)+check))
 	if err != nil {
 		return mapRemoteError(err)
 	}
@@ -102,7 +66,7 @@ func (d *SystemdDriver) checkManaged(ctx context.Context, target remote.Target, 
 	// A not-found unit can yield exit status 4. Require its structured identity
 	// below before accepting that result, including an explicitly empty fragment.
 	script.WriteString("systemctl show --all -p Id -p FragmentPath -p LoadState -- " + ShellQuote(ns.UnitName))
-	cmd := cLocaleCompoundCmd(sudoPrefix(sudo) + "sh -c " + ShellQuote(script.String()))
+	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script.String()))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return mapRemoteError(err)
@@ -131,7 +95,7 @@ func (d *SystemdDriver) checkManagedTimer(ctx context.Context, target remote.Tar
 	// A not-found unit can yield exit status 4. Require structured identity for
 	// both managed units before accepting that result.
 	script.WriteString("systemctl show --all -p Id -p FragmentPath -p LoadState -- " + ShellQuote(tns.UnitName) + " " + ShellQuote(tns.TimerUnitName))
-	cmd := cLocaleCompoundCmd(sudoPrefix(sudo) + "sh -c " + ShellQuote(script.String()))
+	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script.String()))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return mapRemoteError(err)
@@ -181,7 +145,7 @@ func managedShowError(res remote.CommandResult) error {
 	}
 	combined := res.Stderr + "\n" + res.Stdout
 	if isHostPermissionDeniedOutput(combined) {
-		return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed namespace")
+		return permissionDeniedError("root", "remote permission denied while checking managed namespace")
 	}
 	if isSystemdMissingOutput(combined) {
 		return permissionDeniedError("systemd", "target server does not have an active systemd runtime")

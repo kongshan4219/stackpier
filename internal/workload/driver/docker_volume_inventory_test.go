@@ -17,7 +17,7 @@ import (
 const inventoryProbe = "UID=0\nDIRECT_COMPOSE=true\nDIRECT_INFO=ok\nDIRECT_ENDPOINT=unix:///run/test-engine.sock\nDIRECT_ENGINE=fixture\n"
 
 func inventoryRef() WorkloadRef {
-	return WorkloadRef{ManagedRoot: "/opt/stackpier", Slug: "blog", ComposeEngine: &ComposeEngine{ID: "fixture", Endpoint: "unix:///run/test-engine.sock"}}
+	return WorkloadRef{Target: remote.Target{Username: "root"}, ManagedRoot: "/opt/stackpier", Slug: "blog", ComposeEngine: &ComposeEngine{ID: "fixture", Endpoint: "unix:///run/test-engine.sock"}}
 }
 
 var inventoryID = strings.Repeat("a", 64)

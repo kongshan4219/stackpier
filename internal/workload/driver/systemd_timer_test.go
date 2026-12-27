@@ -778,7 +778,7 @@ func TestDeploySystemdTimer_SingleAndMultiOnCalendar(t *testing.T) {
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				switch {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				case strings.Contains(cmd, "systemd-analyze calendar --"):
 					calendarCmds = append(calendarCmds, cmd)
 					return remote.CommandResult{Stdout: "Normalized form: ok\n"}, nil
@@ -833,7 +833,7 @@ func TestDeploySystemdTimer_SingleAndMultiOnCalendar(t *testing.T) {
 
 		var hasDisableNow, hasStageCleanup bool
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "sudo -n systemctl disable --now -- 'stackpier-multi.timer'") {
+			if strings.Contains(c.Cmd, "systemctl disable --now -- 'stackpier-multi.timer'") {
 				hasDisableNow = true
 			}
 			if strings.Contains(c.Cmd, "rm -rf -- '/tmp/stackpier-stage-") {
@@ -852,7 +852,7 @@ func TestDeploySystemdTimer_SingleAndMultiOnCalendar(t *testing.T) {
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				switch {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				case strings.Contains(cmd, "systemd-analyze calendar --"):
 					return remote.CommandResult{Stdout: "ok\n"}, nil
 				case isTimerPreflightCheckCmd(cmd):
@@ -1490,7 +1490,7 @@ func TestRemoveTimer(t *testing.T) {
 				switch {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
 					steps = append(steps, "preflight")
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				case isTimerPreflightCheckCmd(cmd):
 					steps = append(steps, "checkManagedTimer")
 					return managedTimerIdentity(cmd), nil
@@ -1540,7 +1540,7 @@ func TestRemoveTimer(t *testing.T) {
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				switch {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				case isTimerPreflightCheckCmd(cmd):
 					return remote.CommandResult{
 						ExitCode: 4,
@@ -1551,7 +1551,7 @@ func TestRemoveTimer(t *testing.T) {
 					return remote.CommandResult{Stderr: "Failed to disable unit: Unit file stackpier-demo.timer does not exist.", ExitCode: 1}, nil
 				case strings.Contains(cmd, "systemctl stop -- 'stackpier-demo.service'"):
 					return remote.CommandResult{Stderr: "Failed to stop stackpier-demo.service: Unit stackpier-demo.service not loaded.", ExitCode: 5}, nil
-				case strings.HasPrefix(cmd, "LC_ALL=C sudo -n systemctl show --all -p Id -p FragmentPath -p LoadState -- "):
+				case strings.HasPrefix(cmd, "LC_ALL=C systemctl show --all -p Id -p FragmentPath -p LoadState -- "):
 					for _, unit := range []string{"stackpier-demo.timer", "stackpier-demo.service"} {
 						if strings.HasSuffix(cmd, " -- '"+unit+"'") {
 							checked = append(checked, unit)
@@ -1598,7 +1598,7 @@ func TestRemoveTimer(t *testing.T) {
 				rm := &mockStreamRemote{customCheck: true, execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
 					switch {
 					case strings.Contains(cmd, "CAP_SYSTEMD="):
-						return preflightResponse(true, 1000, true), nil
+						return preflightResponse(true, 0, true), nil
 					case isTimerPreflightCheckCmd(cmd):
 						return managedTimerIdentity(cmd), nil
 					case strings.Contains(cmd, "systemctl disable --now --"):
@@ -1630,7 +1630,7 @@ func TestRemoveTimer(t *testing.T) {
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				switch {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				case isTimerPreflightCheckCmd(cmd):
 					return managedTimerIdentity(cmd), nil
 				case strings.Contains(cmd, "systemctl disable --now --"):
@@ -1679,7 +1679,7 @@ func TestRemoveTimer(t *testing.T) {
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				switch {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				case isTimerPreflightCheckCmd(cmd):
 					return managedTimerIdentity(cmd), nil
 				case strings.Contains(cmd, "systemctl stop -- 'stackpier-demo.service'"):

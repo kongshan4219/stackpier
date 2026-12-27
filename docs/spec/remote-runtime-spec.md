@@ -22,7 +22,7 @@
 ### 1.1 目标机前提
 
 - 目标服务器为可通过纯 SSH 直连的 Linux 主机，托管 `binary` / `systemd_service` / `systemd_timer` 时需运行 `systemd`（已确认）。
-- 托管 `docker_compose` 时目标机需运行 Docker Engine 与 `docker compose` v2 插件（兼容 `root` 与非 root `sudo -n`）。驱动通过纯 Go SSH/SFTP 同步模板目录至受管路径后，直接使用模板原始 `compose.yaml` 调用 `docker compose -p stackpier-<slug>`，不做 `labels.json` 覆盖注入、私有候选 `config --format json` 解析或 `MountSHA` 摘要核验。
+- 托管 `docker_compose` 时目标机需运行 Docker Engine 与 `docker compose` v2 插件（仅支持 root SSH）。驱动通过纯 Go SSH/SFTP 同步模板目录至受管路径后，直接使用模板原始 `compose.yaml` 调用 `docker compose -p stackpier-<slug>`，不做 `labels.json` 覆盖注入、私有候选 `config --format json` 解析或 `MountSHA` 摘要核验。
 - **全工作负载与 M7 零 Python**：四类工作负载（`binary`、`systemd_service`、`systemd_timer`、`docker_compose`）与 M7 备份/恢复全部由控制端纯 Go SSH/SFTP 与目标机原生命令（`sh`、`docker compose`、系统级 `systemd-run`、`tar`、`gzip`、`sha256sum`、`find` 等）编排，**目标机零 Python 依赖**。
 - 目标机不安装 StackPier Agent 或第三方监控工具（已确认）。
 
@@ -36,9 +36,8 @@
 | `ARCH` | `uname -m` | `servers.arch` |
 | `CPU_CORES` | `nproc`（回退 `/proc/cpuinfo` 计数） | `servers.cpu_cores` |
 | `MEM_TOTAL_BYTES` | `/proc/meminfo` 中 `MemTotal`（KiB × 1024） | `servers.memory_total_bytes` |
-| `CAP_SUDO` | `id -u == 0` 或 `sudo -n true` 成功为 `true` | `capabilities_json.sudo` |
 | `CAP_SYSTEMD` | `command -v systemctl >/dev/null && [ -d /run/systemd/system ]` | `capabilities_json.systemd` |
-| `CAP_DOCKER_COMPOSE` | `docker compose version`（或开启 `use_sudo` 时 `sudo -n docker compose version`）成功为 `true` | `capabilities_json.docker_compose` |
+| `CAP_DOCKER_COMPOSE` | `docker compose version`成功为 `true` | `capabilities_json.docker_compose` |
 
 ---
 
@@ -87,7 +86,7 @@
   .versions/<交付 ID>/{fullchain.pem,privkey.pem,cert.pem,chain.pem}
 ```
 
-**权限和归属。** 仅使用已验证的 SSH 身份。按[架构 §4.3](../architecture/architecture-design.md#43-非-root-与-sudo-执行模型)在目标机以 root 或已配置的非交互 sudo 落盘，能力不足即明确失败。新建证书区和子目录 `root:root 0700`，私钥 `0600`，公开文件 `0644`。不修改既有祖先权限，不向普通账号自动授权。私钥通过受保护的 SSH 输入流进入私有暂存区，不能经命令参数、环境变量、公共临时文件或终端回显传递。读取方自行解决授权和重新打开文件，跨多次打开应固定同一版本或复核配对。
+**权限和归属。** 仅使用已验证的 SSH 身份。按[架构 §4.3](../architecture/architecture-design.md#43-非-root-与-sudo-执行模型)在目标机以已验证的 root SSH 身份落盘，能力不足即明确失败。新建证书区和子目录 `root:root 0700`，私钥 `0600`，公开文件 `0644`。不修改既有祖先权限，不向普通账号自动授权。私钥通过受保护的 SSH 输入流进入私有暂存区，不能经命令参数、环境变量、公共临时文件或终端回显传递。读取方自行解决授权和重新打开文件，跨多次打开应固定同一版本或复核配对。
 
 1. 写前和切换前核对根路径、父目录、文件类型、归属、权限及挂载边界。除上述精确、受管的相对链接外，拒绝符号链接、硬链接文件、挂载替换、路径穿越和不可信写入者。防止检查后替换。不同目标指向同一目录不得并行接管。
 2. 首次仅在目标不存在时创建完整候选目录并无覆盖发布。持久标识须能核对管理实例、证书、服务器、目录和交付操作。只凭目录名、同名文件或相同叶证书不能认领。解除后重新关联仅可复用证据一致的原副本。外部目录、未知残留、同名新证书或归属冲突一律停止，保留现场。
@@ -95,7 +94,7 @@
 4. 切换前失败保留旧代。切换后核验失败且确认当前仍是本次候选时，原子切回可验证旧代并复核。首次无旧代不得报告已回滚。断线、回执丢失或回滚不明时先只读判定：完整期望代补记成功；确认旧代或未落盘则允许重试；其他情况保持待核实，不能盲写或盲删。核实无在途写入后只清理由本次或历史交付证据确认的暂存和过期代，正常保留当前及上一代。
 5. 此目录不纳入工作负载安装、映射、卸载、卷清理或整机删除的清理集合。没有远端证书删除接口。不得借同步改变服务状态、扩大 Compose 挂载权限或授予任意脚本执行能力。
 
-**无 Python 远端执行与安全简化边界。** 证书同步与只读对账由控制端 Go 通过现有纯 Go SSH/SFTP 通道直接编排，目标机仅需基础 Linux/POSIX 命令、`flock`、root 或免密 `sudo -n` 以及可读的 `/proc/self/mountinfo`，**不再依赖目标机 Python**。同步严格保留 `PrepareUpload` → SFTP 上传与候选准备 → `AuthorizeSwitch` → 原子切换与回读核验两阶段流程；非 root + `sudo -n` 场景下，私钥先经 SFTP 落入登录用户独占的 `0700` 私有临时目录（`privkey.pem` 预置 `0600`），再由 `sudo -n` 校验 SHA-256 并以固定合同 `root:root`（目录 `0700`、私钥 `0600`、公钥 `0644`）安装进候选代际目录后立即清理临时目录。目标机关键变更临界区采用 `flock -n` 互斥，首次发布在创建锁下复查目标不存在后以同文件系统原子 `mv -T` 发布（不再依赖 `renameat2(RENAME_NOREPLACE)`），路径与祖先校验基于非跟随 `stat`/`readlink` 与 `/proc/self/mountinfo` 静态检查，不对单文件或目录强制 `fsync`（中断后通过只读对账与重试按目标机实际状态收敛）；该安全简化仅适用于 StackPier 专用受管目录，明确不提供内核级毫秒竞态（TOCTOU）防护。
+**无 Python 远端执行与安全简化边界。** 证书同步与只读对账由控制端 Go 通过现有纯 Go SSH/SFTP 通道直接编排，目标机仅需基础 Linux/POSIX 命令、`flock`、root SSH（UID 0） 以及可读的 `/proc/self/mountinfo`，**不再依赖目标机 Python**。同步严格保留 `PrepareUpload` → SFTP 上传与候选准备 → `AuthorizeSwitch` → 原子切换与回读核验两阶段流程；root SFTP 将私钥传入受保护的私有暂存区，校验 SHA-256 后以固定合同安装至候选代际目录并清理暂存。目标机关键变更临界区采用 `flock -n` 互斥，首次发布在创建锁下复查目标不存在后以同文件系统原子 `mv -T` 发布（不再依赖 `renameat2(RENAME_NOREPLACE)`），路径与祖先校验基于非跟随 `stat`/`readlink` 与 `/proc/self/mountinfo` 静态检查，不对单文件或目录强制 `fsync`（中断后通过只读对账与重试按目标机实际状态收敛）；该安全简化仅适用于 StackPier 专用受管目录，明确不提供内核级毫秒竞态（TOCTOU）防护。
 
 ---
 
@@ -120,7 +119,7 @@
   ├── releases/<artifact_id>/<fn>   # 0755 可执行成品
   └── <可选配置文件...>
   ```
-- **部署步骤**：若配置 `data_mappings` 则先按 §3.5 完成两阶段数据同步 → 校验 `systemd` 与 `root`/`sudo` 权限 → 创建受管目录 → 上传成品至 `releases/<artifact_id>/<filename>` 并校验远端 `sha256sum` 一致且 `chmod 0755` → 按各自 `mode` 写入配置文件，写入 `.env`（`0600`）→ 原子切换 `current` 软链 → 原子写入 `/etc/systemd/system/stackpier-<slug>.service`（`ExecStart=<workload_dir>/current ...`）→ `systemctl daemon-reload` → 期望 `running` 时先 `enable` 再 `restart`（重部署会重启服务），期望 `stopped` 时执行 `disable --now` → 读取 `systemctl show` 校验状态。
+- **部署步骤**：若配置 `data_mappings` 则先按 §3.5 完成两阶段数据同步 → 校验 `systemd` 与 root SSH 权限 → 创建受管目录 → 上传成品至 `releases/<artifact_id>/<filename>` 并校验远端 `sha256sum` 一致且 `chmod 0755` → 按各自 `mode` 写入配置文件，写入 `.env`（`0600`）→ 原子切换 `current` 软链 → 原子写入 `/etc/systemd/system/stackpier-<slug>.service`（`ExecStart=<workload_dir>/current ...`）→ `systemctl daemon-reload` → 期望 `running` 时先 `enable` 再 `restart`（重部署会重启服务），期望 `stopped` 时执行 `disable --now` → 读取 `systemctl show` 校验状态。
 - **控制与日志**：
   - `start` / `stop` / `restart`：`systemctl start|stop|restart stackpier-<slug>.service`
   - 日志：`journalctl -u stackpier-<slug>.service -n <lines> --no-pager`
@@ -134,9 +133,9 @@
 ### 3.3 `docker_compose`（Docker Compose 项目）
 
 - **`spec_json` 字段**：`compose_yaml`（必填，Compose YAML 原文）、`pull_before_up`（布尔，默认 `false`）。
-- **目录与环境变量**：发布文件为 `<workload_dir>/compose.yaml`（原始 YAML，`0644`）和 `.env`（`0600`）。`RenderComposeEnvFile` 按键排序，通常用单引号保留值。值中有单引号或末尾有奇数个反斜杠时，改用双引号并转义反斜杠、双引号和 `$`。Compose 插值与服务的 `env_file: .env` 均使用本次工作负载配置的值。特例：Compose v2.39.4 用解析进程的实际工作目录覆盖项目插值变量 `PWD`。显式设置工作负载 `env.PWD` 时，驱动在相同权限（含 `sudo`）下先核对 `${PWD}` 与受管文件中的值；不一致则返回 `VALIDATION_ERROR`（`compose_pwd_mismatch`），不解析工作负载模型，也不切换到用户指定的目录。需要任意值时，可改用 `WORKLOAD_DIR` 等键插值；仅需容器变量时可写 `environment: {PWD: "${WORKLOAD_DIR}"}`。未声明工作负载级 `PWD` 时不作此检查。
+- **目录与环境变量**：发布文件为 `<workload_dir>/compose.yaml`（原始 YAML，`0644`）和 `.env`（`0600`）。`RenderComposeEnvFile` 按键排序，通常用单引号保留值。值中有单引号或末尾有奇数个反斜杠时，改用双引号并转义反斜杠、双引号和 `$`。Compose 插值与服务的 `env_file: .env` 均使用本次工作负载配置的值。特例：Compose v2.39.4 用解析进程的实际工作目录覆盖项目插值变量 `PWD`。显式设置工作负载 `env.PWD` 时，驱动在相同权限（root SSH）下先核对 `${PWD}` 与受管文件中的值；不一致则返回 `VALIDATION_ERROR`（`compose_pwd_mismatch`），不解析工作负载模型，也不切换到用户指定的目录。需要任意值时，可改用 `WORKLOAD_DIR` 等键插值；仅需容器变量时可写 `environment: {PWD: "${WORKLOAD_DIR}"}`。未声明工作负载级 `PWD` 时不作此检查。
 - **候选文件视图的实现范围**：按单个声明暂存本地输入，不复制整个工作负载目录。受管目录内的相对或绝对 `.env`、服务 `env_file` / `label_file` 和可安全解析的本地短格式 `include` 使用候选输入。递归外部文件引用、长格式 `include`、自带 `.env` 的被 include 子目录、引用正式 `compose.yaml` 的外部继承，以及外部基服务包含无法保持相对路径语义的字段，当前返回 `VALIDATION_ERROR`，不等于原生 Compose 不支持。未选中 profile 的文件声明也可能触发安全检查。文件型 `configs` / `secrets` 仅核验持久源文件，不将其重定向到任务结束即删除的暂存目录；命中受管控制文件或其别名时拒绝。引用还受文件、路径、文档数量和 YAML 展开大小上限约束。路径核验限于 SSH 可见的文件系统，不保证与 daemon 的挂载命名空间相同。
-- **部署归属**：驱动检查 Compose 插件和 Engine 访问权限，必要时按 `use_sudo` 使用 `sudo -n`。首次部署先确认受管目录和项目资源未被占用，再绑定 socket 与 Engine ID。后续操作重新核对二者。Engine 已变更或已触及远端的旧记录缺少身份时，返回 `DOCKER_UNAVAILABLE`。
+- **部署归属**：驱动检查 Compose 插件和 Engine 访问权限，使用 root SSH 直接访问；无权限时明确失败。首次部署先确认受管目录和项目资源未被占用，再绑定 socket 与 Engine ID。后续操作重新核对二者。Engine 已变更或已触及远端的旧记录缺少身份时，返回 `DOCKER_UNAVAILABLE`。
 - **发布**：若工作负载配置 `data_mappings`，先按 §3.5 完成全部映射目标同步（`data_mappings` 为上传清单唯一来源，同步时不读取、比对或改写 Compose YAML 的 `volumes`），同步全部成功后才进入 Compose 发布；若 Compose 返回挂载或运行错误，在 `deploy_workload` 阶段报告该错误并保留已确认的同步结果与上次成功 `deployed_revision`。驱动在私有暂存目录解析候选配置：对服务的 `bind` 源和本地卷的 `bind` / `rbind` 设备路径做核验。允许与受管树分离的外部路径，由管理员维护，StackPier 同步、追踪和卸载清理均排除这些路径。拒绝工作目录本身、其祖先、受管控制文件，以及物理路径核验时与受管树重叠的外部别名。核验通过后用同一份解析结果执行项目命令。`pull_before_up` 为真时先 `pull`。期望 `running` 时执行 `up -d --remove-orphans --no-build`。期望 `stopped` 时执行 `up --no-start --remove-orphans --no-build` 后再 `stop`。服务声明 `build` 时必须同时指定成品 `image`。仅有构建来源的服务在发布、拉取或启动前返回 `VALIDATION_ERROR`。首次发布保留已校验的控制文件，供部分启动失败后卸载。更新时，驱动在操作、状态校验和本次卷账本确认均通过后才发布新文件；更新发布在受管文件系统私有目录保留旧 `compose.yaml` 和 `.env`，用 `flock` 串行替换与恢复；要求目标支持文件硬链接。若任务成功事务不能提交，核验文件身份与摘要后恢复旧文件，不重跑容器动作。SSH 发布/恢复回执丢失、目标已替换或进程中断时不声称自动恢复，应检查错误提示的备份位置。失败时保留上次成功修订，已发生的容器变更仍需同步观测。
 - **更新退休挂载**：从 v1 到 v2，不能把从 YAML 删除卷声明等同于旧挂载消失。允许安全移除旧挂载并保留卷本身；新容器不得通过镜像 `VOLUME`、匿名目标或 `volumes_from` 继承已退休的旧卷或 bind 源。依据隔离解析的候选配置与绑定 Engine 上各副本的实际挂载决定能否变更；不直接加载未经核验的旧配置/引用文件为漂移放行。需要先拆除旧容器以防继承时，只能选择已绑定项目内能核对完整 ID 的常驻副本：原直接命名卷的服务、目标、实际名及读写方式须与上次成功发布修订的可信声明相符，其他实际挂载仍须通过候选检查。不能把单独的卷名/使用历史当作更新授权。这一规则也适用于从候选中移除整个服务：服务不再出现不能代替对旧容器及其挂载的核验。只停/移除核验过的容器，不删卷；应用候选前复查余下副本。不能排除继承时在风险动作前拒绝，不发布 v2、不推进 `deployed_revision`。若退休旧副本后后续动作失败，不承诺容器自动回滚，回查已发布项目的实际状态。
 - **状态**：在绑定的 Engine 上按 `-p stackpier-<slug> ps -a --format json` 查询，接受 JSON 数组、逐行 JSON 对象和空输出。观测排除 `compose run` 的一次性容器。有运行容器时，要求常驻容器全部运行且预期服务均存在，才记 `running`。部署时从候选配置取得预期服务，独立同步时从已发布的 YAML 取得。异常退出或部分运行记 `failed`，空项目或全部正常停止记 `stopped`。正式 YAML 缺失时仍可按项目查询现存容器。
@@ -187,7 +186,7 @@
 - **阶段二（写入正式目标）与 `remote_touched`**：
   - 阶段一失败时 `remote_touched` 保留原值：未触及远端的草稿仍为 `0`，此前已触及远端的工作负载仍为 `1`。进入阶段二写入正式目标前先将 `remote_touched` 置为 `1`（此后失败须走 `remove` 或 `?force_local=true`，`remove` 须兼容单元/项目尚未建立的半成品态）。
   - 文件映射创建或原子覆盖目标文件，保留同级其他内容；目录映射保留目标目录本身，镜像普通文件与目录结构（补齐缺项、覆盖同名、保留空子目录、删除远端独有内容），兄弟目录不受影响；仅完整扫描成功的空源目录才可清空远端目标。
-  - 远端权限位（`chmod`）沿用本地源（跟随软链后真实目标）权限；若工作负载配置了 `run_user`（三类 `systemd` 负载），同步目标自动归属 `run_user`（按需 `sudo -n chown`），未配置则沿用 SSH/提权默认属主。
+  - 远端权限位（`chmod`）沿用本地源（跟随软链后真实目标）权限；若工作负载配置了 `run_user`（三类 `systemd` 负载），同步目标自动归属 `run_user`（按需 `chown`），未配置则沿用 SSH root 默认属主。
 - **阶段三（部署新版与失败语义）**：
   - 全部映射目标确认写入后才进入对应工作负载新版部署。正式目标开始变更后中断或新版部署失败，均报任务失败并保留上次成功 `deployed_revision`，持久记录失败阶段（`prepare` / `sync` / `deploy_workload`）与逐目标结果（`confirmed` / `unknown` / `not_started`），不承诺整批回滚；后端进程重启触发 `TASK_INTERRUPTED` 时将进行中目标保守标为 `unknown`。
   - `binary` 重部署时，若旧版仍需某个已从本次 `config_files` 移除的文件，管理员负责在安排映射前保留它，并在需要回退时恢复它。目录镜像仍按本次映射源执行，可能覆盖或移除该旧文件。
@@ -204,13 +203,13 @@
 
 四类工作负载共用 §2 的受管根目录、实例命名、身份和占用检查。M6 的正式目录布局、实例身份、同步与发布记录、卸载保留范围及各驱动发布失败时的处理已确认。
 
-**全工作负载纯 Go 执行条件。** `binary`、`systemd_service`、`systemd_timer` 与 `docker_compose` 均由控制端 Go 通过现有纯 Go SSH/SFTP 通道直接编排，目标机仅需基础 Linux/POSIX 命令、对应运行时（`systemd` 或 Docker Engine + `docker compose` v2）、root 或免密 `sudo -n`（systemd 类另需可读 `/proc/self/mountinfo`），**不再依赖目标机 Python、rsync 或额外远端二进制**。三类 systemd 负载项目文件先经 SFTP 上传到独立暂存目录并校验 SHA-256，校验与同步完成后再写入/切换 unit 并执行 `daemon-reload`/启停；上传、校验或 unit 生成失败时不改动旧版本与运行中服务，切换失败时保留现场供重试或卸载收敛。首次建立实例目录采用控制端并发控制与目标机原子 `mkdir` 碰撞防护（不再依赖 `renameat2(RENAME_NOREPLACE)`）；写入/更新/删除前执行静态符号链接与受管目录祖先权限检查（受管目录及其祖先要求 root 所有且禁止组/其他用户写入），该安全简化仅适用于 StackPier 专用受管目录，明确不提供内核级毫秒竞态（TOCTOU）防护，也不对单文件/目录强制 `fsync`（异常断电或中断后通过重试按目标机实际状态收敛）。核验失败时不接管现场。
+**全工作负载纯 Go 执行条件。** `binary`、`systemd_service`、`systemd_timer` 与 `docker_compose` 均由控制端 Go 通过现有纯 Go SSH/SFTP 通道直接编排，目标机仅需基础 Linux/POSIX 命令、对应运行时（`systemd` 或 Docker Engine + `docker compose` v2）、root SSH（UID 0）（systemd 类另需可读 `/proc/self/mountinfo`），**不再依赖目标机 Python、rsync 或额外远端二进制**。三类 systemd 负载项目文件先经 SFTP 上传到独立暂存目录并校验 SHA-256，校验与同步完成后再写入/切换 unit 并执行 `daemon-reload`/启停；上传、校验或 unit 生成失败时不改动旧版本与运行中服务，切换失败时保留现场供重试或卸载收敛。首次建立实例目录采用控制端并发控制与目标机原子 `mkdir` 碰撞防护（不再依赖 `renameat2(RENAME_NOREPLACE)`）；写入/更新/删除前执行静态符号链接与受管目录祖先权限检查（受管目录及其祖先要求 root 所有且禁止组/其他用户写入），该安全简化仅适用于 StackPier 专用受管目录，明确不提供内核级毫秒竞态（TOCTOU）防护，也不对单文件/目录强制 `fsync`（异常断电或中断后通过重试按目标机实际状态收敛）。核验失败时不接管现场。
 
 **极简 `docker_compose` 执行模型。** `docker_compose` 复用同一纯 Go SSH/SFTP 与受管路径安全原语（`execPrivSh`、祖先目录静态软链/权限检查、相对路径穿越拦截），去掉重型护栏（`labels.json` overlay 注入、`$$` 双美元符号转义、`MountSHA` 挂载摘要漂移拦截、逐字段 `verifyContainer`、私有副本 `docker compose config --format json` 复核以及多阶段逐版目录快照校验）：
 
 1. **受管路径与项目隔离**：固定使用 `<managed_root>/workloads/<slug>` 与 `-p stackpier-<slug>`。同步与清理严格限制在受管根目录内，拒绝 `..` 路径穿越、绝对路径和危险软链越界。
 2. **同步与发布**：将选定目标版本的模板目录通过 SFTP 暂存并校验后直接同步至 `<workload_dir>/project/`（清理旧受管文件与空目录，保留独立运行数据），写入 `<workload_dir>/.env`（`0600`）与轻量状态文件（`state/identity.json`、`state/version.json`、`state/release.json`），随后直接使用模板原始 `compose.yaml` 执行 `docker compose -p stackpier-<slug>`（若存在同目录 `.env` 与 `<workload_dir>/.env`，通过 `--env-file` 依次加载，后者优先）。
-3. **环境报错**：缺少 `docker`、Docker Engine 不可用或 Compose 主版本 `< 2` 返回 `docker_unavailable`；非 root 且免密 `sudo -n` 不可用或 Docker socket 权限不足返回 `permission_denied`。
+3. **环境报错**：缺少 `docker`、Docker Engine 不可用或 Compose 主版本 `< 2` 返回 `docker_unavailable`；非 root SSH 登录或 Docker socket 权限不足返回 `permission_denied`。
 
 #### 目标机工作负载目录
 
@@ -426,7 +425,7 @@
 
 #### 系统级 `systemd-run` 进程治理
 
-备份与恢复脚本均由控制端 Go 通过 SSH 以 `root` 或 `sudo -n` 调用目标机**系统级 `systemd-run`** 启动受管瞬态单元，不依赖 `systemd --user` 或 `lingering`：
+备份与恢复脚本均由控制端 Go 通过 SSH 以 root SSH 调用目标机**系统级 `systemd-run`** 启动受管瞬态单元，不依赖 `systemd --user` 或 `lingering`：
 
 - 单元名：备份使用 `stackpier-bk-<attempt_id>.service`，恢复使用 `stackpier-rs-<restore_id>.service`。
 - 核心属性：`--unit=<name>`、`--property=User=<run_as>`、`--property=WorkingDirectory=<STACKPIER_PROJECT_DIR>`、`--property=RuntimeMaxSec=<timeout_sec>`、`--property=KillMode=control-group`、`--property=TimeoutStopSec=15`、`--property=EnvironmentFile=<0600 临时文件>`。不传 `--collect`，保留失败单元供终态查询。成功单元可能已由 systemd 自动回收，查询时结合落盘回执判断结果，确认清理时显式停止并重置残留单元。

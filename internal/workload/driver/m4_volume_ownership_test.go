@@ -3,6 +3,7 @@ package driver_test
 import (
 	"context"
 	"fmt"
+	"github.com/kongshan4219/stackpier/internal/remote"
 	"maps"
 	"net/http"
 	"slices"
@@ -19,7 +20,7 @@ func TestM4ComposeConflictingVolumeRoles(t *testing.T) {
 		t.Run(op, func(t *testing.T) {
 			f := &rvFixture{files: map[string]string{rvDir + "/compose.yaml": model}, owners: map[string]string{rvExternal: "neighbor"}}
 			d := driver.NewDockerComposeDriver(f, f)
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			var err error
 			if op == "deploy" {
 				_, err = d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, DeployedRevision: 1, ComposeYAML: model})
@@ -66,7 +67,7 @@ func assertVolumeJournal(t *testing.T, want ...driver.ComposeVolumeUse) func(con
 func TestSharedEngineDeployMixedVolumeRoles(t *testing.T) {
 	f := &rvFixture{files: map[string]string{}, owners: map[string]string{rvExternal: "neighbor"}}
 	d := driver.NewDockerComposeDriver(f, f)
-	ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+	ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 	model := rvRevision(t, true)
 	res, err := d.Deploy(t.Context(), driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: model, PrepareVolumes: assertVolumeJournal(t,
 		driver.ComposeVolumeUse{LogicalName: "archive", ActualName: rvOld},
@@ -84,7 +85,7 @@ func TestSharedEnginePreservesPreviouslyPublishedVolumes(t *testing.T) {
 		t.Run(fmt.Sprintf("purge=%v", purge), func(t *testing.T) {
 			f := &rvFixture{files: map[string]string{rvDir + "/compose.yaml": rvRevision(t, false)}, owners: map[string]string{rvCurrent: rvProject, rvOld: rvProject, rvExternal: "neighbor"}, running: true}
 			d := driver.NewDockerComposeDriver(publishedVolumeHost(t, f), f)
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			err := d.Remove(t.Context(), driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}, PurgeVolumes: purge})
 			_, retained := f.files[rvDir+"/compose.yaml"]
 			if (err != nil) != purge || retained != purge || f.running != purge || len(f.owners) != 3 {
@@ -115,7 +116,7 @@ func TestM4ComposeVolumeOwnership(t *testing.T) {
 			if tc.present {
 				f.owners[name], want[name] = tc.label, tc.label
 			}
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			d := driver.NewDockerComposeDriver(f, f)
 			deploy := func(revision int) {
 				t.Helper()

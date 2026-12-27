@@ -48,7 +48,7 @@ func TestMetricsRoutes_ScheduledRecoveryWhilePeerKeepsSampling(t *testing.T) {
 		create := func(name string, interval *int) server.Server {
 			t.Helper()
 			srv, err := servers.Create(t.Context(), server.CreateInput{
-				Name: name, Host: name + ".example", Username: "ops", AuthType: remote.AuthTypePassword,
+				Name: name, Host: name + ".example", Username: "root", AuthType: remote.AuthTypePassword,
 				SSHSecret: "fixture", MonitorIntervalSec: interval,
 			})
 			if err != nil {

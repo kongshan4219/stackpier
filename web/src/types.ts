@@ -16,7 +16,6 @@ export interface Server {
   port: number;
   username: string;
   auth_type: "password" | "private_key";
-  use_sudo: boolean;
   managed_root: string;
   monitor_enabled: boolean;
   monitor_interval_sec: number;
@@ -28,7 +27,7 @@ export interface Server {
   arch: string;
   cpu_cores: number;
   memory_total_bytes: number;
-  capabilities: { sudo: boolean; systemd: boolean; docker_compose: boolean };
+  capabilities: { systemd: boolean; docker_compose: boolean };
   created_at: string;
   updated_at: string;
 }

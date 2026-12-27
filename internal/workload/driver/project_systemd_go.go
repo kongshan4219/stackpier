@@ -41,9 +41,8 @@ func (e *projectRefused) Error() string {
 }
 
 type systemdProjectRunner struct {
-	d        *remoteDriver
-	target   remote.Target
-	needSudo bool
+	d      *remoteDriver
+	target remote.Target
 }
 
 func (d *remoteDriver) projectSystemdGo(ctx context.Context, ref WorkloadRef, c ProjectCommand) (Site, error) {
@@ -57,9 +56,8 @@ func (d *remoteDriver) projectSystemdGo(ctx context.Context, ref WorkloadRef, c 
 	}
 	unit := path.Join("/etc/systemd/system", "stackpier-"+slug+".service")
 	r := &systemdProjectRunner{
-		d:        d,
-		target:   ref.Target,
-		needSudo: ref.Target.UseSudo && ref.Target.Username != "root",
+		d:      d,
+		target: ref.Target,
 	}
 	res, transportErr := r.reply(ctx, c, root, unit)
 	if transportErr != nil {
@@ -76,11 +74,11 @@ func (r *systemdProjectRunner) execRaw(ctx context.Context, cmd string) (remote.
 }
 
 func (r *systemdProjectRunner) execPriv(ctx context.Context, cmd string) (remote.CommandResult, error) {
-	return r.d.exec.Exec(ctx, r.target, cLocaleCompoundCmd(sudoPrefix(r.needSudo)+cmd))
+	return r.d.exec.Exec(ctx, r.target, cLocaleCompoundCmd(cmd))
 }
 
 func (r *systemdProjectRunner) execPrivSh(ctx context.Context, script string) (remote.CommandResult, error) {
-	cmd := sudoPrefix(r.needSudo) + "sh -c " + ShellQuote(script)
+	cmd := "sh -c " + ShellQuote(script)
 	return r.d.exec.Exec(ctx, r.target, cLocaleCmd(cmd))
 }
 

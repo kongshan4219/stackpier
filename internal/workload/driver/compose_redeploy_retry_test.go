@@ -23,7 +23,7 @@ func TestComposeStoppedRedeployRetriesFromActualContainers(t *testing.T) {
 			var bindings []driver.ComposeVolumeBinding
 			var confirmed, published int
 			req := driver.DeployComposeRequest{
-				WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+				WorkloadRef: driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 				TaskID:      "blog-v1", ComposeYAML: rvRevision(t, true), Env: map[string]string{"REV": "one"},
 				PrepareVolumes: func(context.Context, driver.ComposeEngine, []driver.ComposeVolumeUse) (func(context.Context) error, error) {
 					return func(context.Context) error { confirmed++; return nil }, nil

@@ -78,9 +78,9 @@
 | `M2` | 7×24 监控切片 | `M1` 回归 + `AT-06`, `AT-07` | 覆盖多挂载点解析、离线标记与 7 天样本清理 |
 | `M3` | 成品、任务与 `systemd` 切片 | `M2` 回归 + `AT-08`, `AT-09`, `AT-10`, `AT-14`, `AR-03`, `AR-04`, `SEC-03`, `SEC-04` | 覆盖 `binary`/`systemd_service` 全生命周期、并发互斥与重启恢复 |
 | `M4` | Docker、定时任务与后端总验收 | `M3` 回归 + `AT-11`, `AT-12`, `AT-13` + 后端全链路回归。重点复跑 `AT-01`, `AT-04`, `AT-09`, `AT-11`–`AT-14`, `AR-04`, `AR-05`, `SEC-01`, `SEC-03`, `SEC-04` | 截至 M4 的全部 P0 条目通过，`docs/` 正式文档与实现核对一致。至少在 1 台真实测试 Linux 主机完成监控与四类 Workload 联调并记录证据。本地隔离回归、竞态检查、独立审查及另行授权的 Linux 隔离资源复验均须通过，复验证据单独记录。 |
-| `M5` | 工作负载部署文件同步与映射目标管理 | `M4` 回归 + `AT-15`, `AT-16`, `SEC-05` | 本地模拟/进程内 SSH Server 全量回归、竞态检查与 `014` 降级写保护验证通过；至少在 1 台授权隔离测试 Linux 主机实测非 `root` + `use_sudo` 暂存清理、源权限保留与 `run_user` 属主、目录镜像清空、保目标差集卸载、Compose 外部自管 bind 挂载及远端递归删除，并分别记录模拟与实机证据。 |
+| `M5` | 工作负载部署文件同步与映射目标管理 | `M4` 回归 + `AT-15`, `AT-16`, `SEC-05` | 本地模拟/进程内 SSH Server 全量回归、竞态检查与 `014` 降级写保护验证通过；至少在 1 台授权隔离测试 Linux 主机实测root SSH 暂存清理、源权限保留与 `run_user` 属主、目录镜像清空、保目标差集卸载、Compose 外部自管 bind 挂载及远端递归删除，并分别记录模拟与实机证据。 |
 | `M6` | 项目模板与工作负载部署 | [§4.4](#44-m6-验收标准) 的 `AT-17`–`AT-23`、`AR-06`–`AR-08`、`SEC-06` 共 11 项及适用的既有功能回归 | 从全新安装开始。隔离自动化测试、竞态检查、打包版同源 Web 联调、已授权的 Linux 实机测试分别留证。四类工作负载均须核验实际运行结果。 |
-| `M7` | 备份管理 | [§4.6](#46-m7-备份管理) 的 `AT-26`–`AT-30`、`AR-09`–`AR-11`、`SEC-07`、`SEC-08` 共 10 项 | 适用的 M6 及系统更新回归、隔离故障注入、竞态、跨平台构建、`check-no-python-runtime.sh` 守卫、**无 Python Debian 环境 `root` 与非 `root + sudo -n` 双身份实机验收**和打包版同站点证据齐备。 |
+| `M7` | 备份管理 | [§4.6](#46-m7-备份管理) 的 `AT-26`–`AT-30`、`AR-09`–`AR-11`、`SEC-07`、`SEC-08` 共 10 项 | 适用的 M6 及系统更新回归、隔离故障注入、竞态、跨平台构建、`check-no-python-runtime.sh` 守卫、**无 Python Debian root SSH 实机验收**（另测普通账号拒绝及原地迁移）和打包版同站点证据齐备。 |
 | `M8` | 证书管理 | [§4.7](#47-m8-证书管理) 的 `AT-31`–`AT-36`、`AR-12`–`AR-14`、`SEC-09`–`SEC-11` 共 12 项 | 适用的 M7 和平台更新回归、协议与故障注入、隔离 Linux 目录交换、竞态、跨平台构建及打包版同站点证据齐备。 |
 | `M9` | 服务器证书同步 | [§4.8](#48-m9-服务器证书同步) 的 `AT-37`–`AT-40`、`AR-15`–`AR-17`、`SEC-12`–`SEC-13` 共 9 项 | 全部子场景通过，双机 SSH、故障恢复、打包版控制台和 M8 回归证据齐备。 |
 | `M10` | Cloudflare DNS 管理 | [§4.9](#49-m10-cloudflare-dns-管理) 的 `AT-41`–`AT-44`、`AR-18`、`SEC-14` 共 6 项 | 隔离 Cloudflare 替身协议测试、M8/M9 回归、竞态检查、跨平台构建、前端 Vitest 与构建及打包版同站点验证齐备。 |
@@ -106,14 +106,14 @@ M5 已在 `d28c0b0` 合入。第一轮四类负载、映射同步与清理的实
 | `AT-01` | `M0` | `SYS-01`, `SYS-02`, `SYS-04` | 缺省 `config.json` 启动、以合法/非法 `config.json` 启动；修改配置文件 `master_key` 重启；发送退出信号 | 二进制同目录缺失 `config.json` 时自动创建默认配置（权限 `0600`）并自动生成 32 字节随机 hex `master_key` 同步入库直接启动，日志仅提示配置路径不打印明文；显式非法数值或手动置空主密钥拒绝启动；首次启动写入 `system_settings.master_key`，值相同时不误改，值不同时以配置文件覆盖 SQLite；重新打开库迁移幂等；收到退出信号优雅关闭无错误 |
 | `AT-02` | `M0` | `SYS-03` | 不带 Token、带错 Token、带正确 `Bearer <master_key>` 分别请求 `/api/v1/health`、`/api/v1/auth/verify` 与任意业务路径 | `/api/v1/health` 恒返回 `200`；其余路径缺失或错 Token 返回 `401 UNAUTHORIZED`；正确 Token 访问 `/api/v1/auth/verify` 返回 `200` |
 | `AT-03` | `M1` | `SRV-01`, `SRV-04` | 创建、列出、查询、局部 `PATCH` 更新、删除服务器（含存在工作负载的服务器） | 创建、列表、详情、更新、探测和信任主机密钥的响应均不含 SSH 凭据字段及原文，运行日志不含凭据原文；仅改 `name` 时保留已有 `ssh_secret`/`ssh_passphrase` 与指纹；允许修改 `host`/`port` 时自动清空 `host_key_fingerprint` 并将 `status` 重置为 `unknown`；存在关联工作负载时删除返回 `409 SERVER_HAS_WORKLOADS`，无工作负载删除成功返回 `200 {"data":{"deleted":true}}` |
-| `AT-04` | `M1` | `SRV-02` | 对目标服务器调用 `POST /api/v1/servers/{id}/probe`，分别覆盖完整权限、缺 `sudo`、缺 `docker compose` 与响应超时 | 正常与缺部分权限均返回 `200` 并准确更新 `os_info`/`arch`/`cpu_cores`/`memory_total_bytes` 与能力标记（HTTP 响应字段 `capabilities`，SQLite 列 `capabilities_json`）；超过 10 秒硬超时返回 `504 SSH_TIMEOUT` |
+| `AT-04` | `M1` | `SRV-02` | 对目标服务器调用 `POST /api/v1/servers/{id}/probe`，分别覆盖root 权限、普通账号拒绝、缺 `docker compose` 与响应超时 | 正常与缺部分权限均返回 `200` 并准确更新 `os_info`/`arch`/`cpu_cores`/`memory_total_bytes` 与能力标记（HTTP 响应字段 `capabilities`，SQLite 列 `capabilities_json`）；超过 10 秒硬超时返回 `504 SSH_TIMEOUT` |
 | `AT-05` | `M1` | `SRV-03` | 进程内真 SSH Server 首次连接、二次正常连接、服务端更换 HostKey 后重连、调用 `trust-host-key`（`confirm_change: false` vs `confirm_change: true`） | 首次连接成功并持久化 `SHA256:...` 指纹；二次连接通过；换密钥后拒绝并返回 `409 SSH_HOSTKEY_MISMATCH`（`details` 含期望与观测指纹）；`confirm_change: false` 返回 `400 VALIDATION_ERROR`，`confirm_change: true` 重新抓取当前远端指纹更新并恢复连通 |
 | `AT-06` | `M2` | `MON-01`, `MON-02` | 无样本时查询 `/metrics/latest`；启用监控的服务器按调度运行采集后，查询 `/metrics/latest` 与 `/metrics?from=&to=&step=` | 无样本时 `/metrics/latest` 返回 `200 {"data": null}`；采集后准确解析 `/proc/stat`、`/proc/meminfo`、`/proc/loadavg`、`/proc/uptime`、`/proc/net/dev` 与 `df`（过滤虚拟文件系统），入库并可通过最新与上海时区历史接口查回 |
 | `AT-07` | `M2` | `MON-03` | 模拟目标服务器连续采集失败与恢复；插入超过保留天数（7 天）的旧样本运行清理 | 连续失败达阈值后服务器 `status` 置为 `offline` 并记录 `last_error`，恢复后重新变回 `online`；超期样本被清理且期内样本保留 |
 | `AT-08` | `M3` | `ART-01`, `ART-02` | 上传合法二进制成品、上传超上限文件、删除被引用成品与未引用成品 | 合法上传按 `<data_dir>/artifacts/<sha256>` 落盘并返回准确 `sha256` 与 `size_bytes`；超上限返回 `413 PAYLOAD_TOO_LARGE` 且不留临时文件；被引用删除返回 `409 ARTIFACT_IN_USE`，无引用删除清理元数据与无共享磁盘文件 |
 | `AT-09` | `M3` | `WKL-01`, `WKL-06` | 创建 `binary` 工作负载 → `deploy` → `PATCH` 改参数（验证不自动部署）→ 再次 `deploy` → `stop`/`start`/`restart` → 查 `logs` → 尝试直接 `DELETE`（被拒）→ `actions/remove` | 远端生成 `releases/<id>/<fn>`、`current` 软链、`.env`（`0600`）与 `stackpier-<slug>.service`；改配置递增 `config_revision` 但不改 `deployed_revision`；`remove` 清理单元与目录后再删库记录 |
 | `AT-10` | `M3` | `WKL-02` | 创建 `systemd_service` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → `actions/remove` | 生成受管 `stackpier-<slug>.service` 与 `.env`，无需成品上传；启停、日志与卸载均作用于受管单元并正确更新状态 |
-| `AT-11` | `M4` | `WKL-03` | 创建 `docker_compose` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → 执行保卷卸载 → 独立卷入口手动删除无引用历史卷 | 远端落盘 `compose.yaml` 与 `.env`，Compose 项目动作均指定 `-p stackpier-<slug>`；无 Docker 权限且开 `use_sudo` 时使用 `sudo -n`；卸载始终保卷，旧 `purge_volumes: true` 在入队前拒绝；历史不随工作负载删除。独立入口只展示平台已部署容器的实际挂载；管理员选中一卷，再次盘点同一 Engine，已停止或只读容器的占用仍阻止删除，空闲的受管历史卷可单独删除，external 和第三方独有卷不删。目录安全检查独立于删卷 |
+| `AT-11` | `M4` | `WKL-03` | 创建 `docker_compose` 工作负载 → `deploy` → `stop`/`start`/`restart` → 查 `logs` → 执行保卷卸载 → 独立卷入口手动删除无引用历史卷 | 远端落盘 `compose.yaml` 与 `.env`，Compose 项目动作均指定 `-p stackpier-<slug>`；root SSH 直接调用 Docker；权限不足时停止；卸载始终保卷，旧 `purge_volumes: true` 在入队前拒绝；历史不随工作负载删除。独立入口只展示平台已部署容器的实际挂载；管理员选中一卷，再次盘点同一 Engine，已停止或只读容器的占用仍阻止删除，空闲的受管历史卷可单独删除，external 和第三方独有卷不删。目录安全检查独立于删卷 |
 | `AT-12` | `M4` | `WKL-04` | 创建 `systemd_timer` 工作负载（非法规则 vs 合法原生 `OnCalendar` vs 合法 5 段 Cron）→ `deploy` → `stop`/`start` 开关 → `trigger` 手动触发 → 查 `logs` → `remove` | 五段 Cron 在创建、PATCH 与直接转换时均接受空格分隔，Tab 分隔返回 `VALIDATION_ERROR`；原生 `OnCalendar` 与标准 5 段 Cron 均正确转换并经 `systemd-analyze calendar` 校验落地 `stackpier-<slug>.service` + `.timer`；启停控制 `.timer` 状态（`enabled`/`disabled`）；`trigger` 触发 `.service` 执行；日志来自 `journalctl`；卸载时若未确认停用或停止成功，也未结构化确认目标单元已缺失，任务失败并保留两个单元文件、工作目录和记录 |
 | `AT-13` | `M4` | `WKL-05` | 在线服务器触发批量/单工作负载 `sync`；随后将服务器置为 `offline` 再查询/同步工作负载 | 在线同步更新 `observed_state` 与 `last_synced_at`；服务器处于 `offline` 时明确标识为 `server_offline`，不使用上次同步结果 |
 | `AT-14` | `M3` | `TSK-01` | 发起部署/启停/卸载等变更动作并轮询 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}` | 接口立即返回 `202` 与 `task_id`；任务状态沿 `pending` → `running` → `succeeded`/`failed` 演进，记录时间戳、脱敏后的有界输出与失败错误码；`remove` 完成后 `tasks.workload_id` 置空但任务记录与 `payload_json` 快照保留可查 |
@@ -175,8 +175,8 @@ M5 实机记录另有两项现场对照：移除最后一个 Compose 工作负�
 | `SEC-01` | `M0` | `NFR-02` | 触发配置摘要日志、鉴权拒绝日志、SSH 认证失败日志与工作负载部署任务输出 | 运行日志缓冲、错误详情、任务输出与未授权响应中均不含 `master_key`、`ssh_secret`、`ssh_passphrase` 与 `env_json` 敏感值原文 |
 | `SEC-02` | `M1` | `NFR-01` | 提交非法 `managed_root`（`/`、相对路径、含 `..`、含空格或 `;`/`\|` 等 Shell 元字符）或非法 `slug` | 均在入库前拦截并返回 `400 VALIDATION_ERROR` |
 | `SEC-03` | `M3` | `NFR-01` | 驱动层尝试传入非 `stackpier-` 单元名、非受管目录或含越界路径的配置文件相对路径 | 驱动前置断言直接拒绝执行，不向 `RemoteExecutor` 发送任何远端修改/删除命令 |
-| `SEC-04` | `M3` | `NFR-01`, `NFR-02` | 非 `root` + `use_sudo = true` 部署成功与中途失败两种路径 | 无论成功或失败均清理 `/tmp/stackpier-stage-*` 临时目录；远端 `.env` 权限为 `0600`；`ExecStart` 命令行不含环境变量明文 |
-| `SEC-05` | `M5` | `WKL-08`, `NFR-01`, `NFR-02` | 提交非法映射语法（无冒号/多冒号/空侧/`.`/`..`/首版远端 `/` 绝对路径）、碰撞全部受管产物（`.env`/`current`/`releases/`/`compose.yaml`/`run.sh`/`binary.config_files`）、远端别名/特殊文件/挂载点、本地跟随软链与循环软链、非 `root` + `use_sudo` 保留源权限与 `run_user` 属主、以及无/错 `confirm_target_path` 删除远端目标 | 非法路径、碰撞、远端异常及错误确认路径均在正式变更前被拦截并指出具体路径；同步文件内容不泄露至运行日志或任务输出；源权限与 `run_user` 属主准确生效；远端暂存区成败均清理 |
+| `SEC-04` | `M3` | `NFR-01`, `NFR-02` | root SSH 部署成功与中途失败两种路径 | 无论成功或失败均清理 `/tmp/stackpier-stage-*` 临时目录；远端 `.env` 权限为 `0600`；`ExecStart` 命令行不含环境变量明文 |
+| `SEC-05` | `M5` | `WKL-08`, `NFR-01`, `NFR-02` | 提交非法映射语法（无冒号/多冒号/空侧/`.`/`..`/首版远端 `/` 绝对路径）、碰撞全部受管产物（`.env`/`current`/`releases/`/`compose.yaml`/`run.sh`/`binary.config_files`）、远端别名/特殊文件/挂载点、本地跟随软链与循环软链、root SSH 保留源权限与 `run_user` 属主、以及无/错 `confirm_target_path` 删除远端目标 | 非法路径、碰撞、远端异常及错误确认路径均在正式变更前被拦截并指出具体路径；同步文件内容不泄露至运行日志或任务输出；源权限与 `run_user` 属主准确生效；远端暂存区成败均清理 |
 
 ---
 
@@ -226,14 +226,14 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 | `AT-17` | `ART-03` | 验证下表文件编辑、上传、扫描和模板改名场景。业务路径增删、改名、类型变化、等长内容修改均产生准确快照。只改时间、权限或扫描标记不登记。跳过复制中的模板，其他模板继续扫描。 |
 | `AT-18` | `WKL-09`, `WKL-10`, `WKL-11` | 四类表单按下方模板选择、配置与部署规则验证。systemd 类首次部署和从「已卸载」状态重新部署直达最新登记版，升级经每个中间版，只发布目标版；Compose 直接同步目标版本模板目录并调用 `docker compose -p stackpier-<slug>`。配置修改、工作目录编辑和新版本登记都不自动部署。入口丢失可定位、修改并重试。 |
 | `AT-19` | `WKL-11`, `ART-04` | 移除旧目录及文件，保留独立运行数据。Compose `keep_data` 卸载保留卷与独立运行数据、`full` 卸载执行 `down --remove-orphans -v` 并安全删除 `<workload_dir>`。双机 v2、v4 和最新 v5 时最多回收 v1 正文，保留所有版本清单。已停止及升级中的旧版仍受保护。服务器离线、无法核实或没有已部署实例时均暂缓。 |
-| `AT-20` | `WKL-10` | 在**无 Python 目标机**分别以 `root` 和非 `root + sudo -n` 验证纯 Go Compose 驱动：直接使用原始 `compose.yaml`（无 `labels.json`、`MountSHA`、`verifyContainer`）完成 `up -d --build`、`stop`/`start`/`restart`、`ps -a --format json`、`logs --tail`、卸载（区分 `keep_data` 保留卷与 `full` `-v` 清理）；缺少 Docker/Compose v2 返回 `docker_unavailable`，权限不足返回 `permission_denied`。 |
+| `AT-20` | `WKL-10` | 在**无 Python 目标机**以 root SSH 验证纯 Go Compose 驱动：直接使用原始 `compose.yaml`（无 `labels.json`、`MountSHA`、`verifyContainer`）完成 `up -d --build`、`stop`/`start`/`restart`、`ps -a --format json`、`logs --tail`、卸载（区分 `keep_data` 保留卷与 `full` `-v` 清理）；缺少 Docker/Compose v2 返回 `docker_unavailable`，权限不足返回 `permission_denied`。 |
 | `AT-21` | `SYS-05` | 按下方数据库启动对照验证全新安装、兼容库重启和旧数据保护。Web 无旧流程，旧单文件、映射接口和内联正文均不能创建或更新资源。服务器管理、监控、任务和独立卷入口仍可用。 |
 | `AT-22` | `ART-05` | 手动改名、删除或用同名新目录替代时旧关联不转移，缺失记录保留。禁止部署，已发布资源完整可核实的已有实例仍可启停和卸载。恢复原历史后可重新核验。错误复述、锁定、草稿或「已卸载」记录的引用、停止实例、在途任务或无法核实卸载时拒删。确认无引用且满足删除条件后只删管理机上的模板和历史，缺失目录只删记录。 |
 | `AT-23` | `SRV-05`, `ART-04`, `ART-05`, `TSK-03` | 按下方彻底删除服务器的场景核验整机确认、后台进度、成功回执与失效、统一预检查、逐项卸载、部分失败重试、原机已销毁时的处理、关联数据清除、并发保护、模板引用释放及同址重新登记。 |
 | `AR-06` | `ART-03`, `ART-04`, `WKL-09`, `WKL-11`, `TSK-03` | 在上传替换、快照发布、首次同步、相邻版写入和远端发布回执前后注入中断。恢复时不发布残缺内容，不误删已有数据。排队后登记新版仍用受理目标，升级缺失必需的中间版时停止，并发清理不删除部署所需文件。 |
 | `AR-07` | `ART-03`, `ART-04`, `ART-05` | 分别使用默认和独立的模板存储根目录，验证平台快照排除项目模板、单独备份模板时回滚不覆盖目录。旧索引和全新数据库均可从磁盘恢复合法版本，不能重建部署关系。核验模板名称不符、缺失前驱、校验失败及清理中断。已清理版本保留原始 `version.json` 和 `.pruned`，清理中断与文件损坏按下方对照区分。 |
 | `AR-08` | `TSK-03` | 按下方并发对照验证同一资源冲突立即拒绝、独立任务并行、全局限额及逐版快照保护。 |
-| `SEC-06` | `SRV-05`, `ART-03`, `WKL-10`, `WKL-11` | 伪造路径、路径穿越（`..`）、链接、挂载穿越、实例身份不符或归属缺失时不得越界读写或删除。验证全工作负载（含 `docker_compose`）目标机零 Python、`root` 与非 `root + sudo -n` 双身份提权、暂存清理与任务错误脱敏，以及彻底删除服务器的跨服务器隔离。 |
+| `SEC-06` | `SRV-05`, `ART-03`, `WKL-10`, `WKL-11` | 伪造路径、路径穿越（`..`）、链接、挂载穿越、实例身份不符或归属缺失时不得越界读写或删除。验证全工作负载（含 `docker_compose`）目标机零 Python、root SSH 与非 root 拒绝测试、暂存清理与任务错误脱敏，以及彻底删除服务器的跨服务器隔离。 |
 
 #### AT-21 与 AR-07 的数据库启动和模板恢复对照
 
@@ -288,7 +288,7 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 | --- | --- |
 | 使用四类表单，另给 Dockerfile 样例副本添加含 `build: .` 的 Compose 文件 | 容器只有 Compose 入口。无独立拉取开关，不能提交 `dockerfile` 类型或旧拉取字段。 |
 | 同一项目混用 `image`、`build` 和同时声明二者的服务，重复部署同一版 | 仅镜像服务遵循 `pull_policy` 或默认行为。每次部署构建全部声明 `build` 的服务，允许缓存，兼有 `image` 时按指定名称标记并使用构建结果。 |
-| 极简直接调用与双身份 | 部署不生成 `labels.json` overlay、不做 `$$` 转义、不做 `MountSHA` 漂移拦截与重型 `verifyContainer`；在无 Python 目标机兼容 `root` 与 `sudo -n`；缺 Docker/Compose v2 返回 `docker_unavailable`，缺权限返回 `permission_denied`。 |
+| 极简直接调用及 root SSH | 部署不生成 `labels.json` overlay、不做 `$$` 转义、不做 `MountSHA` 漂移拦截与重型 `verifyContainer`；在无 Python 目标机仅接受 root SSH；缺 Docker/Compose v2 返回 `docker_unavailable`，缺权限返回 `permission_denied`。 |
 | 卸载模式区分 | `keep_data` 执行 `down --remove-orphans`（保留 Docker 卷、独立运行数据与 `state/identity.json`）；`full` 执行 `down --remove-orphans -v` 并删除 `<workload_dir>`。 |
 | M7 备份/恢复衔接 | Compose 工作负载与纯 Go M7 `backup.sh`（含 `requires_running=true`）及 `restore.sh` / 安全解压正常配合。 |
 | 多服务项目整体部署、启停、卸载及按服务查看 | 各容器使用已准备的镜像，更新失败展示实际状态。可查整体和各服务运行状态、可用的健康状态，支持全部及指定服务日志。不能单独控制服务或跨项目读取日志。 |
@@ -583,7 +583,7 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 | `AT-30` | `SYS-08` | 覆盖全新安装（直接 `v2_active`）、旧 M7 数据升级自动进入只读冻结态（`frozen_legacy`：全部旧计划停用、禁新备份、保留旧记录查询与下载导出、绝不静默删旧归档）、显式确认切换到新版表结构（`v2_active`）、管理机重启保持冻结、自定义业务库、缺盘与手动回滚保护（首次写入后禁止回滚至不兼容旧版）。 |
 | `AR-09` | `WKL-12`, `TSK-04` | 并发上限 1 和多线程分别运行批次，验证无自锁、同主机串行和同一实例互斥。逐处切断 SSH、重启管理机、取消执行。验证系统级 `systemd-run` 断线存活与超时整树强杀（`RuntimeMaxSec` + `KillMode=control-group`）；**传输断线续取同一份已封存归档，不重跑 `backup.sh`**。每个执行号最多一份有效记录，未确认结果不能丢失，入库前不清理远端暂存。 |
 | `AR-10` | `SYS-09`, `WKL-13` | 在模板部署、备份上传、恢复执行、启动发布与归档回收各边界中断。草稿及在途引用保护正确，恢复中断或失败不自动重跑或覆盖数据，消费后不重复写入。归档损坏或关键副本丢失不回收原件。空间不足、写入短缺和跨盘复制失败均保留上次有效数据。 |
-| `AR-11` | `SYS-08`, `SYS-09`, `TSK-04` | 覆盖 `schema_version` 6–9 升至 `10`、未知结构拒绝打开、迁移事务失败回滚与旧程序拒绝新库。核对原任务、外键、部分唯一索引、Docker 卷触发器。验证旧 M7 冻结态重启持久性、日志断档与索引核对。 |
+| `AR-11` | `SYS-08`, `SYS-09`, `TSK-04` | 覆盖 `schema_version` 6–10 升至 `11`、未知结构拒绝打开、迁移事务失败回滚与旧程序拒绝新库。核对原任务、外键、部分唯一索引、Docker 卷触发器。验证旧 M7 冻结态重启持久性、日志断档与索引核对。 |
 | `SEC-07` | `ART-06`, `WKL-12`, `WKL-13` | 在**无 Python 的 Debian 环境**下分别使用 `root` 与非 `root + sudo -n` 双身份验证。未审批或安全配置摘要变更的脚本拒绝执行。注入路径穿越、绝对路径、符号链接、硬链接、设备/FIFO/套接字、超限归档与解压膨胀，验证打包与管理机取回/解压双重拦截。验证高危环境变量黑名单（`STACKPIER_*`、`LD_*`、`DOCKER_*`、`COMPOSE_*`、`PYTHON*`、`PATH`、`HOME` 等）被拒绝。验证未开启 `container_access` 时不注入 `STACKPIER_COMPOSE_PROJECT` 且不隐式改组。验证导出与打包均在 `run_as` 上下文执行。 |
 | `SEC-08` | `SYS-08`, `SYS-09`, `WKL-13`, `TSK-04` | 验证新增端点鉴权、冻结态写入拦截（`409 backup_legacy_frozen`）、凭据过期与交叉复用、伪造清单、Webhook 跳转与地址变化拦截。确认全部归档、副本及下载均不加密并展示明文风险提示与下载审计。日志、清单、详情、预览、Webhook 和错误响应不得泄露测试凭据或白名单环境变量值。 |
 
@@ -607,8 +607,8 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 #### 放行证据
 
 - **隔离自动化**：临时库、固定时钟、可控 SSH 对端与本地通知接收器，覆盖三步状态机、冻结切换、版本审批、安全拦截、接口封包、鉴权、竞态与内存上界；通过 `bash scripts/check-no-python-runtime.sh` 确认 `backup_remote.py` 已移除。
-- **无 Python Debian 双身份实机**：在确认未安装 Python（或移除/遮蔽 `python3`）的隔离 Debian 环境分别以 **`root`** 和 **非 `root + sudo -n`** 执行完整验收矩阵：多实例编排备份、归档取回入库、入库后远端暂存清理、脚本恢复（含 Compose 临时容器及失败不碰外部卷）、无 `restore.sh` 下载与指定空相对子目录安全解压、超时整树强杀、断线续取不重跑、审批失效重审与旧 M7 只读冻结切换。
-- **发布版同站点**：浏览器完成冻结态横幅与切换确认、模板配置与版本审批、计划编排与启用、手动和定时触发、刷新重连、部分成功、重试、导入、下载、恢复向导（脚本与安全解压双模式）及验证。区分模拟、无 Python Debian 双身份实机、构建与浏览器证据，逐项关联提交和样本，任何必过项未测不能放行。
+- **无 Python Debian root SSH 实机**：在确认未安装 Python（或移除/遮蔽 `python3`）的隔离 Debian 环境以 root SSH 执行完整验收矩阵：多实例编排备份、归档取回入库、入库后远端暂存清理、脚本恢复（含 Compose 临时容器及失败不碰外部卷）、无 `restore.sh` 下载与指定空相对子目录安全解压、超时整树强杀、断线续取不重跑、审批失效重审与旧 M7 只读冻结切换。
+- **发布版同站点**：浏览器完成冻结态横幅与切换确认、模板配置与版本审批、计划编排与启用、手动和定时触发、刷新重连、部分成功、重试、导入、下载、恢复向导（脚本与安全解压双模式）及验证。区分模拟、无 Python Debian root SSH 实机、构建与浏览器证据，逐项关联提交和样本，任何必过项未测不能放行。
 
 ### 4.7 M8 证书管理
 
@@ -654,7 +654,7 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 | `SEC-12` | `CERT-09`, `CERT-11` | **信任与路径。** 未登记指纹、连接主机换钥、端点或根目录变化时不传私钥。覆盖非授权目录、链接替换、挂载点、异常权限、重复目录别名、sudo 不可用，核对哨兵文件和目录外内容未改变。 |
 | `SEC-13` | `CERT-10`, `CERT-11` | **保密与范围。** 用可识别的合成密钥检查响应、数据库新增记录、任务输出、进程参数、日志、浏览器及 Webhook，无私钥或凭据。隔离目标上对照服务进程、配置与工作负载任务，确认无绑定、重启、重载、探测站点或启动任意命令。既有 Compose 挂载拒绝用例仍通过。 |
 
-**证据要求。** 使用隔离管理实例、合成证书和模拟 CA、DNS、通知端点。获授权的两台 Linux 目标机分别覆盖 root 和非 root 加免密 sudo，使用独立根目录；双机同步、断线恢复、权限及文件切换须有真实 SSH 证据。并发顺序和其他故障可用确定性夹具补齐。记录提交、环境、命令、逐项期望与实测、脱敏任务 ID、文件比对结果及清理范围。不得使用生产私钥或触发真实续签。沿用[测试指南](../testing.md)的后端、竞态、打包和 Web 验证，复验 M8 发布、删除与恢复，服务器删除、任务调度和更新空闲门禁。任一子项未测、失败或缺证据均不放行。
+**证据要求。** 使用隔离管理实例、合成证书和模拟 CA、DNS、通知端点。获授权的两台 Linux 目标机覆盖 root SSH 和普通账号拒绝，使用独立根目录；双机同步、断线恢复、权限及文件切换须有真实 SSH 证据。并发顺序和其他故障可用确定性夹具补齐。记录提交、环境、命令、逐项期望与实测、脱敏任务 ID、文件比对结果及清理范围。不得使用生产私钥或触发真实续签。沿用[测试指南](../testing.md)的后端、竞态、打包和 Web 验证，复验 M8 发布、删除与恢复，服务器删除、任务调度和更新空闲门禁。任一子项未测、失败或缺证据均不放行。
 
 ---
 

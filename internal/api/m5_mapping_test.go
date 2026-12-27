@@ -1017,10 +1017,10 @@ func TestM5_SEC05_WorkloadDataMappingsValidationAndStrictJSON(t *testing.T) {
 
 func TestM5_AT15_DeploySyncStagesTaskDTOAndSecretRedaction(t *testing.T) {
 	env := setupM5APIEnv(t)
-	srv := env.createServer(t, "m5-at15", "192.0.2.54", "ops", true)
-	env.host.configureServer(srv.ID, m4ServerConfig{systemdNonRootSudo: true})
+	srv := env.createServer(t, "m5-at15", "192.0.2.54", "root", false)
+	env.host.configureServer(srv.ID, m4ServerConfig{systemdNonRootSudo: false})
 	env.host.m5Mu.Lock()
-	env.host.nonRootSudo[srv.ID] = true
+	env.host.nonRootSudo[srv.ID] = false
 	env.host.m5Mu.Unlock()
 	env.probeServerOK(t, srv.ID)
 
@@ -1085,7 +1085,7 @@ func TestM5_AT15_DeploySyncStagesTaskDTOAndSecretRedaction(t *testing.T) {
 		t.Fatalf("expected at least 2 apply commands, got %d", len(applyCmds))
 	}
 	for _, cmd := range applyCmds {
-		if !strings.Contains(cmd, "sudo -n ") || !strings.Contains(cmd, `RUN_USER='\''appuser'\''`) {
+		if strings.Contains(cmd, "sudo -n ") || !strings.Contains(cmd, `RUN_USER='\''appuser'\''`) {
 			t.Fatalf("apply command missing sudo -n or run_user: %s", cmd)
 		}
 	}

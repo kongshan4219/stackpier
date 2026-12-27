@@ -1050,10 +1050,10 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	env := setupM4APIEnv(t)
 
 	// 1. Create non-root server with use_sudo=true and no direct docker socket permission.
-	srv := env.createServer(t, "compose-sudo-host", "10.10.11.1", "deploy", true)
-	env.host.configureServer(srv.ID, m4ServerConfig{dockerMode: "nonroot_sudo_required"})
+	srv := env.createServer(t, "compose-sudo-host", "10.10.11.1", "root", false)
+	env.host.configureServer(srv.ID, m4ServerConfig{dockerMode: "root"})
 	probed := env.probeServerOK(t, srv.ID)
-	if probed.Status != server.StatusOnline || !probed.Capabilities.DockerCompose || !probed.Capabilities.Sudo {
+	if probed.Status != server.StatusOnline || !probed.Capabilities.DockerCompose {
 		t.Fatalf("probed server = {status:%q caps:%+v}, want online with docker_compose+sudo", probed.Status, probed.Capabilities)
 	}
 
@@ -1136,11 +1136,11 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	}
 
 	composeFile, ok := env.host.installedFile(srv.ID, "/opt/stackpier/workloads/web/compose.yaml")
-	if !ok || composeFile.Mode != "0644" || !composeFile.UsedSudo || composeFile.Content != composeV1 {
+	if !ok || composeFile.Mode != "0644" || composeFile.UsedSudo || composeFile.Content != composeV1 {
 		t.Fatalf("installed compose.yaml = {ok:%t mode:%q sudo:%t content:%q}", ok, composeFile.Mode, composeFile.UsedSudo, composeFile.Content)
 	}
 	envFile, ok := env.host.installedFile(srv.ID, "/opt/stackpier/workloads/web/.env")
-	if !ok || envFile.Mode != "0600" || !envFile.UsedSudo {
+	if !ok || envFile.Mode != "0600" || envFile.UsedSudo {
 		t.Fatalf("installed .env = {ok:%t mode:%q sudo:%t}", ok, envFile.Mode, envFile.UsedSudo)
 	}
 	wantEnvLine1 := "API_SECRET='" + envV1Dollar + "'"
@@ -1154,8 +1154,8 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	for _, cmd := range deployCmds {
 		assertNoSecrets(t, "remote deploy command", cmd, envV1Dollar, envV1Quoted)
 		if strings.Contains(cmd, "docker compose") && !strings.Contains(cmd, "probe_client DIRECT") {
-			if !strings.Contains(cmd, "sudo -n ") {
-				t.Fatalf("expected sudo -n escalation on compose command: %s", cmd)
+			if strings.Contains(cmd, "sudo -n ") {
+				t.Fatalf("unexpected sudo -n escalation on compose command: %s", cmd)
 			}
 			if !strings.Contains(cmd, "-p 'stackpier-web'") {
 				t.Fatalf("compose command missing managed project -p 'stackpier-web': %s", cmd)
@@ -1271,7 +1271,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	}
 	var sawStop, sawStart, sawRestart bool
 	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.HasPrefix(cmd, "sudo -n env ") && strings.Contains(cmd, "-p 'stackpier-web'") {
+		if strings.HasPrefix(cmd, "env ") && strings.Contains(cmd, "-p 'stackpier-web'") {
 			if strings.HasSuffix(cmd, " stop") {
 				sawStop = true
 			}
@@ -1337,7 +1337,7 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 	assertNoSecrets(t, "compose logs", logContent, envV1Dollar, envV1Quoted, envV2Dollar, envV2Clean, m4TestSSHSecret, m4TestSSHPassphrase, m4TestMasterKey)
 	var sawLogsCmd bool
 	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/engine.sock' docker compose -p 'stackpier-web' logs --tail 150 --no-color") {
+		if strings.Contains(cmd, "env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/engine.sock' docker compose -p 'stackpier-web' logs --tail 150 --no-color") {
 			sawLogsCmd = true
 		}
 	}
@@ -1365,12 +1365,12 @@ func TestAT11_DockerComposeLifecycle(t *testing.T) {
 				t.Fatalf("remove %s attempted volume deletion: %s", slug, cmd)
 			}
 			if strings.Contains(cmd, "docker compose") && strings.Contains(cmd, " down") {
-				if !strings.HasPrefix(cmd, "sudo -n env ") || !strings.Contains(cmd, "-p 'stackpier-"+slug+"'") || !strings.HasSuffix(cmd, " down --remove-orphans") {
+				if !strings.HasPrefix(cmd, "env ") || !strings.Contains(cmd, "-p 'stackpier-"+slug+"'") || !strings.HasSuffix(cmd, " down --remove-orphans") {
 					t.Fatalf("unexpected compose down for %s: %s", slug, cmd)
 				}
 				down = true
 			}
-			if strings.Contains(cmd, "sudo -n rm -rf -- '/opt/stackpier/workloads/"+slug+"'") {
+			if strings.Contains(cmd, "rm -rf -- '/opt/stackpier/workloads/"+slug+"'") {
 				removedDir = true
 			}
 		}
@@ -1552,10 +1552,10 @@ func assertM4Calendars(t *testing.T, content string, commands []string, want ...
 func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 	env := setupM4APIEnv(t)
 
-	srv := env.createServer(t, "timer-host", "10.10.12.1", "ops", true)
+	srv := env.createServer(t, "timer-host", "10.10.12.1", "root", false)
 	env.host.configureServer(srv.ID, m4ServerConfig{
 		dockerMode:         "root",
-		systemdNonRootSudo: true,
+		systemdNonRootSudo: false,
 	})
 	env.host.mu.Lock()
 	env.host.invalidCalendars["not-a-valid-calendar"] = true
@@ -1733,7 +1733,7 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 		if strings.Contains(cmd, "mkdir -m 0700") && strings.Contains(cmd, "/tmp/stackpier-stage-") {
 			idxStage = i
 		}
-		if strings.Contains(cmd, "sudo -n systemctl enable --now -- 'stackpier-backup.timer'") {
+		if strings.Contains(cmd, "systemctl enable --now -- 'stackpier-backup.timer'") {
 			sawEnableNow = true
 		}
 	}
@@ -1855,7 +1855,7 @@ func TestAT12_SystemdTimerLifecycle(t *testing.T) {
 	}
 	var sawTriggerServiceStart, sawTriggerTimerShow bool
 	for _, cmd := range env.host.commandsFor(srv.ID) {
-		if strings.Contains(cmd, "sudo -n systemctl start -- 'stackpier-backup.service'") {
+		if strings.Contains(cmd, "systemctl start -- 'stackpier-backup.service'") {
 			sawTriggerServiceStart = true
 		}
 		if strings.Contains(cmd, "systemctl show -p LoadState -p ActiveState -p SubState -- 'stackpier-backup.timer'") {

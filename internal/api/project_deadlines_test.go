@@ -107,7 +107,7 @@ func (h *deadlineHost) Upload(ctx context.Context, _ remote.Target, remotePath s
 
 func TestM6ProjectDeadlines(t *testing.T) {
 	for _, tc := range []struct {
-		name, kind, desired             string
+		name, kind, desired                  string
 		deploy, wait, transfer, limit, extra int
 	}{
 		{"near default deadline", "docker_compose", "running", 0, 0, 1790, 1800, 120},

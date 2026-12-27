@@ -153,12 +153,12 @@ func TestBoundVolumeDelete(t *testing.T) {
 }
 
 func TestBoundVolumeDeleteSudoAndLostSSHReceipt(t *testing.T) {
-	probe := "UID=1000\nCAP_SUDO=true\n" + strings.ReplaceAll(strings.TrimPrefix(inventoryProbe, "UID=0\n"), "DIRECT_", "SUDO_")
+	probe := inventoryProbe
 	ref := inventoryRef()
-	ref.Target.UseSudo = true
+	ref.Target.UseSudo = false
 	duplex := &boundPipeFake{Executor: volumeProbeExec(t, probe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, `[]`), wireReply(200, `{"Name":"abc123"}`), wireReply(204, "")}, transportErr: errors.New("PRIVATE")}
 	state, err := NewDockerComposeDriver(duplex, nil).DeleteVolume(t.Context(), ref, "abc123")
-	if state != "unknown" || err == nil || !slices.Equal(duplex.cmds, []string{"LC_ALL=C sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123", "DELETE /v1.41/volumes/abc123"}) {
+	if state != "unknown" || err == nil || !slices.Equal(duplex.cmds, []string{"LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123", "DELETE /v1.41/volumes/abc123"}) {
 		t.Fatalf("state=%s err=%v commands=%q requests=%q", state, err, duplex.cmds, duplex.requests)
 	}
 	assertInventorySafeError(t, err)

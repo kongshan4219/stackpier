@@ -74,8 +74,8 @@ func sampleBackupFixture() (WorkloadRef, BackupExportRequest) {
 		WorkloadDir: "/opt/stackpier/workloads/demo",
 		Target: remote.Target{
 			ServerID:           "srv-1",
-			Username:           "deploy",
-			UseSudo:            true,
+			Username:           "root",
+			UseSudo:            false,
 			HostKeyFingerprint: "fp-1",
 		},
 	}
@@ -127,7 +127,9 @@ func TestBackupExportRequestValidate(t *testing.T) {
 		{"env_docker_host", func(_ *WorkloadRef, req *BackupExportRequest) { req.Env = map[string]string{"DOCKER_HOST": "tcp://x"} }},
 		{"env_path", func(_ *WorkloadRef, req *BackupExportRequest) { req.Env = map[string]string{"PATH": "/tmp"} }},
 		{"env_bash_env", func(_ *WorkloadRef, req *BackupExportRequest) { req.Env = map[string]string{"BASH_ENV": "/tmp/x"} }},
-		{"env_node_options", func(_ *WorkloadRef, req *BackupExportRequest) { req.Env = map[string]string{"NODE_OPTIONS": "--require x"} }},
+		{"env_node_options", func(_ *WorkloadRef, req *BackupExportRequest) {
+			req.Env = map[string]string{"NODE_OPTIONS": "--require x"}
+		}},
 		{"env_newline", func(_ *WorkloadRef, req *BackupExportRequest) { req.Env = map[string]string{"DB_HOST": "a\nb"} }},
 	}
 	for _, tc := range cases {
@@ -254,6 +256,12 @@ func TestStartBackupExportUsesSystemdRunNoPythonAndDualIdentity(t *testing.T) {
 			drv := NewSystemdDriver(fake, nil)
 
 			res, err := drv.StartBackupExport(context.Background(), ref, req)
+			if tc.useSudo {
+				if err == nil || len(fake.allCmds()) != 0 {
+					t.Fatal("non-root backup must fail before remote work")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("StartBackupExport failed: %v", err)
 			}

@@ -28,9 +28,8 @@ func (d *remoteDriver) projectComposeGo(ctx context.Context, ref WorkloadRef, c 
 		return Site{}, validationError("slug", "invalid_slug", "工作负载标识无效")
 	}
 	r := &systemdProjectRunner{
-		d:        d,
-		target:   ref.Target,
-		needSudo: ref.Target.UseSudo && ref.Target.Username != "root",
+		d:      d,
+		target: ref.Target,
 	}
 	res, transportErr := r.composeReply(ctx, ref.ManagedRoot, ns.WorkloadDir, ns.Slug, c)
 	if transportErr != nil {

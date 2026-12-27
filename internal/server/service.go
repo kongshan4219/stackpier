@@ -129,9 +129,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Server, error) {
 		return Server{}, err
 	}
 
-	useSudo := false
-	if in.UseSudo != nil {
-		useSudo = *in.UseSudo
+	if in.UseSudo != nil && *in.UseSudo {
+		return Server{}, validationError("use_sudo", "root_required", "sudo escalation is no longer supported")
 	}
 
 	monitorEnabled := true
@@ -158,7 +157,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Server, error) {
 		SSHSecret:          in.SSHSecret,
 		SSHPassphrase:      in.SSHPassphrase,
 		HostKeyFingerprint: "",
-		UseSudo:            useSudo,
 		ManagedRoot:        managedRoot,
 		MonitorEnabled:     monitorEnabled,
 		MonitorIntervalSec: monitorIntervalSec,
@@ -295,9 +293,10 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 			}
 			next.SSHPassphrase = *in.SSHPassphrase
 		}
-		if in.UseSudo != nil {
-			next.UseSudo = *in.UseSudo
+		if in.UseSudo != nil && *in.UseSudo {
+			return Server{}, false, validationError("use_sudo", "root_required", "sudo escalation is no longer supported")
 		}
+		next.UseSudo = false
 		if in.ManagedRoot != nil {
 			managedRoot, err := ValidateManagedRoot(*in.ManagedRoot)
 			if err != nil {
@@ -315,6 +314,45 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 			next.MonitorIntervalSec = *in.MonitorIntervalSec
 		}
 
+		if existing.Username != "root" {
+			// The old login and its credentials remain untouched until a new root
+			// credential has actually authenticated on the very same endpoint.
+			if next.Username != "root" || in.SSHSecret == nil || strings.TrimSpace(*in.SSHSecret) == "" {
+				return Server{}, false, validationError("username", "root_required", "请在原服务器记录中填写 root 凭据")
+			}
+			if next.Host != existing.Host || next.Port != existing.Port || next.ManagedRoot != existing.ManagedRoot {
+				return Server{}, false, validationError("host", "root_migration_endpoint", "迁移 root 连接时不得同时修改端点或受管目录")
+			}
+			if s.exec == nil {
+				return Server{}, false, remote.RootRequired()
+			}
+			verifyCtx, cancel := context.WithTimeout(ctx, time.Duration(s.probeTimeoutSec)*time.Second)
+			defer cancel()
+			if in.SSHPassphrase == nil {
+				next.SSHPassphrase = ""
+			}
+			t := remote.Target{ServerID: "root-migration-" + uuid.NewString(), Host: next.Host, Port: next.Port, Username: "root", AuthType: next.AuthType,
+				Secret: next.SSHSecret, Passphrase: next.SSHPassphrase, HostKeyFingerprint: existing.HostKeyFingerprint}
+			learned := ""
+			if existing.HostKeyFingerprint == "" {
+				t.OnHostKeyLearned = func(_ context.Context, fp string) error { learned = fp; return nil }
+			}
+			res, e := s.exec.Exec(verifyCtx, t, "LC_ALL=C id -u")
+			s.invalidateConnection(t.ServerID)
+			if e != nil {
+				appErr, _ := s.mapRemoteError(verifyCtx, e, next, "root-migration", s.probeTimeoutSec)
+				return Server{}, false, appErr
+			}
+			if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "0" {
+				return Server{}, false, remote.RootRequired()
+			}
+			if existing.HostKeyFingerprint == "" {
+				if learned == "" {
+					return Server{}, false, apperr.New(http.StatusConflict, apperr.CodeSSHHostKeyMismatch, "未确认 root SSH 主机指纹", nil)
+				}
+				next.HostKeyFingerprint = learned
+			}
+		}
 		next.UpdatedAt = clock.FormatRFC3339(clock.Now())
 		endpointChanged = changed
 		connectionChanged = connChanged
@@ -427,6 +465,10 @@ func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server,
 		return Server{}, err
 	}
 
+	if srv.Username != "root" || srv.UseSudo {
+		return Server{}, remote.RootRequired()
+	}
+
 	observation := func(reason string) offlineObservation {
 		return offlineObservation{id: srv.ID, host: srv.Host, port: srv.Port, generation: srv.observationGeneration, reason: reason, at: clock.FormatRFC3339(clock.Now())}
 	}
@@ -456,6 +498,11 @@ func (s *Service) probe(ctx context.Context, id string, timeoutSec int) (Server,
 		}
 
 		appErr, lastErr := s.mapRemoteError(ctx, err, srv, "probe", timeoutSec)
+		details, _ := appErr.Details.(map[string]any)
+		if appErr.Code == apperr.CodeRemotePermissionDenied && details["reason"] == "root_required" {
+			_ = s.repo.markProbeOffline(ctx, observation("root_required"))
+			return Server{}, appErr
+		}
 		markErr := s.repo.markProbeOffline(ctx, observation(lastErr))
 		if markErr != nil && ctx.Err() == nil {
 			if errors.Is(markErr, ErrEndpointChanged) {
@@ -649,6 +696,9 @@ func (s *Service) TrustHostKey(ctx context.Context, id string, confirmChange boo
 	}
 	if err != nil {
 		return Server{}, err
+	}
+	if srv.Username != "root" || srv.UseSudo {
+		return Server{}, remote.RootRequired()
 	}
 	if targetIDs, err := certificateSyncTargetIDs(ctx, s.repo.db, id); err != nil {
 		return Server{}, err

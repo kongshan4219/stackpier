@@ -148,6 +148,9 @@ func targetDirectory(managedRoot, dirName string) (string, error) {
 }
 
 func buildIdentity(srv server.Server, dirName string) (IdentitySnapshot, error) {
+	if srv.Username != "root" || srv.UseSudo {
+		return IdentitySnapshot{}, remote.RootRequired()
+	}
 	dir, err := targetDirectory(srv.ManagedRoot, dirName)
 	if err != nil {
 		return IdentitySnapshot{}, err

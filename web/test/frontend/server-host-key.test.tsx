@@ -6,10 +6,10 @@ import type { Server } from "../../src/types";
 import { deferred, mockApi } from "./component-api";
 
 const server: Server = {
-  id: "edge", name: "边缘节点", host: "edge.test", port: 22, username: "ops", auth_type: "password",
-  use_sudo: false, managed_root: "/srv/stackpier", monitor_enabled: false, monitor_interval_sec: 30,
+  id: "edge", name: "边缘节点", host: "edge.test", port: 22, username: "root", auth_type: "password",
+  managed_root: "/srv/stackpier", monitor_enabled: false, monitor_interval_sec: 30,
   status: "offline", last_error: "", last_seen_at: null, host_key_fingerprint: "SHA256:old",
-  os_info: "", arch: "", cpu_cores: 0, memory_total_bytes: 0, capabilities: { sudo: false, systemd: false, docker_compose: false },
+  os_info: "", arch: "", cpu_cores: 0, memory_total_bytes: 0, capabilities: { systemd: false, docker_compose: false },
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
 };
 const mismatch = new ApiError(409, "SSH_HOSTKEY_MISMATCH", "SSH host key mismatch", {

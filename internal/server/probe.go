@@ -17,12 +17,9 @@ type ProbeInfo struct {
 
 // BuildProbeCommand constructs the single-shot non-interactive POSIX shell probe script
 // specified in docs/spec/remote-runtime-spec.md §1.2. Each check independently falls back
-// so missing sudo or docker compose never aborts the overall probe command.
-func BuildProbeCommand(useSudo bool) string {
+// so missing docker compose never aborts the overall probe command.
+func BuildProbeCommand(_ bool) string {
 	dockerCheck := `if docker compose version >/dev/null 2>&1; then cap_compose=true; fi`
-	if useSudo {
-		dockerCheck = `if docker compose version >/dev/null 2>&1 || sudo -n docker compose version >/dev/null 2>&1; then cap_compose=true; fi`
-	}
 
 	return strings.Join([]string{
 		`os_name=""`,
@@ -32,13 +29,11 @@ func BuildProbeCommand(useSudo bool) string {
 		`cpu_cores=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 0)`,
 		`mem_bytes=$(awk '/^MemTotal:/ {printf "%.0f", $2 * 1024; exit}' /proc/meminfo 2>/dev/null || echo 0)`,
 		`if [ -z "$mem_bytes" ]; then mem_bytes=0; fi`,
-		`cap_sudo=false`,
-		`if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] || sudo -n true >/dev/null 2>&1; then cap_sudo=true; fi`,
 		`cap_systemd=false`,
 		`if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then cap_systemd=true; fi`,
 		`cap_compose=false`,
 		dockerCheck,
-		`printf 'OS_PRETTY_NAME=%s\nARCH=%s\nCPU_CORES=%s\nMEM_TOTAL_BYTES=%s\nCAP_SUDO=%s\nCAP_SYSTEMD=%s\nCAP_DOCKER_COMPOSE=%s\n' "$os_name" "$arch" "$cpu_cores" "$mem_bytes" "$cap_sudo" "$cap_systemd" "$cap_compose"`,
+		`printf 'OS_PRETTY_NAME=%s\nARCH=%s\nCPU_CORES=%s\nMEM_TOTAL_BYTES=%s\nCAP_SYSTEMD=%s\nCAP_DOCKER_COMPOSE=%s\n' "$os_name" "$arch" "$cpu_cores" "$mem_bytes" "$cap_systemd" "$cap_compose"`,
 	}, "\n")
 }
 
@@ -81,9 +76,6 @@ func ParseProbeOutput(stdout string) (ProbeInfo, error) {
 			if n, err := strconv.ParseInt(val, 10, 64); err == nil && n >= 0 {
 				info.MemoryTotalBytes = n
 			}
-		case "CAP_SUDO":
-			seenAny = true
-			info.Capabilities.Sudo = strings.EqualFold(val, "true")
 		case "CAP_SYSTEMD":
 			seenAny = true
 			info.Capabilities.Systemd = strings.EqualFold(val, "true")

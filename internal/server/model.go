@@ -9,9 +9,10 @@ import (
 
 // Server connection status enum values defined in docs/spec/data-model-spec.md §4.1.
 const (
-	StatusUnknown = "unknown"
-	StatusOnline  = "online"
-	StatusOffline = "offline"
+	StatusUnknown      = "unknown"
+	StatusOnline       = "online"
+	StatusOffline      = "offline"
+	StatusRootRequired = "root_required"
 )
 
 // Default and boundary configuration constants for server records.
@@ -27,7 +28,6 @@ const (
 
 // Capabilities records the remote host feature flags discovered during Probe.
 type Capabilities struct {
-	Sudo          bool `json:"sudo"`
 	Systemd       bool `json:"systemd"`
 	DockerCompose bool `json:"docker_compose"`
 }
@@ -47,7 +47,7 @@ type Server struct {
 	SSHSecret             string       `json:"-"`
 	SSHPassphrase         string       `json:"-"`
 	HostKeyFingerprint    string       `json:"host_key_fingerprint"`
-	UseSudo               bool         `json:"use_sudo"`
+	UseSudo               bool         `json:"-"`
 	ManagedRoot           string       `json:"managed_root"`
 	MonitorEnabled        bool         `json:"monitor_enabled"`
 	MonitorIntervalSec    int          `json:"monitor_interval_sec"`

@@ -92,7 +92,6 @@ type stagedTargetPlan struct {
 type syncPrivilege struct {
 	loginUID  int
 	loginUser string
-	needSudo  bool
 }
 
 // SyncDataMappings executes the two-phase data mapping synchronization contract defined
@@ -247,7 +246,6 @@ func (d *remoteDriver) CheckWorkloadDirEmpty(
 		return err
 	}
 
-	needSudo := target.UseSudo && target.Username != "root"
 	// Never pipe find into sort in POSIX sh (which hides find's non-zero exit code);
 	// verify ancestor traversal first so EACCES cannot make [ ! -e "$wd" ] look absent.
 	script := `set -eu
@@ -299,7 +297,7 @@ if [ -z "$list" ]; then
 fi
 printf '%s\n' "$list"
 `
-	cmd := cLocaleCompoundCmd(sudoPrefix(needSudo) + "sh -c " + ShellQuote(script) + " sh " + ShellQuote(ns.WorkloadDir))
+	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script) + " sh " + ShellQuote(ns.WorkloadDir))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return mappingRemoteError(err)
@@ -307,7 +305,7 @@ printf '%s\n' "$list"
 	if res.ExitCode != 0 {
 		combined := res.Stderr + "\n" + res.Stdout
 		if isHostPermissionDeniedOutput(combined) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking workload directory residuals")
+			return permissionDeniedError("root", "remote permission denied while checking workload directory residuals")
 		}
 		return commandFailedError("check workload directory empty", res.ExitCode, "")
 	}
@@ -563,6 +561,9 @@ func (d *remoteDriver) probeSyncPrivilege(ctx context.Context, target remote.Tar
 }
 
 func (d *remoteDriver) probeSyncPrivilegeWithOptions(ctx context.Context, target remote.Target, runUser string, checkTmp bool) (syncPrivilege, error) {
+	if err := remote.RequireRootSSH(target); err != nil {
+		return syncPrivilege{}, err
+	}
 	script := "set -eu\n# STACKPIER_SYNC_PROBE\n"
 	if checkTmp {
 		script += `[ ! -L /tmp ] && [ -d /tmp ] && [ -k /tmp ] || { printf 'STACKPIER_STAGE1_ERR|unsafe_tmp|/tmp\n'; exit 1; }
@@ -571,29 +572,13 @@ tmp_uid=$(stat -c %u -- /tmp) || { printf 'STACKPIER_STAGE1_ERR|stat_failed|/tmp
 `
 	}
 	script += "printf 'UID=%s\\nUSER=%s\\n' \"$(id -u)\" \"$(id -un)\"\n"
-	if target.UseSudo {
-		script += `if [ "$(id -u)" != 0 ]; then
-  if sudo -n true 2>/dev/null; then
-    printf 'SUDO_OK=true\n'
-  else
-    printf 'SUDO_OK=false\n'
-  fi
-else
-  printf 'SUDO_OK=true\n'
-fi
-`
-	} else {
-		script += `printf 'SUDO_OK=false\n'
-`
-	}
-
 	res, err := d.exec.Exec(ctx, target, cLocaleCompoundCmd("sh -c "+ShellQuote(script)))
 	if err != nil {
 		return syncPrivilege{}, mappingRemoteError(err)
 	}
 	if res.ExitCode != 0 {
 		if isHostPermissionDeniedOutput(res.Stderr) {
-			return syncPrivilege{}, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while probing sync privileges")
+			return syncPrivilege{}, permissionDeniedError("root", "remote permission denied while probing sync privileges")
 		}
 		if checkTmp {
 			if appErr := parseStage1RemoteError(res.Stdout, "", "", "", nil); appErr != nil {
@@ -602,13 +587,12 @@ fi
 		}
 		combined := res.Stderr + "\n" + res.Stdout
 		if isHostPermissionDeniedOutput(combined) {
-			return syncPrivilege{}, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while probing sync privileges")
+			return syncPrivilege{}, permissionDeniedError("root", "remote permission denied while probing sync privileges")
 		}
 		return syncPrivilege{}, commandFailedError("probe remote sync privileges", res.ExitCode, "")
 	}
 
 	priv := syncPrivilege{loginUID: -1}
-	sudoOK := false
 	for _, rawLine := range strings.Split(res.Stdout, "\n") {
 		line := strings.TrimSuffix(rawLine, "\r")
 		k, v, ok := strings.Cut(line, "=")
@@ -622,27 +606,14 @@ fi
 			}
 		case "USER":
 			priv.loginUser = strings.TrimSpace(v)
-		case "SUDO_OK":
-			sudoOK = strings.TrimSpace(v) == "true"
 		}
 	}
 	if priv.loginUID < 0 {
 		return syncPrivilege{}, commandFailedError("probe remote sync privileges", 1, "")
 	}
 
-	if priv.loginUID == 0 {
-		priv.needSudo = false
-		return priv, nil
-	}
-	if target.UseSudo {
-		if !sudoOK {
-			return syncPrivilege{}, permissionDeniedError("root_or_passwordless_sudo", "passwordless sudo (-n) is required for data mapping sync")
-		}
-		priv.needSudo = true
-		return priv, nil
-	}
-	if runUser != "" && runUser != priv.loginUser {
-		return syncPrivilege{}, permissionDeniedError("root_or_passwordless_sudo", "changing data mapping ownership to run_user requires root or passwordless sudo")
+	if priv.loginUID != 0 {
+		return syncPrivilege{}, remote.RootRequired()
 	}
 	return priv, nil
 }
@@ -676,7 +647,7 @@ func (d *remoteDriver) createMappingStageDir(ctx context.Context, target remote.
 func (d *remoteDriver) uploadMappingFile(ctx context.Context, target remote.Target, remotePath string, src io.Reader) error {
 	if err := d.uploader.Upload(ctx, target, remotePath, src); err != nil {
 		if isHostPermissionDeniedOutput(err.Error()) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while uploading staged mapping data")
+			return permissionDeniedError("root", "remote permission denied while uploading staged mapping data")
 		}
 		return mappingRemoteError(err)
 	}
@@ -920,21 +891,21 @@ fi
 	}
 	script.WriteString("printf 'STACKPIER_STAGE1_OK\\n'\n")
 
-	cmd := cLocaleCompoundCmd(sudoPrefix(priv.needSudo) + "sh -c " + ShellQuote(script.String()))
+	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script.String()))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return mappingRemoteError(err)
 	}
 	if res.ExitCode != 0 {
 		if isHostPermissionDeniedOutput(res.Stderr) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied during data mapping verification")
+			return permissionDeniedError("root", "remote permission denied during data mapping verification")
 		}
 		if appErr := parseStage1RemoteError(res.Stdout, workloadDir, stageDir, runUser, plans); appErr != nil {
 			return appErr
 		}
 		combined := res.Stderr + "\n" + res.Stdout
 		if isHostPermissionDeniedOutput(combined) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied during data mapping verification")
+			return permissionDeniedError("root", "remote permission denied during data mapping verification")
 		}
 		return commandFailedError("verify remote data mapping targets", res.ExitCode, "")
 	}
@@ -1204,7 +1175,7 @@ chmod "$ROOT_MODE" -- "$DST"
 
 	script.WriteString("printf 'STACKPIER_TARGET_OK\\n'\n")
 
-	cmd := cLocaleCompoundCmd(sudoPrefix(priv.needSudo) + "sh -c " + ShellQuote(script.String()))
+	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script.String()))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return mappingRemoteError(err)
@@ -1212,7 +1183,7 @@ chmod "$ROOT_MODE" -- "$DST"
 	if res.ExitCode != 0 {
 		combined := res.Stderr + "\n" + res.Stdout
 		if isHostPermissionDeniedOutput(combined) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while applying data mapping target")
+			return permissionDeniedError("root", "remote permission denied while applying data mapping target")
 		}
 		return commandFailedError("apply data mapping target "+plan.Item.RemoteAbsPath, res.ExitCode, "")
 	}
@@ -1233,6 +1204,10 @@ func hasExactReceipt(stdout, marker string) bool {
 func mappingRemoteError(err error) error {
 	if err == nil {
 		return nil
+	}
+	var ae *apperr.AppError
+	if errors.As(err, &ae) {
+		return ae
 	}
 	var hostKey *remote.HostKeyMismatchError
 	var auth *remote.AuthError

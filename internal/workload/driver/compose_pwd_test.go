@@ -76,8 +76,8 @@ exec "$@"`)
 			t.Fatal("expected explicit PWD mismatch")
 		}
 	}
-	for _, sudo := range []bool{false, true} {
-		priv := dockerPrivilege{dockerSudo: sudo, engine: ComposeEngine{Endpoint: "unix:///never"}}
+	{
+		priv := dockerPrivilege{engine: ComposeEngine{Endpoint: "unix:///never"}}
 		write("managed.env", "")
 		readValue := func() string {
 			t.Helper()
@@ -111,11 +111,11 @@ exec "$@"`)
 			}
 			d := NewDockerComposeDriver(&stubPreflightExec{fn: run}, localUpload{})
 			model := file("resolved.json")
-			_, err = d.effectiveConfig(t.Context(), remote.Target{}, priv, ns, model)
+			_, err = d.effectiveConfig(t.Context(), remote.Target{Username: "root"}, priv, ns, model)
 			checkMismatch(err)
 			if value != "" {
 				// File-reference interpolation also runs config before effectiveConfig.
-				_, err = d.prepareCandidate(t.Context(), remote.Target{}, priv, ns, `services: {web: {image: scratch, env_file: "${PWD}"}}`)
+				_, err = d.prepareCandidate(t.Context(), remote.Target{Username: "root"}, priv, ns, `services: {web: {image: scratch, env_file: "${PWD}"}}`)
 				checkMismatch(err)
 			}
 			if _, err := os.Stat(model); !os.IsNotExist(err) {
@@ -126,7 +126,7 @@ exec "$@"`)
 			}
 		}
 	}
-	if _, err := os.Stat(file("sudo-called")); err != nil {
-		t.Fatal("sudo path not exercised")
+	if _, err := os.Stat(file("sudo-called")); !os.IsNotExist(err) {
+		t.Fatal("unexpected sudo path")
 	}
 }

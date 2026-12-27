@@ -51,7 +51,7 @@ export function Icon({ name, size = 18 }: { name: string; size?: number }) {
 }
 
 const states: Record<string, [label: string, tone: string]> = {
-  online: ["在线", "green"], offline: ["离线", "red"], unknown: ["待探测", "neutral"],
+  root_required: ["需要迁移至 root SSH", "amber"], online: ["在线", "green"], offline: ["离线", "red"], unknown: ["待探测", "neutral"],
   running: ["运行中", "green"], stopped: ["已停止", "neutral"], failed: ["失败", "red"],
   enabled: ["已启用", "green"], disabled: ["已停用", "neutral"],
   deploying: ["部署中", "blue"], removing: ["卸载中", "blue"],

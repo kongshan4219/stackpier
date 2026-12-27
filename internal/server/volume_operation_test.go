@@ -55,7 +55,7 @@ func newVolumeOperations(t *testing.T, exec remote.Executor) volumeOperations {
 	}
 	repo := server.NewRepository(db)
 	svc := server.NewService(repo, exec, 30, 10, nil)
-	s, err := svc.Create(t.Context(), server.CreateInput{Name: "s", Host: "old.example", Username: "user", AuthType: "password", SSHSecret: "test"})
+	s, err := svc.Create(t.Context(), server.CreateInput{Name: "s", Host: "old.example", Username: "root", AuthType: "password", SSHSecret: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}

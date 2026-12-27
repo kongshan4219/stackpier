@@ -173,7 +173,7 @@ func (d *SystemdDriver) DeploySystemdTimer(ctx context.Context, req DeploySystem
 
 	if !hasScript {
 		writeOutputLine(req.Output, "[deploy] cleaning up stale run.sh if present")
-		rmScriptCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -f -- %s", ShellQuote(runScriptPath)))
+		rmScriptCmd := cLocaleCmd(fmt.Sprintf("rm -f -- %s", ShellQuote(runScriptPath)))
 		if err := d.runAction(ctx, req.Target, rmScriptCmd, "remove stale run.sh", req.Output); err != nil {
 			return DeployResult{}, err
 		}
@@ -212,7 +212,7 @@ func (d *SystemdDriver) controlTimerUnit(ctx context.Context, req ControlRequest
 	if err := d.checkManagedTimer(ctx, req.Target, needSudo, tns, true, nil, true); err != nil {
 		return "", err
 	}
-	cmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl %s -- %s", subcmd, ShellQuote(tns.TimerUnitName)))
+	cmd := cLocaleCmd(fmt.Sprintf("systemctl %s -- %s", subcmd, ShellQuote(tns.TimerUnitName)))
 	if err := d.runAction(ctx, req.Target, cmd, stepName, req.Output); err != nil {
 		return "", err
 	}
@@ -239,7 +239,7 @@ func (d *SystemdDriver) TriggerTimer(ctx context.Context, req ControlRequest) (s
 	if err := d.checkManagedTimer(ctx, req.Target, needSudo, tns, true, nil, true); err != nil {
 		return "", err
 	}
-	cmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl start -- %s", ShellQuote(tns.UnitName)))
+	cmd := cLocaleCmd(fmt.Sprintf("systemctl start -- %s", ShellQuote(tns.UnitName)))
 	if err := d.runAction(ctx, req.Target, cmd, "systemctl start", req.Output); err != nil {
 		return "", err
 	}
@@ -301,7 +301,6 @@ func (d *SystemdDriver) RemoveTimer(ctx context.Context, req ControlRequest) err
 	if err := d.checkPathsMounts(ctx, req.Target, needSudo, tns.WorkloadDir, preDeleteTargets); err != nil {
 		return err
 	}
-	sp := sudoPrefix(needSudo)
 
 	// Step 1: disable --now .timer (tolerate already-absent unit, never swallow permission/transport errors).
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] disabling %s", tns.TimerUnitName))
@@ -317,14 +316,14 @@ func (d *SystemdDriver) RemoveTimer(ctx context.Context, req ControlRequest) err
 
 	// Step 3: remove the validated .timer and .service unit files.
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing unit files %s and %s", tns.TimerUnitPath, tns.UnitPath))
-	rmUnitsCmd := cLocaleCmd(sp + fmt.Sprintf("rm -f -- %s %s", ShellQuote(tns.TimerUnitPath), ShellQuote(tns.UnitPath)))
+	rmUnitsCmd := cLocaleCmd(fmt.Sprintf("rm -f -- %s %s", ShellQuote(tns.TimerUnitPath), ShellQuote(tns.UnitPath)))
 	if err := d.runAction(ctx, req.Target, rmUnitsCmd, "remove unit files", req.Output); err != nil {
 		return err
 	}
 
 	// Step 4: reload systemd daemon.
 	writeOutputLine(req.Output, "[remove] reloading systemd daemon")
-	reloadCmd := cLocaleCmd(sp + "systemctl daemon-reload")
+	reloadCmd := cLocaleCmd("systemctl daemon-reload")
 	if err := d.runAction(ctx, req.Target, reloadCmd, "systemctl daemon-reload", req.Output); err != nil {
 		return err
 	}
@@ -391,8 +390,7 @@ func (d *SystemdDriver) installAndActivateTimerUnits(
 	}
 
 	writeOutputLine(output, "[deploy] reloading systemd daemon")
-	sp := sudoPrefix(needSudo)
-	reloadCmd := cLocaleCmd(sp + "systemctl daemon-reload")
+	reloadCmd := cLocaleCmd("systemctl daemon-reload")
 	if err := d.runAction(ctx, target, reloadCmd, "systemctl daemon-reload", output); err != nil {
 		return "", err
 	}
@@ -405,9 +403,9 @@ func (d *SystemdDriver) installAndActivateTimerUnits(
 	quotedTimer := ShellQuote(tns.TimerUnitName)
 	var stateCmd string
 	if desiredState == DesiredStateEnabled {
-		stateCmd = cLocaleCmd(fmt.Sprintf("%ssystemctl enable --now -- %s", sp, quotedTimer))
+		stateCmd = cLocaleCmd(fmt.Sprintf("%ssystemctl enable --now -- %s", "", quotedTimer))
 	} else {
-		stateCmd = cLocaleCmd(fmt.Sprintf("%ssystemctl disable --now -- %s", sp, quotedTimer))
+		stateCmd = cLocaleCmd(fmt.Sprintf("%ssystemctl disable --now -- %s", "", quotedTimer))
 	}
 	if err := d.runAction(ctx, target, stateCmd, "apply desired_state", output); err != nil {
 		return "", err

@@ -198,7 +198,7 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers", masterKey, `{
 		"name": "bad-root",
 		"host": "192.0.2.10",
-		"username": "ops",
+		"username": "root",
 		"auth_type": "password",
 		"ssh_secret": "pw",
 		"managed_root": "/opt/sp;rm -rf /"
@@ -209,7 +209,7 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers", masterKey, `{
 		"name": "bad-field",
 		"host": "192.0.2.10",
-		"username": "ops",
+		"username": "root",
 		"auth_type": "password",
 		"ssh_secret": "pw",
 		"unexpected_field": true
@@ -230,11 +230,11 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 		"name": "edge-01",
 		"host": "192.0.2.10",
 		"port": 2222,
-		"username": "deploy",
+		"username": "root",
 		"auth_type": "private_key",
 		"ssh_secret": "` + sshSecret + `",
 		"ssh_passphrase": "` + sshPassphrase + `",
-		"use_sudo": true,
+		"use_sudo": false,
 		"managed_root": "/opt/stackpier/"
 	}`
 	rec = doJSONRequest(t, router, http.MethodPost, "/api/v1/servers", masterKey, createBody)
@@ -319,7 +319,6 @@ func TestServerRoutes_FullLifecycleAndSecurityInvariants(t *testing.T) {
 	if singleResp.Data.Status != server.StatusOnline ||
 		singleResp.Data.HostKeyFingerprint != "SHA256:learned-1" ||
 		singleResp.Data.OSInfo != "Ubuntu 24.04 LTS" ||
-		!singleResp.Data.Capabilities.Sudo ||
 		!singleResp.Data.Capabilities.Systemd ||
 		singleResp.Data.Capabilities.DockerCompose {
 		t.Fatalf("unexpected probe response data: %+v", singleResp.Data)
@@ -479,7 +478,7 @@ func TestServerRoutes_RejectsNullJSONPayloadsAndFields(t *testing.T) {
 	rec := doJSONRequest(t, router, http.MethodPost, "/api/v1/servers", masterKey, `{
 		"name": "valid",
 		"host": "192.0.2.30",
-		"username": "ops",
+		"username": "root",
 		"auth_type": "password",
 		"ssh_secret": "pw",
 		"ssh_passphrase": "keep-me"
@@ -502,10 +501,10 @@ func TestServerRoutes_RejectsNullJSONPayloadsAndFields(t *testing.T) {
 		body   string
 	}{
 		{name: "POST top-level null", method: http.MethodPost, path: "/api/v1/servers", body: `null`},
-		{name: "POST null managed_root", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","managed_root":null}`},
-		{name: "POST null port", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","port":null}`},
-		{name: "POST null monitor_interval_sec", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","monitor_interval_sec":null}`},
-		{name: "POST null use_sudo", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"ops","auth_type":"password","ssh_secret":"pw","use_sudo":null}`},
+		{name: "POST null managed_root", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"root","auth_type":"password","ssh_secret":"pw","managed_root":null}`},
+		{name: "POST null port", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"root","auth_type":"password","ssh_secret":"pw","port":null}`},
+		{name: "POST null monitor_interval_sec", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"root","auth_type":"password","ssh_secret":"pw","monitor_interval_sec":null}`},
+		{name: "POST null use_sudo", method: http.MethodPost, path: "/api/v1/servers", body: `{"name":"s","host":"10.0.0.1","username":"root","auth_type":"password","ssh_secret":"pw","use_sudo":null}`},
 		{name: "PATCH top-level null", method: http.MethodPatch, path: "/api/v1/servers/" + srvID, body: `null`},
 		{name: "PATCH null ssh_passphrase", method: http.MethodPatch, path: "/api/v1/servers/" + srvID, body: `{"ssh_passphrase":null}`},
 		{name: "PATCH null managed_root", method: http.MethodPatch, path: "/api/v1/servers/" + srvID, body: `{"managed_root":null}`},
@@ -527,7 +526,7 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 
 	const (
 		masterKey = "e2e-ssh-master-key-0123456789abcdef"
-		sshUser   = "ops"
+		sshUser   = "root"
 		sshPass   = "e2e-real-ssh-password-8821"
 	)
 
@@ -655,6 +654,13 @@ func TestServerRoutes_RealSSHServerHostKeyLifecycle(t *testing.T) {
 							}
 							if req.WantReply {
 								_ = req.Reply(true, nil)
+							}
+							var p struct{ Command string }
+							_ = gossh.Unmarshal(req.Payload, &p)
+							if p.Command == "LC_ALL=C id -u" {
+								_, _ = io.WriteString(ch, "0\n")
+								_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{0}))
+								return
 							}
 							_, _ = io.WriteString(ch, "OS_PRETTY_NAME=Ubuntu 24.04 LTS\nARCH=x86_64\nCPU_CORES=4\nMEM_TOTAL_BYTES=8589934592\nCAP_SUDO=true\nCAP_SYSTEMD=true\nCAP_DOCKER_COMPOSE=true\n")
 							_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{Status: 0}))

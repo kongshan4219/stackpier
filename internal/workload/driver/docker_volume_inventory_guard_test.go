@@ -68,12 +68,12 @@ func TestVolumeInventoryPreservesHostKeyVeto(t *testing.T) {
 // A missing local volume must not trigger a lookup at a newer API version
 // or any DELETE (on a manager the same prefix could identify a cluster volume).
 func TestVolumeInventorySudoLocalInspect(t *testing.T) {
-	probe := "UID=1000\nCAP_SUDO=true\n" + strings.ReplaceAll(strings.TrimPrefix(inventoryProbe, "UID=0\n"), "DIRECT_", "SUDO_")
+	probe := inventoryProbe
 	duplex := &boundPipeFake{Executor: volumeProbeExec(t, probe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, `[]`), wireReply(404, `{"message":"get abc123: no such volume"}`)}}
 	ref := inventoryRef()
-	ref.Target.UseSudo = true
+	ref.Target.UseSudo = false
 	state, err := NewDockerComposeDriver(duplex, nil).DeleteVolume(t.Context(), ref, "abc123")
-	if state != "absent" || err != nil || !slices.Equal(duplex.cmds, []string{"LC_ALL=C sudo -n env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123"}) {
+	if state != "absent" || err != nil || !slices.Equal(duplex.cmds, []string{"LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/test-engine.sock' docker system dial-stdio"}) || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123"}) {
 		t.Fatalf("state=%s err=%v commands=%q requests=%q", state, err, duplex.cmds, duplex.requests)
 	}
 }

@@ -584,7 +584,7 @@ func boolPtr(b bool) *bool { return &b }
 func TestAT37RelationshipsPreviewIdempotencyAndValidation(t *testing.T) {
 	h := newHarness(t)
 	srvA := h.addServer("srv-a", "10.0.0.1", "root", false, "/opt/stackpier", "SHA256:aaa")
-	srvB := h.addServer("srv-b", "10.0.0.2", "ops", true, "/opt/custom-root", "SHA256:bbb")
+	srvB := h.addServer("srv-b", "10.0.0.2", "root", false, "/opt/custom-root", "SHA256:bbb")
 	srvUntrusted := h.addServer("srv-untrusted", "10.0.0.3", "root", false, "/opt/stackpier", "")
 
 	cert1 := h.insertCert("Wildcard", "example.com", []string{"example.com", "*.example.com"})
@@ -728,7 +728,7 @@ func TestAT38AT39PublishPartialFailureRetryZeroUploadAndWebhook(t *testing.T) {
 	}
 
 	srvA := h.addServer("srv-a", "10.0.0.1", "root", false, "/opt/stackpier", "SHA256:aaa")
-	srvB := h.addServer("srv-b", "10.0.0.2", "ops", true, "/opt/stackpier", "SHA256:bbb")
+	srvB := h.addServer("srv-b", "10.0.0.2", "root", false, "/opt/stackpier", "SHA256:bbb")
 	srvC := h.addServer("srv-c", "10.0.0.3", "root", false, "/opt/stackpier", "SHA256:ccc")
 
 	domains := []string{"example.com", "*.example.com"}
@@ -1187,8 +1187,12 @@ func TestAR17AndSEC12ProtectionRestoreFreezeAndConfidentiality(t *testing.T) {
 	} {
 		_, err := h.srvSvc.Patch(t.Context(), srvA.ID, patch)
 		var ae *apperr.AppError
-		if !errors.As(err, &ae) || ae.Status != 409 {
-			t.Fatalf("server patch %s should be blocked with 409, got %v", name, err)
+		want := 409
+		if name == "username" || name == "use_sudo" {
+			want = 400
+		}
+		if !errors.As(err, &ae) || ae.Status != want {
+			t.Fatalf("server patch %s should be blocked with %d, got %v", name, want, err)
 		}
 	}
 	// Rotating ssh_secret on the SAME identity is allowed!

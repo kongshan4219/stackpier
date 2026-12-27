@@ -103,7 +103,7 @@ M0–M5 的迁移脚本与连接标记仅适用于原有数据库。M6 使用独
 | `ssh_secret` | `TEXT NOT NULL` | SSH 密码或私钥 PEM 原文（明文存库，已确认） |
 | `ssh_passphrase` | `TEXT NOT NULL DEFAULT ''` | 私钥口令原文（可选，明文存库，已确认） |
 | `host_key_fingerprint` | `TEXT NOT NULL DEFAULT ''` | SSH 公钥 SHA-256 指纹（空表示尚未首次连接） |
-| `use_sudo` | `INTEGER NOT NULL DEFAULT 0` | 是否以 `sudo -n` 提权（`0`/`1`） |
+| `use_sudo` | `INTEGER NOT NULL DEFAULT 0` | 历史兼容列，不再启用提权；root 记录固定 0 |
 | `managed_root` | `TEXT NOT NULL DEFAULT '/opt/stackpier'` | 目标机受管根目录 |
 | `monitor_enabled` | `INTEGER NOT NULL DEFAULT 1` | 是否参与 7×24 监控采集 |
 | `monitor_interval_sec` | `INTEGER NOT NULL DEFAULT 30` | 单机采集间隔（秒） |
@@ -113,7 +113,7 @@ M0–M5 的迁移脚本与连接标记仅适用于原有数据库。M6 使用独
 | `arch` | `TEXT NOT NULL DEFAULT ''` | CPU 架构（如 `x86_64`、`aarch64`） |
 | `cpu_cores` | `INTEGER NOT NULL DEFAULT 0` | CPU 逻辑核数 |
 | `memory_total_bytes` | `INTEGER NOT NULL DEFAULT 0` | 总内存字节数 |
-| `capabilities_json` | `TEXT NOT NULL DEFAULT '{}'` | `probe` 探测的能力 JSON（`sudo`/`systemd`/`docker_compose`） |
+| `capabilities_json` | `TEXT NOT NULL DEFAULT '{}'` | `probe` 探测的能力 JSON（`systemd`/`docker_compose`） |
 | `last_seen_at` | `TEXT` | 最近一次连通或采集成功时间（可空） |
 | `observation_generation` | `INTEGER NOT NULL DEFAULT 0` | 更新 `status` 或 `last_seen_at` 时由触发器递增。探测失败按端点与读取时的世代号写入，防止旧失败覆盖后到的成功观测 |
 | `created_at` | `TEXT NOT NULL` | 创建时间 |
@@ -537,16 +537,18 @@ M6 的「已卸载」随原工作负载记录持久化，与运行观测、最�
 
 #### 迁移、只读冻结态与表结构
 
-沿用 §5.3 写入前只读识别和精确结构核对。支持的旧库（`schema_version` 6–9）升至 **`10`**，全新库直接建立相同最终结构。旧版不得直接打开 `10`。
+沿用 §5.3 写入前只读识别和精确结构核对。支持的旧库（`schema_version` 6–10）升至 **`11`**，全新库直接建立相同最终结构。旧版不得直接打开 `11`。
 
 **升级只读冻结与显式切换**：不做旧版 M7 备份定义、旧备份记录或旧计划的自动迁移。升级至 `schema_version=9` 时检测是否存在已有旧 M7 数据（如旧计划、旧备份记录、旧模板定义启用记录、旧恢复记录或旧业务库标记）：
 
 - **检测到旧 M7 数据**：自动将 `backup_system_state.mode` 置为 `'frozen_legacy'`，记录检测时间与汇总统计（`legacy_summary_json`），**立即将所有旧计划置为停用**，保留旧备份记录与归档对象原样可读、可下载导出，**绝不静默删除任何旧归档**。冻结态下所有新备份/计划/配置/导入/恢复写入均返回 `409 CONFLICT`（`reason=backup_legacy_frozen`）。管理员在控制台或接口显式确认“已导出并切换到新版备份模型”后，清理旧索引元数据并将 `mode` 切换为 `'v2_active'`，启用新版表结构运行。
 - **未检测到旧 M7 数据（全新安装或未使用旧 M7）**：直接初始化 `backup_system_state.mode='v2_active'`。
 
+**连接身份迁移（#28）**：`schema_version=11` 保持旧服务器身份，在 server_root_migrations 保存非秘密的旧连接身份（仅经验证相同端点与指纹时允许旧备份尝试对账），清除 root 记录无效 sudo 设置；普通用户记录设为 root_required、关闭监控，停相关计划与证书自动同步。保留所有业务和历史，需管理员验证 root 凭据后原记录迁移。
+
 **进度观测增量（#25）**：`schema_version=10` 在 9 上事务增加 `backup_attempts.progress_json`（默认 null JSON）与 `backup_batches.progress_json`（默认空数组）。仅保存最新阶段、计数、观测时刻和身份；不修改业务库格式、不重跑、不清理原数据。旧版 9 不能打开 10。
 
-以下为 `schema_version=10` 的核心表及约束（其余合同沿用 9）。资源 ID 用 UUID 文本，预配置目的地等标识沿用配置值。修订、计数、字节数为整数，布尔值仅 `0`/`1`。时刻使用 UTC RFC 3339 文本，摘要为 SHA-256 小写十六进制，结构化快照使用 JSON 文本。业务历史不以外键级联到服务器、工作负载、模板或任务。删除计划不抹除批次和备份历史。
+以下为 `schema_version=11` 的核心表及约束（其余合同沿用 9）。资源 ID 用 UUID 文本，预配置目的地等标识沿用配置值。修订、计数、字节数为整数，布尔值仅 `0`/`1`。时刻使用 UTC RFC 3339 文本，摘要为 SHA-256 小写十六进制，结构化快照使用 JSON 文本。业务历史不以外键级联到服务器、工作负载、模板或任务。删除计划不抹除批次和备份历史。
 
 | 表 | 关键列与约束 |
 | --- | --- |

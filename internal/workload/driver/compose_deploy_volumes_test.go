@@ -66,7 +66,7 @@ func TestComposeDeployRequiresVolumeJournal(t *testing.T) {
 					}
 					return base(ctx, target, cmd)
 				}
-				ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "web"}
+				ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "web"}
 				req := driver.DeployComposeRequest{WorkloadRef: ref, ComposeYAML: model.config, PullBeforeUp: true}
 				journalErr := errors.New("volume journal write failed")
 				if tc.failure != "missing prepare" {

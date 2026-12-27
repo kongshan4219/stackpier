@@ -22,7 +22,7 @@ func TestComposePrivateReadErrors(t *testing.T) {
 			}}
 			d := NewDockerComposeDriver(s, localUpload{})
 			ns := ComposeNamespace{WorkloadDir: "/fixture", ComposePath: "/fixture/compose.yaml", EnvPath: "/fixture/.env"}
-			_, err := d.effectiveConfig(t.Context(), remote.Target{}, dockerPrivilege{}, ns, "/private/resolved.json")
+			_, err := d.effectiveConfig(t.Context(), remote.Target{Username: "root"}, dockerPrivilege{}, ns, "/private/resolved.json")
 			if err == nil || strings.Contains(err.Error(), marker) {
 				t.Fatalf("private read error was not contained: %v", err)
 			}

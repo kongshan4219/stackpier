@@ -22,10 +22,10 @@ import (
 
 func setupTransport(t *testing.T) (*testSSHServer, *remotessh.Client, remote.Target) {
 	t.Helper()
-	srv := startTestSSHServer(t, "ops", "pass", nil)
+	srv := startTestSSHServer(t, "root", "pass", nil)
 	client := remotessh.NewClient()
 	t.Cleanup(func() { client.Close() })
-	return srv, client, remote.Target{Host: srv.host, Port: srv.port, Username: "ops", Secret: "pass", AuthType: remote.AuthTypePassword, HostKeyFingerprint: srv.fingerprint()}
+	return srv, client, remote.Target{Host: srv.host, Port: srv.port, Username: "root", Secret: "pass", AuthType: remote.AuthTypePassword, HostKeyFingerprint: srv.fingerprint()}
 }
 
 func TestTransportUploadAndStream(t *testing.T) {
@@ -400,11 +400,11 @@ func (h *testSFTPFileWriter) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 }
 
 type hookWriterAt struct {
-	mu          sync.Mutex
-	buf         bytes.Buffer
-	writeCalls  int
-	onWrite     func(call int, p []byte, off int64) error
-	onClose     func() error
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	writeCalls int
+	onWrite    func(call int, p []byte, off int64) error
+	onClose    func() error
 }
 
 func (w *hookWriterAt) WriteAt(p []byte, off int64) (int, error) {

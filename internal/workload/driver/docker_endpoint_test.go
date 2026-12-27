@@ -62,7 +62,7 @@ func TestManagedDockerEndpoint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, body := range map[string]string{
-				"id": "#!/bin/sh\necho 1001\n",
+				"id": "#!/bin/sh\necho 0\n",
 				"sudo": `#!/bin/sh
 [ "$1" = -n ] || exit 1
 shift
@@ -145,8 +145,15 @@ esac`,
 			if expected == "" {
 				expected = defaultHost
 			}
-			ref := WorkloadRef{ComposeEngine: &ComposeEngine{Endpoint: expected, ID: "fixture"}, Target: remote.Target{UseSudo: tc.sudo}, ManagedRoot: "/opt/stackpier", Slug: "demo"}
+			ref := WorkloadRef{ComposeEngine: &ComposeEngine{Endpoint: expected, ID: "fixture"}, Target: remote.Target{Username: "root", UseSudo: tc.sudo}, ManagedRoot: "/opt/stackpier", Slug: "demo"}
 			_, err := d.ReadLogs(t.Context(), ReadLogsRequest{WorkloadRef: ref})
+			if tc.sudo {
+				var ae *apperr.AppError
+				if !errors.As(err, &ae) || ae.Code != apperr.CodeRemotePermissionDenied {
+					t.Fatalf("legacy sudo request not rejected: %v", err)
+				}
+				return
+			}
 			if tc.want == "" {
 				wantCode := apperr.CodeDockerUnavailable
 				if tc.denySudoInspect {

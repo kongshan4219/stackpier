@@ -3,7 +3,9 @@ package remote
 import (
 	"context"
 	"fmt"
+	"github.com/kongshan4219/stackpier/internal/apperr"
 	"io"
+	"net/http"
 )
 
 // Supported SSH authentication modes.
@@ -23,7 +25,7 @@ type Target struct {
 	Secret             string
 	Passphrase         string
 	HostKeyFingerprint string
-	UseSudo            bool
+	UseSudo            bool // Deprecated identity evidence; true is rejected for connections.
 	OnHostKeyLearned   func(ctx context.Context, fingerprint string) error
 }
 
@@ -139,4 +141,18 @@ func (e *TimeoutError) Unwrap() error {
 		return nil
 	}
 	return e.Err
+}
+
+// RequireRootSSH prevents any managed connection from using a non-root
+// account or the removed escalation mode. The transport also verifies UID 0.
+func RequireRootSSH(target Target) error {
+	if target.Username != "root" || target.UseSudo {
+		return RootRequired()
+	}
+	return nil
+}
+
+func RootRequired() *apperr.AppError {
+	return apperr.New(http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied,
+		"目标机必须使用 root SSH 登录（UID 0）", map[string]any{"reason": "root_required", "required": "root"})
 }

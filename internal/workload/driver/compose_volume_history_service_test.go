@@ -80,7 +80,7 @@ func TestRetireRemovedNamedVolumeService(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			f := &retiredServiceFixture{rvFixture: &rvFixture{files: map[string]string{}, owners: map[string]string{}}, mountless: scenario == "previously mountless", reappears: scenario == "mountless lookalike after retirement"}
 			d := driver.NewDockerComposeDriver(f, f)
-			req := driver.DeployComposeRequest{WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}, TaskID: "deploy-one"}
+			req := driver.DeployComposeRequest{WorkloadRef: driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}, TaskID: "deploy-one"}
 			if f.mountless {
 				req.ComposeYAML = `{"name":"stackpier-blog","services":{"web":{"image":"app"},"db":{"image":"db"}}}`
 				req.PrepareVolumes = assertVolumeJournal(t)

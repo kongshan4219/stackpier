@@ -128,7 +128,7 @@ func safeSegment(name string) bool {
 }
 
 func validateTargetPrivilege(target remote.Target) error {
-	if target.Username != "root" && !target.UseSudo {
+	if target.Username != "root" || target.UseSudo {
 		return errPermissionDenied
 	}
 	return nil
@@ -188,7 +188,6 @@ func (d *sshRemoteDriver) Sync(ctx context.Context, target remote.Target, req Re
 		exec:     d.exec,
 		uploader: d.uploader,
 		target:   target,
-		needSudo: target.Username != "root",
 	}
 
 	var uploadSent bool
@@ -230,7 +229,6 @@ func (d *sshRemoteDriver) Reconcile(ctx context.Context, target remote.Target, r
 		exec:     d.exec,
 		uploader: d.uploader,
 		target:   target,
-		needSudo: target.Username != "root",
 	}
 	res, err := r.runReconcile(ctx, req)
 	if err != nil {

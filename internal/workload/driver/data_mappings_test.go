@@ -162,7 +162,7 @@ func TestSyncDataMappings_TwoPhaseSuccessAndSecretRedaction(t *testing.T) {
 	}
 
 	fake := newMappingFakeRemote()
-	fake.uid = 1000
+	fake.uid = 0
 	fake.sudoAllowed = true
 	sd := driver.NewSystemdDriver(fake, fake)
 
@@ -174,8 +174,8 @@ func TestSyncDataMappings_TwoPhaseSuccessAndSecretRedaction(t *testing.T) {
 		Target: remote.Target{
 			ServerID: "srv-1",
 			Host:     "10.0.0.1",
-			Username: "ops",
-			UseSudo:  true,
+			Username: "root",
+			UseSudo:  false,
 		},
 		ManagedRoot: "/opt/stackpier",
 		Slug:        "demo",
@@ -248,12 +248,12 @@ func TestSyncDataMappings_TwoPhaseSuccessAndSecretRedaction(t *testing.T) {
 		if strings.Contains(cmd, secretPayload) {
 			t.Fatalf("secret file content leaked into remote command: %s", cmd)
 		}
-		if strings.Contains(cmd, "sudo -n") && strings.Contains(cmd, "chown") && strings.Contains(cmd, "appuser") {
+		if !strings.Contains(cmd, "sudo -n") && strings.Contains(cmd, "chown") && strings.Contains(cmd, "appuser") {
 			sawSudoChown = true
 		}
 	}
 	if !sawSudoChown {
-		t.Fatal("expected sudo -n chown for run_user=appuser")
+		t.Fatal("expected direct chown for run_user=appuser")
 	}
 	if strings.Contains(out.String(), secretPayload) {
 		t.Fatalf("secret file content leaked into task output: %s", out.String())
@@ -692,6 +692,8 @@ func TestSyncDataMappings_InProcessRealSSHAndSFTP(t *testing.T) {
 								_ = req.Reply(true, nil)
 								stdout := ""
 								switch {
+								case execReq.Cmd == "LC_ALL=C id -u":
+									stdout = "0\n"
 								case strings.Contains(execReq.Cmd, "STACKPIER_SYNC_PROBE"):
 									stdout = "UID=0\nUSER=root\nSUDO_OK=true\n"
 								case strings.Contains(execReq.Cmd, "mkdir -m 0700"):
@@ -788,7 +790,7 @@ func directorySyncRequest(t *testing.T) driver.SyncDataMappingsRequest {
 	if err := os.Mkdir(filepath.Join(root, "src"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	return driver.SyncDataMappingsRequest{ManagedRoot: "/opt/stackpier", Slug: "demo", WorkloadDir: wd, TaskID: "task-dir", SourceRoot: root,
+	return driver.SyncDataMappingsRequest{Target: remote.Target{Username: "root"}, ManagedRoot: "/opt/stackpier", Slug: "demo", WorkloadDir: wd, TaskID: "task-dir", SourceRoot: root,
 		Mappings: []driver.DataMappingItem{{Kind: "directory", LocalSource: "src", RemoteRelPath: "data", RemoteAbsPath: wd + "/data"}}}
 }
 
