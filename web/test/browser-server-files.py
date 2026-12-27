@@ -39,6 +39,12 @@ def respond(root, process):
         elif args[1] == "mkdir":
             item.mkdir()
             out = ""
+        elif args[1] == "chmod":
+            # GNU chmod needs an extra zero to clear set-ID bits on directories.
+            if args[2:] != ["--", "00755", "/html"]:
+                process.exit(1)
+                return
+            out = ""
         elif args[1] == "sha256sum":
             out = hashlib.sha256(item.read_bytes()).hexdigest() + "  data"
         elif args[1:3] == ["cp", "--attributes-only"]:
@@ -81,6 +87,9 @@ async def exercise(app, key, site, port, password, root):
     (root / name).write_bytes(original)
     (root / ".hidden").write_bytes(b"")
     (root / "html").mkdir()
+    for mode in ("755", "0755"):
+        plan = await post(files + "prepare", dict(action="chmod", path="/html", mode=mode))
+        await post(files + "commit", dict(operation_id=plan["operation_id"]))
     (root / "binary").write_bytes(b"a\0b")
     await post(files + "read", {"path": "/binary"}, 400)
     req = dict(path="/" + name, action="upload", size=10)

@@ -206,7 +206,9 @@ func (f *fileSession) apply(p filePlan, body io.Reader) error {
 		_, err := f.command("mkdir -m 0700 --", p.Path)
 		return err
 	case "chmod":
-		_, err := f.command("chmod --", in.Mode, p.Path)
+		// GNU chmod preserves directory set-ID bits unless the numeric mode
+		// explicitly clears them. Send all four octal digits plus a leading 0.
+		_, err := f.command("chmod --", fmt.Sprintf("%05s", in.Mode), p.Path)
 		return err
 	case "chown":
 		_, err := f.command("chown -h --", fmt.Sprintf("%d:%d", *in.UID, *in.GID), p.Path)
