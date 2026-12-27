@@ -37,3 +37,7 @@
 
 
 #28：服务器原型更新为固定 root SSH、移除 sudo 选择，新增旧账号迁移画板（113 张画板）；与产品实现分支一同验收。
+
+## 服务器文件管理评审稿
+
+在原型中选择「服务器文件管理 · #15」。新增四张画板，分别展示[根目录](stackpier-workload-and-backup-prototype/project/ServerFiles.dc.html)、[实例目录](stackpier-workload-and-backup-prototype/project/InstanceFiles.dc.html)、[编辑模板文件](stackpier-workload-and-backup-prototype/project/FileEdit.dc.html)和[窄屏](stackpier-workload-and-backup-prototype/project/MobileFiles.dc.html)。从实例目录进入 project，打开 compose.yaml，修改后保存并确认覆盖。可通过面包屑返回根目录。改动仅保存在当前画板的内存中，传输、复制、移动和权限操作仅作示意。完整范围见[设计稿](../docs/drafts/designs/server-files.md)。
