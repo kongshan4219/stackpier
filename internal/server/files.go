@@ -54,6 +54,7 @@ type fileEntry struct {
 type filePlan struct {
 	request                               FileRequest
 	server, identity, source, dest, scope string
+	sourceTree                            string
 	Risk                                  string `json:"risk"`
 	Overwrite                             bool   `json:"overwrite"`
 	Path                                  string `json:"path"`
@@ -61,6 +62,8 @@ type filePlan struct {
 	OperationID                           string `json:"operation_id"`
 	Status                                string `json:"status"`
 	Transferred                           int64  `json:"transferred"`
+	CleanupPath                           string `json:"cleanup_path,omitempty"`
+	stage                                 *fileStage
 	expires                               time.Time
 }
 
@@ -71,11 +74,13 @@ type fileOperations struct {
 
 type fileSession struct {
 	*sftp.Client
-	ctx     context.Context
-	srv     Server
-	service *Service
-	target  remote.Target
-	owners  map[string]map[string]bool
+	ctx                         context.Context
+	srv                         Server
+	service                     *Service
+	target                      remote.Target
+	owners                      map[string]map[string]bool
+	staging                     *fileStage
+	operationID, operationScope string
 }
 
 func fileInvalid(msg string) error { return apperr.New(400, apperr.CodeValidationError, msg, nil) }
@@ -133,7 +138,16 @@ func (s *Service) Files(ctx context.Context, id, action string, in FileRequest, 
 	var plan filePlan
 	if action == "commit" || action == "upload" || action == "result" || action == "cancel" {
 		plan, err = s.files.begin(id, in.OperationID, action)
-		if err != nil || action == "result" || action == "cancel" || plan.Status != "running" {
+		if err != nil || action == "cancel" {
+			return plan, err
+		}
+		if action == "result" {
+			if plan.Status != "running" && plan.stage != nil {
+				fs.retryCleanup(plan)
+			}
+			return s.files.begin(id, in.OperationID, "result")
+		}
+		if plan.Status != "running" {
 			return plan, err
 		}
 		defer func() { s.files.finish(plan, err) }()
@@ -142,6 +156,29 @@ func (s *Service) Files(ctx context.Context, id, action string, in FileRequest, 
 			return nil, e
 		}
 		defer unlock()
+		fs.operationID, fs.operationScope = plan.OperationID, plan.scope
+	}
+	if action == "list" {
+		if pending, ok := s.files.pending(id, fs.identity()); ok {
+			fs.retryCleanup(pending)
+		}
+		// Persisted receipts survive management process restart. Retry one
+		// exact verified stage per listing and report the remaining paths.
+		pending := s.outstandingStages(id, fs.identity())
+		for _, p := range pending {
+			if p.stage.Identity != "" {
+				fs.retryCleanup(p)
+				break
+			}
+		}
+		// An ambiguous create is never removed automatically. If the operator
+		// already removed it, drop the receipt once absence is verified.
+		for _, p := range pending {
+			if p.stage.Identity == "" {
+				fs.retryCleanup(p)
+				break
+			}
+		}
 	}
 	client, ok := s.exec.(interface {
 		WithSFTP(context.Context, remote.Target, func(*sftp.Client) error) error
@@ -166,7 +203,30 @@ func (s *Service) Files(ctx context.Context, id, action string, in FileRequest, 
 		}
 		return err
 	})
+	if fs.staging != nil {
+		if cleanupErr := fs.cleanupReceipt(plan.OperationID, fs.staging); cleanupErr != nil {
+			s.files.noteStage(plan.OperationID, fs.staging)
+			s.logger.Warn("file staging cleanup pending", "server_id", id, "operation_id", plan.OperationID, "stage", fs.staging.Dir)
+			message := "文件操作结果待核实，临时目录未确认清理：" + fs.staging.Dir + "。重新连接后刷新目录，勿重复提交原操作。"
+			if err == nil {
+				message = "文件操作已完成，但临时目录未确认清理：" + fs.staging.Dir + "。重新连接后刷新目录，勿重复提交原操作。"
+			}
+			return nil, apperr.New(409, "FILE_CLEANUP_PENDING", message, map[string]any{"operation_id": plan.OperationID, "cleanup_path": fs.staging.Dir, "operation_completed": err == nil, "manual_check": fs.staging.Identity == ""})
+		}
+	}
 	if err == nil {
+		if action == "list" {
+			if listing, ok := out.(map[string]any); ok {
+				pending := s.outstandingStages(id, fs.identity())
+				if len(pending) > 0 {
+					paths := make([]string, 0, len(pending))
+					for _, p := range pending {
+						paths = append(paths, p.CleanupPath)
+					}
+					listing["cleanup_pending"] = paths
+				}
+			}
+		}
 		return out, nil
 	}
 	var ae *apperr.AppError
@@ -212,7 +272,7 @@ func (o *fileOperations) add(p filePlan) (filePlan, error) {
 		o.items = map[string]filePlan{}
 	}
 	for id, v := range o.items {
-		if v.Status != "running" && time.Now().After(v.expires) {
+		if v.Status != "running" && (v.stage == nil || v.stage.Identity == "") && time.Now().After(v.expires) {
 			delete(o.items, id)
 		}
 	}
@@ -230,7 +290,7 @@ func (o *fileOperations) begin(server, id, action string) (filePlan, error) {
 	o.Lock()
 	defer o.Unlock()
 	p, ok := o.items[id]
-	if !ok || p.server != server || p.Status != "running" && time.Now().After(p.expires) {
+	if !ok || p.server != server || p.Status != "running" && p.stage == nil && time.Now().After(p.expires) {
 		return filePlan{}, fileConflict()
 	}
 	if action == "result" {
@@ -254,7 +314,10 @@ func (o *fileOperations) begin(server, id, action string) (filePlan, error) {
 func (o *fileOperations) finish(p filePlan, err error) {
 	o.Lock()
 	defer o.Unlock()
-	p.Transferred = o.items[p.OperationID].Transferred
+	current := o.items[p.OperationID]
+	p.Transferred = current.Transferred
+	p.stage = current.stage
+	p.CleanupPath = current.CleanupPath
 	p.Status = "completed"
 	if err != nil {
 		p.Status = "unconfirmed"

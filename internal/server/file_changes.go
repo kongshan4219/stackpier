@@ -51,6 +51,10 @@ func (f *fileSession) inspect(p string) (fileEntry, string, error) {
 		return empty, "", fileInvalid("请指定具体文件或目录")
 	}
 	parent := path.Dir(p)
+	guard, err := f.trustedParent(p)
+	if err != nil {
+		return empty, "", err
+	}
 	real, err := f.RealPath(parent)
 	if err != nil {
 		return empty, "", err
@@ -64,14 +68,14 @@ func (f *fileSession) inspect(p string) (fileEntry, string, error) {
 	}
 	info, err := f.Lstat(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return empty, fingerprint(parentID), nil
+		return empty, fingerprint(guard, parentID), nil
 	}
 	if err != nil {
 		return empty, "", err
 	}
 	e := f.entry(p, info)
 	stamp, err := f.command("stat -c '%d:%i:%h:%y:%z' --", p)
-	return e, fingerprint(parentID, e.Version, stamp), err
+	return e, fingerprint(guard, parentID, e.Version, stamp), err
 }
 
 // Resolve aliases before narrowing a write to one instance. Nested mounts and
@@ -182,6 +186,32 @@ func (f *fileSession) prepare(in FileRequest) (filePlan, error) {
 	default:
 		return p, fileInvalid("不支持此操作")
 	}
+	if e.Kind == "directory" && (in.Action == "delete" || in.Action == "move" || in.Action == "copy") {
+		if err := f.checkTree(in.Path); err != nil {
+			return p, err
+		}
+		destructive := in.Action == "delete"
+		if in.Action == "move" {
+			a, e := f.command("stat -c %d --", in.Path)
+			if e != nil {
+				return p, e
+			}
+			b, e := f.command("stat -c %d --", path.Dir(in.Destination))
+			if e != nil {
+				return p, e
+			}
+			destructive = a != b
+		}
+		if destructive {
+			if err := f.trustedTree(in.Path); err != nil {
+				return p, err
+			}
+		}
+		p.sourceTree, err = f.treeStamp(in.Path)
+		if err != nil {
+			return p, err
+		}
+	}
 	return p, nil
 }
 
@@ -190,7 +220,7 @@ func (f *fileSession) verify(p filePlan) error {
 	if err != nil {
 		return err
 	}
-	if fresh.identity != p.identity || fresh.source != p.source || fresh.dest != p.dest || fresh.scope != p.scope || fresh.Risk != p.Risk {
+	if fresh.identity != p.identity || fresh.source != p.source || fresh.sourceTree != p.sourceTree || fresh.dest != p.dest || fresh.scope != p.scope || fresh.Risk != p.Risk {
 		return fileConflict()
 	}
 	return nil
@@ -224,14 +254,43 @@ func (f *fileSession) apply(p filePlan, body io.Reader) error {
 	return f.publish(p, body)
 }
 
-func (f *fileSession) stage(dest string) (string, func(), error) {
+func (f *fileSession) stage(dest string) (string, error) {
 	dir := path.Join(path.Dir(dest), ".stackpier-"+uuid.NewString())
-	_, err := f.command("mkdir -m 0700 --", dir)
+	parent, err := f.trustedParent(dir)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	name := path.Join(dir, "data")
-	return name, func() { _ = f.Remove(name); _ = f.RemoveDirectory(dir) }, nil
+	stage := &fileStage{Dir: dir, Parent: parent}
+	// Reserve durable evidence before the remote mkdir. An ambiguous create
+	// can be reported after restart but is never automatically deleted.
+	if err = f.recordStage(stage); err != nil {
+		return "", err
+	}
+	_, err = f.command("mkdir -m 0700 --", dir)
+	if err != nil {
+		// A lost reply may mean mkdir succeeded. Never automatically remove
+		// a path without a verified identity, even if the name is random.
+		var ae *apperr.AppError
+		if !errors.As(err, &ae) {
+			f.staging = stage
+		} else {
+			_ = f.service.clearStage(f.operationID)
+		}
+		return "", err
+	}
+	f.staging = stage
+	stage.Identity, err = f.command("stat -c '%d:%i:%u:%a:%F' --", dir)
+	if err != nil {
+		return "", err
+	}
+	if !validStageIdentity(stage.Identity) {
+		stage.Identity = ""
+		return "", fileConflict()
+	}
+	if err = f.recordStage(stage); err != nil {
+		return "", err
+	}
+	return path.Join(dir, "data"), nil
 }
 
 type transferProgress struct {
@@ -261,11 +320,10 @@ func (f *fileSession) publish(p filePlan, body io.Reader) error {
 		}
 		body = bytes.NewReader(data)
 	}
-	temp, clean, err := f.stage(p.Path)
+	temp, err := f.stage(p.Path)
 	if err != nil {
 		return err
 	}
-	defer clean()
 	file, err := f.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
 		return err
@@ -387,13 +445,9 @@ func (f *fileSession) relocate(p filePlan) error {
 			return f.Rename(src, dst)
 		}
 	}
-	temp, clean, err := f.stage(dst)
+	temp, err := f.stage(dst)
 	if err != nil {
 		return err
-	}
-	defer clean()
-	if info.IsDir() {
-		defer func() { _ = f.remove(temp) }()
 	}
 	if _, err = f.command("cp -aT --one-file-system --", src, temp); err != nil {
 		return err
@@ -423,6 +477,13 @@ func (f *fileSession) relocate(p filePlan) error {
 		_, stamp, checkErr := f.inspect(src)
 		if checkErr == nil && info.IsDir() {
 			_, checkErr = f.command("diff -qr --no-dereference --", src, dst)
+			if checkErr == nil {
+				var tree string
+				tree, checkErr = f.treeStamp(src)
+				if checkErr == nil && tree != p.sourceTree {
+					checkErr = fileConflict()
+				}
+			}
 		}
 		if checkErr != nil || stamp != p.source || f.remove(src) != nil {
 			return apperr.New(409, apperr.CodeConflict, "已复制，源文件清理未确认，请检查两处路径", nil)

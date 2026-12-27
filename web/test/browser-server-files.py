@@ -32,12 +32,20 @@ def respond(root, process):
         if args[1] == "stat":
             st = item.stat()
             out = str(st.st_ino)
-            if args[3] == "%d":
+            if args[3] == "%u:%a:%F:%d:%i":
+                out = "\n".join(f"0:{(root / name.lstrip('/')).stat().st_mode & 0o7777:o}:directory:{(root / name.lstrip('/')).stat().st_dev}:{(root / name.lstrip('/')).stat().st_ino}" for name in args[5:])
+            elif args[3] == "%d:%i:%u:%a:%F":
+                out = f"{st.st_dev}:{st.st_ino}:0:700:directory"
+            elif args[3] == "%d":
                 out = str(st.st_dev)
             elif args[2] == "-c":
                 out += ":" + str(st.st_mtime_ns)
         elif args[1] == "mkdir":
-            item.mkdir()
+            item.mkdir(mode=0o700)
+            out = ""
+        elif args[1:4] == ["rm", "-r", "--one-file-system"]:
+            import shutil
+            shutil.rmtree(item)
             out = ""
         elif args[1] == "chmod":
             # GNU chmod needs an extra zero to clear set-ID bits on directories.
@@ -188,7 +196,9 @@ async def main():
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         root = base / "ssh"
-        root.mkdir()
+        root.mkdir(mode=0o700)
+        (root / "proc/self").mkdir(parents=True)
+        (root / "proc/self/mountinfo").write_text("1 0 0:1 / / rw - tmpfs tmpfs rw\n")
         host = Host()
         key = secrets.token_hex(32)
         async with backend(base, key) as site, async_playwright() as app:

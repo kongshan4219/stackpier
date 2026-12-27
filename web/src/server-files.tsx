@@ -20,7 +20,7 @@ type Entry = {
   version: string;
   risk: string;
 };
-type Listing = { path: string; entries: Entry[]; total: number };
+type Listing = { path: string; entries: Entry[]; total: number; cleanup_pending?: string[] };
 type Props = { api: Api; id: string; workload: string; refresh: number };
 type Action =
   | "menu"
@@ -246,6 +246,12 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
           )}
           {listing && (
             <>
+              {!!listing.cleanup_pending?.length && (
+                <div className="fmwarn" role="status">
+                  存在未确认清理的文件暂存目录。请核对现场，不要重复原操作；无法自动清理的目录需管理员确认后单独删除。
+                  {listing.cleanup_pending.map((p) => <div className="mono fmfull" key={p}>{showPath(p)}</div>)}
+                </div>
+              )}
               <table>
                 <thead>
                   <tr>

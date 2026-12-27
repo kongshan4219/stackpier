@@ -29,6 +29,7 @@ type ConnectionInvalidator interface {
 // Service orchestrates server inventory CRUD, validation, probing, and host key trust.
 type Service struct {
 	files                     fileOperations
+	fileStagingDir            string
 	FileOwners                func(context.Context, string, int64) ([]string, error)
 	repo                      *Repository
 	exec                      remote.Executor

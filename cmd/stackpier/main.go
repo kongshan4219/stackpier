@@ -207,6 +207,9 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 		cfg.ProbeTimeoutSec,
 		logger,
 	)
+	if err := serverSvc.ConfigureFileStaging(filepath.Join(cfg.DataDir, ".file-staging")); err != nil {
+		return fmt.Errorf("initialize file staging receipts: %w", err)
+	}
 	serverSvc.SetConnectionInvalidator(sshClient)
 
 	monitorRepo := monitor.NewRepository(db)

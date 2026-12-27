@@ -1045,8 +1045,8 @@ prepare 接收 action（create、mkdir、save、upload、copy、move、delete、
 
 | 操作 | 约定 |
 | --- | --- |
-| list / follow | list 的 offset 默认 0，每页最多 200 项，total 为本次读取的条目数。follow 返回真实 path 和 entry。文件类型 kind 为 directory、file、link 或 special。mtime 使用 RFC 3339，mode 使用八进制字符串，属主和组使用数字 ID。 |
+| list / follow | list 的 offset 默认 0，每页最多 200 项，total 为本次读取的条目数；可返回 cleanup_pending（待核实的暂存绝对路径数组）。follow 返回真实 path 和 entry。文件类型 kind 为 directory、file、link 或 special。mtime 使用 RFC 3339，mode 使用八进制字符串，属主和组使用数字 ID。 |
 | read / save | 列表 version 用于对象预检。保存必须提交 read 返回的内容版本，size 为实际 UTF-8 字节数。超过 2 MiB 只提供下载。 |
 | prepare / commit | 重命名使用 move。复制和移动传完整 destination。预览绑定目标服务器、实际源与目标、对象版本、属性和长度。operation_id 仅允许执行一次，预览和终态各保留 5 分钟。不同服务器、过期或重复确认返回 409。 |
 | result | status 为 prepared、running、cancelled、completed 或 unconfirmed。transferred 为已写入的字节数，不表示已经发布。服务重启后内存回执失效。 |
-| 冲突和失败 | WORKLOAD_BUSY 可带 active_task_id。403 表示远端拒绝访问，429 表示待处理记录达到限额，502 FILE_IO_ERROR 表示需要核对远端结果。 |
+| 冲突和失败 | WORKLOAD_BUSY 可带 active_task_id。403 表示远端拒绝访问，429 表示待处理记录达到限额，502 FILE_IO_ERROR 表示需要核对远端结果。409 FILE_CLEANUP_PENDING 表示临时目录未确认清理，details 含 operation_id、cleanup_path、operation_completed、manual_check；不要重放原操作。 |

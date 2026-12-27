@@ -84,3 +84,21 @@ it("previews a single permission change and cancels without committing", async (
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(actions).toEqual(["prepare", "cancel"]);
 });
+
+it("shows outstanding staging paths until the server confirms cleanup", async () => {
+  let lists = 0;
+  const temporary = "/data/.stackpier-00000000-0000-4000-8000-000000000001";
+  const api = mockApi((url) => {
+    if (url.endsWith("list")) return {
+      path: "/", entries: [entry], total: 1,
+      cleanup_pending: lists++ === 0 ? [temporary] : [],
+    };
+    expect(url).toBe("/servers/a");
+    return host;
+  });
+  render(<ServersPage api={api} refresh={0} selectedId="a" files="" />);
+  await screen.findByText(temporary);
+  fireEvent.click(screen.getByRole("button", { name: "刷新目录" }));
+  await waitFor(() => expect(screen.queryByText(temporary)).toBeNull());
+  expect(lists).toBe(2);
+});
