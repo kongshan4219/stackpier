@@ -253,7 +253,9 @@ func (i installation) compatibility(dir, version string, verify bool) string {
 	if err != nil || !live.permits(target) {
 		return CertificateSnapshotInvalid
 	}
-	if supportsBackups(version) && (target.schema < 6 || target.schema > 10) || !supportsBackups(version) && target.schema != 5 {
+	// inspectPlatform uses store.Inspect, which rejects unknown schema versions.
+	// Do not duplicate its upper bound here: each new migration must be restorable.
+	if supportsBackups(version) && target.schema < 6 || !supportsBackups(version) && target.schema != 5 {
 		return incompatible
 	}
 	required := target.schema >= 7 || live.used

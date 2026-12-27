@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"os"
@@ -234,6 +235,22 @@ func TestCertificateSnapshotRequiresManifestWithoutUpdater(t *testing.T) {
 	must(t, i.snapshot(dir, "", false))
 	if reason := i.compatibility(dir, "v0.7.1", false); reason != "" {
 		t.Fatal("valid snapshot rejected", reason)
+	}
+	// Recompute the digest after injecting a future schema version, so rejection
+	// must come from the schema contract rather than a missing or stale digest.
+	bad := i.path("backups", "backup-v0.7.1-87654321")
+	put(t, bad+"/incomplete", "")
+	must(t, i.snapshot(bad, "", false))
+	badDB, openErr := sql.Open("sqlite", bad+"/data/stackpier.db")
+	must(t, openErr)
+	_, updateErr := badDB.Exec("UPDATE stackpier_metadata SET schema_version=999 WHERE id=1")
+	must(t, updateErr)
+	must(t, badDB.Close())
+	digest, digestErr := snapshotDigest(bad)
+	must(t, digestErr)
+	put(t, bad+"/platform.sha256", digest)
+	if reason := i.compatibility(bad, "v0.7.1", false); reason != CertificateSnapshotInvalid {
+		t.Fatalf("future schema with valid digest not rejected: %q", reason)
 	}
 	must(t, os.Remove(dir+"/platform.sha256"))
 	for _, verify := range []bool{false, true} {
