@@ -230,7 +230,7 @@ func TestRemoveChecksDirectoryReferences(t *testing.T) {
 				}
 				return r, nil
 			}}
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			req := driver.RemoveComposeRequest{ControlRequest: driver.ControlRequest{WorkloadRef: ref}}
 			if tc.phase == "history" {
 				req.ObservedVolumes = []string{"data"}

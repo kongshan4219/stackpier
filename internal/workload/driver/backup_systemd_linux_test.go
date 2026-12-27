@@ -70,20 +70,14 @@ func TestBackupPreflightRealSystemd(t *testing.T) {
 		t.Skip("sleep not found in PATH")
 	}
 
-	needSudo := os.Geteuid() != 0
-	if needSudo {
-		check := exec.CommandContext(t.Context(), "sudo", "-n", "true")
-		if err := check.Run(); err != nil {
-			t.Skip("non-root without passwordless sudo -n")
-		}
+	if os.Geteuid() != 0 {
+		t.Skip("real systemd acceptance requires root")
 	}
-
 	ctx := t.Context()
 	ex := realSystemdExec{}
 	drv := NewSystemdDriver(ex, nil)
 	r := &systemdProjectRunner{
-		d:        &drv.remoteDriver,
-		needSudo: needSudo,
+		d: &drv.remoteDriver,
 	}
 
 	suffix := fmt.Sprintf("%d-%s", os.Getpid(), randomHexBytes(t, 4))

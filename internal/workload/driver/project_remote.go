@@ -8,6 +8,7 @@ import (
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/artifact"
+	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
 type ProjectIdentity struct {
@@ -101,6 +102,9 @@ type ProjectCommand struct {
 
 func (d *remoteDriver) Project(ctx context.Context, ref WorkloadRef, c ProjectCommand) (Site, error) {
 	var result Site
+	if err := remote.RequireRootSSH(ref.Target); err != nil {
+		return result, err
+	}
 	ns, err := ValidateNamespace(ref.ManagedRoot, ref.Slug, "", ref.WorkloadDir)
 	if err != nil {
 		return result, err
@@ -179,6 +183,9 @@ type ProjectStage struct {
 }
 
 func (d *remoteDriver) StageProject(ctx context.Context, ref WorkloadRef, id string) (ProjectStage, func(), error) {
+	if err := remote.RequireRootSSH(ref.Target); err != nil {
+		return ProjectStage{}, nil, err
+	}
 	if d.exec == nil || d.uploader == nil {
 		return ProjectStage{}, nil, errors.New("remote project transfer unavailable")
 	}
@@ -199,6 +206,9 @@ func (d *remoteDriver) StageProject(ctx context.Context, ref WorkloadRef, id str
 	return ProjectStage{Dir: dir, Owner: token}, func() { d.cleanupStageDir(ctx, ref.Target, dir, io.Discard) }, nil
 }
 func (d *remoteDriver) PutProject(ctx context.Context, ref WorkloadRef, stage, sha string, src io.Reader) error {
+	if err := remote.RequireRootSSH(ref.Target); err != nil {
+		return err
+	}
 	if !isSafeStageDir(stage) || len(sha) != 64 || path.Base(sha) != sha {
 		return errors.New("invalid transfer path")
 	}

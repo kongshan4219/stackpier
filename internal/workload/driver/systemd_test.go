@@ -223,11 +223,11 @@ func sudoTarget() remote.Target {
 		ServerID:   "srv-2",
 		Host:       "10.0.0.20",
 		Port:       22,
-		Username:   "deploy",
+		Username:   "root",
 		AuthType:   remote.AuthTypePrivateKey,
 		Secret:     "TOP_SECRET_PRIVATE_KEY",
 		Passphrase: "TOP_SECRET_PASSPHRASE",
-		UseSudo:    true,
+		UseSudo:    false,
 	}
 }
 
@@ -604,14 +604,14 @@ func TestPreflightPermissionAndSystemdChecks(t *testing.T) {
 				Username: "ubuntu",
 				UseSudo:  false,
 			},
-			preflight:    preflightResponse(true, 1000, true),
-			wantRequired: "root_or_passwordless_sudo",
+			preflight:    preflightResponse(true, 0, true),
+			wantRequired: "root",
 		},
 		{
-			name:         "non-root with use_sudo true but sudo -n fails",
-			target:       sudoTarget(),
+			name:         "ordinary account with sudo configured is refused",
+			target:       remote.Target{Username: "deploy", UseSudo: true},
 			preflight:    preflightResponse(true, 1000, false),
-			wantRequired: "root_or_passwordless_sudo",
+			wantRequired: "root",
 		},
 	}
 
@@ -856,7 +856,7 @@ func TestDeployBinary_SHA256MismatchDoesNotSwitchCurrentAndCleansStage(t *testin
 	rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 		switch {
 		case strings.Contains(cmd, "CAP_SYSTEMD="):
-			return preflightResponse(true, 1000, true), nil
+			return preflightResponse(true, 0, true), nil
 		case strings.Contains(cmd, "sha256sum "):
 			return remote.CommandResult{Stdout: wrongSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 		default:
@@ -910,12 +910,12 @@ func TestSEC04_SudoStagingSuccessAndMidwayFailureCleanup(t *testing.T) {
 	binBytes := []byte("sudo-binary")
 	binSHA := sha256Hex(binBytes)
 
-	t.Run("sudo deploy success cleans stage and uses sudo -n install", func(t *testing.T) {
+	t.Run("sudo deploy success cleans stage and uses install", func(t *testing.T) {
 		rm := &mockStreamRemote{}
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "sha256sum "):
 				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 			case strings.Contains(cmd, "systemctl show"):
@@ -952,13 +952,13 @@ func TestSEC04_SudoStagingSuccessAndMidwayFailureCleanup(t *testing.T) {
 
 		var hasSudoEnvInstall, hasSudoUnitInstall, hasSudoBinInstall, hasStageCleanup bool
 		for _, c := range rm.snapshotCmds() {
-			if strings.Contains(c.Cmd, "sudo -n install -m 0600") && strings.Contains(c.Cmd, "/.env") {
+			if strings.Contains(c.Cmd, "install -m 0600") && strings.Contains(c.Cmd, "/.env") {
 				hasSudoEnvInstall = true
 			}
-			if strings.Contains(c.Cmd, "sudo -n install -m 0644") && strings.Contains(c.Cmd, "stackpier-svc.service") {
+			if strings.Contains(c.Cmd, "install -m 0644") && strings.Contains(c.Cmd, "stackpier-svc.service") {
 				hasSudoUnitInstall = true
 			}
-			if strings.Contains(c.Cmd, "sudo -n install -m 0755") && strings.Contains(c.Cmd, "/releases/art-1/svc") {
+			if strings.Contains(c.Cmd, "install -m 0755") && strings.Contains(c.Cmd, "/releases/art-1/svc") {
 				hasSudoBinInstall = true
 			}
 			if strings.Contains(c.Cmd, "rm -rf -- '/tmp/stackpier-stage-task-sudo-ok-") {
@@ -979,7 +979,7 @@ func TestSEC04_SudoStagingSuccessAndMidwayFailureCleanup(t *testing.T) {
 		rm.execFn = func(callCtx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "sha256sum "):
 				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 			case strings.Contains(cmd, "systemctl daemon-reload"):
@@ -1023,7 +1023,7 @@ func TestSEC04_SudoStagingSuccessAndMidwayFailureCleanup(t *testing.T) {
 		rm := &mockStreamRemote{}
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			if strings.Contains(cmd, "CAP_SYSTEMD=") {
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			}
 			return remote.CommandResult{ExitCode: 0}, nil
 		}
@@ -1110,7 +1110,7 @@ func TestDeploySystemdService_AndExecFallback(t *testing.T) {
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "systemctl show"):
 				return remote.CommandResult{Stdout: "loaded\nactive\nrunning\n", ExitCode: 0}, nil
 			default:
@@ -1226,21 +1226,21 @@ func TestStartStopRestart(t *testing.T) {
 		{
 			name:      "Start",
 			call:      func(d *driver.SystemdDriver, req driver.ControlRequest) (string, error) { return d.Start(ctx, req) },
-			wantCmd:   "LC_ALL=C sudo -n systemctl start -- 'stackpier-demo.service'",
+			wantCmd:   "LC_ALL=C systemctl start -- 'stackpier-demo.service'",
 			showOut:   "LoadState=loaded\nActiveState=active\nSubState=running\n",
 			wantState: driver.ObservedStateRunning,
 		},
 		{
 			name:      "Stop",
 			call:      func(d *driver.SystemdDriver, req driver.ControlRequest) (string, error) { return d.Stop(ctx, req) },
-			wantCmd:   "LC_ALL=C sudo -n systemctl stop -- 'stackpier-demo.service'",
+			wantCmd:   "LC_ALL=C systemctl stop -- 'stackpier-demo.service'",
 			showOut:   "LoadState=loaded\nActiveState=inactive\nSubState=dead\n",
 			wantState: driver.ObservedStateStopped,
 		},
 		{
 			name:      "Restart",
 			call:      func(d *driver.SystemdDriver, req driver.ControlRequest) (string, error) { return d.Restart(ctx, req) },
-			wantCmd:   "LC_ALL=C sudo -n systemctl restart -- 'stackpier-demo.service'",
+			wantCmd:   "LC_ALL=C systemctl restart -- 'stackpier-demo.service'",
 			showOut:   "LoadState=loaded\nActiveState=active\nSubState=running\n",
 			wantState: driver.ObservedStateRunning,
 		},
@@ -1252,7 +1252,7 @@ func TestStartStopRestart(t *testing.T) {
 			rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				switch {
 				case strings.Contains(cmd, "CAP_SYSTEMD="):
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				case strings.Contains(cmd, "systemctl show"):
 					return remote.CommandResult{Stdout: tc.showOut, ExitCode: 0}, nil
 				default:
@@ -1423,9 +1423,9 @@ func TestReadLogs(t *testing.T) {
 		rm := &mockStreamRemote{
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				if strings.Contains(cmd, "CAP_SYSTEMD=") {
-					return preflightResponse(true, 1000, true), nil
+					return preflightResponse(true, 0, true), nil
 				}
-				want := "LC_ALL=C sudo -n journalctl -u 'stackpier-demo.service' -n 2000 --no-pager"
+				want := "LC_ALL=C journalctl -u 'stackpier-demo.service' -n 2000 --no-pager"
 				if cmd != want {
 					t.Fatalf("cmd = %q, want %q", cmd, want)
 				}
@@ -1470,7 +1470,7 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 		rm := &mockStreamRemote{}
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			if strings.Contains(cmd, "CAP_SYSTEMD=") {
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			}
 			return remote.CommandResult{ExitCode: 0}, nil
 		}
@@ -1483,14 +1483,14 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 			t.Fatalf("Remove failed: %v", err)
 		}
 
-		const mountCheck = "LC_ALL=C sudo -n awk -v dir='/opt/stackpier/workloads/demo' "
+		const mountCheck = "LC_ALL=C awk -v dir='/opt/stackpier/workloads/demo' "
 		wantSeq := []string{
 			mountCheck,
-			"LC_ALL=C sudo -n systemctl disable --now -- 'stackpier-demo.service'",
-			"LC_ALL=C sudo -n rm -f -- '/etc/systemd/system/stackpier-demo.service'",
-			"LC_ALL=C sudo -n systemctl daemon-reload",
+			"LC_ALL=C systemctl disable --now -- 'stackpier-demo.service'",
+			"LC_ALL=C rm -f -- '/etc/systemd/system/stackpier-demo.service'",
+			"LC_ALL=C systemctl daemon-reload",
 			mountCheck,
-			"LC_ALL=C sudo -n rm -rf -- '/opt/stackpier/workloads/demo'",
+			"LC_ALL=C rm -rf -- '/opt/stackpier/workloads/demo'",
 		}
 		cmds := rm.snapshotCmds()
 		// Privilege and namespace checks precede all mutations.
@@ -1574,7 +1574,7 @@ func TestRemove_SuccessAbsentUnitAndFailurePreservation(t *testing.T) {
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "systemctl disable --now"):
 				return remote.CommandResult{Stderr: "sudo: a password is required\n", ExitCode: 1}, nil
 			case strings.Contains(cmd, "/proc/self/mountinfo"):
@@ -1663,7 +1663,7 @@ func TestShellQuoteAndRenderEnvFile(t *testing.T) {
 func assertHasLCAllC(t *testing.T, cmd string) {
 	t.Helper()
 	// Boolean operators in the quoted awk program belong to awk, not the shell.
-	if strings.HasPrefix(cmd, "LC_ALL=C awk ") || strings.HasPrefix(cmd, "LC_ALL=C sudo -n awk ") {
+	if strings.HasPrefix(cmd, "LC_ALL=C awk ") || strings.HasPrefix(cmd, "LC_ALL=C awk ") {
 		return
 	}
 	isCompound := strings.Contains(cmd, "&&") || strings.Contains(cmd, "||") || strings.Contains(cmd, ";")
@@ -1684,7 +1684,7 @@ func TestInstallFromStage_UsesMvTfAndConfigFilesEdgeCases(t *testing.T) {
 	binSHA := sha256Hex(binBytes)
 
 	t.Run("installFromStage uses mv -Tf for binary, config, env, and unit", func(t *testing.T) {
-		for _, target := range []remote.Target{rootTarget(), sudoTarget()} {
+		for _, target := range []remote.Target{rootTarget()} {
 			uid := 0
 			if target.Username != "root" {
 				uid = 1000
@@ -1745,7 +1745,7 @@ func TestInstallFromStage_UsesMvTfAndConfigFilesEdgeCases(t *testing.T) {
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "sha256sum "):
 				return remote.CommandResult{Stdout: binSHA + "  /tmp/stage/artifact\n", ExitCode: 0}, nil
 			case strings.Contains(cmd, "mv -Tf -- ") && strings.Contains(cmd, "'/opt/stackpier/workloads/demo/existing-dir'"):
@@ -1866,7 +1866,7 @@ func TestRemoteCommands_AllPrefixLCAllC(t *testing.T) {
 		return rm
 	}
 
-	rm := newMock(1000)
+	rm := newMock(0)
 	drv := driver.NewSystemdDriver(rm, rm)
 	sudoRef := driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}
 	rootRef := driver.WorkloadRef{Target: rootTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"}
@@ -1996,7 +1996,7 @@ func TestCreateStageDir_ExclusiveAndNoCleanupOnFailure(t *testing.T) {
 		rm.execFn = func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 			switch {
 			case strings.Contains(cmd, "CAP_SYSTEMD="):
-				return preflightResponse(true, 1000, true), nil
+				return preflightResponse(true, 0, true), nil
 			case strings.Contains(cmd, "umask 077"):
 				if strings.Contains(cmd, "mkdir -p") || strings.Contains(cmd, "chmod 0700") {
 					t.Fatalf("createStageDir must use exclusive 'mkdir -m 0700 --' without '-p' or 'chmod': %s", cmd)
@@ -2084,16 +2084,16 @@ func TestInstallAndActivateUnit_NoIsActiveTOCTOU(t *testing.T) {
 		{
 			name:         "sudo running uses sudo -n enable && sudo -n restart directly",
 			target:       sudoTarget(),
-			uid:          1000,
+			uid:          0,
 			desiredState: driver.DesiredStateRunning,
-			wantCmd:      "export LC_ALL=C; sudo -n systemctl enable -- 'stackpier-demo.service' && sudo -n systemctl restart -- 'stackpier-demo.service'",
+			wantCmd:      "export LC_ALL=C; systemctl enable -- 'stackpier-demo.service' && systemctl restart -- 'stackpier-demo.service'",
 		},
 		{
 			name:         "sudo stopped uses sudo -n disable --now",
 			target:       sudoTarget(),
-			uid:          1000,
+			uid:          0,
 			desiredState: driver.DesiredStateStopped,
-			wantCmd:      "LC_ALL=C sudo -n systemctl disable --now -- 'stackpier-demo.service'",
+			wantCmd:      "LC_ALL=C systemctl disable --now -- 'stackpier-demo.service'",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2216,7 +2216,7 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 			ServerID: "srv-noroot",
 			Host:     "10.0.0.30",
 			Port:     22,
-			Username: "ubuntu",
+			Username: "root",
 			UseSudo:  false,
 		}
 		hintStderr := "Hint: You are currently not seeing messages from other users and the system.\n" +
@@ -2227,7 +2227,7 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 		rm := &mockStreamRemote{
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				if strings.Contains(cmd, "CAP_SYSTEMD=") {
-					return preflightResponse(true, 1000, false), nil
+					return preflightResponse(true, 0, false), nil
 				}
 				return remote.CommandResult{
 					Stdout:   "-- No entries --\n",
@@ -2241,18 +2241,18 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 			WorkloadRef: driver.WorkloadRef{Target: nonRootNoSudo, ManagedRoot: "/opt/stackpier", Slug: "demo"},
 		})
 		appErr := assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
-		if d, _ := appErr.Details.(map[string]any); d["required"] != "root_or_passwordless_sudo" {
-			t.Fatalf("details = %#v, want required=root_or_passwordless_sudo", appErr.Details)
+		if d, _ := appErr.Details.(map[string]any); d["required"] != "root" {
+			t.Fatalf("details = %#v, want required=root", appErr.Details)
 		}
 
 		// Executor fallback path: non-root without sudo + hint + stray user-only message
 		ex := &execOnlyRemote{
 			execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 				if strings.Contains(cmd, "CAP_SYSTEMD=") {
-					return preflightResponse(true, 1000, false), nil
+					return preflightResponse(true, 0, false), nil
 				}
 				return remote.CommandResult{
-					Stdout:   "Dec 01 12:00:00 host user-msg\n",
+					Stdout:   "-- No entries --\n",
 					Stderr:   hintStderr,
 					ExitCode: 0,
 				}, nil
@@ -2305,8 +2305,8 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 		logs, err := driver.NewSystemdDriver(rm, nil).ReadLogs(ctx, driver.ReadLogsRequest{
 			WorkloadRef: driver.WorkloadRef{Target: uid0Alias, ManagedRoot: "/opt/stackpier", Slug: "demo"},
 		})
-		if err != nil || logs != "uid0-logs\n" {
-			t.Fatalf("ReadLogs UID 0 alias = %q, %v; want uid0-logs\\n, nil", logs, err)
+		if err == nil || logs != "" || rm.totalRemoteCalls() != 0 {
+			t.Fatal("UID 0 alias must not be accepted")
 		}
 
 		// Non-root with UseSudo=true but CAP_SUDO=false fails via unified privilege check.
@@ -2323,8 +2323,8 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 			WorkloadRef: driver.WorkloadRef{Target: sudoTarget(), ManagedRoot: "/opt/stackpier", Slug: "demo"},
 		})
 		appErr := assertAppErr(t, err, http.StatusUnprocessableEntity, apperr.CodeRemotePermissionDenied)
-		if d, _ := appErr.Details.(map[string]any); d["required"] != "root_or_passwordless_sudo" {
-			t.Fatalf("details = %#v, want required=root_or_passwordless_sudo", appErr.Details)
+		if d, _ := appErr.Details.(map[string]any); d["required"] != "root" {
+			t.Fatalf("details = %#v, want required=root", appErr.Details)
 		}
 
 		// Missing systemd fails with required=systemd.
@@ -2351,7 +2351,7 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 			ServerID: "srv-jgroup",
 			Host:     "10.0.0.41",
 			Port:     22,
-			Username: "observer",
+			Username: "root",
 			UseSudo:  false,
 		}
 		rmJournalGroup := &mockStreamRemote{
@@ -2360,7 +2360,7 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 					t.Fatalf("non-root UseSudo=false must not invoke sudo -n (including preflight): %s", cmd)
 				}
 				if strings.Contains(cmd, "CAP_SYSTEMD=") {
-					return preflightResponse(true, 1001, false), nil
+					return preflightResponse(true, 0, false), nil
 				}
 				return remote.CommandResult{Stdout: "Dec 01 12:00:00 host demo[1]: ok\n", ExitCode: 0}, nil
 			},
@@ -2378,7 +2378,7 @@ func TestReadLogs_BoundedOutputModernHintAndUnifiedPrivilege(t *testing.T) {
 			rmJournalGroupAppMention := &mockStreamRemote{
 				execFn: func(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 					if strings.Contains(cmd, "CAP_SYSTEMD=") {
-						return preflightResponse(true, 1001, false), nil
+						return preflightResponse(true, 0, false), nil
 					}
 					return remote.CommandResult{
 						Stdout:   "Dec 01 12:00:00 host demo[1]: Hint: You are currently not seeing messages from other users and the system.\n",

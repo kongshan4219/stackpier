@@ -85,6 +85,7 @@ function ServerList({ api, refresh, readOnly }: PageContext) {
           <option value="online">在线</option>
           <option value="offline">离线</option>
           <option value="unknown">待探测</option>
+          <option value="root_required">需要迁移至 root SSH</option>
         </select>
         {(term || status) && <button className="button ghost" onClick={() => { setSearch(""); setStatus(""); }}>重置筛选</button>}
       </div>
@@ -147,7 +148,7 @@ function ServerList({ api, refresh, readOnly }: PageContext) {
 }
 
 function serverStatus(server: Server) {
-  return server.status === "online" || server.status === "offline" ? server.status : "unknown";
+  return server.username !== "root" || server.status === "root_required" ? "root_required" : server.status === "online" || server.status === "offline" ? server.status : "unknown";
 }
 
 function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string }) {
@@ -269,7 +270,6 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
 
 function ServerFacts({ server }: { server: Server }) {
   const capable = [
-    ["sudo", server.capabilities?.sudo],
     ["systemd", server.capabilities?.systemd],
     ["Docker Compose", server.capabilities?.docker_compose],
   ].filter(([, supported]) => supported).map(([label]) => label).join("、");
@@ -282,7 +282,7 @@ function ServerFacts({ server }: { server: Server }) {
         <div><dt>CPU 架构与核数</dt><dd>{[server.arch, server.cpu_cores > 0 ? `${server.cpu_cores} 核` : ""].filter(Boolean).join(" · ") || "—"}</dd></div>
         <div><dt>总内存</dt><dd>{server.memory_total_bytes > 0 ? formatSize(server.memory_total_bytes) : "—"}</dd></div>
         <div><dt>最近连通</dt><dd>{displayDate(server.last_seen_at)}</dd></div>
-        <div><dt>SSH 认证</dt><dd>{server.auth_type === "private_key" ? "私钥" : "密码"}{server.use_sudo && " · sudo 提权"}</dd></div>
+        <div><dt>SSH 认证</dt><dd>{server.auth_type === "private_key" ? "私钥" : "密码"}</dd></div>
         <div><dt>受管目录</dt><dd className="mono">{server.managed_root}</dd></div>
         <div><dt>已探测能力</dt><dd>{probed ? capable || "未检测到" : "待探测"}</dd></div>
         <div><dt>监控采集</dt><dd>{server.monitor_enabled ? `每 ${server.monitor_interval_sec} 秒采集` : "已停用"}</dd></div>
@@ -361,7 +361,8 @@ function ServerForm({ api, server, onClose, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
   const isKey = auth === "private_key";
-  const needsSecret = !server || auth !== server.auth_type;
+  const migratingRoot = Boolean(server && server.username !== "root");
+  const needsSecret = !server || migratingRoot || auth !== server.auth_type;
   const secretHint = needsSecret ? undefined : "留空保留现有凭据";
 
   function dismiss() {
@@ -378,9 +379,8 @@ function ServerForm({ api, server, onClose, onSaved }: {
       name: text("name").trim(),
       host: text("host").trim(),
       port: Number(text("port") || 22),
-      username: text("username").trim(),
+      username: "root",
       auth_type: auth,
-      use_sudo: form.has("use_sudo"),
       managed_root: text("managed_root") || "/opt/stackpier",
       monitor_enabled: form.has("monitor_enabled"),
       monitor_interval_sec: text("monitor_interval_sec") ? Number(text("monitor_interval_sec")) : undefined,
@@ -447,7 +447,8 @@ function ServerForm({ api, server, onClose, onSaved }: {
             <label className="field">服务器名称<input name="name" defaultValue={server?.name} required autoFocus /></label>
             <label className="field">主机地址<input name="host" defaultValue={server?.host} placeholder="IP 地址或域名" required /></label>
             <label className="field">SSH 端口<input name="port" type="number" min="1" max="65535" step="1" defaultValue={server?.port ?? 22} required /></label>
-            <label className="field">SSH 用户名<input name="username" defaultValue={server?.username} autoComplete="off" required /></label>
+            <label className="field">SSH 用户名<input name="username" value="root" readOnly /></label>
+            {migratingRoot && <p className="servers-form-wide">原连接使用普通账号。请输入 root SSH 凭据，保持主机、端口和受管目录不变。</p>}
             <h3 className="servers-form-wide">SSH 认证</h3>
             <label className="field servers-form-wide">
               认证方式
@@ -478,7 +479,6 @@ function ServerForm({ api, server, onClose, onSaved }: {
               采集间隔（秒）
               <input name="monitor_interval_sec" type="number" min="5" step="1" defaultValue={server?.monitor_interval_sec} placeholder="沿用后端默认值" required={Boolean(server)} />
             </label>
-            <label className="servers-checkbox"><input name="use_sudo" type="checkbox" defaultChecked={server?.use_sudo} />启用 sudo 提权</label>
             <label className="servers-checkbox"><input name="monitor_enabled" type="checkbox" defaultChecked={server?.monitor_enabled ?? true} />启用监控采集</label>
             {server && (
               <label className="field servers-form-wide">

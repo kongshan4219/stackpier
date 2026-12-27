@@ -75,11 +75,11 @@ func newComposeTestHost() *composeTestHost {
 		fileModes: map[string]uint32{},
 		fileLinks: map[string]int{},
 		dirs: map[string]uint32{
-			"/":              0o755,
-			"/opt":           0o755,
-			"/opt/stackpier": 0o755,
+			"/":                        0o755,
+			"/opt":                     0o755,
+			"/opt/stackpier":           0o755,
 			"/opt/stackpier/workloads": 0o755,
-			"/tmp":           0o755,
+			"/tmp":                     0o755,
 		},
 		dirUID:     map[string]int{},
 		symlinks:   map[string]bool{},
@@ -604,11 +604,8 @@ func TestComposeGoDualIdentityAndErrors(t *testing.T) {
 			Identity: ident,
 			Compose:  &ComposeCommand{File: "compose.yaml"},
 		})
-		if err != nil {
-			t.Fatalf("sudo inspect failed: %v", err)
-		}
-		if len(host.cmds) == 0 || !strings.Contains(host.cmds[0], "sudo -n sh -c ") {
-			t.Fatalf("expected sudo -n prefix, got: %v", host.cmds)
+		if err == nil || len(host.cmds) != 0 {
+			t.Fatalf("ordinary SSH login was not rejected before remote execution: %v", err)
 		}
 	})
 
@@ -642,8 +639,11 @@ func TestComposeGoDualIdentityAndErrors(t *testing.T) {
 			wantCode:   apperr.CodeRemotePermissionDenied,
 		},
 		{
-			name:       "docker socket permission denied",
-			setup:      func(h *composeTestHost) { h.composeExit = 1; h.composeErr = "permission denied while trying to connect to the docker daemon socket" },
+			name: "docker socket permission denied",
+			setup: func(h *composeTestHost) {
+				h.composeExit = 1
+				h.composeErr = "permission denied while trying to connect to the docker daemon socket"
+			},
 			wantStatus: http.StatusUnprocessableEntity,
 			wantCode:   apperr.CodeRemotePermissionDenied,
 		},
@@ -839,30 +839,13 @@ func TestComposeGoInspectBackupScriptEntries(t *testing.T) {
 		t.Fatalf("got entry %+v, want %+v", got, want)
 	}
 
-	// 2. Normal file under non-root sudo -n.
+	// 2. A non-root SSH login must not expose the managed backup script.
 	host.cmds = nil
-	sudoRef := ref
-	sudoRef.Target.Username = "ops"
-	sudoRef.Target.UseSudo = true
-	site, err = drv.Project(ctx, sudoRef, ProjectCommand{
-		Op:       "inspect",
-		Identity: ident,
-		Compose:  &ComposeCommand{File: "compose.yaml"},
-	})
-	if err != nil {
-		t.Fatalf("sudo inspect normal file failed: %v", err)
-	}
-	if len(site.Entries) != 1 || site.Entries[0] != want {
-		t.Fatalf("sudo got entries %+v, want [%+v]", site.Entries, want)
-	}
-	var sawSudoProbe bool
-	for _, cmd := range host.cmds {
-		if strings.Contains(cmd, "sudo -n sh -c ") && strings.Contains(cmd, "stat -c") && strings.Contains(cmd, backupScriptFilename) {
-			sawSudoProbe = true
-		}
-	}
-	if !sawSudoProbe {
-		t.Fatalf("expected sudo -n probe command, got: %v", host.cmds)
+	legacy := ref
+	legacy.Target.Username = "ops"
+	legacy.Target.UseSudo = true
+	if _, err := drv.Project(ctx, legacy, ProjectCommand{Op: "inspect", Identity: ident, Compose: &ComposeCommand{File: "compose.yaml"}}); err == nil || len(host.cmds) != 0 {
+		t.Fatal("non-root inspect accepted")
 	}
 
 	// 3. Over-permissive mode (0664): inspect succeeds and surfaces mode so M7 rejects with method_changed.

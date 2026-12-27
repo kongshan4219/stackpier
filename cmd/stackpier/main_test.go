@@ -427,7 +427,7 @@ func TestRun_AutoCreatesConfigSyncsMasterKeyAndShutsDownGracefully(t *testing.T)
 
 	// Create server with monitor_enabled: false (avoid external dialing) and query /metrics/latest -> 200 {"data":null}
 	const smokeSSHSecret = "smoke-ssh-secret-never-log-9182"
-	createServerBody := `{"name":"smoke-node","host":"192.0.2.99","port":22,"username":"ops","auth_type":"password","ssh_secret":"` + smokeSSHSecret + `","monitor_enabled":false}`
+	createServerBody := `{"name":"smoke-node","host":"192.0.2.99","port":22,"username":"root","auth_type":"password","ssh_secret":"` + smokeSSHSecret + `","monitor_enabled":false}`
 	status, ct, body = doHTTPJSONRequest(t, client, http.MethodPost, baseURL1+"/api/v1/servers", firstMasterKey, createServerBody)
 	if status != http.StatusCreated {
 		t.Fatalf("POST /api/v1/servers status = %d, want 201 (body=%s)", status, string(body))
@@ -585,7 +585,7 @@ func TestM4ProbeDrainTimeoutKeepsStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,monitor_enabled,created_at,updated_at) VALUES('s','fixture','127.0.0.1',?,'ops','password','fixture',0,'now','now')`, ln.Addr().(*net.TCPAddr).Port); err != nil {
+	if _, err := db.Exec(`INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,monitor_enabled,created_at,updated_at) VALUES('s','fixture','127.0.0.1',?,'root','password','fixture',0,'now','now')`, ln.Addr().(*net.TCPAddr).Port); err != nil {
 		t.Fatal(err)
 	}
 	// Exclude a synchronous offline write before the probe deadline.
@@ -713,7 +713,7 @@ func testBlockedProbeShutdown(t *testing.T, failListener bool) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,monitor_enabled,created_at,updated_at) VALUES('s','fixture','127.0.0.1',?,'ops','password','fixture',0,'now','now')`, ln.Addr().(*net.TCPAddr).Port); err != nil {
+	if _, err := db.Exec(`INSERT INTO servers(id,name,host,port,username,auth_type,ssh_secret,monitor_enabled,created_at,updated_at) VALUES('s','fixture','127.0.0.1',?,'root','password','fixture',0,'now','now')`, ln.Addr().(*net.TCPAddr).Port); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := db.Begin()

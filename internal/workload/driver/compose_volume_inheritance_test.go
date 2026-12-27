@@ -140,7 +140,7 @@ func TestComposeUpdateRetiredExternalStillAttached(t *testing.T) {
 		return f.Exec(ctx, target, cmd)
 	}}
 	d := driver.NewDockerComposeDriver(struct{ remote.Executor }{host}, f)
-	req := driver.DeployComposeRequest{WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}, ComposeYAML: v1, PrepareVolumes: func(_ context.Context, _ driver.ComposeEngine, uses []driver.ComposeVolumeUse) (func(context.Context) error, error) {
+	req := driver.DeployComposeRequest{WorkloadRef: driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}, ComposeYAML: v1, PrepareVolumes: func(_ context.Context, _ driver.ComposeEngine, uses []driver.ComposeVolumeUse) (func(context.Context) error, error) {
 		attempts++
 		if len(uses) != 1 || uses[0] != (driver.ComposeVolumeUse{LogicalName: "media", ActualName: rvExternal, External: true}) {
 			t.Fatal("unexpected use recorded for external volume")

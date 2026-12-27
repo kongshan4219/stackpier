@@ -25,8 +25,8 @@ func sampleRestoreFixture(wlType, mode string) (WorkloadRef, RestoreExecutionReq
 		WorkloadDir: "/opt/stackpier/workloads/demo",
 		Target: remote.Target{
 			ServerID:           "srv-1",
-			Username:           "deploy",
-			UseSudo:            true,
+			Username:           "root",
+			UseSudo:            false,
 			HostKeyFingerprint: "fp-1",
 		},
 	}
@@ -223,6 +223,12 @@ func TestExecuteRestoreScriptDualIdentityAndCleanup(t *testing.T) {
 			fake := &fakeBackupExecutor{handle: makeRestoreFakeHandler(req, `{"status":"restored","reason":""}`, 0, false)}
 			drv := NewSystemdDriver(fake, nil)
 
+			if tc.useSudo {
+				if err := drv.UploadRestoreArchive(context.Background(), ref, req, bytes.NewReader(archive)); err == nil {
+					t.Fatal("non-root restore accepted")
+				}
+				return
+			}
 			if err := drv.UploadRestoreArchive(context.Background(), ref, req, bytes.NewReader(archive)); err != nil {
 				t.Fatalf("UploadRestoreArchive failed: %v", err)
 			}

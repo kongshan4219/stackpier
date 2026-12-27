@@ -278,11 +278,21 @@ func syncTargetsExistError(serverID string, targetIDs []string) error {
 }
 
 func checkDeploymentDestination(ctx context.Context, tx *sql.Tx, id string, existing, next Server) error {
+	migratingRoot := existing.Username != "root" && next.Username == "root" && existing.Host == next.Host && existing.Port == next.Port && existing.ManagedRoot == next.ManagedRoot
+	if migratingRoot {
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE server_id=? AND status IN ('pending','running'))`, id).Scan(&active); err != nil {
+			return err
+		}
+		if active {
+			return apperr.New(http.StatusConflict, apperr.CodeConflict, "存在活跃任务，暂不能迁移 root 连接", map[string]any{"reason": "task_active"})
+		}
+	}
 	identityChanged := existing.Host != next.Host || existing.Port != next.Port ||
 		existing.Username != next.Username || existing.UseSudo != next.UseSudo ||
 		existing.ManagedRoot != next.ManagedRoot ||
 		(existing.HostKeyFingerprint != "" && next.HostKeyFingerprint != "" && existing.HostKeyFingerprint != next.HostKeyFingerprint)
-	if identityChanged {
+	if identityChanged && !migratingRoot {
 		targetIDs, err := certificateSyncTargetIDs(ctx, tx, id)
 		if err != nil {
 			return fmt.Errorf("check certificate sync targets: %w", err)
@@ -682,6 +692,32 @@ func (r *Repository) updateInTxLocked(
 		}
 	}
 
+	if existing.Username != "root" && next.Username == "root" {
+		if _, err := tx.ExecContext(ctx, `UPDATE servers SET status='unknown',last_error='',capabilities_json='{}',host_key_fingerprint=? WHERE id=?`, next.HostKeyFingerprint, id); err != nil {
+			return Server{}, err
+		}
+		var migrationTable bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='server_root_migrations')`).Scan(&migrationTable); err != nil {
+			return Server{}, err
+		}
+		if migrationTable {
+			if _, err := tx.ExecContext(ctx, `UPDATE server_root_migrations SET verified=1 WHERE server_id=? AND username=? AND use_sudo=? AND host=? AND port=? AND managed_root=? AND fingerprint=?`, id, existing.Username, boolToInt(existing.UseSudo), existing.Host, existing.Port, existing.ManagedRoot, existing.HostKeyFingerprint); err != nil {
+				return Server{}, err
+			}
+		}
+		// M6 databases store certificate relationships separately; older fixture DBs
+		// cannot contain these relationships.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='certificate_sync_targets')`).Scan(&exists); err != nil {
+			return Server{}, err
+		}
+		if exists {
+			if _, err := tx.ExecContext(ctx, `UPDATE certificate_sync_targets SET target_identity_json=json_set(target_identity_json,'$.username','root','$.use_sudo',json('false')), auto_sync=0, revision=revision+1
+     WHERE server_id=? AND json_extract(target_identity_json,'$.username')=? AND json_extract(target_identity_json,'$.host_key_fingerprint')=? AND json_extract(target_identity_json,'$.host')=? AND json_extract(target_identity_json,'$.port')=? AND json_extract(target_identity_json,'$.managed_root')=?`, id, existing.Username, existing.HostKeyFingerprint, existing.Host, existing.Port, existing.ManagedRoot); err != nil {
+				return Server{}, err
+			}
+		}
+	}
 	if err := r.syncMappingHistoryOnDestinationChangeTx(ctx, tx, id, existing, next); err != nil {
 		return Server{}, err
 	}
@@ -852,7 +888,7 @@ func (r *Repository) MarkOnlineForEndpoint(
 // A newer observation on the same endpoint supersedes this failure, while a
 // changed endpoint retains the conflict response of an in-flight probe.
 func (r *Repository) markProbeOffline(ctx context.Context, obs offlineObservation) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE servers SET status='offline', last_error=?, updated_at=? WHERE id=? AND host=? AND port=? AND observation_generation=?`, obs.reason, obs.at, obs.id, obs.host, obs.port, obs.generation)
+	res, err := r.db.ExecContext(ctx, `UPDATE servers SET status=CASE WHEN ?='root_required' THEN 'root_required' ELSE 'offline' END, last_error=?, updated_at=? WHERE id=? AND host=? AND port=? AND observation_generation=?`, obs.reason, obs.reason, obs.at, obs.id, obs.host, obs.port, obs.generation)
 	if err != nil {
 		return err
 	}
@@ -1067,4 +1103,10 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+// MarkRootRequiredForEndpoint reports a policy mismatch without treating it as network unreachability.
+func (r *Repository) MarkRootRequiredForEndpoint(ctx context.Context, id, host string, port int, at string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE servers SET status='root_required',last_error='root_required',monitor_enabled=0,updated_at=? WHERE id=? AND host=? AND port=?`, at, id, host, port)
+	return err
 }

@@ -97,7 +97,7 @@ func TestWorkloadMountInfo(t *testing.T) {
 				return remote.CommandResult{Stdout: string(out)}, err
 			}}
 			d := newRemoteDriver(stub, nil)
-			err := d.checkWorkloadMounts(t.Context(), remote.Target{}, false, dir)
+			err := d.checkWorkloadMounts(t.Context(), remote.Target{Username: "root"}, false, dir)
 			if (err == nil) != tc.safe {
 				t.Fatalf("safe=%t, got %v", tc.safe, err)
 			}
@@ -139,7 +139,7 @@ func TestComposePublishedFileTrust(t *testing.T) {
 			}
 			return remote.CommandResult{Stdout: string(out)}, nil
 		}
-		_, _, err := d.checkComposePaths(t.Context(), remote.Target{}, dockerPrivilege{isRoot: true}, ns, false, false, false)
+		_, _, err := d.checkComposePaths(t.Context(), remote.Target{Username: "root"}, dockerPrivilege{isRoot: true}, ns, false, false, false)
 		if (err == nil) != tc.ok {
 			t.Errorf("file metadata %s: err=%v", tc.meta, err)
 		}
@@ -452,3 +452,39 @@ check_file "$PWD/managed/workloads/demo/compose.yaml"
 		}
 	})
 }
+
+// composeUserPathChecks mirrors pathChecks for non-root Docker Compose operations
+// running without file-level sudo: every directory from / downwards must be non-symlink,
+// have no group/other write bits (022), and be owned by either root (0) or the current UID.
+// If an existing root-owned directory is not traversable by the current user (e.g. 0700),
+// it reports NEEDS_FILE_SUDO=true and TRAVERSE_NEEDS_SUDO=true so the caller can escalate
+// to strict root-only checks under sudo -n when permitted.
+const composeUserPathChecks = `set -eu
+CUR_UID=$(id -u)
+check_dir() {
+ if [ "$1" != / ]; then
+  parent=${1%/*}
+  check_dir "${parent:-/}"
+ fi
+ [ ! -L "$1" ] || exit 1
+ if [ -e "$1" ]; then
+  [ -d "$1" ] || exit 1
+  meta=$(stat -c '%u:%a' -- "$1")
+  owner=${meta%%:*}
+  mode=${meta#*:}
+  { [ "$owner" = 0 ] || [ "$owner" = "$CUR_UID" ]; } && [ $((0$mode & 022)) -eq 0 ] || exit 1
+  if ! test -x "$1"; then
+   if [ "$owner" = 0 ] && [ "$CUR_UID" != 0 ]; then
+    printf 'NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true\n'
+    exit 0
+   fi
+   exit 1
+  fi
+ fi
+}
+check_file() {
+ parent=${1%/*}
+ check_dir "${parent:-/}"
+ [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; } || exit 1
+}
+`

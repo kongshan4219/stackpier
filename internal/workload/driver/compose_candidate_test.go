@@ -39,11 +39,11 @@ func TestCandidatePrivateErrors(t *testing.T) {
 		return remote.CommandResult{}, errors.New("transport-secret")
 	}}
 	d := NewDockerComposeDriver(stub, failingCandidateUpload{})
-	_, err := d.candidateConfigYAML(t.Context(), remote.Target{}, dockerPrivilege{}, ns, `services: {app: {env_file: .env}}`)
+	_, err := d.candidateConfigYAML(t.Context(), remote.Target{Username: "root"}, dockerPrivilege{}, ns, `services: {app: {env_file: .env}}`)
 	if err == nil || strings.Contains(err.Error(), "transport-secret") {
 		t.Fatal("unsafe upload error")
 	}
-	_, err = d.candidateConfigInput(t.Context(), remote.Target{}, dockerPrivilege{}, ns)
+	_, err = d.candidateConfigInput(t.Context(), remote.Target{Username: "root"}, dockerPrivilege{}, ns)
 	if err == nil || strings.Contains(err.Error(), "transport-secret") {
 		t.Fatal("unsafe exec error")
 	}
@@ -62,7 +62,7 @@ func TestCandidateRefusesBeforeRemoteRead(t *testing.T) {
 		"services: {}\n---\ninclude: [compose.yaml]", `!!binary aW5jbHVkZQ==: [compose.yaml]`,
 		`services: {app: !override {label_file: !reset .env}}`, `services: {app: {extends: {file: compose.yaml, service: base}}}`,
 	} {
-		if _, err := d.candidateConfigYAML(t.Context(), remote.Target{}, dockerPrivilege{}, ns, raw); err == nil {
+		if _, err := d.candidateConfigYAML(t.Context(), remote.Target{Username: "root"}, dockerPrivilege{}, ns, raw); err == nil {
 			t.Error("unsafe form accepted")
 		}
 	}
@@ -185,7 +185,7 @@ case " $* " in *' config --format json '*) exec "$STACKPIER_TEST_COMPOSE" "$@";;
 				}
 				return run(cmd)
 			}}, localUpload{})
-			input, err := d.candidateConfigYAML(t.Context(), remote.Target{}, priv, ns, tc.raw)
+			input, err := d.candidateConfigYAML(t.Context(), remote.Target{Username: "root"}, priv, ns, tc.raw)
 			for name, want := range map[string]string{"pub/compose.yaml": oldCompose, "pub/.env": poison, "stage/compose.yaml": tc.raw} {
 				b, e := os.ReadFile(local(name))
 				if e != nil || string(b) != want {
@@ -206,7 +206,7 @@ case " $* " in *' config --format json '*) exec "$STACKPIER_TEST_COMPOSE" "$@";;
 				t.Fatal("isolated configuration failed")
 			}
 			if tc.name == "persistent-files" {
-				cfg, err := NewDockerComposeDriver(&stubPreflightExec{fn: run}, localUpload{}).effectiveConfig(t.Context(), remote.Target{}, priv, input, local("stage/replay.json"))
+				cfg, err := NewDockerComposeDriver(&stubPreflightExec{fn: run}, localUpload{}).effectiveConfig(t.Context(), remote.Target{Username: "root"}, priv, input, local("stage/replay.json"))
 				if err != nil {
 					t.Fatal(err)
 				}

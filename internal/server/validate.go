@@ -108,8 +108,8 @@ func validateUsername(raw string) (string, error) {
 	if trimmed == "" {
 		return "", validationError("username", "required", "username must not be empty")
 	}
-	if containsWhitespace(trimmed) {
-		return "", validationError("username", "invalid_characters", "username must not contain whitespace")
+	if trimmed != "root" {
+		return "", validationError("username", "root_required", "SSH username must be root")
 	}
 	return trimmed, nil
 }

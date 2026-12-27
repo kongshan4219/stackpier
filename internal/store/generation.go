@@ -78,8 +78,27 @@ var backupV2Schema string
 //go:embed backup_progress.sql
 var backupProgressSchema string
 
+const rootSSHSchema = `
+CREATE TABLE server_root_migrations (
+ server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+ username TEXT NOT NULL, use_sudo INTEGER NOT NULL,
+ host TEXT NOT NULL, port INTEGER NOT NULL, managed_root TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1))
+);
+INSERT INTO server_root_migrations(server_id,username,use_sudo,host,port,managed_root,fingerprint,verified)
+ SELECT id,username,use_sudo,host,port,managed_root,host_key_fingerprint,username='root'
+ FROM servers WHERE username<>'root' OR use_sudo<>0;
+UPDATE servers SET use_sudo=0, capabilities_json=json_remove(capabilities_json,'$.sudo') WHERE username='root';
+UPDATE servers SET status='root_required',last_error='root_required',monitor_enabled=0,capabilities_json=json_remove(capabilities_json,'$.sudo') WHERE username<>'root';
+UPDATE backup_plans SET enabled=0,revision=revision+1,next_at='',plan_json=json_set(plan_json,'$.enabled',json('false'),'$.revision',revision+1)
+ WHERE enabled=1 AND id IN (SELECT m.plan_id FROM backup_members m JOIN workloads w ON w.id=m.workload_id JOIN servers s ON s.id=w.server_id WHERE s.username<>'root');
+UPDATE certificate_sync_targets SET auto_sync=0,revision=revision+1,reason='root_required' WHERE server_id IN (SELECT id FROM servers WHERE username<>'root');
+UPDATE certificate_sync_targets SET target_identity_json=json_set(target_identity_json,'$.use_sudo',json('false')) WHERE server_id IN (SELECT id FROM servers WHERE username='root') AND json_extract(target_identity_json,'$.username')='root';
+UPDATE stackpier_metadata SET schema_version=11 WHERE id=1;
+`
+
 var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema, templateUUIDSchema,
-	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n"), certificateSchema, certificateSyncSchema, backupV2Schema, backupProgressSchema}
+	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n"), certificateSchema, certificateSyncSchema, backupV2Schema, backupProgressSchema, rootSSHSchema}
 
 // A pre-v0.6 rename may have stopped while changing a legacy remote
 // identity. Only the original version can finish that operation safely.

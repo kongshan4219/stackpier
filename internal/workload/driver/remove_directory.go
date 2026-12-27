@@ -175,7 +175,7 @@ printf 'STACKPIER_DIFF_OK\0'
 	for start := 0; start < len(plan.keepAncestors); start += diffActionBatchSize {
 		end := min(start+diffActionBatchSize, len(plan.keepAncestors))
 		var cmdBuilder strings.Builder
-		cmdBuilder.WriteString(sudoPrefix(sudo))
+
 		cmdBuilder.WriteString("sh -c ")
 		cmdBuilder.WriteString(ShellQuote(enumScript))
 		cmdBuilder.WriteString(" sh ")
@@ -195,7 +195,7 @@ printf 'STACKPIER_DIFF_OK\0'
 				return nil, validationError("workload_dir", "unsafe_workload_path", "cannot safely inspect workload directory for diff cleanup; retaining directory")
 			}
 			if isHostPermissionDeniedOutput(combined) {
-				return nil, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while inspecting workload directory for cleanup")
+				return nil, permissionDeniedError("root", "remote permission denied while inspecting workload directory for cleanup")
 			}
 			return nil, commandFailedError("inspect workload directory for cleanup", res.ExitCode, combined)
 		}
@@ -279,7 +279,7 @@ END { if (!seen) exit 2 }
 	for start := 0; start < len(deleteTargets); start += diffActionBatchSize {
 		end := min(start+diffActionBatchSize, len(deleteTargets))
 		var cmdBuilder strings.Builder
-		cmdBuilder.WriteString(sudoPrefix(sudo))
+
 		cmdBuilder.WriteString("sh -c ")
 		cmdBuilder.WriteString(ShellQuote(checkScript))
 		cmdBuilder.WriteString(" sh")
@@ -314,7 +314,7 @@ func (d *remoteDriver) removeWorkloadDirectory(
 		if emitWholeDirLog {
 			writeOutputLine(output, fmt.Sprintf("[remove] removing workload directory %s", plan.workloadDir))
 		}
-		rmDirCmd := cLocaleCmd(sudoPrefix(sudo) + fmt.Sprintf("rm -rf -- %s", ShellQuote(plan.workloadDir)))
+		rmDirCmd := cLocaleCmd(fmt.Sprintf("rm -rf -- %s", ShellQuote(plan.workloadDir)))
 		return runAction(ctx, target, rmDirCmd, "remove workload directory", output)
 	}
 
@@ -343,7 +343,7 @@ rm -rf -- "$@"
 	for start := 0; start < len(deleteTargets); start += diffActionBatchSize {
 		end := min(start+diffActionBatchSize, len(deleteTargets))
 		var cmdBuilder strings.Builder
-		cmdBuilder.WriteString(sudoPrefix(sudo))
+
 		cmdBuilder.WriteString("sh -c ")
 		cmdBuilder.WriteString(ShellQuote(deleteScript))
 		cmdBuilder.WriteString(" sh ")

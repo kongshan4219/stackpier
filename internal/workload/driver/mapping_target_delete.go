@@ -68,13 +68,13 @@ func (d *remoteDriver) DeleteMappingTarget(ctx context.Context, req DeleteMappin
 	}
 
 	// Step 1: Probe remote privilege.
-	priv, err := d.probeSyncPrivilege(ctx, req.Target, "")
+	_, err = d.probeSyncPrivilege(ctx, req.Target, "")
 	if err != nil {
 		return DeleteMappingTargetResult{Result: MappingDeleteResultFailed}, err
 	}
 
 	// Step 2: Inspect target existence, ancestor symlink chain, real type, realpath alias, and mountpoints.
-	checkOutcome, err := d.checkMappingTargetBeforeDelete(ctx, req.Target, priv.needSudo, cleanRoot, workloadDir, req.TargetPath, req.Kind)
+	checkOutcome, err := d.checkMappingTargetBeforeDelete(ctx, req.Target, false, cleanRoot, workloadDir, req.TargetPath, req.Kind)
 	if err != nil {
 		return DeleteMappingTargetResult{Result: checkOutcome}, err
 	}
@@ -90,7 +90,7 @@ func (d *remoteDriver) DeleteMappingTarget(ctx context.Context, req DeleteMappin
 	}
 
 	// Recheck the filesystem after the Engine inspection and remove only the confirmed path.
-	return d.execMappingTargetDelete(ctx, req.Target, priv.needSudo, workloadDir, req.TargetPath, req.Kind)
+	return d.execMappingTargetDelete(ctx, req.Target, false, workloadDir, req.TargetPath, req.Kind)
 }
 
 func validateMappingTargetPathForDelete(workloadDir, targetPath string) error {
@@ -287,7 +287,7 @@ kind=$4
 printf 'STACKPIER_MAPPING_READY\n'
 `
 	cmd := cLocaleCompoundCmd(
-		sudoPrefix(useSudo) + "sh -c " + ShellQuote(script) + " sh " +
+		"sh -c " + ShellQuote(script) + " sh " +
 			ShellQuote(managedRoot) + " " +
 			ShellQuote(workloadDir) + " " +
 			ShellQuote(targetPath) + " " +
@@ -303,7 +303,7 @@ printf 'STACKPIER_MAPPING_READY\n'
 			return MappingDeleteResultConflict, mappingDeleteConflictError(reason, conflictPath)
 		}
 		if isHostPermissionDeniedOutput(combined) {
-			return MappingDeleteResultFailed, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while inspecting mapping target")
+			return MappingDeleteResultFailed, permissionDeniedError("root", "remote permission denied while inspecting mapping target")
 		}
 		return MappingDeleteResultFailed, commandFailedError("inspect mapping target", res.ExitCode, combined)
 	}
@@ -356,7 +356,7 @@ esac
 printf 'STACKPIER_MAPPING_DELETED\n'
 `
 	cmd := cLocaleCompoundCmd(
-		sudoPrefix(useSudo) + "sh -c " + ShellQuote(script) + " sh " +
+		"sh -c " + ShellQuote(script) + " sh " +
 			ShellQuote(workloadDir) + " " +
 			ShellQuote(targetPath) + " " +
 			ShellQuote(kind),
@@ -372,7 +372,7 @@ printf 'STACKPIER_MAPPING_DELETED\n'
 			return DeleteMappingTargetResult{Result: MappingDeleteResultConflict}, mappingDeleteConflictError(reason, conflictPath)
 		}
 		if isHostPermissionDeniedOutput(combined) {
-			return DeleteMappingTargetResult{Result: MappingDeleteResultFailed}, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while deleting mapping target")
+			return DeleteMappingTargetResult{Result: MappingDeleteResultFailed}, permissionDeniedError("root", "remote permission denied while deleting mapping target")
 		}
 		return DeleteMappingTargetResult{Result: MappingDeleteResultFailed}, commandFailedError("delete mapping target", res.ExitCode, combined)
 	}

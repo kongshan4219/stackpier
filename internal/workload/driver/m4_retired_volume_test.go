@@ -248,7 +248,7 @@ func TestM4ComposeRetiredVolume(t *testing.T) {
 			purge := mode == "explicit_purge"
 			f := &rvFixture{files: map[string]string{}, owners: map[string]string{rvForeign: "neighbor", rvExternal: ""}}
 			d := driver.NewDockerComposeDriver(f, f)
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			f.imageVolumes = map[string][]string{"example:v2": {"/archive"}}
 			var published []driver.ComposeVolumeBinding
 			for i := 0; i < 2; i++ {
@@ -306,7 +306,7 @@ func TestM4ComposeRetiredVolume(t *testing.T) {
 func TestDeployRetiredExternalStopped(t *testing.T) {
 	f := &rvFixture{files: map[string]string{}, owners: map[string]string{rvExternal: "neighbor"}}
 	d := driver.NewDockerComposeDriver(f, f)
-	req := driver.DeployComposeRequest{WorkloadRef: driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
+	req := driver.DeployComposeRequest{WorkloadRef: driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"},
 		TaskID: "rv-v1", ComposeYAML: rvRevision(t, false),
 		PrepareVolumes: func(context.Context, driver.ComposeEngine, []driver.ComposeVolumeUse) (func(context.Context) error, error) {
 			return func(context.Context) error { return nil }, nil
@@ -347,7 +347,7 @@ func TestDeployRetirementGuards(t *testing.T) {
 	for _, scenario := range []string{"wrong name", "wrong target", "wrong mode", "missing prior mount", "unknown anonymous", "unexplained bind", "auto remove", "volumes from", "one-off", "wrong service", "copied source different container", "second replica lacks provenance", "project labels only", "wrong working directory", "failed task", "missing task evidence", "missing container receipt", "short container receipt", "unknown mount type", "unavailable receipt", "prepare failed", "pull failed", "rm left attachment", "up failed", "confirm failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := &rvFixture{files: map[string]string{}, owners: map[string]string{rvExternal: "neighbor"}}
-			ref := driver.WorkloadRef{ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
+			ref := driver.WorkloadRef{Target: remote.Target{Username: "root"}, ComposeEngine: testComposeEngine(), ManagedRoot: "/opt/stackpier", Slug: "blog"}
 			var prior []driver.ComposeVolumeBinding
 			var prepares, publishes int
 			req := driver.DeployComposeRequest{WorkloadRef: ref, TaskID: "rv-v1", ComposeYAML: rvRevision(t, true), Env: map[string]string{"REV": "one"},

@@ -6,11 +6,11 @@ import { deferred, mockApi } from "./component-api";
 
 const now = Date.parse("2026-01-12T12:00:00Z");
 const server: Server = {
-  id: "edge", name: "边缘节点", host: "edge.test", port: 22, username: "ops", auth_type: "private_key",
-  use_sudo: false, managed_root: "/srv/stackpier", monitor_enabled: true, monitor_interval_sec: 30,
+  id: "edge", name: "边缘节点", host: "edge.test", port: 22, username: "root", auth_type: "private_key",
+  managed_root: "/srv/stackpier", monitor_enabled: true, monitor_interval_sec: 30,
   status: "online", last_error: "", last_seen_at: null, host_key_fingerprint: "", os_info: "Linux",
   arch: "x86_64", cpu_cores: 4, memory_total_bytes: 4096,
-  capabilities: { sudo: false, systemd: true, docker_compose: false },
+  capabilities: { systemd: true, docker_compose: false },
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-12T10:00:00Z",
 };
 const sample: Metric = {

@@ -308,7 +308,7 @@ func TestDeleteMappingTarget_ScriptDistinguishesPermissionDeniedFromAbsent(t *te
 		execShim := &scriptRunnerRemote{
 			execFn: func(_ context.Context, _ remote.Target, cmd string) (remote.CommandResult, error) {
 				if strings.Contains(cmd, "STACKPIER_SYNC_PROBE") {
-					return remote.CommandResult{Stdout: "UID=1000\nUSER=deploy\nSUDO_OK=false\n"}, nil
+					return remote.CommandResult{Stdout: "UID=0\nUSER=root\nSUDO_OK=false\n"}, nil
 				}
 				if strings.Contains(cmd, "STACKPIER_CHECK_MAPPING_TARGET") {
 					toPOSIX := func(p string) string {
@@ -345,7 +345,7 @@ func TestDeleteMappingTarget_ScriptDistinguishesPermissionDeniedFromAbsent(t *te
 		_ = rmExec
 		drv := NewSystemdDriver(execShim, nil)
 		return drv.DeleteMappingTarget(context.Background(), DeleteMappingTargetRequest{
-			Target:       remote.Target{ServerID: "srv-1", Host: "127.0.0.1", Port: 22, Username: "deploy"},
+			Target:       remote.Target{ServerID: "srv-1", Host: "127.0.0.1", Port: 22, Username: "root"},
 			ManagedRoot:  "/opt/stackpier",
 			WorkloadSlug: "app",
 			TargetPath:   "/opt/stackpier/workloads/app/config/app.toml",

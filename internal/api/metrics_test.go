@@ -168,7 +168,7 @@ func TestMetricsRoutes_AuthNotFoundEmptyLatestAndHistoryQuery(t *testing.T) {
 
 	// 3. Create a server via HTTP; empty latest must return 200 {"data":null}, empty history 200 {"data":[],"meta":{"total":0}}.
 	createBody := fmt.Sprintf(
-		`{"name":"metrics-node","host":"192.0.2.50","port":22,"username":"ops","auth_type":"private_key","ssh_secret":%q,"ssh_passphrase":%q}`,
+		`{"name":"metrics-node","host":"192.0.2.50","port":22,"username":"root","auth_type":"private_key","ssh_secret":%q,"ssh_passphrase":%q}`,
 		sshSecret,
 		sshPassphrase,
 	)
@@ -495,7 +495,7 @@ func TestMetricsRoutes_RealSSHServerEndToEndLifecycle(t *testing.T) {
 
 	const (
 		masterKey     = "e2e-metrics-master-key-fedcba9876543210"
-		sshUser       = "ops"
+		sshUser       = "root"
 		sshPassphrase = "e2e-ssh-passphrase-never-leak-7744"
 	)
 
@@ -647,6 +647,11 @@ func TestMetricsRoutes_RealSSHServerEndToEndLifecycle(t *testing.T) {
 							}
 							if req.WantReply {
 								_ = req.Reply(true, nil)
+							}
+							if payload.Command == "LC_ALL=C id -u" {
+								_, _ = io.WriteString(ch, "0\n")
+								_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{0}))
+								return
 							}
 							execCount.Add(1)
 							mu.Lock()

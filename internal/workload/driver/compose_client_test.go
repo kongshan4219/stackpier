@@ -21,7 +21,7 @@ func TestMissingEngineContextFailsClosed(t *testing.T) {
 		}
 		return remote.CommandResult{Stdout: "unrelated project logs"}, nil
 	}}
-	_, err := NewDockerComposeDriver(s, nil).ReadLogs(t.Context(), ReadLogsRequest{WorkloadRef: WorkloadRef{Slug: "test", ManagedRoot: "/opt/stackpier"}})
+	_, err := NewDockerComposeDriver(s, nil).ReadLogs(t.Context(), ReadLogsRequest{WorkloadRef: WorkloadRef{Target: remote.Target{Username: "root"}, Slug: "test", ManagedRoot: "/opt/stackpier"}})
 	if err == nil {
 		t.Fatal("missing ownership context allowed project access")
 	}
@@ -102,7 +102,7 @@ func TestComposeRunCannotFillMissingService(t *testing.T) {
 			return remote.CommandResult{ExitCode: 1}, nil
 		}}
 		d := NewDockerComposeDriver(stub, nil)
-		state, err := d.queryComposeState(t.Context(), remote.Target{}, dockerPrivilege{}, "demo", map[string]bool{"web": true, "db": true})
+		state, err := d.queryComposeState(t.Context(), remote.Target{Username: "root"}, dockerPrivilege{}, "demo", map[string]bool{"web": true, "db": true})
 		if err != nil || state != ObservedStateFailed {
 			t.Fatalf("legacy=%v state=%s error=%v", legacy, state, err)
 		}
@@ -143,7 +143,7 @@ func TestStagingLostAcknowledgementOwnership(t *testing.T) {
 			return remote.CommandResult{}, nil
 		}
 		d := NewDockerComposeDriver(stub, nil)
-		if err := d.createStageDir(t.Context(), remote.Target{}, stage, nil); err == nil {
+		if err := d.createStageDir(t.Context(), remote.Target{Username: "root"}, stage, nil); err == nil {
 			t.Fatal("lost acknowledgement accepted")
 		}
 		_, err := os.Stat(filepath.Join(dir, "stage"))
@@ -282,11 +282,11 @@ configs: {settings: {environment: SECRET}}`
 		return remote.CommandResult{Stdout: string(out)}, err
 	}
 	d := NewDockerComposeDriver(&stubPreflightExec{fn: run}, localUpload{})
-	ns, err = d.candidateConfigInput(t.Context(), remote.Target{}, priv, ns)
+	ns, err = d.candidateConfigInput(t.Context(), remote.Target{Username: "root"}, priv, ns)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfgModel, err := d.effectiveConfig(t.Context(), remote.Target{}, priv, ns, model)
+	cfgModel, err := d.effectiveConfig(t.Context(), remote.Target{Username: "root"}, priv, ns, model)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,9 +388,9 @@ configs: {settings: {environment: SECRET}}`
 		if err := os.WriteFile(bad.ComposePath, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		bad, err = d.candidateConfigInput(t.Context(), remote.Target{}, priv, bad)
+		bad, err = d.candidateConfigInput(t.Context(), remote.Target{Username: "root"}, priv, bad)
 		if err == nil {
-			_, err = d.effectiveConfig(t.Context(), remote.Target{}, priv, bad, "")
+			_, err = d.effectiveConfig(t.Context(), remote.Target{Username: "root"}, priv, bad, "")
 		}
 		if err == nil {
 			t.Fatal("invalid candidate accepted")
@@ -409,7 +409,7 @@ configs: {settings: {environment: SECRET}}`
 	if published {
 		t.Setenv("STACKPIER_TEST_CONTROL_REPLAY", "enabled")
 		ns.ComposePath, ns.EnvPath = local("published/compose.yaml"), local("published/.env")
-		control, err := d.effectiveConfig(t.Context(), remote.Target{}, priv, ns, local("stage/control.json"))
+		control, err := d.effectiveConfig(t.Context(), remote.Target{Username: "root"}, priv, ns, local("stage/control.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -422,7 +422,7 @@ configs: {settings: {environment: SECRET}}`
 		if err := os.WriteFile(ns.ComposePath, []byte(strings.Replace(files["published/compose.yaml"], "environment: SECRET", "environment: DOCKER_HOST", 1)), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := d.effectiveConfig(t.Context(), remote.Target{}, priv, ns, local("stage/missing.json")); err == nil {
+		if _, err := d.effectiveConfig(t.Context(), remote.Target{Username: "root"}, priv, ns, local("stage/missing.json")); err == nil {
 			t.Fatal("control accepted login-only config source")
 		}
 	}

@@ -31,7 +31,7 @@ func TestExecDuplexInteractive(t *testing.T) {
 	go func() { done <- serveDuplex(ln, cfg) }()
 	client := remotessh.NewClient()
 	defer client.Close()
-	target := remote.Target{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Username: "test", AuthType: remote.AuthTypePassword, Secret: "test", HostKeyFingerprint: gossh.FingerprintSHA256(signer.PublicKey())}
+	target := remote.Target{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Username: "root", AuthType: remote.AuthTypePassword, Secret: "test", HostKeyFingerprint: gossh.FingerprintSHA256(signer.PublicKey())}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	err = client.ExecDuplex(ctx, target, "relay", func(stream io.ReadWriter) error {
@@ -68,6 +68,22 @@ func serveDuplex(ln net.Listener, cfg *gossh.ServerConfig) error {
 	}
 	defer conn.Close()
 	go gossh.DiscardRequests(requests)
+	identity, ok := <-channels
+	if !ok {
+		return errors.New("missing identity session")
+	}
+	ic, ir, err := identity.Accept()
+	if err != nil {
+		return err
+	}
+	reqIdentity := <-ir
+	if reqIdentity == nil {
+		return errors.New("missing identity request")
+	}
+	_ = reqIdentity.Reply(true, nil)
+	_, _ = io.WriteString(ic, "0\n")
+	_, _ = ic.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{0}))
+	_ = ic.Close()
 	incoming, ok := <-channels
 	if !ok || incoming.ChannelType() != "session" {
 		return errors.New("missing session")

@@ -491,7 +491,7 @@ func (d *SystemdDriver) controlUnit(ctx context.Context, req ControlRequest, act
 	if err := d.checkManaged(ctx, req.Target, needSudo, ns, true, nil, true); err != nil {
 		return "", err
 	}
-	cmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("systemctl %s -- %s", action, ShellQuote(ns.UnitName)))
+	cmd := cLocaleCmd(fmt.Sprintf("systemctl %s -- %s", action, ShellQuote(ns.UnitName)))
 	if err := d.runAction(ctx, req.Target, cmd, "systemctl "+action, req.Output); err != nil {
 		return "", err
 	}
@@ -546,7 +546,7 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 	if err := d.checkManaged(ctx, req.Target, priv.needSudo, ns, false, nil, true); err != nil {
 		return "", err
 	}
-	cmd := cLocaleCmd(sudoPrefix(priv.needSudo) + fmt.Sprintf("journalctl -u %s -n %d --no-pager", ShellQuote(ns.UnitName), lines))
+	cmd := cLocaleCmd(fmt.Sprintf("journalctl -u %s -n %d --no-pager", ShellQuote(ns.UnitName), lines))
 
 	if d.streamExec != nil {
 		tail, exitCode, err := d.streamExec.ExecStream(ctx, req.Target, cmd, nil, maxBytes)
@@ -555,7 +555,7 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 		}
 		if exitCode != 0 {
 			if isPermissionDeniedOutput(tail) || isJournalctlPermissionHint(tail) {
-				return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
+				return "", permissionDeniedError("root", "remote permission denied while reading journalctl logs")
 			}
 			if isSystemdMissingOutput(tail) {
 				return "", permissionDeniedError("systemd", "systemd/journalctl is unavailable on target server")
@@ -563,7 +563,7 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 			return "", commandFailedError("journalctl", exitCode, tail)
 		}
 		if isJournalctlPermissionHint(tail) && (!hasJournalLogContent(tail) || (!priv.isRoot && !priv.needSudo)) {
-			return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
+			return "", permissionDeniedError("root", "remote permission denied while reading journalctl logs")
 		}
 		return truncateTailBytes(tail, maxBytes), nil
 	}
@@ -575,7 +575,7 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 	if res.ExitCode != 0 {
 		combined := res.Stdout + "\n" + res.Stderr
 		if isPermissionDeniedOutput(combined) || isJournalctlPermissionHint(combined) {
-			return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
+			return "", permissionDeniedError("root", "remote permission denied while reading journalctl logs")
 		}
 		if isSystemdMissingOutput(combined) {
 			return "", permissionDeniedError("systemd", "systemd/journalctl is unavailable on target server")
@@ -583,7 +583,7 @@ func (d *SystemdDriver) ReadLogs(ctx context.Context, req ReadLogsRequest) (stri
 		return "", commandFailedError("journalctl", res.ExitCode, combined)
 	}
 	if isJournalctlPermissionHint(res.Stderr) && (!hasJournalLogContent(res.Stdout) || (!priv.isRoot && !priv.needSudo)) {
-		return "", permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while reading journalctl logs")
+		return "", permissionDeniedError("root", "remote permission denied while reading journalctl logs")
 	}
 	return truncateTailBytes(res.Stdout, maxBytes), nil
 }
@@ -630,14 +630,14 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 
 	// Step 2: remove the validated unit file.
 	writeOutputLine(req.Output, fmt.Sprintf("[remove] removing unit file %s", ns.UnitPath))
-	rmUnitCmd := cLocaleCmd(sudoPrefix(needSudo) + fmt.Sprintf("rm -f -- %s", ShellQuote(ns.UnitPath)))
+	rmUnitCmd := cLocaleCmd(fmt.Sprintf("rm -f -- %s", ShellQuote(ns.UnitPath)))
 	if err := d.runAction(ctx, req.Target, rmUnitCmd, "remove unit file", req.Output); err != nil {
 		return err
 	}
 
 	// Step 3: reload systemd daemon.
 	writeOutputLine(req.Output, "[remove] reloading systemd daemon")
-	reloadCmd := cLocaleCmd(sudoPrefix(needSudo) + "systemctl daemon-reload")
+	reloadCmd := cLocaleCmd("systemctl daemon-reload")
 	if err := d.runAction(ctx, req.Target, reloadCmd, "systemctl daemon-reload", req.Output); err != nil {
 		return err
 	}
@@ -659,7 +659,7 @@ func (d *SystemdDriver) Remove(ctx context.Context, req ControlRequest) error {
 
 func (d *SystemdDriver) runRemovalAction(ctx context.Context, req ControlRequest, sudo bool, action, unitName, unitPath, field string) error {
 	unit := ShellQuote(unitName)
-	cmd := cLocaleCmd(sudoPrefix(sudo) + action + " -- " + unit)
+	cmd := cLocaleCmd(action + " -- " + unit)
 	out, code, err := d.execStreaming(ctx, req.Target, cmd, req.Output)
 	if err != nil {
 		return mapRemoteError(err)
@@ -668,7 +668,7 @@ func (d *SystemdDriver) runRemovalAction(ctx context.Context, req ControlRequest
 		return nil
 	}
 	if isHostPermissionDeniedOutput(out) {
-		return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied during "+action)
+		return permissionDeniedError("root", "remote permission denied during "+action)
 	}
 	if isSystemdMissingOutput(out) {
 		return permissionDeniedError("systemd", "target server does not have an active systemd runtime")
@@ -679,7 +679,7 @@ func (d *SystemdDriver) runRemovalAction(ctx context.Context, req ControlRequest
 
 	// The diagnostic may refer to a missing dependency. Only the manager's
 	// current identity for the action's own unit can authorize cleanup.
-	show := cLocaleCmd(sudoPrefix(sudo) + "systemctl show --all -p Id -p FragmentPath -p LoadState -- " + unit)
+	show := cLocaleCmd("systemctl show --all -p Id -p FragmentPath -p LoadState -- " + unit)
 	res, err := d.exec.Exec(ctx, req.Target, show)
 	if err != nil {
 		return mapRemoteError(err)
@@ -787,7 +787,7 @@ func (d *SystemdDriver) installAndActivateUnit(
 	}
 
 	writeOutputLine(output, "[deploy] reloading systemd daemon")
-	reloadCmd := cLocaleCmd(sudoPrefix(needSudo) + "systemctl daemon-reload")
+	reloadCmd := cLocaleCmd("systemctl daemon-reload")
 	if err := d.runAction(ctx, target, reloadCmd, "systemctl daemon-reload", output); err != nil {
 		return "", err
 	}
@@ -798,14 +798,13 @@ func (d *SystemdDriver) installAndActivateUnit(
 	writeOutputLine(output, fmt.Sprintf("[deploy] applying desired state (%s)", desiredState))
 	var stateCmd string
 	quotedUnit := ShellQuote(ns.UnitName)
-	sp := sudoPrefix(needSudo)
 	if desiredState == DesiredStateRunning {
 		stateCmd = cLocaleCompoundCmd(fmt.Sprintf(
 			"%ssystemctl enable -- %s && %ssystemctl restart -- %s",
-			sp, quotedUnit, sp, quotedUnit,
+			"", quotedUnit, "", quotedUnit,
 		))
 	} else {
-		stateCmd = cLocaleCmd(fmt.Sprintf("%ssystemctl disable --now -- %s", sp, quotedUnit))
+		stateCmd = cLocaleCmd(fmt.Sprintf("%ssystemctl disable --now -- %s", "", quotedUnit))
 	}
 	if err := d.runAction(ctx, target, stateCmd, "apply desired_state", output); err != nil {
 		return "", err
@@ -832,40 +831,17 @@ func (d *SystemdDriver) preflight(ctx context.Context, target remote.Target) (bo
 }
 
 func (d *SystemdDriver) resolvePrivilege(ctx context.Context, target remote.Target, requireElevated bool) (privilegeInfo, error) {
-	const checkCmdWithSudo = `LC_ALL=C sh -c '
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  printf "CAP_SYSTEMD=true\n"
-else
-  printf "CAP_SYSTEMD=false\n"
-fi
-UID_VAL=$(id -u 2>/dev/null || echo -1)
-printf "UID=%s\n" "$UID_VAL"
-if [ "$UID_VAL" = "0" ]; then
-  printf "CAP_SUDO=true\n"
-elif sudo -n true >/dev/null 2>&1; then
-  printf "CAP_SUDO=true\n"
-else
-  printf "CAP_SUDO=false\n"
-fi
-'`
-	const checkCmdNoSudo = `LC_ALL=C sh -c '
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  printf "CAP_SYSTEMD=true\n"
-else
-  printf "CAP_SYSTEMD=false\n"
-fi
-UID_VAL=$(id -u 2>/dev/null || echo -1)
-printf "UID=%s\n" "$UID_VAL"
-if [ "$UID_VAL" = "0" ]; then
-  printf "CAP_SUDO=true\n"
-else
-  printf "CAP_SUDO=false\n"
-fi
-'`
-	checkCmd := checkCmdNoSudo
-	if target.UseSudo {
-		checkCmd = checkCmdWithSudo
+	if err := remote.RequireRootSSH(target); err != nil {
+		return privilegeInfo{}, err
 	}
+	const checkCmd = `LC_ALL=C sh -c '
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  printf "CAP_SYSTEMD=true\n"
+else
+  printf "CAP_SYSTEMD=false\n"
+fi
+printf "UID=%s\n" "$(id -u 2>/dev/null || echo -1)"
+'`
 	res, err := d.exec.Exec(ctx, target, checkCmd)
 	if err != nil {
 		return privilegeInfo{}, mapRemoteError(err)
@@ -874,7 +850,7 @@ fi
 		return privilegeInfo{}, commandFailedError("preflight check", res.ExitCode, res.Stdout+"\n"+res.Stderr)
 	}
 
-	var hasSystemd, hasSudo bool
+	var hasSystemd bool
 	uid := -1
 	for _, raw := range strings.Split(res.Stdout, "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
@@ -885,8 +861,6 @@ fi
 		switch k {
 		case "CAP_SYSTEMD":
 			hasSystemd = v == "true"
-		case "CAP_SUDO":
-			hasSudo = v == "true"
 		case "UID":
 			if parsed, err := strconv.Atoi(v); err == nil {
 				uid = parsed
@@ -897,19 +871,10 @@ fi
 	if !hasSystemd {
 		return privilegeInfo{}, permissionDeniedError("systemd", "target server does not have an active systemd runtime")
 	}
-	if uid == 0 {
-		return privilegeInfo{isRoot: true, needSudo: false}, nil
+	if uid != 0 {
+		return privilegeInfo{}, remote.RootRequired()
 	}
-	if target.UseSudo {
-		if !hasSudo {
-			return privilegeInfo{}, permissionDeniedError("root_or_passwordless_sudo", "target server requires root or passwordless sudo privileges")
-		}
-		return privilegeInfo{isRoot: false, needSudo: true}, nil
-	}
-	if requireElevated {
-		return privilegeInfo{}, permissionDeniedError("root_or_passwordless_sudo", "target server requires root or passwordless sudo privileges")
-	}
-	return privilegeInfo{isRoot: false, needSudo: false}, nil
+	return privilegeInfo{isRoot: true}, nil
 }
 
 func (d *SystemdDriver) queryUnitState(ctx context.Context, target remote.Target, unitName string) (string, error) {
@@ -997,7 +962,7 @@ func (d *remoteDriver) createOwnedStage(ctx context.Context, target remote.Targe
 	}
 	if code != 0 {
 		if isHostPermissionDeniedOutput(text) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied creating staging directory")
+			return permissionDeniedError("root", "remote permission denied creating staging directory")
 		}
 		return commandFailedError("create staging directory", code, text)
 	}
@@ -1037,12 +1002,11 @@ func (d *SystemdDriver) installFromStage(
 		return apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "failed to generate temp install token", nil)
 	}
 	destTmp := path.Join(path.Dir(destPath), ".stackpier.tmp."+suffix)
-	sp := sudoPrefix(needSudo)
 	cmd := cLocaleCompoundCmd(fmt.Sprintf(
 		"%stest ! -e %s && %stest ! -L %s || exit 1; %sinstall -m %s -T -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
-		sp, ShellQuote(destTmp), sp, ShellQuote(destTmp), sp, mode, ShellQuote(stageFile), ShellQuote(destTmp),
-		sp, ShellQuote(destTmp), ShellQuote(destPath),
-		sp, ShellQuote(destTmp),
+		"", ShellQuote(destTmp), "", ShellQuote(destTmp), "", mode, ShellQuote(stageFile), ShellQuote(destTmp),
+		"", ShellQuote(destTmp), ShellQuote(destPath),
+		"", ShellQuote(destTmp),
 	))
 	return d.runAction(ctx, target, cmd, stepName, output)
 }
@@ -1061,12 +1025,11 @@ func (d *SystemdDriver) switchCurrentSymlink(
 	}
 	tmpLink := path.Join(workloadDir, ".current.tmp."+suffix)
 	currentLink := path.Join(workloadDir, "current")
-	sp := sudoPrefix(needSudo)
 	cmd := cLocaleCompoundCmd(fmt.Sprintf(
 		"%stest ! -e %s && %stest ! -L %s || exit 1; %sln -sfn -- %s %s && %smv -Tf -- %s %s || { %srm -f -- %s; exit 1; }",
-		sp, ShellQuote(tmpLink), sp, ShellQuote(tmpLink), sp, ShellQuote(relTarget), ShellQuote(tmpLink),
-		sp, ShellQuote(tmpLink), ShellQuote(currentLink),
-		sp, ShellQuote(tmpLink),
+		"", ShellQuote(tmpLink), "", ShellQuote(tmpLink), "", ShellQuote(relTarget), ShellQuote(tmpLink),
+		"", ShellQuote(tmpLink), ShellQuote(currentLink),
+		"", ShellQuote(tmpLink),
 	))
 	return d.runAction(ctx, target, cmd, "switch current symlink", output)
 }
@@ -1085,7 +1048,7 @@ func (d *SystemdDriver) runAction(ctx context.Context, target remote.Target, cmd
 	}
 	if exitCode != 0 {
 		if isPermissionDeniedOutput(combined) {
-			return permissionDeniedError("root_or_passwordless_sudo", fmt.Sprintf("remote permission denied during %s", stepName))
+			return permissionDeniedError("root", fmt.Sprintf("remote permission denied during %s", stepName))
 		}
 		return commandFailedError(stepName, exitCode, combined)
 	}
@@ -1158,14 +1121,7 @@ func isSafeStageDir(dir string) bool {
 }
 
 func managedMkdir(sudo bool, dir string) string {
-	return cLocaleCompoundCmd(sudoPrefix(sudo) + `sh -c 'umask 022; exec "$@"' sh mkdir -p -- ` + ShellQuote(dir))
-}
-
-func sudoPrefix(needSudo bool) string {
-	if needSudo {
-		return "sudo -n "
-	}
-	return ""
+	return cLocaleCompoundCmd(`sh -c 'umask 022; exec "$@"' sh mkdir -p -- ` + ShellQuote(dir))
 }
 
 func cLocaleCmd(cmd string) string {

@@ -91,6 +91,7 @@ type testSSHServer struct {
 	handshakeDelay  time.Duration
 	handshakeHook   func(stop <-chan struct{})
 	execHandler     func(cmd string) execResponse
+	identityUID     string
 	sftpHandler     func(gossh.Channel)
 	subsystemHook   func(name string, req *gossh.Request, ch gossh.Channel) bool
 	sessionOpenHook func(stop <-chan struct{})
@@ -143,6 +144,7 @@ func startTestSSHServer(t *testing.T, username, password string, authorizedPub g
 		port:          port,
 		hostSigner:    signer,
 		username:      username,
+		identityUID:   "0",
 		password:      password,
 		authorizedPub: authorizedPub,
 		activeConns:   make(map[*blackholeConn]struct{}),
@@ -326,12 +328,17 @@ func (s *testSSHServer) handleConn(conn *blackholeConn) {
 
 	go gossh.DiscardRequests(reqs)
 
+	identitySession := true
 	for newChannel := range chans {
 		if newChannel.ChannelType() != "session" {
 			_ = newChannel.Reject(gossh.UnknownChannelType, "unknown channel type")
 			continue
 		}
-		s.sessionOpenCount.Add(1)
+		verify := identitySession
+		identitySession = false
+		if !verify {
+			s.sessionOpenCount.Add(1)
+		}
 
 		s.mu.Lock()
 		openHook := s.sessionOpenHook
@@ -340,11 +347,26 @@ func (s *testSSHServer) handleConn(conn *blackholeConn) {
 		s.wg.Add(1)
 		go func(nc gossh.NewChannel) {
 			defer s.wg.Done()
-			if openHook != nil {
+			if openHook != nil && !verify {
 				openHook(conn.closeCh)
 			}
 			ch, chReqs, err := nc.Accept()
 			if err != nil {
+				return
+			}
+			if verify {
+				defer ch.Close()
+				req := <-chReqs
+				var p struct{ Command string }
+				if req == nil || req.Type != "exec" || gossh.Unmarshal(req.Payload, &p) != nil || p.Command != "LC_ALL=C id -u" {
+					return
+				}
+				_ = req.Reply(true, nil)
+				s.mu.Lock()
+				uid := s.identityUID
+				s.mu.Unlock()
+				_, _ = io.WriteString(ch, uid+"\n")
+				_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{0}))
 				return
 			}
 			s.handleSession(ch, chReqs)
@@ -424,7 +446,7 @@ func (s *testSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Reque
 func TestClient_FirstConnectLearnsHostKeyAndSubsequentVerifies(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 	oldFP := srv.fingerprint()
 
 	client := remotessh.NewClient()
@@ -438,7 +460,7 @@ func TestClient_FirstConnectLearnsHostKeyAndSubsequentVerifies(t *testing.T) {
 		ServerID: "srv-1",
 		Host:     srv.host,
 		Port:     srv.port,
-		Username: "ops",
+		Username: "root",
 		AuthType: remote.AuthTypePassword,
 		Secret:   "s3cr3t-password",
 		OnHostKeyLearned: func(_ context.Context, fp string) error {
@@ -505,7 +527,7 @@ func TestClient_FirstConnectLearnsHostKeyAndSubsequentVerifies(t *testing.T) {
 func TestClient_FirstConnectAbortsWhenCallbackFails(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 	client := remotessh.NewClient()
 	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -516,7 +538,7 @@ func TestClient_FirstConnectAbortsWhenCallbackFails(t *testing.T) {
 		ServerID: "srv-ar02",
 		Host:     srv.host,
 		Port:     srv.port,
-		Username: "ops",
+		Username: "root",
 		AuthType: remote.AuthTypePassword,
 		Secret:   "s3cr3t-password",
 		OnHostKeyLearned: func(_ context.Context, _ string) error {
@@ -561,7 +583,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	}
 	plainPEM := string(pem.EncodeToMemory(plainBlock))
 
-	srv := startTestSSHServer(t, "deploy", "real-password", clientSigner.PublicKey())
+	srv := startTestSSHServer(t, "root", "real-password", clientSigner.PublicKey())
 	fp := srv.fingerprint()
 	client := remotessh.NewClient()
 	t.Cleanup(func() { _ = client.Close() })
@@ -577,7 +599,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	res, err := exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "deploy",
+		Username:           "root",
 		AuthType:           remote.AuthTypePrivateKey,
 		Secret:             encPEM,
 		Passphrase:         goodPassphrase,
@@ -594,7 +616,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	res, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "deploy",
+		Username:           "root",
 		AuthType:           remote.AuthTypePrivateKey,
 		Secret:             plainPEM,
 		HostKeyFingerprint: fp,
@@ -610,7 +632,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	_, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "deploy",
+		Username:           "root",
 		AuthType:           remote.AuthTypePrivateKey,
 		Secret:             encPEM,
 		Passphrase:         wrongPassphrase,
@@ -626,7 +648,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	_, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "deploy",
+		Username:           "root",
 		AuthType:           remote.AuthTypePrivateKey,
 		Secret:             encPEM,
 		HostKeyFingerprint: fp,
@@ -640,7 +662,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 	_, err = exec(remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "deploy",
+		Username:           "root",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             wrongPassword,
 		HostKeyFingerprint: fp,
@@ -654,7 +676,7 @@ func TestClient_PrivateKeyWithPassphraseAuthAndNoSecretLeak(t *testing.T) {
 func TestClient_FetchHostKeyReadsCurrentFingerprint(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 	oldFP := srv.fingerprint()
 	newFP := srv.rotateHostKey()
 	if newFP == oldFP {
@@ -669,7 +691,7 @@ func TestClient_FetchHostKeyReadsCurrentFingerprint(t *testing.T) {
 	gotFP, err := client.FetchHostKey(ctx, remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "ops",
+		Username:           "root",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             "s3cr3t-password",
 		HostKeyFingerprint: oldFP, // stale fingerprint must not block explicit FetchHostKey
@@ -690,7 +712,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 
 	t.Run("handshake timeout on Exec", func(t *testing.T) {
 		t.Parallel()
-		srv := startTestSSHServer(t, "ops", "pass", nil)
+		srv := startTestSSHServer(t, "root", "pass", nil)
 		srv.setHandshakeDelay(500 * time.Millisecond)
 
 		client := remotessh.NewClient()
@@ -702,7 +724,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 		_, err := client.Exec(ctx, remote.Target{
 			Host:               srv.host,
 			Port:               srv.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "pass",
 			HostKeyFingerprint: srv.fingerprint(),
@@ -719,7 +741,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 
 	t.Run("command execution timeout on Exec", func(t *testing.T) {
 		t.Parallel()
-		srv := startTestSSHServer(t, "ops", "pass", nil)
+		srv := startTestSSHServer(t, "root", "pass", nil)
 		srv.setExecHandler(func(_ string) execResponse {
 			return execResponse{
 				stdout:   "late",
@@ -737,7 +759,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 		_, err := client.Exec(ctx, remote.Target{
 			Host:               srv.host,
 			Port:               srv.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "pass",
 			HostKeyFingerprint: srv.fingerprint(),
@@ -754,7 +776,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 
 	t.Run("handshake timeout on FetchHostKey", func(t *testing.T) {
 		t.Parallel()
-		srv := startTestSSHServer(t, "ops", "pass", nil)
+		srv := startTestSSHServer(t, "root", "pass", nil)
 		srv.setHandshakeDelay(500 * time.Millisecond)
 
 		client := remotessh.NewClient()
@@ -766,7 +788,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 		_, err := client.FetchHostKey(ctx, remote.Target{
 			Host:     srv.host,
 			Port:     srv.port,
-			Username: "ops",
+			Username: "root",
 		})
 		elapsed := time.Since(start)
 		var timeoutErr *remote.TimeoutError
@@ -782,7 +804,7 @@ func TestClient_ContextTimeout(t *testing.T) {
 func TestClient_NonZeroExitCodeAndStderr(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "pass", nil)
+	srv := startTestSSHServer(t, "root", "pass", nil)
 	srv.setExecHandler(func(_ string) execResponse {
 		return execResponse{
 			stdout:   "partial\n",
@@ -799,7 +821,7 @@ func TestClient_NonZeroExitCodeAndStderr(t *testing.T) {
 	res, err := client.Exec(ctx, remote.Target{
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "ops",
+		Username:           "root",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             "pass",
 		HostKeyFingerprint: srv.fingerprint(),
@@ -840,7 +862,7 @@ func TestClient_ConnectRefusedReturnsConnectError(t *testing.T) {
 	_, err = client.Exec(ctx, remote.Target{
 		Host:     host,
 		Port:     port,
-		Username: "ops",
+		Username: "root",
 		AuthType: remote.AuthTypePassword,
 		Secret:   "never-leak-password-8899",
 	}, "echo hello")
@@ -875,7 +897,7 @@ func waitForActiveConns(t *testing.T, srv *testSSHServer, want int, timeout time
 func TestClient_ReusesPooledConnectionAcrossExecs(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 	wantFP := srv.fingerprint()
 
 	client := remotessh.NewClient()
@@ -891,7 +913,7 @@ func TestClient_ReusesPooledConnectionAcrossExecs(t *testing.T) {
 		ServerID: "srv-pool-reuse",
 		Host:     srv.host,
 		Port:     srv.port,
-		Username: "ops",
+		Username: "root",
 		AuthType: remote.AuthTypePassword,
 		Secret:   "s3cr3t-password",
 		OnHostKeyLearned: func(_ context.Context, fp string) error {
@@ -949,7 +971,7 @@ func TestClient_EvictsPoolOnConfigOrFingerprintChange(t *testing.T) {
 		goodPass  = "s3cr3t-password"
 		wrongPass = "wrong-secret-password-7733"
 	)
-	srv := startTestSSHServer(t, "ops", goodPass, nil)
+	srv := startTestSSHServer(t, "root", goodPass, nil)
 	fp1 := srv.fingerprint()
 
 	client := remotessh.NewClient()
@@ -961,7 +983,7 @@ func TestClient_EvictsPoolOnConfigOrFingerprintChange(t *testing.T) {
 		ServerID:           "srv-pool-evict",
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "ops",
+		Username:           "root",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             goodPass,
 		HostKeyFingerprint: fp1,
@@ -1047,7 +1069,7 @@ func TestClient_EvictsPoolOnConfigOrFingerprintChange(t *testing.T) {
 func TestClient_ReconnectsWhenRemoteClosesPooledConn(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 	client := remotessh.NewClient()
 	t.Cleanup(func() {
 		_ = client.Close()
@@ -1057,7 +1079,7 @@ func TestClient_ReconnectsWhenRemoteClosesPooledConn(t *testing.T) {
 		ServerID:           "srv-pool-reconnect",
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "ops",
+		Username:           "root",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             "s3cr3t-password",
 		HostKeyFingerprint: srv.fingerprint(),
@@ -1106,7 +1128,7 @@ func TestClient_ReconnectsWhenRemoteClosesPooledConn(t *testing.T) {
 func TestClient_ReapsIdleConnections(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 	client := remotessh.NewClientWithOptions(remotessh.ClientOptions{
 		IdleTTL:      60 * time.Millisecond,
 		ReapInterval: 20 * time.Millisecond,
@@ -1119,7 +1141,7 @@ func TestClient_ReapsIdleConnections(t *testing.T) {
 		ServerID:           "srv-pool-idle",
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "ops",
+		Username:           "root",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             "s3cr3t-password",
 		HostKeyFingerprint: srv.fingerprint(),
@@ -1174,7 +1196,7 @@ func TestClient_ReapsIdleConnections(t *testing.T) {
 func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+	srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 
 	hangStarted := make(chan struct{})
 	releaseHang := make(chan struct{})
@@ -1231,7 +1253,7 @@ func TestClient_ConcurrentExecAndSingleTimeoutIsolation(t *testing.T) {
 		ServerID:           "srv-pool-concurrent",
 		Host:               srv.host,
 		Port:               srv.port,
-		Username:           "ops",
+		Username:           "root",
 		AuthType:           remote.AuthTypePassword,
 		Secret:             "s3cr3t-password",
 		HostKeyFingerprint: srv.fingerprint(),
@@ -1380,7 +1402,7 @@ func TestClient_OpenSessionCancelAndGracePreservesPooledConn(t *testing.T) {
 	t.Run("pre-canceled context before openSession does not open channel or evict conn", func(t *testing.T) {
 		t.Parallel()
 
-		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+		srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 
 		spanningStarted := make(chan struct{})
 		allowSpanningFinish := make(chan struct{})
@@ -1414,7 +1436,7 @@ func TestClient_OpenSessionCancelAndGracePreservesPooledConn(t *testing.T) {
 			ServerID:           "srv-open-precancel",
 			Host:               srv.host,
 			Port:               srv.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "s3cr3t-password",
 			HostKeyFingerprint: srv.fingerprint(),
@@ -1490,7 +1512,7 @@ func TestClient_OpenSessionCancelAndGracePreservesPooledConn(t *testing.T) {
 	t.Run("timeout during slow NewSession within grace window preserves shared conn", func(t *testing.T) {
 		t.Parallel()
 
-		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+		srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 
 		spanningStarted := make(chan struct{})
 		allowSpanningFinish := make(chan struct{})
@@ -1539,7 +1561,7 @@ func TestClient_OpenSessionCancelAndGracePreservesPooledConn(t *testing.T) {
 			ServerID:           "srv-open-grace",
 			Host:               srv.host,
 			Port:               srv.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "s3cr3t-password",
 			HostKeyFingerprint: srv.fingerprint(),
@@ -1711,7 +1733,7 @@ func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
 	)
 
 	t.Run("runSession blackhole forces eviction after grace timeout without goroutine leak", func(t *testing.T) {
-		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+		srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 
 		releaseHang := make(chan struct{})
 		var releaseHangOnce sync.Once
@@ -1742,7 +1764,7 @@ func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
 			ServerID:           "srv-blackhole-run",
 			Host:               srv.host,
 			Port:               srv.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "s3cr3t-password",
 			HostKeyFingerprint: srv.fingerprint(),
@@ -1799,7 +1821,7 @@ func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
 	})
 
 	t.Run("openSession blackhole forces eviction after grace timeout without goroutine leak", func(t *testing.T) {
-		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+		srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 
 		client := remotessh.NewClient()
 		t.Cleanup(func() { _ = client.Close() })
@@ -1808,7 +1830,7 @@ func TestClient_BlackholeConnEvictsAfterGraceTimeout(t *testing.T) {
 			ServerID:           "srv-blackhole-open",
 			Host:               srv.host,
 			Port:               srv.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "s3cr3t-password",
 			HostKeyFingerprint: srv.fingerprint(),
@@ -1873,7 +1895,7 @@ func TestClient_InvalidateConcurrentWithInFlightDial(t *testing.T) {
 	t.Run("DELETE invalidates in-flight dial so late dial does not repopulate pool or leak TCP conn", func(t *testing.T) {
 		t.Parallel()
 
-		srv := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
+		srv := startTestSSHServer(t, "root", "s3cr3t-password", nil)
 
 		handshakeEntered := make(chan struct{})
 		releaseHandshake := make(chan struct{})
@@ -1903,7 +1925,7 @@ func TestClient_InvalidateConcurrentWithInFlightDial(t *testing.T) {
 			ServerID:           "srv-delete-inflight-dial",
 			Host:               srv.host,
 			Port:               srv.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "s3cr3t-password",
 			HostKeyFingerprint: srv.fingerprint(),
@@ -1964,8 +1986,8 @@ func TestClient_InvalidateConcurrentWithInFlightDial(t *testing.T) {
 	t.Run("PATCH or TrustHostKey invalidates and active new conn is not evicted by late old dial", func(t *testing.T) {
 		t.Parallel()
 
-		srvOld := startTestSSHServer(t, "ops", "s3cr3t-password", nil)
-		srvNew := startTestSSHServer(t, "ops", "s3cr3t-password-new", nil)
+		srvOld := startTestSSHServer(t, "root", "s3cr3t-password", nil)
+		srvNew := startTestSSHServer(t, "root", "s3cr3t-password-new", nil)
 
 		oldHandshakeEntered := make(chan struct{})
 		releaseOldHandshake := make(chan struct{})
@@ -2018,7 +2040,7 @@ func TestClient_InvalidateConcurrentWithInFlightDial(t *testing.T) {
 			ServerID:           serverID,
 			Host:               srvOld.host,
 			Port:               srvOld.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "s3cr3t-password",
 			HostKeyFingerprint: srvOld.fingerprint(),
@@ -2027,7 +2049,7 @@ func TestClient_InvalidateConcurrentWithInFlightDial(t *testing.T) {
 			ServerID:           serverID,
 			Host:               srvNew.host,
 			Port:               srvNew.port,
-			Username:           "ops",
+			Username:           "root",
 			AuthType:           remote.AuthTypePassword,
 			Secret:             "s3cr3t-password-new",
 			HostKeyFingerprint: srvNew.fingerprint(),

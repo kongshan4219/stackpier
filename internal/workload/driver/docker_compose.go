@@ -113,7 +113,7 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	if req.DeployedRevision > 0 && req.OnPublication != nil {
 		// A tracked update needs a directory lock and content check at publish
 		// and restore. Detect missing tools before changing any containers.
-		cmd := cLocaleCompoundCmd(sudoPrefix(priv.fileSudo) + "sh -c 'command -v flock >/dev/null && command -v sha256sum >/dev/null'")
+		cmd := cLocaleCompoundCmd("sh -c 'command -v flock >/dev/null && command -v sha256sum >/dev/null'")
 		if err := d.runAction(ctx, req.Target, cmd, "check compose publication tools", nil); err != nil {
 			return DeployResult{}, err
 		}
@@ -206,14 +206,10 @@ func (d *DockerComposeDriver) Deploy(ctx context.Context, req DeployComposeReque
 	if confirmVolumes == nil {
 		return DeployResult{}, apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "compose volume journal did not provide a confirmation callback", nil)
 	}
-	if err := d.runAction(ctx, req.Target, managedMkdir(priv.fileSudo, ns.WorkloadDir), "create workload directory", req.Output); err != nil {
+	if err := d.runAction(ctx, req.Target, managedMkdir(false, ns.WorkloadDir), "create workload directory", req.Output); err != nil {
 		return DeployResult{}, err
 	}
 	envOwner := ""
-	if priv.fileSudo && !priv.dockerSudo && !priv.isRoot && priv.uid >= 0 {
-		// Keep .env readable by the non-root docker compose process while preserving 0600.
-		envOwner = strconv.Itoa(priv.uid)
-	}
 	publish := func() error {
 		return d.publishCompose(ctx, req, priv, ns, candidate, envOwner, existing.envFileExists)
 	}
@@ -500,7 +496,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		if err := d.confirmProjectAbsent(ctx, req.Target, priv, ns.ProjectName, true); err != nil {
 			return err
 		}
-		deleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, priv.fileSudo, cleanupPlan)
+		deleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, false, cleanupPlan)
 		if err != nil {
 			return err
 		}
@@ -509,16 +505,16 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 				return err
 			}
 		}
-		if err := d.checkPathsMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir, deleteTargets); err != nil {
+		if err := d.checkPathsMounts(ctx, req.Target, false, ns.WorkloadDir, deleteTargets); err != nil {
 			return err
 		}
-		return d.removeWorkloadDirectory(ctx, req.Target, priv.fileSudo, cleanupPlan, deleteTargets, req.Output, false, d.runAction)
+		return d.removeWorkloadDirectory(ctx, req.Target, false, cleanupPlan, deleteTargets, req.Output, false, d.runAction)
 	}
-	preDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, priv.fileSudo, cleanupPlan)
+	preDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, false, cleanupPlan)
 	if err != nil {
 		return err
 	}
-	if err := d.checkPathsMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir, preDeleteTargets); err != nil {
+	if err := d.checkPathsMounts(ctx, req.Target, false, ns.WorkloadDir, preDeleteTargets); err != nil {
 		return err
 	}
 	var downCmd string
@@ -566,7 +562,7 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 	}
 	if downCode != 0 {
 		if isDockerPermissionDeniedOutput(downOut) {
-			return permissionDeniedError("docker_or_passwordless_sudo", "remote permission denied during docker compose down")
+			return permissionDeniedError("root", "remote permission denied during docker compose down")
 		}
 		if isDockerUnavailableOutput(downOut) {
 			return dockerUnavailableError("docker_unavailable", "docker compose v2 or docker daemon is unavailable on target server")
@@ -578,17 +574,17 @@ func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeReque
 		}
 	}
 
-	postDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, priv.fileSudo, cleanupPlan)
+	postDeleteTargets, err := d.resolveCleanupDeleteTargets(ctx, req.Target, false, cleanupPlan)
 	if err != nil {
 		return err
 	}
 	if err := d.checkDirectoryInventoryForPaths(ctx, req.Target, priv, postDeleteTargets, attached, ns.ProjectName); err != nil {
 		return err
 	}
-	if err := d.checkPathsMounts(ctx, req.Target, priv.fileSudo, ns.WorkloadDir, postDeleteTargets); err != nil {
+	if err := d.checkPathsMounts(ctx, req.Target, false, ns.WorkloadDir, postDeleteTargets); err != nil {
 		return err
 	}
-	return d.removeWorkloadDirectory(ctx, req.Target, priv.fileSudo, cleanupPlan, postDeleteTargets, req.Output, false, d.runAction)
+	return d.removeWorkloadDirectory(ctx, req.Target, false, cleanupPlan, postDeleteTargets, req.Output, false, d.runAction)
 }
 
 type composePSContainer struct {
@@ -742,13 +738,9 @@ func parseComposePSJSON(output string, expected map[string]bool, regularContaine
 }
 
 type dockerPrivilege struct {
-	engine       ComposeEngine
-	uid          int
-	isRoot       bool
-	hasSudo      bool
-	dockerSudo   bool
-	fileSudo     bool
-	sudoDockerOK bool
+	engine ComposeEngine
+	uid    int
+	isRoot bool
 }
 
 type composePathInfo struct {
@@ -757,7 +749,7 @@ type composePathInfo struct {
 }
 
 func (d *DockerComposeDriver) confirmDraftEmpty(ctx context.Context, target remote.Target, priv dockerPrivilege, ns ComposeNamespace) error {
-	res, err := d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(priv.fileSudo)+"test ! -e "+ShellQuote(ns.WorkloadDir)))
+	res, err := d.exec.Exec(ctx, target, cLocaleCmd("test ! -e "+ShellQuote(ns.WorkloadDir)))
 	if err != nil {
 		return mapRemoteError(err)
 	}
@@ -782,6 +774,9 @@ func (d *DockerComposeDriver) probeDocker(ctx context.Context, ref WorkloadRef) 
 }
 
 func (d *DockerComposeDriver) resolveDocker(ctx context.Context, target remote.Target) (dockerPrivilege, error) {
+	if err := remote.RequireRootSSH(target); err != nil {
+		return dockerPrivilege{}, err
+	}
 	// Resolve with the client's own environment. Context inspection only reads CLI
 	// metadata. Never contact an Engine until we have an absolute Unix socket.
 	script := `uid=$(id -u) || exit 1
@@ -817,17 +812,8 @@ probe_client() {
  fi
 }
 probe_client DIRECT || exit 0
-if [ "$uid" = 0 ]; then echo CAP_SUDO=true
-`
-	if target.UseSudo {
-		// If direct access worked, test sudo against that same socket for possible
-		// path escalation. Otherwise resolve the sudo client's own endpoint.
-		script += `elif sudo -n true >/dev/null 2>&1; then
- echo CAP_SUDO=true
- probe_client SUDO sudo -n || exit 0
-`
-	}
-	probeCmd := cLocaleCmd("sh -c " + ShellQuote(script+"else echo CAP_SUDO=false; fi"))
+ `
+	probeCmd := cLocaleCmd("sh -c " + ShellQuote(script))
 	res, err := d.exec.Exec(ctx, target, probeCmd)
 	if err != nil {
 		return dockerPrivilege{}, mapRemoteError(err)
@@ -835,30 +821,17 @@ if [ "$uid" = 0 ]; then echo CAP_SUDO=true
 	if res.ExitCode != 0 {
 		combined := res.Stdout + "\n" + res.Stderr
 		if isHostPermissionDeniedOutput(combined) {
-			return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "remote permission denied while probing docker compose")
+			return dockerPrivilege{}, permissionDeniedError("root", "remote permission denied while probing docker compose")
 		}
 		return dockerPrivilege{}, commandFailedError("docker preflight check", res.ExitCode, combined)
 	}
 
 	var (
-		uid                 = -1
-		hasSudo             bool
-		dockerBin           bool
-		hasDockerBinKey     bool
-		directID, sudoID    string
-		directEndpoint      string
-		sudoEndpoint        string
-		directResolveFailed bool
-		sudoResolveFailed   bool
-		directCompose       bool
-		directComposeErr    string
-		directInfoOK        bool
-		directInfoErr       string
-		sudoCompose         bool
-		sudoComposeErr      string
-		sudoInfoOK          bool
-		sudoInfoErr         string
+		uid                                                                          = -1
+		dockerBin, hasDockerBinKey, directResolveFailed, directCompose, directInfoOK bool
+		directID, directEndpoint, directComposeErr, directInfoErr                    string
 	)
+
 	for _, raw := range strings.Split(res.Stdout, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSuffix(raw, "\r"), "=")
 		if !ok {
@@ -869,22 +842,14 @@ if [ "$uid" = 0 ]; then echo CAP_SUDO=true
 			return dockerPrivilege{}, dockerUnavailableError("docker_endpoint_not_local", "Docker endpoint must be an absolute Unix socket on the target server")
 		case "DIRECT_RESOLVE_FAILED":
 			directResolveFailed = true
-		case "SUDO_RESOLVE_FAILED":
-			sudoResolveFailed = true
 		case "DIRECT_ENGINE":
 			directID = v
-		case "SUDO_ENGINE":
-			sudoID = v
 		case "DIRECT_ENDPOINT":
 			directEndpoint = v
-		case "SUDO_ENDPOINT":
-			sudoEndpoint = v
 		case "UID":
 			if parsed, parseErr := strconv.Atoi(v); parseErr == nil {
 				uid = parsed
 			}
-		case "CAP_SUDO":
-			hasSudo = v == "true"
 		case "DOCKER_BIN":
 			hasDockerBinKey = true
 			dockerBin = v == "true"
@@ -896,14 +861,6 @@ if [ "$uid" = 0 ]; then echo CAP_SUDO=true
 			directInfoOK = v == "ok"
 		case "DIRECT_INFO_ERR":
 			directInfoErr = v
-		case "SUDO_COMPOSE":
-			sudoCompose = v == "true"
-		case "SUDO_COMPOSE_ERR":
-			sudoComposeErr = v
-		case "SUDO_INFO":
-			sudoInfoOK = v == "ok"
-		case "SUDO_INFO_ERR":
-			sudoInfoErr = v
 		}
 	}
 
@@ -911,94 +868,34 @@ if [ "$uid" = 0 ]; then echo CAP_SUDO=true
 	validEndpoint := func(host string) bool {
 		return strings.HasPrefix(host, "unix:///") && len(host) > len("unix:///") && !containsControlChar(host)
 	}
-	if sudoResolveFailed || directResolveFailed && dockerBin && !sudoInfoOK {
+	if uid != 0 {
+		return dockerPrivilege{}, remote.RootRequired()
+	}
+	if directResolveFailed && dockerBin {
 		if isHostPermissionDeniedOutput(res.Stderr) {
-			return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "remote permission denied while resolving Docker endpoint")
+			return dockerPrivilege{}, permissionDeniedError("root", "remote permission denied while resolving Docker endpoint")
 		}
 		return dockerPrivilege{}, dockerUnavailableError("docker_endpoint_unavailable", "cannot resolve Docker endpoint on target server")
 	}
-	if directInfoOK && (!validEndpoint(directEndpoint) || directID == "") || sudoInfoOK && (!validEndpoint(sudoEndpoint) || sudoID == "") {
+	if directInfoOK && (!validEndpoint(directEndpoint) || directID == "") {
 		return dockerPrivilege{}, dockerUnavailableError("docker_endpoint_unavailable", "Docker probe did not confirm a local endpoint")
 	}
-	isRoot := uid == 0
-	if isRoot {
-		if !directCompose {
-			return dockerPrivilege{}, dockerUnavailableError("docker_compose_missing", "docker compose v2 is not installed on target server")
-		}
-		if !directInfoOK {
-			return dockerPrivilege{}, dockerUnavailableError("docker_daemon_unavailable", "docker daemon is not running or unreachable on target server")
-		}
-		return dockerPrivilege{
-			engine:       ComposeEngine{directEndpoint, directID},
-			uid:          0,
-			isRoot:       true,
-			hasSudo:      true,
-			dockerSudo:   false,
-			fileSudo:     false,
-			sudoDockerOK: true,
-		}, nil
-	}
-
-	// Non-root user with direct Docker Compose v2 and daemon access: do NOT prefix sudo -n.
-	if directCompose && directInfoOK {
-		return dockerPrivilege{
-			engine:       ComposeEngine{directEndpoint, directID},
-			uid:          uid,
-			isRoot:       false,
-			hasSudo:      hasSudo,
-			dockerSudo:   false,
-			fileSudo:     false,
-			sudoDockerOK: sudoCompose && sudoInfoOK && sudoEndpoint == directEndpoint && sudoID == directID,
-		}, nil
-	}
-
-	// Non-root user cannot access Docker directly; evaluate sudo fallback if enabled.
-	if target.UseSudo && hasSudo {
-		if sudoCompose && sudoInfoOK {
-			return dockerPrivilege{
-				engine:       ComposeEngine{sudoEndpoint, sudoID},
-				uid:          uid,
-				isRoot:       false,
-				hasSudo:      true,
-				dockerSudo:   true,
-				fileSudo:     true,
-				sudoDockerOK: true,
-			}, nil
-		}
-		if !sudoCompose {
-			if isDockerPermissionDeniedOutput(sudoComposeErr) {
-				return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "passwordless sudo is not permitted to run docker compose")
-			}
-			return dockerPrivilege{}, dockerUnavailableError("docker_compose_missing", "docker compose v2 is not installed on target server")
-		}
-		if isDockerPermissionDeniedOutput(sudoInfoErr) {
-			return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "passwordless sudo is not permitted to access docker daemon")
-		}
-		return dockerPrivilege{}, dockerUnavailableError("docker_daemon_unavailable", "docker daemon is not running or unreachable on target server")
-	}
-
-	// Direct access failed and either use_sudo is false or passwordless sudo is unavailable.
 	if !directCompose {
 		if isDockerPermissionDeniedOutput(directComposeErr) {
-			return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "remote permission denied while checking docker compose")
+			return dockerPrivilege{}, permissionDeniedError("root", "remote permission denied while checking docker compose")
 		}
 		if hasDockerBinKey && !dockerBin {
 			return dockerPrivilege{}, dockerUnavailableError("docker_not_installed", "docker is not installed on target server")
 		}
 		return dockerPrivilege{}, dockerUnavailableError("docker_compose_missing", "docker compose v2 is not installed on target server")
 	}
-
-	// docker compose v2 binary exists, but `docker info` failed.
-	if isDockerPermissionDeniedOutput(directInfoErr) {
-		return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "target server requires docker socket permission or passwordless sudo")
-	}
-	if isDockerDaemonUnavailableOutput(directInfoErr) {
+	if !directInfoOK {
+		if isDockerPermissionDeniedOutput(directInfoErr) {
+			return dockerPrivilege{}, permissionDeniedError("root", "remote permission denied while accessing Docker")
+		}
 		return dockerPrivilege{}, dockerUnavailableError("docker_daemon_unavailable", "docker daemon is not running or unreachable on target server")
 	}
-	if target.UseSudo && !hasSudo {
-		return dockerPrivilege{}, permissionDeniedError("docker_or_passwordless_sudo", "target server requires docker socket permission or passwordless sudo")
-	}
-	return dockerPrivilege{}, dockerUnavailableError("docker_daemon_unavailable", "docker daemon is not running or unreachable on target server")
+	return dockerPrivilege{engine: ComposeEngine{directEndpoint, directID}, uid: 0, isRoot: true}, nil
 }
 
 func (d *DockerComposeDriver) checkComposePaths(
@@ -1010,121 +907,11 @@ func (d *DockerComposeDriver) checkComposePaths(
 	needWrite bool,
 	forRemove bool,
 ) (dockerPrivilege, composePathInfo, error) {
-	if priv.isRoot || priv.fileSudo || priv.dockerSudo {
-		info, err := d.checkComposePathsStrict(ctx, target, priv.fileSudo || priv.dockerSudo, ns, checkTmp, priv.uid)
-		return priv, info, err
+	if !priv.isRoot || priv.uid != 0 {
+		return priv, composePathInfo{}, remote.RootRequired()
 	}
-
-	var script strings.Builder
-	script.WriteString(composeUserPathChecks)
-	script.WriteString(composeFileTrust(ns, priv.uid))
-	script.WriteString("check_dir " + ShellQuote(ns.WorkloadDir) + "\n")
-	if checkTmp {
-		script.WriteString(`[ ! -L /tmp ] && [ -d /tmp ] && [ "$(stat -c %u -- /tmp)" = 0 ] && [ -k /tmp ] || exit 1` + "\n")
-	}
-	script.WriteString("check_file " + ShellQuote(ns.ComposePath) + "\n")
-	script.WriteString("check_file " + ShellQuote(ns.EnvPath) + "\n")
-
-	if needWrite {
-		if forRemove {
-			workloadsParent := path.Dir(ns.WorkloadDir)
-			script.WriteString("if [ -e " + ShellQuote(ns.WorkloadDir) + " ]; then\n")
-			script.WriteString(" if [ ! -w " + ShellQuote(workloadsParent) + " ] || [ ! -w " + ShellQuote(ns.WorkloadDir) + " ]; then\n")
-			script.WriteString("  printf 'NEEDS_FILE_SUDO=true\\n'\n")
-			script.WriteString(" fi\n")
-			script.WriteString("fi\n")
-		} else {
-			script.WriteString("d=" + ShellQuote(ns.WorkloadDir) + "\n")
-			script.WriteString("while [ ! -e \"$d\" ] && [ \"$d\" != / ]; do\n")
-			script.WriteString(" d=${d%/*}\n")
-			script.WriteString(" d=${d:-/}\n")
-			script.WriteString("done\n")
-			script.WriteString("if [ ! -w \"$d\" ]; then\n")
-			script.WriteString(" printf 'NEEDS_FILE_SUDO=true\\n'\n")
-			script.WriteString("fi\n")
-		}
-	}
-	if !needWrite || forRemove {
-		script.WriteString("if [ -f " + ShellQuote(ns.ComposePath) + " ] && [ -e " + ShellQuote(ns.EnvPath) + " ] && [ ! -r " + ShellQuote(ns.EnvPath) + " ]; then\n")
-		script.WriteString(" printf 'ENV_READABLE=false\\n'\n")
-		script.WriteString("fi\n")
-	}
-	script.WriteString("if [ -f " + ShellQuote(ns.ComposePath) + " ]; then printf 'COMPOSE_FILE_EXISTS=true\\n'; else printf 'COMPOSE_FILE_EXISTS=false\\n'; fi\n")
-	script.WriteString("if [ -f " + ShellQuote(ns.EnvPath) + " ]; then printf 'ENV_FILE_EXISTS=true\\n'; else printf 'ENV_FILE_EXISTS=false\\n'; fi\n")
-
-	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script.String()))
-	res, err := d.exec.Exec(ctx, target, cmd)
-	if err != nil {
-		return priv, composePathInfo{}, mapRemoteError(err)
-	}
-	if res.ExitCode != 0 {
-		combined := res.Stderr + "\n" + res.Stdout
-		if isHostPermissionDeniedOutput(combined) {
-			if target.UseSudo && priv.hasSudo && priv.sudoDockerOK {
-				priv.fileSudo = true
-				priv.dockerSudo = true
-				info, strictErr := d.checkComposePathsStrict(ctx, target, true, ns, checkTmp, priv.uid)
-				return priv, info, strictErr
-			}
-			return priv, composePathInfo{}, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed compose paths")
-		}
-		return priv, composePathInfo{}, commandFailedError("check managed compose paths", res.ExitCode, res.Stderr)
-	}
-
-	var (
-		needsFileSudo     bool
-		traverseNeedsSudo bool
-		envReadable       = true
-	)
-	for _, raw := range strings.Split(res.Stdout, "\n") {
-		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "NEEDS_FILE_SUDO":
-			needsFileSudo = v == "true"
-		case "TRAVERSE_NEEDS_SUDO":
-			traverseNeedsSudo = v == "true"
-		case "ENV_READABLE":
-			if v == "false" {
-				envReadable = false
-			}
-		}
-	}
-	info, pathErr := parseComposePathInfo(res.Stdout)
-	escalated := false
-	needReadEnv := (!needWrite || forRemove) && info.composeFileExists
-	if needReadEnv && !envReadable {
-		if target.UseSudo && priv.hasSudo && priv.sudoDockerOK {
-			priv.dockerSudo = true
-			escalated = true
-		} else {
-			return priv, composePathInfo{}, permissionDeniedError("root_or_passwordless_sudo", "managed compose .env file is not readable by current user")
-		}
-	}
-
-	if needsFileSudo {
-		if !target.UseSudo || !priv.hasSudo {
-			return priv, composePathInfo{}, permissionDeniedError("root_or_passwordless_sudo", "managed compose directory requires root or passwordless sudo privileges")
-		}
-		priv.fileSudo = true
-		escalated = true
-		if traverseNeedsSudo {
-			if !priv.sudoDockerOK {
-				return priv, composePathInfo{}, permissionDeniedError("docker_or_passwordless_sudo", "managed compose directory is not traversable without sudo docker compose access")
-			}
-			priv.dockerSudo = true
-		}
-	}
-
-	if escalated {
-		strictInfo, strictErr := d.checkComposePathsStrict(ctx, target, true, ns, checkTmp, priv.uid)
-		return priv, strictInfo, strictErr
-	}
-
-	return priv, info, pathErr
+	info, err := d.checkComposePathsStrict(ctx, target, false, ns, checkTmp, 0)
+	return priv, info, err
 }
 
 func composeFileTrust(ns ComposeNamespace, uid int) string {
@@ -1156,7 +943,7 @@ func (d *DockerComposeDriver) checkComposePathsStrict(
 	script.WriteString("if [ -f " + ShellQuote(ns.ComposePath) + " ]; then printf 'COMPOSE_FILE_EXISTS=true\\n'; else printf 'COMPOSE_FILE_EXISTS=false\\n'; fi\n")
 	script.WriteString("if [ -f " + ShellQuote(ns.EnvPath) + " ]; then printf 'ENV_FILE_EXISTS=true\\n'; else printf 'ENV_FILE_EXISTS=false\\n'; fi\n")
 
-	cmd := cLocaleCompoundCmd(sudoPrefix(sudo) + "sh -c " + ShellQuote(script.String()))
+	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script.String()))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return composePathInfo{}, mapRemoteError(err)
@@ -1164,7 +951,7 @@ func (d *DockerComposeDriver) checkComposePathsStrict(
 	if res.ExitCode != 0 {
 		combined := res.Stderr + "\n" + res.Stdout
 		if isHostPermissionDeniedOutput(combined) {
-			return composePathInfo{}, permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking managed compose paths")
+			return composePathInfo{}, permissionDeniedError("root", "remote permission denied while checking managed compose paths")
 		}
 		return composePathInfo{}, commandFailedError("check managed compose paths", res.ExitCode, res.Stderr)
 	}
@@ -1270,7 +1057,6 @@ func (d *DockerComposeDriver) publishCompose(ctx context.Context, req DeployComp
 		return nil
 	}
 	base := ShellQuote(path.Join(ns.WorkloadDir, token))
-	sp := sudoPrefix(priv.fileSudo)
 	ownerFlag := ""
 	if owner != "" {
 		ownerFlag = fmt.Sprintf("-o %s ", owner)
@@ -1279,17 +1065,17 @@ func (d *DockerComposeDriver) publishCompose(ctx context.Context, req DeployComp
 	// the prior .env via its hard link, including its ownership and mode.
 	yaml, env := ShellQuote(ns.ComposePath), ShellQuote(ns.EnvPath)
 	steps := []string{
-		sp + "mkdir -m 0700 -- " + base + " || exit 1",
-		"trap " + ShellQuote(sp+"rm -rf -- "+base) + " EXIT",
-		sp + "install -m 0644 -T -- " + ShellQuote(candidate.ComposePath) + " " + base + "/compose.yaml",
-		sp + "install " + ownerFlag + "-m 0600 -T -- " + ShellQuote(candidate.EnvPath) + " " + base + "/.env",
+		"mkdir -m 0700 -- " + base + " || exit 1",
+		"trap " + ShellQuote("rm -rf -- "+base) + " EXIT",
+		"install -m 0644 -T -- " + ShellQuote(candidate.ComposePath) + " " + base + "/compose.yaml",
+		"install " + ownerFlag + "-m 0600 -T -- " + ShellQuote(candidate.EnvPath) + " " + base + "/.env",
 	}
-	restore := sp + "rm -f -- " + env
+	restore := "rm -f -- " + env
 	if hadEnv {
-		steps = append(steps, sp+"ln -- "+env+" "+base+"/previous")
-		restore = sp + "mv -Tf -- " + base + "/previous " + env
+		steps = append(steps, "ln -- "+env+" "+base+"/previous")
+		restore = "mv -Tf -- " + base + "/previous " + env
 	}
-	steps = append(steps, sp+"mv -Tf -- "+base+"/.env "+env, sp+"mv -Tf -- "+base+"/compose.yaml "+yaml+" || { "+restore+"; exit 1; }")
+	steps = append(steps, "mv -Tf -- "+base+"/.env "+env, "mv -Tf -- "+base+"/compose.yaml "+yaml+" || { "+restore+"; exit 1; }")
 	return d.runAction(ctx, req.Target, cLocaleCompoundCmd("set -e\n"+strings.Join(steps, "\n")), "publish compose configuration", req.Output)
 }
 
@@ -1301,7 +1087,7 @@ func (d *DockerComposeDriver) runAction(ctx context.Context, target remote.Targe
 	}
 	if exitCode != 0 {
 		if isHostPermissionDeniedOutput(combined) {
-			return permissionDeniedError("root_or_passwordless_sudo", fmt.Sprintf("remote permission denied during %s", stepName))
+			return permissionDeniedError("root", fmt.Sprintf("remote permission denied during %s", stepName))
 		}
 		return commandFailedError(stepName, exitCode, combined)
 	}
@@ -1384,7 +1170,7 @@ umask 077
 set -C
 resolve "$@" > "$model" && cat -- "$model"`
 	files := "-f " + ShellQuote(ns.ComposePath)
-	return fmt.Sprintf("%ssh -c %s sh %s %s %s %s %s --env-file %s config --format json", sudoPrefix(priv.dockerSudo), ShellQuote(script), ShellQuote(modelPath), ShellQuote(envPath), ShellQuote(priv.engine.Endpoint), project, files, ShellQuote(envPath))
+	return fmt.Sprintf("sh -c %s sh %s %s %s %s %s --env-file %s config --format json", ShellQuote(script), ShellQuote(modelPath), ShellQuote(envPath), ShellQuote(priv.engine.Endpoint), project, files, ShellQuote(envPath))
 }
 
 type composeModel struct {
@@ -1422,7 +1208,7 @@ func composeProjectCmd(priv dockerPrivilege, projectName, subcmd string) string 
 
 // Pin project queries, resource inspection and privilege probes to the same host-local engine.
 func (priv dockerPrivilege) dockerEnv() string {
-	return sudoPrefix(priv.dockerSudo) + "env -u DOCKER_CONTEXT DOCKER_HOST=" + ShellQuote(priv.engine.Endpoint) + " "
+	return "env -u DOCKER_CONTEXT DOCKER_HOST=" + ShellQuote(priv.engine.Endpoint) + " "
 }
 
 func validateComposeYAML(raw string) error {
@@ -1461,7 +1247,7 @@ func dockerUnavailableError(reason, message string) *apperr.AppError {
 
 func classifyComposeError(stepName string, exitCode int, output string) *apperr.AppError {
 	if isDockerPermissionDeniedOutput(output) {
-		return permissionDeniedError("docker_or_passwordless_sudo", fmt.Sprintf("remote permission denied during %s", stepName))
+		return permissionDeniedError("root", fmt.Sprintf("remote permission denied during %s", stepName))
 	}
 	if isDockerUnavailableOutput(output) {
 		return dockerUnavailableError("docker_unavailable", "docker compose v2 or docker daemon is unavailable on target server")

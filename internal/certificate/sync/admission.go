@@ -124,7 +124,7 @@ func (s *Service) proposeAdd(ctx context.Context, q queryer, certID string, in A
 		}
 		ident, err := buildIdentity(srv, cert.DirectoryName)
 		if err != nil {
-			return p, invalid("managed_root")
+			return p, err
 		}
 		item := PreviewTarget{
 			ServerID:           srv.ID,

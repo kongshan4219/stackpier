@@ -28,12 +28,8 @@ type publication struct {
 }
 
 func (p publication) command(script string, args ...string) string {
-	checks := composeUserPathChecks
-	if p.priv.fileSudo || p.priv.isRoot || p.priv.dockerSudo {
-		checks = pathChecks
-	}
-	// check_dir can report that it needs sudo and exit 0: require a positive
-	// acknowledgement. Never escalate privileges in response to a changed path.
+	checks := pathChecks
+	// Require the strict root-owned path check before publication.
 	body := `set -eu
 umask 077
 [ "$( ` + checks + `
@@ -44,7 +40,7 @@ b=$2; login_uid=$3; shift 3
 exec 9< .
 flock -x -w 10 9 || exit 1
 ` + publicationHelpers + script
-	cmd := sudoPrefix(p.priv.fileSudo) + "sh -c " + ShellQuote(body) + " sh " + ShellQuote(p.dir) + " " + ShellQuote(p.token) + " " + ShellQuote(strconv.Itoa(p.priv.uid))
+	cmd := "sh -c " + ShellQuote(body) + " sh " + ShellQuote(p.dir) + " " + ShellQuote(p.token) + " " + ShellQuote(strconv.Itoa(p.priv.uid))
 	for _, arg := range args {
 		cmd += " " + ShellQuote(arg)
 	}

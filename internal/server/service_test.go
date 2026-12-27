@@ -161,7 +161,7 @@ func TestService_CRUD_PatchPreservesSecretsAndResetsHostKeyOnEndpointChange(t *t
 	created, err := svc.Create(ctx, server.CreateInput{
 		Name:          "prod-1",
 		Host:          "192.0.2.10",
-		Username:      "ops",
+		Username:      "root",
 		AuthType:      remote.AuthTypePrivateKey,
 		SSHSecret:     secretVal,
 		SSHPassphrase: passphraseVal,
@@ -218,7 +218,7 @@ func TestService_CRUD_PatchPreservesSecretsAndResetsHostKeyOnEndpointChange(t *t
 		Arch:             "x86_64",
 		CPUCores:         4,
 		MemoryTotalBytes: 8589934592,
-		Capabilities:     server.Capabilities{Sudo: true, Systemd: true, DockerCompose: true},
+		Capabilities:     server.Capabilities{Systemd: true, DockerCompose: true},
 		LastSeenAt:       created.UpdatedAt,
 		UpdatedAt:        created.UpdatedAt,
 	}); err != nil {
@@ -493,7 +493,6 @@ func TestBuildProbeCommandAndParseProbeOutput(t *testing.T) {
 		"ARCH=",
 		"CPU_CORES=",
 		"MEM_TOTAL_BYTES=",
-		"CAP_SUDO=",
 		"CAP_SYSTEMD=",
 		"CAP_DOCKER_COMPOSE=",
 	} {
@@ -504,8 +503,8 @@ func TestBuildProbeCommandAndParseProbeOutput(t *testing.T) {
 			t.Fatalf("BuildProbeCommand(true) missing key %q", key)
 		}
 	}
-	if !strings.Contains(cmdWithSudo, "sudo -n docker compose version") {
-		t.Fatalf("BuildProbeCommand(true) missing sudo docker compose fallback: %s", cmdWithSudo)
+	if strings.Contains(cmdWithSudo, "sudo -n") {
+		t.Fatalf("BuildProbeCommand(true) must not contain sudo fallback: %s", cmdWithSudo)
 	}
 
 	raw := strings.Join([]string{
@@ -526,7 +525,7 @@ func TestBuildProbeCommandAndParseProbeOutput(t *testing.T) {
 	if info.OSInfo != "Ubuntu 24.04.1 LTS" || info.Arch != "x86_64" || info.CPUCores != 8 || info.MemoryTotalBytes != 17179869184 {
 		t.Fatalf("parsed host info = %+v", info)
 	}
-	if !info.Capabilities.Sudo || !info.Capabilities.Systemd || info.Capabilities.DockerCompose {
+	if !info.Capabilities.Systemd || info.Capabilities.DockerCompose {
 		t.Fatalf("parsed capabilities = %+v, want sudo=true systemd=true docker_compose=false", info.Capabilities)
 	}
 
@@ -547,10 +546,10 @@ func TestService_Probe_FullAndPartialCapabilities(t *testing.T) {
 	srv, err := svc.Create(ctx, server.CreateInput{
 		Name:      "node-cap",
 		Host:      "192.0.2.100",
-		Username:  "ops",
+		Username:  "root",
 		AuthType:  remote.AuthTypePassword,
 		SSHSecret: "probe-secret-111",
-		UseSudo:   boolPtr(true),
+		UseSudo:   boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
@@ -592,7 +591,7 @@ func TestService_Probe_FullAndPartialCapabilities(t *testing.T) {
 	if probed.OSInfo != "Debian GNU/Linux 12 (bookworm)" || probed.Arch != "aarch64" || probed.CPUCores != 4 || probed.MemoryTotalBytes != 4294967296 {
 		t.Fatalf("unexpected probed host info: %+v", probed)
 	}
-	if !probed.Capabilities.Sudo || !probed.Capabilities.Systemd || !probed.Capabilities.DockerCompose {
+	if !probed.Capabilities.Systemd || !probed.Capabilities.DockerCompose {
 		t.Fatalf("unexpected full capabilities: %+v", probed.Capabilities)
 	}
 	if probed.LastSeenAt == nil {
@@ -624,7 +623,7 @@ func TestService_Probe_FullAndPartialCapabilities(t *testing.T) {
 	if partial.Status != server.StatusOnline {
 		t.Fatalf("Status = %q, want %q", partial.Status, server.StatusOnline)
 	}
-	if partial.Capabilities.Sudo || !partial.Capabilities.Systemd || partial.Capabilities.DockerCompose {
+	if !partial.Capabilities.Systemd || partial.Capabilities.DockerCompose {
 		t.Fatalf("partial capabilities = %+v, want sudo=false systemd=true docker_compose=false", partial.Capabilities)
 	}
 }
@@ -649,7 +648,7 @@ func TestService_Probe_Deadline(t *testing.T) {
 				return remote.CommandResult{}, context.DeadlineExceeded
 			}}
 			svc := server.NewService(server.NewRepository(openTestDB(t)), exec, 30, tc.configuredSec, nil)
-			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "ops", AuthType: remote.AuthTypePassword, SSHSecret: "test"})
+			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "root", AuthType: remote.AuthTypePassword, SSHSecret: "test"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -691,7 +690,7 @@ func TestExpiredProbePreservesNewObservation(t *testing.T) {
 				return remote.CommandResult{}, ctx.Err()
 			}}
 			svc := server.NewService(repo, exec, 30, 1, nil)
-			srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "ops", AuthType: "password", SSHSecret: "test"})
+			srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "root", AuthType: "password", SSHSecret: "test"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -756,7 +755,7 @@ func TestService_Probe_DeadlineWithOccupiedDB(t *testing.T) {
 				return remote.CommandResult{Stdout: "ARCH=test"}, nil
 			}}
 			svc := server.NewService(server.NewRepository(db), exec, 30, 1, nil)
-			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "ops", AuthType: remote.AuthTypePassword, SSHSecret: "test"})
+			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "192.0.2.1", Username: "root", AuthType: remote.AuthTypePassword, SSHSecret: "test"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -785,7 +784,7 @@ func TestM4ProbeDrain(t *testing.T) {
 			<-ctx.Done()
 			return remote.CommandResult{}, ctx.Err()
 		}}, 30, 1, nil)
-		srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "127.0.0.1", Username: "ops", AuthType: "password", SSHSecret: "fixture"})
+		srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "127.0.0.1", Username: "root", AuthType: "password", SSHSecret: "fixture"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -836,7 +835,7 @@ func TestM4ProbeDrain(t *testing.T) {
 			}}
 			repo := server.NewRepository(db)
 			svc := server.NewService(repo, exec, 30, 1, nil)
-			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "127.0.0.1", Username: "ops", AuthType: "password", SSHSecret: "fixture"})
+			srv, err := svc.Create(ctx, server.CreateInput{Name: "node", Host: "127.0.0.1", Username: "root", AuthType: "password", SSHSecret: "fixture"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -928,7 +927,7 @@ func TestService_Probe_TimeoutAndMismatchAndAuthError(t *testing.T) {
 	srv, err := svc.Create(ctx, server.CreateInput{
 		Name:          "node-err",
 		Host:          "192.0.2.101",
-		Username:      "ops",
+		Username:      "root",
 		AuthType:      remote.AuthTypePrivateKey,
 		SSHSecret:     secretVal,
 		SSHPassphrase: passphraseVal,
@@ -1031,7 +1030,7 @@ func TestService_TrustHostKey_RequiresConfirmBoolAndUpdatesFingerprint(t *testin
 	srv, err := svc.Create(ctx, server.CreateInput{
 		Name:      "node-trust",
 		Host:      "192.0.2.102",
-		Username:  "ops",
+		Username:  "root",
 		AuthType:  remote.AuthTypePassword,
 		SSHSecret: "trust-secret",
 	})
@@ -1093,7 +1092,7 @@ func TestProbeImmediateFailurePreservesNewerSuccess(t *testing.T) {
 					return remote.CommandResult{Stdout: "invalid"}, nil
 				}
 			}}, 30, 10, nil)
-			srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "192.0.2.5", Username: "ops", AuthType: remote.AuthTypePassword, SSHSecret: "pw"})
+			srv, err := svc.Create(t.Context(), server.CreateInput{Name: "node", Host: "192.0.2.5", Username: "root", AuthType: remote.AuthTypePassword, SSHSecret: "pw"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1128,7 +1127,7 @@ func TestService_Probe_CallerCancelDoesNotMarkOnlineServerOffline(t *testing.T) 
 	srv, err := svc.Create(ctx, server.CreateInput{
 		Name:      "healthy-node",
 		Host:      "192.0.2.150",
-		Username:  "ops",
+		Username:  "root",
 		AuthType:  remote.AuthTypePassword,
 		SSHSecret: "pw",
 	})
@@ -1205,7 +1204,7 @@ func TestService_ConcurrentPatchAndProbeNoCrossEndpointPollution(t *testing.T) {
 		srv, err := svc.Create(ctx, server.CreateInput{
 			Name:      "switchable",
 			Host:      "192.0.2.10",
-			Username:  "ops",
+			Username:  "root",
 			AuthType:  remote.AuthTypePassword,
 			SSHSecret: "pw",
 		})
@@ -1273,7 +1272,7 @@ func TestService_ConcurrentPatchAndProbeNoCrossEndpointPollution(t *testing.T) {
 		srv, err := svc.Create(ctx, server.CreateInput{
 			Name:      "switchable-2",
 			Host:      "192.0.2.11",
-			Username:  "ops",
+			Username:  "root",
 			AuthType:  remote.AuthTypePassword,
 			SSHSecret: "pw",
 		})
@@ -1329,7 +1328,7 @@ func TestService_ConcurrentPatchAndProbeNoCrossEndpointPollution(t *testing.T) {
 		srv, err := svc.Create(ctx, server.CreateInput{
 			Name:      "switchable-trust",
 			Host:      "192.0.2.12",
-			Username:  "ops",
+			Username:  "root",
 			AuthType:  remote.AuthTypePassword,
 			SSHSecret: "pw",
 		})
@@ -1407,7 +1406,7 @@ func TestService_ConnectionInvalidator_PreciseTriggerSemantics(t *testing.T) {
 		Name:               "conn-inv-node",
 		Host:               "192.0.2.30",
 		Port:               intPtr(22),
-		Username:           "ops",
+		Username:           "root",
 		AuthType:           remote.AuthTypePrivateKey,
 		SSHSecret:          "private-key-v1",
 		SSHPassphrase:      "passphrase-v1",
@@ -1428,7 +1427,7 @@ func TestService_ConnectionInvalidator_PreciseTriggerSemantics(t *testing.T) {
 		Name:               strPtr("conn-inv-renamed"),
 		MonitorEnabled:     boolPtr(false),
 		MonitorIntervalSec: intPtr(60),
-		UseSudo:            boolPtr(true),
+		UseSudo:            boolPtr(false),
 		ManagedRoot:        strPtr("/srv/stackpier"),
 	}); err != nil {
 		t.Fatalf("Patch(non-connection fields) failed: %v", err)
@@ -1441,7 +1440,7 @@ func TestService_ConnectionInvalidator_PreciseTriggerSemantics(t *testing.T) {
 	if _, err := svc.Patch(ctx, srv.ID, server.PatchInput{
 		Host:          strPtr(" 192.0.2.30 "),
 		Port:          intPtr(22),
-		Username:      strPtr(" ops "),
+		Username:      strPtr(" root "),
 		AuthType:      strPtr(remote.AuthTypePrivateKey),
 		SSHSecret:     strPtr("private-key-v1"),
 		SSHPassphrase: strPtr("passphrase-v1"),
@@ -1473,7 +1472,6 @@ func TestService_ConnectionInvalidator_PreciseTriggerSemantics(t *testing.T) {
 	}{
 		{name: "host", in: server.PatchInput{Host: strPtr("192.0.2.31")}},
 		{name: "port", in: server.PatchInput{Port: intPtr(2222)}},
-		{name: "username", in: server.PatchInput{Username: strPtr("deploy")}},
 		{name: "ssh_secret", in: server.PatchInput{SSHSecret: strPtr("private-key-v2")}},
 		{name: "ssh_passphrase", in: server.PatchInput{SSHPassphrase: strPtr("passphrase-v2")}},
 		{name: "auth_type", in: server.PatchInput{AuthType: strPtr(remote.AuthTypePassword)}},
@@ -1543,7 +1541,7 @@ func TestService_ConnectionInvalidator_PreciseTriggerSemantics(t *testing.T) {
 	srv2, err := svc.Create(ctx, server.CreateInput{
 		Name:      "no-inv",
 		Host:      "192.0.2.32",
-		Username:  "ops",
+		Username:  "root",
 		AuthType:  remote.AuthTypePassword,
 		SSHSecret: "pw",
 	})

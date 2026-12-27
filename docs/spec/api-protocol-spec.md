@@ -98,7 +98,7 @@
 | `409` | `WORKLOAD_REMOTE_ACTIVE` | 直接 `DELETE` 已部署或已触及远端的工作负载且未指定 `?force_local=true` | `workload_id`, `deployed_revision` |
 | `409` | `SSH_HOSTKEY_MISMATCH` | 目标服务器 SSH 公钥指纹与已存指纹不一致 | `expected_fingerprint`, `observed_fingerprint` |
 | `413` | `PAYLOAD_TOO_LARGE` | 上传成品或请求体超过配置上限 | `max_bytes` |
-| `422` | `REMOTE_PERMISSION_DENIED` | 目标机缺少执行 `systemd` 或受管目录操作所需的 `root`/免密 `sudo` 权限 | `required` |
+| `422` | `REMOTE_PERMISSION_DENIED` | 目标机缺少 root、systemd 或其他所需权限；非 root SSH 返回 `details.reason=root_required` | `required` |
 | `422` | `BACKUP_INCOMPATIBLE` | M7 备份来源或目标不兼容，见 [§4.9](#49-m7-备份管理接口) | `reason` |
 | `503` | `BACKUP_UNAVAILABLE` | M7 业务库不可用或容量不足，见 [§4.9](#49-m7-备份管理接口) | `reason` |
 | `422` | `CERTIFICATE_INVALID` | 证书材料、信任或版本校验失败，见 [§4.10](#410-m8-证书管理接口) | `reason` |
@@ -138,7 +138,7 @@
 | `POST /api/v1/servers/{id}/trust-host-key` | 传入 `{"confirm_change": true}` 显式确认预期变更后，重新建连抓取远端公钥指纹并覆盖保存（非 `true` 返回 `400 VALIDATION_ERROR`） | `200` |
 
 **服务器请求/响应约定**：
-- 创建请求体：`name`、`host`、`port`（默认 `22`）、`username`、`auth_type`（`password` | `private_key`）、`ssh_secret`、`ssh_passphrase`（可选）、`use_sudo`（默认 `false`）、`managed_root`（默认 `/opt/stackpier`）、`monitor_enabled`（默认 `true`）、`monitor_interval_sec`（默认沿用配置 `30`）。
+- 创建请求体：`name`、`host`、`port`（默认 `22`）、`username`（固定 `root`）、`auth_type`（`password` | `private_key`）、`ssh_secret`、`ssh_passphrase`（可选）、`managed_root`（默认 `/opt/stackpier`）、`monitor_enabled`（默认 `true`）、`monitor_interval_sec`（默认沿用配置 `30`）。
 - `PATCH` 保留省略字段。有已部署或已触及远端的工作负载，或有 `pending` / `running` 任务时，更改 `host`、`port` 或 `managed_root` 返回 `409 CONFLICT`。获准变更 `host` 或 `port` 后，服务器指纹清空，状态重置为 `unknown`，下次连接重新学习指纹。
 - 仅有未触及远端的草稿且无活跃任务时，可修改 `managed_root`。草稿的有效映射引用随新根重新解析，旧绝对路径保留为历史。无工作负载且无活跃任务时，独立卷或映射历史不阻止修改根目录或删除服务器。删除服务器会级联清理本地历史，远端卷及映射内容保留。 有[证书同步关系](#412-m9-服务器证书同步)时另受身份和删除保护，覆盖修改 `managed_root`、SSH 地址、端口、登录用户、提权方式及重新信任主机密钥。
 - **凭据只写**：创建、列表、详情、更新、探测及信任主机密钥等所有服务器响应均省略 `ssh_secret`、`ssh_passphrase`，保留认证类型、指纹、元数据和 `capabilities`。客户端不得依赖凭据回填。编辑时留空应在 PATCH 中省略对应字段以保留原值。
@@ -1033,3 +1033,6 @@ M8 证书管理接口范围已确认，见 [§4.10](#410-m8-证书管理接口)�
 M9 同步接口见 [§4.12](#412-m9-服务器证书同步)。
 
 M10 Cloudflare DNS 管理接口已确认，见 [§4.13](#413-m10-cloudflare-dns-管理接口)。
+
+
+**root SSH 连接变更（#28）**：创建和修改用户名必须是 root；旧客户端的 `use_sudo=false` 可被忽略，`true` 返回 400 VALIDATION_ERROR（root_required）。旧非 root 记录 status=root_required；更改原记录时必须提交新 root 凭据并核验实际 UID、保留端点和主机指纹；未迁移禁止执行远端操作。

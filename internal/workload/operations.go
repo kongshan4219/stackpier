@@ -18,6 +18,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/config"
+	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/server"
 	"github.com/kongshan4219/stackpier/internal/store"
 	"github.com/kongshan4219/stackpier/internal/task"
@@ -227,6 +228,9 @@ func (o *Operations) reference(ctx context.Context, w Workload) (driver.Workload
 	}
 	s, err := o.servers.GetByID(ctx, w.ServerID)
 	if err != nil {
+		return driver.WorkloadRef{}, secrets, false, err
+	}
+	if err := remote.RequireRootSSH(o.servers.RemoteTarget(s)); err != nil {
 		return driver.WorkloadRef{}, secrets, false, err
 	}
 	secrets = append(secrets, s.SSHSecret, s.SSHPassphrase)

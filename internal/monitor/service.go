@@ -222,6 +222,9 @@ func (s *Service) collectOnce(
 			return err
 		}
 	}
+	if srv.Username != "root" || srv.UseSudo {
+		return remote.RootRequired()
+	}
 	cmd := BuildMetricCommand(prevCPU == nil)
 	sampleCtx, sampleCancel := context.WithTimeout(ctx, s.opts.SampleTimeout)
 	defer sampleCancel()
@@ -259,6 +262,15 @@ func (s *Service) collectOnce(
 		if errors.Is(err, server.ErrEndpointChanged) || errors.Is(err, server.ErrNotFound) {
 			s.clearStateIfEndpointMatches(srv.ID, ep)
 			return err
+		}
+		var ae *apperr.AppError
+		if errors.As(err, &ae) && ae.Code == apperr.CodeRemotePermissionDenied {
+			if details, _ := ae.Details.(map[string]any); details["reason"] == "root_required" {
+				if repo, ok := s.servers.(*server.Repository); ok {
+					_ = repo.MarkRootRequiredForEndpoint(ctx, srv.ID, srv.Host, srv.Port, clock.FormatRFC3339(s.now()))
+				}
+				return err
+			}
 		}
 		lastErr := s.formatCollectError(sampleCtx, err, srv)
 		return s.recordFailure(ctx, srv, ep, lastErr)

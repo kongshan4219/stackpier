@@ -20,11 +20,10 @@ func (d *remoteDriver) CheckWorkloadDirAbsent(ctx context.Context, target remote
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	needSudo := target.UseSudo && target.Username != "root"
-	checks := pathChecks
-	if target.Username != "root" && !needSudo {
-		checks = composeUserPathChecks
+	if err := remote.RequireRootSSH(target); err != nil {
+		return err
 	}
+	checks := pathChecks
 	// Check the parent chain, then lstat the leaf so dangling links count as occupied.
 	// Only GNU stat's ENOENT diagnostic in the C locale confirms absence.
 	script := checks + `# STACKPIER_CHECK_DIR_ABSENT
@@ -42,7 +41,7 @@ else
  esac
 fi
 `
-	cmd := cLocaleCompoundCmd(sudoPrefix(needSudo) + "sh -c " + ShellQuote(script) + " sh " + ShellQuote(ns.WorkloadDir))
+	cmd := cLocaleCompoundCmd("sh -c " + ShellQuote(script) + " sh " + ShellQuote(ns.WorkloadDir))
 	res, err := d.exec.Exec(ctx, target, cmd)
 	if err != nil {
 		return mappingRemoteError(err)
@@ -50,7 +49,7 @@ fi
 	const step = "check workload directory absent"
 	if res.ExitCode != 0 {
 		if isHostPermissionDeniedOutput(res.Stderr) {
-			return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking workload directory absence")
+			return permissionDeniedError("root", "remote permission denied while checking workload directory absence")
 		}
 		return commandFailedError(step, res.ExitCode, "")
 	}
@@ -58,7 +57,7 @@ fi
 	case hasExactReceipt(res.Stdout, "STACKPIER_DIR_ABSENT"):
 		return nil
 	case hasExactReceipt(res.Stdout, "NEEDS_FILE_SUDO=true\nTRAVERSE_NEEDS_SUDO=true"):
-		return permissionDeniedError("root_or_passwordless_sudo", "remote permission denied while checking workload directory absence")
+		return permissionDeniedError("root", "remote permission denied while checking workload directory absence")
 	case hasExactReceipt(res.Stdout, "STACKPIER_DIR_EXISTS"):
 		return apperr.New(http.StatusConflict, apperr.CodeConflict, "remote workload directory path already exists", map[string]any{
 			"reason": "namespace_residuals_exist",

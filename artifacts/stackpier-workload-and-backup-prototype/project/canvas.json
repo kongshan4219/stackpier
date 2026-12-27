@@ -1177,6 +1177,16 @@
       "page": "backup",
       "expand": "fill",
       "is_interactive": true
+    },
+    "ServerRootMigration.dc.html": {
+      "x": 1520,
+      "y": 4080,
+      "w": 1440,
+      "h": 900,
+      "title": "迁移旧服务器至 root SSH",
+      "page": "servers",
+      "expand": "fill",
+      "is_interactive": true
     }
   },
   "order": [
@@ -1291,7 +1301,8 @@
     "ServerUnknown.dc.html",
     "TaskRunning.dc.html",
     "TaskSuccess.dc.html",
-    "BackupRestoreExtract.dc.html"
+    "BackupRestoreExtract.dc.html",
+    "ServerRootMigration.dc.html"
   ],
   "notes": {},
   "designSystems": [

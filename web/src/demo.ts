@@ -9,12 +9,12 @@ const gib = 1024 ** 3;
 
 function server(id: string, name: string, host: string, status: string, os: string, ram: number): Server {
   return {
-    id, name, host, status, os_info: os, port: 22, username: "ops", auth_type: "private_key",
-    use_sudo: false, managed_root: "/opt/stackpier", monitor_enabled: true, monitor_interval_sec: 30,
+    id, name, host, status, os_info: os, port: 22, username: "root", auth_type: "private_key",
+    managed_root: "/opt/stackpier", monitor_enabled: true, monitor_interval_sec: 30,
     last_error: status === "offline" ? "最近一次 SSH 连接超时" : "",
     last_seen_at: status === "unknown" ? null : at(status === "offline" ? 28 : 2),
     host_key_fingerprint: "", arch: os ? "x86_64" : "", cpu_cores: os ? ram / 2 : 0,
-    memory_total_bytes: ram * gib, capabilities: { sudo: true, systemd: true, docker_compose: id !== "backup" },
+    memory_total_bytes: ram * gib, capabilities: { systemd: true, docker_compose: id !== "backup" },
     created_at: at(8760), updated_at: at(2),
   };
 }

@@ -562,6 +562,26 @@ func dialSSH(ctx context.Context, target remote.Target, addr string, authMethods
 		}
 	}
 
+	// Validate the actual account on this transport before any user command
+	// or SFTP subsystem is opened. Bound the verification by the dial context.
+	stopVerify := watchContextClose(ctx, conn)
+	session, verifyErr := sshClient.NewSession()
+	var uid []byte
+	if verifyErr == nil {
+		uid, verifyErr = session.Output("LC_ALL=C id -u")
+		_ = session.Close()
+	}
+	stopVerify()
+	if verifyErr != nil || strings.TrimSpace(string(uid)) != "0" {
+		_ = sshClient.Close()
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, "", &remote.TimeoutError{Message: "ssh identity check timed out", Err: ctx.Err()}
+			}
+			return nil, "", ctx.Err()
+		}
+		return nil, "", remote.RootRequired()
+	}
 	return sshClient, fp, nil
 }
 
@@ -690,10 +710,7 @@ func (c *Client) FetchHostKey(ctx context.Context, target remote.Target) (string
 		observedFP string
 	)
 
-	user := strings.TrimSpace(target.Username)
-	if user == "" {
-		user = "stackpier"
-	}
+	user := "root"
 
 	sshCfg := &gossh.ClientConfig{
 		User: user,
@@ -733,6 +750,9 @@ func (c *Client) FetchHostKey(ctx context.Context, target remote.Target) (string
 }
 
 func targetAddress(target remote.Target) (string, error) {
+	if err := remote.RequireRootSSH(target); err != nil {
+		return "", err
+	}
 	host := strings.TrimSpace(target.Host)
 	if host == "" {
 		return "", &remote.ConnectError{Message: "ssh target host must not be empty"}

@@ -316,7 +316,7 @@ func TestSystemdHTTP(t *testing.T) {
 	checkDestination()
 	req("DELETE", artifactsURL+"/"+a.ID, "", 200)
 	setFailure := func(s string) { host.mu.Lock(); host.fail = s; host.mu.Unlock() }
-	req("PATCH", "/api/v1/servers/"+server.ID, `{"use_sudo":true,"username":"deployer"}`, 200)
+	req("PATCH", "/api/v1/servers/"+server.ID, `{"use_sudo":true,"username":"deployer"}`, 400)
 	if _, err := e.db.Exec(`UPDATE servers SET ssh_passphrase='fixture-pass' WHERE id=?`, server.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestSystemdHTTP(t *testing.T) {
 	host.noisy = false
 
 	host.mu.Unlock()
-	if !strings.Contains(commands, "sudo -n install -m 0600") || strings.Count(commands, "rm -rf -- '/tmp/stackpier-stage-") < 3 {
+	if !strings.Contains(commands, "install -m 0600") || strings.Contains(commands, "sudo -n ") || strings.Count(commands, "rm -rf -- '/tmp/stackpier-stage-") < 3 {
 		t.Fatalf("revision 4 upload, sudo mode or cleanup missing: %s", commands)
 	}
 	assertRevision(4, false)

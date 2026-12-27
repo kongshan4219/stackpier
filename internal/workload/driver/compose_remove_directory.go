@@ -58,13 +58,10 @@ func (d *DockerComposeDriver) checkPhysicalDirectoryPathsForPaths(ctx context.Co
 		return directoryReferencesUnknown()
 	}
 	resolve := "realpath -e -P -z -- < " + ShellQuote(manifest)
-	r, err := d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(priv.fileSudo)+"xargs -0 -r "+resolve))
+	r, err := d.exec.Exec(ctx, target, cLocaleCmd("xargs -0 -r "+resolve))
 	// Docker backing directories may require traversal privileges even when
 	// the managed tree does not. Only retry a failed direct command; a
 	// successful but inconclusive read is a veto, not an escalation trigger.
-	if err == nil && r.ExitCode != 0 && !priv.fileSudo && target.UseSudo && priv.hasSudo && priv.uid > 0 {
-		r, err = d.exec.Exec(ctx, target, cLocaleCmd("xargs -0 -r sudo -n "+resolve))
-	}
 	if err != nil || r.ExitCode != 0 || r.Stderr != "" || r.Stdout != records {
 		return directoryReferencesUnknown()
 	}
@@ -78,7 +75,7 @@ func (d *DockerComposeDriver) checkPhysicalDirectoryPathsForPaths(ctx context.Co
 	const table = `awk 'NF < 10 || $(NF-3) != "-" {exit 1}
 		$(NF-2) == "nsfs" && $4 ~ /^net:\[[0-9]+\]$/ {print $3, "/" $4, $5; next}
 		{print $3, $4, $5}' /proc/self/mountinfo`
-	r, err = d.exec.Exec(ctx, target, cLocaleCmd(sudoPrefix(priv.fileSudo)+table))
+	r, err = d.exec.Exec(ctx, target, cLocaleCmd(table))
 	if err != nil || r.ExitCode != 0 || r.Stderr != "" {
 		return directoryReferencesUnknown()
 	}

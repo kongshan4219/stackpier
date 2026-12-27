@@ -282,13 +282,15 @@ func (r BackupAckRequest) validate(ref WorkloadRef) (string, error) {
 }
 
 func (d *SystemdDriver) newBackupRunner(ref WorkloadRef) (*systemdProjectRunner, error) {
+	if err := remote.RequireRootSSH(ref.Target); err != nil {
+		return nil, err
+	}
 	if d == nil || d.exec == nil {
 		return nil, errors.New("remote command channel unavailable")
 	}
 	return &systemdProjectRunner{
-		d:        &d.remoteDriver,
-		target:   ref.Target,
-		needSudo: ref.Target.UseSudo && ref.Target.Username != "root",
+		d:      &d.remoteDriver,
+		target: ref.Target,
 	}, nil
 }
 
@@ -1079,7 +1081,7 @@ func (d *SystemdDriver) FetchBackupArchive(ctx context.Context, ref WorkloadRef,
 		},
 	}
 
-	cmd := cLocaleCmd(sudoPrefix(r.needSudo) + "cat -- " + ShellQuote(archivePath))
+	cmd := cLocaleCmd("cat -- " + ShellQuote(archivePath))
 	_, exitCode, err := streamExec.ExecStreamSplit(ctx, ref.Target, cmd, out, io.Discard, 4096)
 	if err != nil {
 		return mapRemoteError(err)

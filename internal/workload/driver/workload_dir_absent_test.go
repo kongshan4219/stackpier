@@ -116,7 +116,7 @@ func TestCheckWorkloadDirAbsent(t *testing.T) {
 
 func TestCheckWorkloadDirAbsentRejectsForeignPathBeforeExec(t *testing.T) {
 	f := &stubPreflightExec{}
-	err := NewSystemdDriver(f, nil).CheckWorkloadDirAbsent(t.Context(), remote.Target{}, "/opt/stackpier", "demo", "/opt/stackpier/workloads/other")
+	err := NewSystemdDriver(f, nil).CheckWorkloadDirAbsent(t.Context(), remote.Target{Username: "root"}, "/opt/stackpier", "demo", "/opt/stackpier/workloads/other")
 	var ae *apperr.AppError
 	if !errors.As(err, &ae) || ae.Code != apperr.CodeValidationError || len(f.cmds) != 0 {
 		t.Fatalf("err=%v, commands=%v", err, f.cmds)
@@ -136,8 +136,8 @@ func TestCheckWorkloadDirAbsentUnverifiable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &stubPreflightExec{fn: func(string) (remote.CommandResult, error) { return tc.res, tc.err }}
-			err := NewDockerComposeDriver(f, nil).CheckWorkloadDirAbsent(t.Context(), remote.Target{Username: "ops", UseSudo: true}, "/opt/stackpier", "demo", "")
-			if err == nil || len(f.cmds) != 1 || !strings.Contains(f.cmds[0], "sudo -n") {
+			err := NewDockerComposeDriver(f, nil).CheckWorkloadDirAbsent(t.Context(), remote.Target{Username: "root"}, "/opt/stackpier", "demo", "")
+			if err == nil || len(f.cmds) != 1 || strings.Contains(f.cmds[0], "sudo -n") {
 				t.Fatalf("err=%v, commands=%v", err, f.cmds)
 			}
 		})

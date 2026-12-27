@@ -40,13 +40,14 @@ func recordPublication(ctx context.Context, tx *sql.Tx, w Workload, desired stri
 }
 
 type publishedInputs struct {
-	work            Workload
-	ref             driver.WorkloadRef
-	release         *driver.Release
-	source          backup.Source
-	backupScriptSHA string
-	maxEntries      int
-	backfill        bool
+	work                 Workload
+	ref                  driver.WorkloadRef
+	release              *driver.Release
+	source               backup.Source
+	backupScriptSHA      string
+	legacyApprovalDigest string
+	maxEntries           int
+	backfill             bool
 }
 
 func (o *Operations) limits() config.BackupLimits {
@@ -198,6 +199,21 @@ func (o *Operations) resolveBackup(ctx context.Context, workloadID string, check
 	p.source.TimeoutSec = timeoutSec
 	p.source.MaxBytes = maxBytes
 	p.source.ApprovalDigest = backupApproval(w, p.ref, st.SecurityConfigDigest, cfg)
+	// An existing sealed attempt may use the old approval scope. Derive it
+	// only from the recorded, verified root migration on the identical host
+	// and trust fingerprint. This digest is never used for new backup jobs.
+	var oldUser string
+	var oldSudo bool
+	err = o.workloads.db.QueryRowContext(ctx, `SELECT username,use_sudo FROM server_root_migrations WHERE server_id=? AND verified=1 AND host=? AND port=? AND managed_root=? AND fingerprint=? AND fingerprint<>''`, p.ref.Target.ServerID, p.ref.Target.Host, p.ref.Target.Port, p.ref.ManagedRoot, p.ref.Target.HostKeyFingerprint).Scan(&oldUser, &oldSudo)
+	if err == nil {
+		prior := p.ref
+		prior.Target.Username = oldUser
+		prior.Target.UseSudo = oldSudo
+		p.legacyApprovalDigest = backupApproval(w, prior, st.SecurityConfigDigest, cfg)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return empty, err
+	}
+
 	if checkSite || p.backfill {
 		site, err := o.inspectHistory(ctx, p.work, true)
 		if err != nil {

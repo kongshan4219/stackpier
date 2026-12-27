@@ -100,7 +100,7 @@ func m4OutputEnv(t *testing.T) *m4APIEnv {
 
 func TestM4ComposeActionOutput(t *testing.T) {
 	env := m4OutputEnv(t)
-	srv := env.createServer(t, "output-fixture", "192.0.2.1", "deploy", true)
+	srv := env.createServer(t, "output-fixture", "192.0.2.1", "root", false)
 	env.probeServerOK(t, srv.ID)
 	const previous, current = "fixture-before-rotation", "fixture-after-rotation"
 	w := env.createWorkload(t, fmt.Sprintf(`{"server_id":%q,"slug":"output","name":"Output","type":"docker_compose","spec_json":{"compose_yaml":"services:\n  app:\n    image: example\n","pull_before_up":true},"env_json":{"TOKEN":%q,"OLD_VALUE":"removing"}}`, srv.ID, previous))

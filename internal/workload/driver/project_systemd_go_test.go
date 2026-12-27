@@ -662,9 +662,8 @@ func TestProjectSystemdGoTimerAndPermissionDenied(t *testing.T) {
 
 	drv := &NewSystemdDriver(ex, ex).remoteDriver
 	runner := &systemdProjectRunner{
-		d:        drv,
-		target:   remote.Target{ServerID: "srv-1", Username: "ops", UseSudo: true},
-		needSudo: true,
+		d:      drv,
+		target: remote.Target{ServerID: "srv-1", Username: "root"},
 	}
 	ident := ProjectIdentity{
 		Server:     "srv-1",
@@ -677,7 +676,7 @@ func TestProjectSystemdGoTimerAndPermissionDenied(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. sudo -n denied -> permission_denied (maps to 422 CodeRemotePermissionDenied)
-	ex.setFlag("sudodenied", true)
+	ex.setFlag("nonroot", true)
 	res, err := runner.reply(ctx, ProjectCommand{Op: "inspect", Identity: ident}, root, unit)
 	if err != nil || res.Error != "permission_denied" {
 		t.Fatalf("expected permission_denied on sudo failure, got res=%+v err=%v", res, err)
@@ -687,7 +686,7 @@ func TestProjectSystemdGoTimerAndPermissionDenied(t *testing.T) {
 	if !errors.As(mapped, &appErr) || appErr.Status != 422 || appErr.Code != apperr.CodeRemotePermissionDenied {
 		t.Fatalf("unexpected mapped permission error: %v", mapped)
 	}
-	ex.setFlag("sudodenied", false)
+	ex.setFlag("nonroot", false)
 
 	// 2. Calendar validation via systemd-analyze calendar
 	okSite, err := runner.reply(ctx, ProjectCommand{Op: "inspect", Identity: ident, Calendars: []string{"daily"}}, root, unit)
