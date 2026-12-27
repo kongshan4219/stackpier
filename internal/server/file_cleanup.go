@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +18,34 @@ type fileStage struct{ Dir, Parent, Identity string }
 
 func validStageIdentity(stamp string) bool {
 	parts := strings.Split(stamp, ":")
-	return len(parts) == 5 && parts[0] != "" && parts[1] != "" && parts[2] == "0" && parts[3] == "700" && parts[4] == "directory"
+	if len(parts) != 5 || parts[0] == "" || parts[1] == "" || parts[2] != "0" || parts[4] != "directory" {
+		return false
+	}
+	mode, err := strconv.ParseUint(parts[3], 8, 12)
+	// A directory below a setgid parent may inherit the setgid bit. Its
+	// access bits still have to be private to root.
+	return err == nil && mode&0777 == 0700
+}
+
+func (f *fileSession) verifyStage(stage *fileStage) error {
+	if stage == nil || !validStageIdentity(stage.Identity) {
+		return fileConflict()
+	}
+	parent, _, err := f.checkedParent(stage.Dir)
+	if err != nil {
+		return err
+	}
+	if parent != stage.Parent {
+		return fileConflict()
+	}
+	stamp, err := f.command("stat -c '%d:%i:%u:%a:%F' --", stage.Dir)
+	if err != nil {
+		return err
+	}
+	if stamp != stage.Identity {
+		return fileConflict()
+	}
+	return nil
 }
 
 func (f *fileSession) cleanup(stage *fileStage) error {
@@ -36,7 +64,7 @@ func (f *fileSession) cleanup(stage *fileStage) error {
 	copy.ctx = ctx
 	return client.WithSFTP(ctx, f.target, func(c *sftp.Client) error {
 		copy.Client = c
-		parent, err := copy.trustedParent(stage.Dir)
+		parent, _, err := copy.checkedParent(stage.Dir)
 		if err != nil {
 			return err
 		}

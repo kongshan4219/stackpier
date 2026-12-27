@@ -7,29 +7,38 @@ import (
 	"testing"
 )
 
-func TestTrustedFileParents(t *testing.T) {
+func TestDirectoryChainWarnings(t *testing.T) {
 	cases := []struct {
 		name, metadata string
-		safe           bool
+		valid, risk    bool
 	}{
-		{"root folders", "0:755:directory:1:1\n0:755:directory:1:2", true},
-		{"sticky ancestor protects root child", "0:1777:directory:1:1\n0:700:directory:1:2", true},
-		{"sticky immediate parent", "0:755:directory:1:1\n0:1777:directory:1:2", false},
-		{"user owned directory", "0:755:directory:1:1\n1000:755:directory:1:2", false},
-		{"writable ancestor", "0:777:directory:1:1\n0:700:directory:1:2", false},
-		{"symlink ancestor", "0:755:symbolic link:1:1\n0:700:directory:1:2", false},
-		{"group writable", "0:755:directory:1:1\n0:775:directory:1:2", false},
-		{"malformed", "0:755:directory:1:1", false},
+		{"root folders", "0:755:directory:1:1\n0:755:directory:1:2", true, false},
+		{"sticky ancestor protects root child", "0:1777:directory:1:1\n0:700:directory:1:2", true, false},
+		{"sticky immediate parent", "0:755:directory:1:1\n0:1777:directory:1:2", true, true},
+		{"user owned directory", "0:755:directory:1:1\n1000:755:directory:1:2", true, true},
+		{"writable ancestor", "0:777:directory:1:1\n0:700:directory:1:2", true, true},
+		{"group writable", "0:755:directory:1:1\n0:775:directory:1:2", true, true},
+		{"symlink ancestor", "0:755:symbolic link:1:1\n0:700:directory:1:2", false, false},
+		{"malformed", "0:755:directory:1:1", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := trustedDirectoryChain(tc.metadata, 2); got != tc.safe {
-				t.Fatalf("trusted=%v want %v", got, tc.safe)
+			valid, risk := directoryChain(tc.metadata, 2)
+			if valid != tc.valid || risk != tc.risk {
+				t.Fatalf("valid=%v risk=%v want %v %v", valid, risk, tc.valid, tc.risk)
 			}
 		})
 	}
 	if got := parentPaths("/tmp/root-owned/file"); strings.Join(got, ",") != "/,/tmp,/tmp/root-owned" {
 		t.Fatal(got)
+	}
+	for _, stamp := range []string{"1:2:0:700:directory", "1:2:0:2700:directory"} {
+		if !validStageIdentity(stamp) {
+			t.Fatal(stamp)
+		}
+	}
+	if validStageIdentity("1:2:1000:700:directory") || validStageIdentity("1:2:0:770:directory") {
+		t.Fatal("unsafe private staging accepted")
 	}
 }
 

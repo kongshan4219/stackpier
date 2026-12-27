@@ -51,7 +51,7 @@ func (f *fileSession) inspect(p string) (fileEntry, string, error) {
 		return empty, "", fileInvalid("请指定具体文件或目录")
 	}
 	parent := path.Dir(p)
-	guard, err := f.trustedParent(p)
+	guard, externalWriter, err := f.checkedParent(p)
 	if err != nil {
 		return empty, "", err
 	}
@@ -66,14 +66,20 @@ func (f *fileSession) inspect(p string) (fileEntry, string, error) {
 	if err != nil {
 		return empty, "", err
 	}
+	risk := f.risk(p)
+	if externalWriter {
+		risk = mergeFileRisk(risk, pathRaceWarning)
+	}
 	info, err := f.Lstat(p)
 	if errors.Is(err, os.ErrNotExist) {
+		empty.Risk = risk
 		return empty, fingerprint(guard, parentID), nil
 	}
 	if err != nil {
 		return empty, "", err
 	}
 	e := f.entry(p, info)
+	e.Risk = risk
 	stamp, err := f.command("stat -c '%d:%i:%h:%y:%z' --", p)
 	return e, fingerprint(guard, parentID, e.Version, stamp), err
 }
@@ -117,8 +123,11 @@ func (f *fileSession) prepare(in FileRequest) (filePlan, error) {
 		return p, err
 	}
 	p.source = stamp
-	p.Risk = f.risk(in.Path)
+	p.Risk = e.Risk
 	p.scope = f.scope(in.Path, e)
+	if strings.Contains(e.Risk, pathRaceWarning) {
+		p.scope = ""
+	}
 	exists := e.Kind != ""
 	if in.Version != "" && in.Action != "save" && in.Version != e.Version {
 		return p, fileConflict()
@@ -168,10 +177,8 @@ func (f *fileSession) prepare(in FileRequest) (filePlan, error) {
 		}
 		p.dest = ds
 		p.Overwrite = dst.Kind != ""
-		if r := f.risk(d); r != "" && p.Risk != r {
-			p.Risk = strings.TrimSpace(p.Risk + " " + r)
-		}
-		if f.scope(d, dst) != p.scope {
+		p.Risk = mergeFileRisk(p.Risk, dst.Risk)
+		if strings.Contains(dst.Risk, pathRaceWarning) || f.scope(d, dst) != p.scope {
 			p.scope = ""
 		}
 	case "chmod":
@@ -190,23 +197,9 @@ func (f *fileSession) prepare(in FileRequest) (filePlan, error) {
 		if err := f.checkTree(in.Path); err != nil {
 			return p, err
 		}
-		destructive := in.Action == "delete"
-		if in.Action == "move" {
-			a, e := f.command("stat -c %d --", in.Path)
-			if e != nil {
-				return p, e
-			}
-			b, e := f.command("stat -c %d --", path.Dir(in.Destination))
-			if e != nil {
-				return p, e
-			}
-			destructive = a != b
-		}
-		if destructive {
-			if err := f.trustedTree(in.Path); err != nil {
-				return p, err
-			}
-		}
+		// Root can operate on user-owned trees. The confirmation binds their
+		// snapshot, not an ownership ACL. External processes are not locked.
+		p.Risk = mergeFileRisk(p.Risk, "递归目录操作请确认没有并发修改")
 		p.sourceTree, err = f.treeStamp(in.Path)
 		if err != nil {
 			return p, err
@@ -256,7 +249,7 @@ func (f *fileSession) apply(p filePlan, body io.Reader) error {
 
 func (f *fileSession) stage(dest string) (string, error) {
 	dir := path.Join(path.Dir(dest), ".stackpier-"+uuid.NewString())
-	parent, err := f.trustedParent(dir)
+	parent, _, err := f.checkedParent(dir)
 	if err != nil {
 		return "", err
 	}
@@ -288,6 +281,9 @@ func (f *fileSession) stage(dest string) (string, error) {
 		return "", fileConflict()
 	}
 	if err = f.recordStage(stage); err != nil {
+		return "", err
+	}
+	if err = f.verifyStage(stage); err != nil {
 		return "", err
 	}
 	return path.Join(dir, "data"), nil
@@ -340,6 +336,9 @@ func (f *fileSession) publish(p filePlan, body io.Reader) error {
 	if wrote != n {
 		return fileInvalid("上传长度不匹配，请重新选择文件")
 	}
+	if err = f.verifyStage(f.staging); err != nil {
+		return err
+	}
 	if p.Overwrite {
 		// Preserve access ACLs, extended attributes, owner and special permission bits.
 		if _, err = f.command("cp --attributes-only --preserve=mode,ownership,xattr --", p.Path, temp); err != nil {
@@ -352,6 +351,9 @@ func (f *fileSession) publish(p filePlan, body io.Reader) error {
 		return err
 	}
 	if err = f.verify(p); err != nil {
+		return err
+	}
+	if err = f.verifyStage(f.staging); err != nil {
 		return err
 	}
 	if f.ctx.Err() != nil {
@@ -449,7 +451,13 @@ func (f *fileSession) relocate(p filePlan) error {
 	if err != nil {
 		return err
 	}
+	if err = f.verifyStage(f.staging); err != nil {
+		return err
+	}
 	if _, err = f.command("cp -aT --one-file-system --", src, temp); err != nil {
+		return err
+	}
+	if err = f.verifyStage(f.staging); err != nil {
 		return err
 	}
 	if info.Mode().IsRegular() {
@@ -463,6 +471,9 @@ func (f *fileSession) relocate(p filePlan) error {
 		}
 	}
 	if err = f.verify(p); err != nil {
+		return err
+	}
+	if err = f.verifyStage(f.staging); err != nil {
 		return err
 	}
 	if p.Overwrite {

@@ -1,16 +1,13 @@
 package server
 
 import (
-	"fmt"
 	"path"
 	"strconv"
 	"strings"
 )
 
-// parentPaths is ordered root-first: a root-owned directory can only be
-// relied on after its own parent has been checked. Symlink ancestors are
-// never accepted. A sticky, root-owned ancestor can protect a root-owned
-// child, but is not safe as the immediate parent of an arbitrary write.
+// parentPaths is ordered root-first, so a preview binds each ancestor's
+// identity. File ownership affects warnings, not administrator permissions.
 func parentPaths(p string) []string {
 	p = path.Dir(p)
 	if p == "/" {
@@ -25,37 +22,59 @@ func parentPaths(p string) []string {
 	return out
 }
 
-func trustedDirectoryChain(metadata string, count int) bool {
+const pathRaceWarning = "路径可能被其他用户并发改写，请先停止相关修改"
+
+// A malformed or symlink ancestor is not the requested real directory. For a
+// real directory, ownership and mode only indicate an external-writer risk.
+func directoryChain(metadata string, count int) (valid, externalWriter bool) {
 	rows := strings.Split(metadata, "\n")
 	if len(rows) != count || count == 0 {
-		return false
+		return false, false
 	}
 	for i, row := range rows {
 		fields := strings.Split(row, ":")
-		if len(fields) != 5 || fields[0] != "0" || fields[2] != "directory" {
-			return false
+		if len(fields) != 5 || fields[2] != "directory" {
+			return false, false
+		}
+		uid, err := strconv.ParseUint(fields[0], 10, 32)
+		if err != nil {
+			return false, false
 		}
 		mode, err := strconv.ParseUint(fields[1], 8, 12)
 		if err != nil {
-			return false
+			return false, false
 		}
-		if mode&0022 != 0 && (i == len(rows)-1 || mode&01000 == 0) {
-			return false
+		if _, err = strconv.ParseUint(fields[3], 10, 64); err != nil {
+			return false, false
+		}
+		if _, err = strconv.ParseUint(fields[4], 10, 64); err != nil {
+			return false, false
+		}
+		if uid != 0 || mode&0022 != 0 && (i == len(rows)-1 || mode&01000 == 0) {
+			externalWriter = true
 		}
 	}
-	return true
+	return true, externalWriter
 }
 
-func (f *fileSession) trustedParent(p string) (string, error) {
+func (f *fileSession) checkedParent(p string) (string, bool, error) {
 	parents := parentPaths(p)
 	metadata, err := f.command("stat -c '%u:%a:%F:%d:%i' --", parents...)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if !trustedDirectoryChain(metadata, len(parents)) {
-		return "", fileInvalid("路径的上级目录并非受保护的 root 目录，无法安全执行 root 写入；请先核对目录属主、权限和软链接")
+	valid, externalWriter := directoryChain(metadata, len(parents))
+	if !valid {
+		return "", false, fileInvalid("请先进入链接指向的实际目录，并核对路径是否仍存在")
 	}
-	return fingerprint(metadata), nil
+	return fingerprint(metadata), externalWriter, nil
+}
+
+func mergeFileRisk(risk, extra string) string {
+	if extra == "" || strings.Contains(risk, extra) {
+		return risk
+	}
+	return strings.TrimSpace(risk + " " + extra)
 }
 
 // Snapshot all descendant names and identity/metadata, not just the top-level
@@ -84,19 +103,4 @@ func (f *fileSession) treeStamp(p string) (string, error) {
 		return "", fileConflict()
 	}
 	return hash, nil
-}
-
-// Destructive recursion cannot safely act on arbitrary directories that
-// unprivileged processes may modify, even if the top-level entry is stable.
-// This restriction is about mutation safety, not StackPier ownership or path.
-func (f *fileSession) trustedTree(p string) error {
-	script := `find -P "$1" -xdev -type d \( ! -uid 0 -o -perm /022 \) -printf 'unsafe\n' -quit`
-	result, err := f.command("sh -c", script, "sh", p)
-	if err != nil {
-		return err
-	}
-	if result != "" {
-		return fileInvalid(fmt.Sprintf("目录 %s 含非 root 独占的可修改子目录，无法安全递归操作", p))
-	}
-	return nil
 }

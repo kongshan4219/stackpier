@@ -146,25 +146,56 @@ func TestFileSafetyRealRootSSH(t *testing.T) {
 		}
 		return v
 	}
-	t.Run("unsafe parent rejected before root write", func(t *testing.T) {
-		unsafe := filepath.Join(root, "unsafe")
-		if err := os.Mkdir(unsafe, 0777); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(unsafe, 0777); err != nil {
-			t.Fatal(err)
-		}
-		_, e := call(ctx, "prepare", FileRequest{Action: "create", Path: filepath.Join(unsafe, "new")}, nil)
-		code(e, 400)
-		alias := filepath.Join(root, "alias")
-		if err := os.Symlink(targetDir, alias); err != nil {
-			t.Fatal(err)
-		}
-		_, e = call(ctx, "prepare", FileRequest{Action: "create", Path: filepath.Join(alias, "new")}, nil)
-		code(e, 400)
-		if _, e = call(ctx, "list", FileRequest{Path: unsafe}, nil); e != nil {
+	t.Run("root manages user-owned and writable directories", func(t *testing.T) {
+		dir := filepath.Join(root, "ordinary-user")
+		if e := os.Mkdir(dir, 0777); e != nil {
 			t.Fatal(e)
 		}
+		if e := os.Chown(dir, 65534, 65534); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.Chmod(dir, os.ModeSetgid|0777); e != nil {
+			t.Fatal(e)
+		}
+		own := filepath.Join(dir, "owned.txt")
+		if e := os.WriteFile(own, []byte("old"), 0640); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.Chown(own, 65534, 65534); e != nil {
+			t.Fatal(e)
+		}
+		p := prepare(FileRequest{Action: "upload", Path: own, Size: 3})
+		if !strings.Contains(p.Risk, pathRaceWarning) {
+			t.Fatal("missing concurrent-writer warning")
+		}
+		if _, e := call(ctx, "upload", FileRequest{OperationID: p.OperationID}, strings.NewReader("new")); e != nil {
+			t.Fatal(e)
+		}
+		if b, e := os.ReadFile(own); e != nil || string(b) != "new" {
+			t.Fatal("user file not modified", e)
+		}
+		if st, e := os.Stat(own); e != nil || st.Mode().Perm() != 0640 {
+			t.Fatal("file mode not preserved", e)
+		}
+		for _, in := range []FileRequest{{Action: "create", Path: filepath.Join(dir, "new")}, {Action: "chmod", Path: own, Mode: "0600"}, {Action: "copy", Path: own, Destination: filepath.Join(dir, "copy")}, {Action: "move", Path: filepath.Join(dir, "copy"), Destination: filepath.Join(dir, "renamed")}, {Action: "delete", Path: filepath.Join(dir, "renamed")}, {Action: "mkdir", Path: filepath.Join(dir, "sub")}} {
+			p = prepare(in)
+			if _, e := call(ctx, "commit", FileRequest{OperationID: p.OperationID}, nil); e != nil {
+				t.Fatalf("%s: %v", in.Action, e)
+			}
+		}
+		p = prepare(FileRequest{Action: "delete", Path: dir})
+		if _, e := call(ctx, "commit", FileRequest{OperationID: p.OperationID}, nil); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := os.Stat(dir); !os.IsNotExist(e) {
+			t.Fatal("directory not removed", e)
+		}
+		alias := filepath.Join(root, "alias")
+		if e := os.Symlink(targetDir, alias); e != nil {
+			t.Fatal(e)
+		}
+		_, e := call(ctx, "prepare", FileRequest{Action: "create", Path: filepath.Join(alias, "new")}, nil)
+		code(e, 400)
 	})
 	t.Run("nested edit invalidates delete", func(t *testing.T) {
 		tree := filepath.Join(root, "tree")
