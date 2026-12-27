@@ -35,6 +35,23 @@ func (c *Client) Upload(ctx context.Context, target remote.Target, path string, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	return c.withSFTP(ctx, target, func(client *sftp.Client, pc *pooledConn) error {
+		file, err := client.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+		if err != nil {
+			return classifySFTPError("sftp open failed", err, pc)
+		}
+		return writeUploadFile(file, src, pc)
+	})
+}
+
+// WithSFTP lends one authenticated subsystem until fn returns.
+func (c *Client) WithSFTP(ctx context.Context, target remote.Target, fn func(*sftp.Client) error) error {
+	return c.withSFTP(ctx, target, func(client *sftp.Client, pc *pooledConn) error {
+		return classifySFTPError("sftp operation failed", fn(client), pc)
+	})
+}
+
+func (c *Client) withSFTP(ctx context.Context, target remote.Target, fn func(*sftp.Client, *pooledConn) error) error {
 	// A caller's Read can outlast SSH channel cleanup. Join it before returning.
 	var transfer sync.WaitGroup
 	defer transfer.Wait()
@@ -75,13 +92,8 @@ func (c *Client) Upload(ctx context.Context, target remote.Target, path string, 
 		}
 		defer client.Close()
 
-		file, err := client.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-		if err != nil {
-			return classifySFTPError("sftp open failed", err, pc)
-		}
-
 		done := make(chan error, 1)
-		transfer.Go(func() { done <- writeUploadFile(file, src, pc) })
+		transfer.Go(func() { done <- fn(client, pc) })
 		select {
 		case err := <-done:
 			return err

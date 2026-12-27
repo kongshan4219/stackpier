@@ -1,0 +1,320 @@
+.fmflags {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.fmflags div {
+  display: grid;
+  grid-template-columns: 1fr repeat(3, 1.5fr);
+  gap: 4px;
+  padding: 6px 0;
+}
+.fmflags label {
+  font-size: 12px;
+}
+.fmflags input[type="checkbox"] {
+  width: auto;
+  margin-right: 4px;
+  accent-color: var(--accent);
+}
+.fm {
+  max-width: 1400px;
+  margin: auto;
+  color: var(--ink);
+  font-size: 14px;
+}
+.fm > .panel {
+  margin-top: 14px;
+  overflow: hidden;
+}
+.fmbar,
+.fmgroup,
+.fmpath,
+.fmtrail,
+.fmname,
+.fmdialog header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fmbar,
+.fmdialog header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.fmbar {
+  padding: 19px 22px;
+}
+.fm .muted {
+  margin-top: 5px;
+  font-size: 13px;
+}
+.fm button:not(.button) {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 5px;
+}
+.fm button:not(.button):hover,
+.fm .fmopen,
+.fm .fmtrail button:last-of-type {
+  color: var(--accent-text);
+}
+.fmpath {
+  padding: 16px 22px 0;
+}
+.fmtrail {
+  flex: 1;
+  overflow: auto;
+  white-space: nowrap;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px 9px;
+  color: var(--muted);
+}
+.fmtrail button {
+  font-weight: 550;
+}
+.fmtools {
+  padding: 14px 22px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.fm input,
+.fm textarea {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  padding: 8px 11px;
+  width: 100%;
+}
+.fm .fmtools input {
+  width: 260px;
+  max-width: 52%;
+}
+.fm table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  font-size: 13px;
+  text-align: left;
+}
+.fm th,
+.fm td {
+  padding: 9px 14px;
+  border-block: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.fm th {
+  background: var(--soft);
+  font-size: 12px;
+  font-weight: 550;
+}
+.fm td:first-child,
+.fm th:first-child {
+  padding-left: 22px;
+  color: var(--ink);
+  width: 31%;
+}
+.fm td:last-child,
+.fm th:last-child {
+  text-align: right;
+  padding-right: 22px;
+}
+.fm td:nth-child(2),
+.fm th:nth-child(2) {
+  text-align: right;
+}
+.fm tr:hover {
+  background: var(--surface-hover);
+}
+.fm .fmname {
+  display: inline-flex;
+  vertical-align: middle;
+  font-weight: 550;
+  font-size: 14px;
+  gap: 10px;
+}
+.fm small {
+  font-size: 11px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  padding: 2px 6px;
+  border-radius: 4px;
+  margin-left: 7px;
+}
+.fm footer,
+.fmnote {
+  padding: 14px 22px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.fmnote {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.fmdialog::backdrop {
+  background: #10181766;
+}
+.fm .fmdialog {
+  padding: 0;
+  color: var(--ink);
+  margin: auto;
+}
+.fmdialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: 90vh;
+}
+.fminner {
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.fminner p {
+  margin: 10px 0;
+}
+.fm .code-editor {
+  height: 32vh;
+}
+.fmtrail button + button:before {
+  content: "/";
+  color: var(--muted);
+  margin-right: 10px;
+}
+.fm .fmname span {
+  max-width: 22vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm .fmname svg {
+  flex-shrink: 0;
+}
+.fm .fmtrail button {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.fm .fmtrail {
+  flex-wrap: wrap;
+}
+.fm .fmgroup {
+  flex-wrap: wrap;
+}
+.fm .fmfull,
+.fm .fmname span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fm .fmtrail button {
+  white-space: pre-wrap;
+}
+.fm .fmopen {
+  vertical-align: middle;
+}
+.fm td button {
+  vertical-align: middle;
+}
+.fm progress {
+  accent-color: var(--accent);
+}
+.fm input[hidden] {
+  display: none;
+}
+.fm .fmname {
+  max-width: 100%;
+}
+
+.fm .fmdialog {
+  background: var(--surface);
+  width: min(620px, 95vw);
+  max-height: 94vh;
+  overflow: auto;
+  box-shadow: 0 16px 60px #0002;
+}
+.fmdialog header,
+.fminner {
+  padding: 20px;
+}
+.fmfull {
+  margin: 7px 0 18px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.fmwarn {
+  background: var(--amber-soft);
+  color: var(--amber);
+  padding: 12px;
+  border-radius: 6px;
+  line-height: 1.6;
+}
+.fm textarea {
+  font:
+    14px/1.75 Consolas,
+    monospace;
+  min-height: 250px;
+  background: var(--soft);
+}
+.fmdialog footer {
+  border-top: 1px solid var(--border);
+  justify-content: flex-end;
+}
+.fmgrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.fm .remove {
+  background: var(--red);
+  color: white;
+}
+@media (max-width: 1050px) {
+  .fm tr > :nth-child(5),
+  .fm tr > :nth-child(4) {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .fm tr > :nth-child(3),
+  .fm .fmopen {
+    display: none;
+  }
+  .fmbar,
+  .fmpath {
+    padding: 12px;
+  }
+  .fm td,
+  .fm th,
+  .fm td:first-child,
+  .fm th:first-child,
+  .fm td:last-child,
+  .fm th:last-child {
+    padding: 8px 6px;
+  }
+  .fm small {
+    display: block;
+    width: max-content;
+    margin-left: 31px;
+  }
+  .fm .fmname span {
+    max-width: 34vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fmtrail {
+    order: 4;
+    flex-basis: 100%;
+  }
+  .fmpath {
+    flex-wrap: wrap;
+  }
+  .fm td:first-child {
+    width: 55%;
+  }
+  .fm .fmgroup {
+    flex-wrap: wrap;
+  }
+}

@@ -1036,3 +1036,17 @@ M10 Cloudflare DNS 管理接口已确认，见 [§4.13](#413-m10-cloudflare-dns-
 
 
 **root SSH 连接变更（#28）**：创建和修改用户名必须是 root；旧客户端的 `use_sudo=false` 可被忽略，`true` 返回 400 VALIDATION_ERROR（root_required）。旧非 root 记录 status=root_required；更改原记录时必须提交新 root 凭据并核验实际 UID、保留端点和主机指纹；未迁移禁止执行远端操作。
+
+## 服务器文件管理
+
+管理员 POST `/api/v1/servers/{id}/files/{action}`，无查询参数，响应不缓存。JSON 请求用绝对 path，禁止 NUL、相对路径、点段。resolve 用 workload_id 返回所属实例 path。list 返回 path、entries（name、kind、size、mtime、mode、uid、gid、risk、version、可选 target）和分页信息。stat 返回单项。read 返回 text、version。download 使用附件流。
+
+prepare 接收 action（create、mkdir、save、upload、copy、move、delete、chmod、chown）、path、可选 destination、version、mode、uid、gid、size，返回短期 operation_id、risk、overwrite 与实际路径。客户端展示影响后确认。commit 用 operation_id 提交元数据操作，upload 用 X-Operation-ID 和原始字节流提交 save 或 upload，发布与传输同请求完成。cancel 取消未开始的预览，传输中断开请求。result 查询同进程回执。过期或服务重启后重查现场，禁止自动重放。400 非法参数，404 路径缺失，409 版本或任务冲突，413 编辑超限，远端失败不返回原始 stderr。
+
+| 操作 | 约定 |
+| --- | --- |
+| list / follow | list 的 offset 默认 0，每页最多 200 项，total 为本次读取的条目数。follow 返回真实 path 和 entry。文件类型 kind 为 directory、file、link 或 special。mtime 使用 RFC 3339，mode 使用八进制字符串，属主和组使用数字 ID。 |
+| read / save | 列表 version 用于对象预检。保存必须提交 read 返回的内容版本，size 为实际 UTF-8 字节数。超过 2 MiB 只提供下载。 |
+| prepare / commit | 重命名使用 move。复制和移动传完整 destination。预览绑定目标服务器、实际源与目标、对象版本、属性和长度。operation_id 仅允许执行一次，预览和终态各保留 5 分钟。不同服务器、过期或重复确认返回 409。 |
+| result | status 为 prepared、running、cancelled、completed 或 unconfirmed。transferred 为已写入的字节数，不表示已经发布。服务重启后内存回执失效。 |
+| 冲突和失败 | WORKLOAD_BUSY 可带 active_task_id。403 表示远端拒绝访问，429 表示待处理记录达到限额，502 FILE_IO_ERROR 表示需要核对远端结果。 |

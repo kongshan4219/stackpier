@@ -12,8 +12,10 @@ import { StorageInventories } from "./volumes";
 import { DeletionPanel, deletionSummary } from "./server-deletion";
 import { ServerCertificateSyncSection } from "./certificate-sync";
 import "./servers.css";
+import { ServerFiles } from "./server-files";
 
 interface ServersPageProps {
+  files?: string;
   api: Api;
   selectedId?: string;
   refresh: number;
@@ -35,7 +37,10 @@ function displayDate(value?: string | null) {
   return value ? formatDate(value) : "—";
 }
 
-export function ServersPage({ api, selectedId, refresh, readOnly = false }: ServersPageProps) {
+export function ServersPage({ api, selectedId, refresh, readOnly = false, files }: ServersPageProps) {
+  if (selectedId && files !== undefined && !readOnly) {
+    return <ServerFiles api={api} id={selectedId} workload={files} refresh={refresh} />;
+  }
   return (
     <div className="servers-page">
       {selectedId === undefined ? (
@@ -223,6 +228,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
           </div>
           {server && !readOnly && (
             <div className="servers-actions">
+              <a className="button" href={"#" + path + "/files"}>文件管理</a>
               <button type="button" className="button ghost" disabled={busy} onClick={() => setEditing(server)}><Icon name="pencil" size={15} />编辑服务器</button>
               <button type="button" className="button primary" disabled={busy} onClick={probe}>
                 <Icon name="activity" size={16} />{probing ? "正在探测…" : "同步探测"}

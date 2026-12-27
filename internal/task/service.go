@@ -17,6 +17,7 @@ import (
 	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/clock"
 	"github.com/kongshan4219/stackpier/internal/config"
+	"github.com/kongshan4219/stackpier/internal/filegate"
 	"modernc.org/sqlite"
 )
 
@@ -258,6 +259,9 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Task, error)
 	}
 	if workloadID == "" && req.Action != ActionCertificateSync {
 		return Task{}, validationError("workload_id", "required", "workload_id is required")
+	}
+	if err := filegate.Check(s.db, serverID, workloadID); err != nil {
+		return Task{}, err
 	}
 
 	if workloadID != "" && workloadID != strings.TrimSpace(req.WorkloadID) {

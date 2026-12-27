@@ -17,6 +17,7 @@ func RegisterServerRoutes(mux *http.ServeMux, svc *server.Service) {
 	}
 
 	h := &serverHandlers{svc: svc}
+	mux.HandleFunc("POST /api/v1/servers/{id}/files/{action}", h.files)
 	mux.HandleFunc("GET /api/v1/servers", h.list)
 	mux.HandleFunc("POST /api/v1/servers", h.create)
 	mux.HandleFunc("GET /api/v1/servers/{id}", h.get)

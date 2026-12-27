@@ -206,3 +206,7 @@ bash test-install.sh --disposable-vm ./stackpier-linux-amd64 ./install.sh
 `v0.0.6` 在 `.211` 运行。最终轮次 `qa1209c` 用新的 Chrome 会话完成无效密钥拒绝、登录与刷新、SSH 探测、成品哈希核对、四类部署、四条映射、`smoke-v1` 日志和 `smoke-v2` 重部署。卸载后逐条删除远端映射与历史，清除成品和服务器登记，退出并复查密钥提示。
 
 回收后，两台 `status` 均为 `absent`。`.211:18082` 拒绝连接，`:8080` 返回 `200` 和 `ok`，常驻服务的 PID 与 InvocationID 与测试前一致。`.213` 无本轮单元、计时戳、容器和网络；原有卷 `sp-ext-vol` 及两个镜像仍在。安装器在独立客体内完成黑盒流程，模拟 Release 下载及跨启动恢复的范围见[安装验收记录](install-check.md)。
+
+## 服务器文件管理回环检查
+
+在 web 目录运行 `uv run --with playwright --with asyncssh python -B test/browser-server-files.py`。可指定 `STACKPIER_BROWSER=chrome`，用 `STACKPIER_FILES_EVIDENCE` 指向本轮独立截图目录。夹具构建临时打包版，使用独立数据库和回环 SSH/SFTP，模拟 Linux 命令。覆盖两种入口、缺失目录、确认编辑、并发冲突、短上传、二进制、超限下载、重命名、删除、主题和窄屏。实际权限、挂载和生命周期仍需 Debian 验收。

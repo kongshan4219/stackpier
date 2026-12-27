@@ -222,6 +222,17 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	)
 
 	workloads := systemd.New(db, cfg, serverRepo, sshClient, logger)
+	serverSvc.FileOwners = func(ctx context.Context, id string, version int64) ([]string, error) {
+		chain, err := workloads.Projects.Chain(ctx, id, version, version)
+		if err != nil || len(chain) != 1 {
+			return nil, err
+		}
+		names := make([]string, 0, len(chain[0].Entries))
+		for _, entry := range chain[0].Entries {
+			names = append(names, entry.Path)
+		}
+		return names, nil
+	}
 	library, libraryErr := backup.OpenLibrary(ctx, db, cfg)
 	if libraryErr != nil {
 		logger.Warn("业务备份库不可用，请在备份管理中核对存储")
