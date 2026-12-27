@@ -3,7 +3,7 @@
 ## 按任务阅读路线
 
 - 了解项目从[根 README](../README.md)开始。按功能或接口路径查找实现见[功能清单](implemented-features.html)。
-- 调整控制台先读 [Web 开发规范](../web/AGENTS.md)与[设计规范](design-system.md)。本地启动和快捷键见 [Web README](../web/README.md)。
+- 调整控制台先读 [Web 开发规范](../web/AGENTS.md)与[设计规范](design-system.md)，现有原生设计系统、交互原型见[设计资产](../artifacts/README.md)。本地启动和快捷键见 [Web README](../web/README.md)。
 - 对接业务数据时查阅[前端对接说明](../.agents/frontend-integration.md)对应章节。复跑浏览器流程见[前端测试说明](../web/test/README.md)。
 - 按功能查找需求与验收入口见[里程碑索引](#里程碑索引)。
 

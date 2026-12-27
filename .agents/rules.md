@@ -21,5 +21,5 @@
 | 术语、架构决策 | [术语表](../docs/glossary.md)、[架构 §9](../docs/architecture/architecture-design.md#9-关键架构决定)（沿用 `D*` 编号） |
 | 设计过程稿、实施计划 | [规范维护](../docs/documentation.md#文档分层与过程稿) |
 | 风险、合同与验证 | [开发流程](../docs/development-workflow.md)、[测试指南](../docs/testing.md) |
-| 控制台设计、实现与联调 | [Web 规范](../web/AGENTS.md) |
+| 控制台设计、实现与联调 | [Web 规范](../web/AGENTS.md)、[Open Artifacts 设计探索](../docs/design-system.md#8-open-artifacts-设计探索) |
 | 分支、提交与推送 | [强制完成门](../AGENTS.md#强制完成门)、[工作区与版本管理](../docs/workspace.md) |

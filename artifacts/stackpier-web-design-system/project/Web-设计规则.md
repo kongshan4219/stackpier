@@ -80,4 +80,4 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 - **操作**　用键盘完成打开、填写、纠错、取消和返回。检查加载、空数据、失败和成功状态，确认界面与任务实际结果一致。
 
 
-原文中 Penpot 特定流程暂不迁移；Git 原文保持不变。
+本文为项目正式 Web 设计规范的视觉规则镜像；设计探索、版本管理和验收流程以 Git 中 docs/design-system.md §8 与 docs/testing.md 为准。更新视觉规则时同步维护本文与原生设计系统，不将未确认原型当成正式规则。

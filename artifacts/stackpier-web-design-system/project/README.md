@@ -12,7 +12,7 @@
 ## 来源及更新
 Git 中 docs/design-system.md、web/src/styles.css、web/src/ui.tsx 仍是权威来源。此系统是可编辑、可同步的设计资产，不替代源码合同。源码变更后再有意识地更新设计系统及原型副本，不回写未经批准的设计修改。
 
-预览为按实际组件结构及 CSS 编写的静态示例，不包含生产 React 运行时及业务行为，也未构建 StackPier。完整规范见“Web 设计规则”。CSS 的响应式 clamp() 保留在 bundle.css，令牌中只列出精确上下限。字体使用实际 Manrope Latin 变量字体，其他字符由原源码字体栈回退。
+预览为按实际组件结构及 CSS 编写的静态示例，不包含生产 React 运行时及业务行为，也未构建 StackPier。视觉规则见“Web 设计规则”；原型协作流程见仓库 docs/design-system.md §8。CSS 的响应式 clamp() 保留在 bundle.css，令牌中只列出精确上下限。字体使用实际 Manrope Latin 变量字体，其他字符由原源码字体栈回退。
 
 加载 tokens.css 和 components/bundle.css。
 
