@@ -1,6 +1,6 @@
 # StackPier 设计资产
 
-本目录为 Open Artifacts 官方 workspace 目录，随项目代码管理版本。以 [Web 设计规范](../docs/design-system.md) 为正式约束。
+本目录为 Open Artifacts 官方 workspace 目录，随项目代码管理版本。详细视觉规则以 [原生 Web 设计规则](stackpier-web-design-system/project/Web-设计规则.md) 为唯一维护来源；[设计工作流](../docs/design-system.md)用于指导工程实施和验收。
 
 | 作品 | Open Artifacts 类型 | 本地入口 |
 | --- | --- | --- |

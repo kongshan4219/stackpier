@@ -1,20 +1,13 @@
 # StackPier Web Design System
 
-管理后台的实际 Web 设计系统，基线为本地 main @ 91b8d4f。以 StackPier 原始 CSS、UI 组件及设计规范为唯一实现依据，延续 Supabase 风格的简洁、紧凑、语义化设计。
+StackPier 控制台原生设计系统。详细视觉与交互规则、颜色、主题、排版、组件使用与资源统一在此作品维护。
 
-## 设计原则
-- 使用原有的浅色、深色语义令牌，正文 14px、页标题 21px、子标题 16px。
-- 层级清晰：分隔线、间距和语义状态优先，避免层层卡片和装饰性阴影。
-- 列表支持窄屏适配、状态过滤、版本对比；危险操作需明确目标、影响范围、预览与确认。
-- 实时进度只有总量已知才显示比例；未知总量显示已处理数量与时间，不制造百分比或 ETA。
-- 设计只使用合成数据；不含真实主机、密钥或生产数据。
+## 使用入口
 
-## 来源及更新
-Git 中 docs/design-system.md、web/src/styles.css、web/src/ui.tsx 仍是权威来源。此系统是可编辑、可同步的设计资产，不替代源码合同。源码变更后再有意识地更新设计系统及原型副本，不回写未经批准的设计修改。
-
-预览为按实际组件结构及 CSS 编写的静态示例，不包含生产 React 运行时及业务行为，也未构建 StackPier。视觉规则见“Web 设计规则”；原型协作流程见仓库 docs/design-system.md §8。CSS 的响应式 clamp() 保留在 bundle.css，令牌中只列出精确上下限。字体使用实际 Manrope Latin 变量字体，其他字符由原源码字体栈回退。
-
-加载 tokens.css 和 components/bundle.css。
+- **[Web 设计规则](Web-设计规则.md)** 是唯一正式视觉规则；布局、信息密度、状态表达、表单、反馈、无障碍与界面检查均见该文件。以下令牌、组件与资源由设计系统提供，不再另写一份详细规范。
+- 设计流程和真实浏览器验收见仓库 `docs/design-system.md`、`docs/testing.md`；实际组件和样式实现见 `web/src/ui.tsx`、`web/src/styles.css`。产品/API 合同与业务行为不由原型替代。
+- 设计系统编辑只修改源文件，使用官方生成及同步方式更新已安装的原型副本。预览为静态组件示例，不含产品 React 运行时；设计稿使用合成数据。CSS 响应式 clamp() 保留在 bundle.css，Manrope Latin 字体及中文回退与实际实现匹配。
+- 加载 tokens.css 和 components/bundle.css。
 
 <!-- open-artifacts:usage (generated, do not edit) -->
 ## Consuming this system (generated — do not edit)

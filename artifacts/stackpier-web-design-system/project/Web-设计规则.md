@@ -1,6 +1,6 @@
-# StackPier Web 设计规则（Git 基线）
+# StackPier Web 设计规则
 
-StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-system) 作为视觉与交互设计基准。本文规定这些设计原则在 StackPier 中的用法，适用于新增和调整的页面、组件与主题。
+StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-system) 作为视觉与交互设计基准。本文为 StackPier **唯一正式视觉与交互设计规则**，适用于新增和调整的页面、组件与主题。它与本 Design System 的令牌、组件使用说明和资源共同维护；正式产品范围、业务合同、权限与实际行为仍以仓库产品/API 规范和代码为准。原型只是设计参考，不构成业务验收。
 
 ## 目录
 
@@ -15,8 +15,8 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 ## 1. 适用范围
 
 - 界面设计先按本文选择布局、状态和交互。未覆盖的场景参考 Supabase 的 [UI 模式](https://supabase.com/design-system/docs/ui-patterns/introduction)与组件示例。
-- 实现优先复用 StackPier 的 CSS 变量和基础样式（Git：../web/src/styles.css）与共享组件（Git：../web/src/ui.tsx）。上游的组件名用于说明设计模式，采用本规范无需引入 Supabase 服务、组件库或新的样式框架。
-- 功能边界、操作条件和确认步骤以产品设计 §4（Git：product/product-design.md#4-功能范围与用户可见行为）与 API 协议规范 §4（Git：spec/api-protocol-spec.md#4-端点与-dto-合同）为准。界面文案沿用术语表（Git：glossary.md）。
+- 实现优先复用 StackPier 的 CSS 变量和基础样式（仓库路径：`web/src/styles.css`）与共享组件（仓库路径：`web/src/ui.tsx`）。上游的组件名用于说明设计模式，采用本规范无需引入 Supabase 服务、组件库或新的样式框架。
+- 功能边界、操作条件和确认步骤以产品设计 §4（仓库路径：`docs/product/product-design.md#4-功能范围与用户可见行为`）与 API 协议规范 §4（仓库路径：`docs/spec/api-protocol-spec.md#4-端点与-dto-合同`）为准。界面文案沿用术语表（仓库路径：`docs/glossary.md`）。
 
 ## 2. 页面布局与信息密度
 
@@ -44,7 +44,7 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 ## 4. 列表与监控
 
 - [表格](https://supabase.com/design-system/docs/ui-patterns/tables)优先展示对象名称、关键状态和高频操作。次要标识放在名称下方。数值按列对齐，列标题或数值旁注明单位。只为可操作的列提供排序或筛选入口。
-- [图表](https://supabase.com/design-system/docs/ui-patterns/charts)标明对象、时间范围、单位和采样时间。缺失采样显示断点或「暂无数据」，保留真实零值。参考资源趋势（Git：../web/src/usage-chart.tsx），让鼠标、触摸和键盘都能读取采样值。
+- [图表](https://supabase.com/design-system/docs/ui-patterns/charts)标明对象、时间范围、单位和采样时间。缺失采样显示断点或「暂无数据」，保留真实零值。参考资源趋势（仓库路径：`web/src/usage-chart.tsx`），让鼠标、触摸和键盘都能读取采样值。
 - [空状态](https://supabase.com/design-system/docs/ui-patterns/empty-states)用 `Empty` 说明原因和下一步。首次进入空列表时引导创建，筛选无结果时引导清除筛选。加载中显示进度，读取失败用 `ErrorNotice` 说明原因，避免误报资源为空。
 
 - **分阶段进度**：采用原生 `progress` 与共享语义变量；数值附单位、阶段文字和最后观测时间。未知总量使用不确定进度，零总量显示零值而不计算百分比。业务终态由 Badge 和实际回执单独表达；历史、失败或陈旧观测不继续动画或展示 ETA。
@@ -55,29 +55,26 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 
 | 场景 | 首选容器 | 布局 |
 | --- | --- | --- |
-| 单项确认、少量输入 | 居中对话框（Dialog（Git：../web/src/projects.tsx）） | 标题点明动作，正文说明对象与影响，确认按钮写明动作 |
+| 单项确认、少量输入 | 居中对话框（Dialog（仓库路径：`web/src/projects.tsx`）） | 标题点明动作，正文说明对象与影响，确认按钮写明动作 |
 | 新设计的长表单、需要对照列表的详情 | 右侧抽屉（Sheet） | 保留来源页面的上下文，固定标题和操作区，正文独立滚动 |
 | 需要持续查看、跨区比较或多步操作 | 独立页面 | 分区展示内容，提供清晰的返回路径 |
 
 - 标签始终可见，占位文字只给示例。相关短字段可并排，命令、路径和长说明横跨整行。错误贴近对应字段，指出修正方法，保留其他输入。
-- **工作负载新建与编辑保留居中对话框**。标题与关闭按钮固定在顶部，取消与保存按钮固定在底部，仅中间表单随内容滚动。首尾与字段共用左右对齐线，最后一项、提示和错误可完整查看。见工作负载编辑器（Git：../web/src/instance-editor.tsx）与弹窗样式（Git：../web/src/instance-workloads.css）。
-- 滚动条沿用原生滚动与显隐逻辑（Git：../web/src/scrollbars.ts）。静止时隐藏滑块，滚动时只显示当前区域的滑块，停止后淡出。保留拖动和键盘滚动能力。预留滚动条空间时两侧等距，显隐过程中内容不跳动。
+- **工作负载新建与编辑保留居中对话框**。标题与关闭按钮固定在顶部，取消与保存按钮固定在底部，仅中间表单随内容滚动。首尾与字段共用左右对齐线，最后一项、提示和错误可完整查看。见工作负载编辑器（仓库路径：`web/src/instance-editor.tsx`）与弹窗样式（仓库路径：`web/src/instance-workloads.css`）。
+- 滚动条沿用原生滚动与显隐逻辑（仓库路径：`web/src/scrollbars.ts`）。静止时隐藏滑块，滚动时只显示当前区域的滑块，停止后淡出。保留拖动和键盘滚动能力。预留滚动条空间时两侧等距，显隐过程中内容不跳动。
 
 ## 6. 操作反馈与无障碍
 
 - 按钮写明提交的动作。新建工作负载用「保存草稿」，编辑时用「保存配置」。有尚未部署的变更时提示「配置待部署」。异步部署受理后显示任务进度，收到成功回执后再显示「部署成功」。提交期间阻止重复提交，失败时保留可核对的对象和原因。
 - 对卸载、删除等高风险操作，确认前展示目标、影响范围、保留项和阻止原因。危险按钮与普通操作分开，写明「删除项目模板」等具体动作，沿用相应流程的预览与确认要求。
-- 按 [Supabase 无障碍指南](https://supabase.com/design-system/docs/accessibility)优先使用原生按钮、链接、标签与表单控件。纯图标按钮提供可访问名称，键盘焦点清晰可见。快捷键保留可点击入口，键位见 Web README 的访问控制台（Git：../web/README.md#访问控制台）。
+- 按 [Supabase 无障碍指南](https://supabase.com/design-system/docs/accessibility)优先使用原生按钮、链接、标签与表单控件。纯图标按钮提供可访问名称，键盘焦点清晰可见。快捷键保留可点击入口，键位见 Web README 的访问控制台（仓库路径：`web/README.md#访问控制台`）。
 - 模态弹层打开时将焦点移入并限制在内部，可取消时支持 Esc，关闭后将焦点交还触发控件。遵循系统的减少动态效果与强制颜色设置，避免动画或颜色成为唯一反馈。
 
 ## 7. 界面检查
 
-按改动范围在浏览器中复核以下项目。构建和测试方式见 Web 开发规范（Git：../web/AGENTS.md）与可视化验收（Git：testing.md#可视化验收）。
+按改动范围在浏览器中复核以下项目。构建和测试方式见 Web 开发规范（仓库路径：`web/AGENTS.md`）与可视化验收（仓库路径：`docs/testing.md#可视化验收`）。
 
 - **布局**　检查桌面、窄屏和浏览器放大后的长中文名称、长路径与按钮换行，确认页面无意外横向滚动。
 - **主题**　切换浅色和深色，检查正文、次要说明、边界、选中、悬停、焦点、禁用与错误提示。
 - **滚动**　用足以溢出的内容滚到末尾再返回，核对标题与操作区位置、两侧留白、滚动条显隐和最后一个字段的可见性。
 - **操作**　用键盘完成打开、填写、纠错、取消和返回。检查加载、空数据、失败和成功状态，确认界面与任务实际结果一致。
-
-
-本文为项目正式 Web 设计规范的视觉规则镜像；设计探索、版本管理和验收流程以 Git 中 docs/design-system.md §8 与 docs/testing.md 为准。更新视觉规则时同步维护本文与原生设计系统，不将未确认原型当成正式规则。
