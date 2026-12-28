@@ -100,11 +100,11 @@ func newVolumeAPI(t *testing.T) (*m4APIEnv, *volumeEngine) {
 	repo := server.NewRepository(db)
 	svc := server.NewService(repo, h, 30, 10, logger)
 	rt := systemd.NewM5Fixture(db, config.Config{DataDir: dir, MasterKey: m4TestMasterKey, ProbeTimeoutSec: 10, TaskMaxConcurrency: 1}, repo, h, logger)
-	if err := rt.Start(t.Context()); err != nil {
+	if err := rt.StartM5Fixture(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Tasks.Stop(context.Background()) })
-	ts := httptest.NewServer(api.NewRouter(m4TestMasterKey, logger, func(mux *http.ServeMux) { api.RegisterServerRoutes(mux, svc); api.RegisterSystemdRoutes(mux, rt) }))
+	ts := httptest.NewServer(api.NewRouter(m4TestMasterKey, logger, func(mux *http.ServeMux) { api.RegisterServerRoutes(mux, svc); api.RegisterM5FixtureRoutes(mux, rt) }))
 	t.Cleanup(ts.Close)
 	u, err := url.Parse(ts.URL)
 	if err != nil {

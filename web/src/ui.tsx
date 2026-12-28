@@ -215,14 +215,6 @@ export const workloadLabels: Record<string, string> = {
   binary: "二进制程序", systemd_service: "systemd 服务", docker_compose: "Docker Compose", systemd_timer: "定时任务",
 };
 
-export const mappingKindLabels: Record<string, string> = {
-  file: "文件", directory: "目录",
-};
-
-export const mappingDeleteResultLabels: Record<string, string> = {
-  deleted: "已删除", absent: "现场确认已不存在", conflict: "冲突拒绝", unknown: "回执不明", failed: "删除失败",
-};
-
 export const mappingResultLabels: Record<string, string> = {
   confirmed: "已确认", unknown: "结果不明", not_started: "未开始",
 };

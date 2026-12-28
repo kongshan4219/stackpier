@@ -156,7 +156,7 @@ func newMappingOpsHarness(t *testing.T, startWorker bool) *mappingOpsHarness {
 		ProbeTimeoutSec:    5,
 		TaskMaxConcurrency: 2,
 	}
-	ops := workload.NewOperations(
+	ops := workload.NewM5FixtureOperations(
 		svc,
 		tasks,
 		servers,
@@ -168,7 +168,7 @@ func newMappingOpsHarness(t *testing.T, startWorker bool) *mappingOpsHarness {
 	if err := ops.InitializeHistory(context.Background()); err != nil {
 		t.Fatalf("InitializeHistory failed: %v", err)
 	}
-	tasks.SetRunner(ops)
+	tasks.SetRunner(task.RunnerFunc(ops.RunM5Fixture))
 	if startWorker {
 		if err := tasks.Start(context.Background()); err != nil {
 			t.Fatalf("tasks.Start failed: %v", err)

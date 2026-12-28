@@ -28,7 +28,7 @@ func TestM6RuntimeRoutes(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	for endpoint, want := range map[string]int{"artifacts": 404, "servers/demo/mapping-targets": 404, "project-templates": 200, "workloads": 200, "tasks": 200} {
+	for endpoint, want := range map[string]int{"artifacts": 404, "servers/demo/mapping-targets": 404, "servers/demo/docker-volumes": 404, "project-templates": 200, "workloads": 200, "tasks": 200} {
 		code, _, body := doHTTPRequest(t, http.DefaultClient, "GET", "http://"+addr+"/api/v1/"+endpoint, cfg.MasterKey)
 		if code != want {
 			t.Errorf("GET %s: %d %s", endpoint, code, body)

@@ -34,61 +34,36 @@ func New(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.
 	if cfg.MaxArtifactSizeBytes == 0 {
 		cfg.MaxArtifactSizeBytes = config.DefaultMaxArtifactSizeBytes
 	}
-	return newRuntime(db, cfg, servers, exec, logger, false)
+	r := assembleRuntime(db, cfg, servers, exec, logger)
+	projects := artifact.NewProjects(db, cfg.ArtifactDir, cfg.MaxArtifactSizeBytes)
+	r.Projects = projects
+	r.Tasks.UseProjectTemplates()
+	r.Workloads.UseProjectTemplates(projects)
+	projects.SetHistoryCheck(r.Operations.HistoryBoundary)
+	r.Deletions = servers.EnableDeletions(r.Operations)
+	r.Tasks.SetRunner(task.RunnerFunc(r.Operations.Run))
+	return r
 }
 
-// NewM5Fixture assembles the historical integration test environment only.
-func NewM5Fixture(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.Executor, logger *slog.Logger) *Runtime {
-	return newRuntime(db, cfg, servers, exec, logger, true)
-}
-
-func newRuntime(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.Executor, logger *slog.Logger, historical bool) *Runtime {
+func assembleRuntime(db *sql.DB, cfg config.Config, servers *server.Repository, exec remote.Executor, logger *slog.Logger) *Runtime {
 	sd := driver.NewSystemdDriver(exec, nil)
 	cd := driver.NewDockerComposeDriver(exec, nil)
 	w := workload.NewService(db, logger, workload.NewDraftDirectoryCheck(sd, cd, cfg))
 	completed := make(chan struct{}, 1)
 	t := task.NewService(db, nil, task.WithCompletionSignal(completed), task.WithLogger(logger), task.WithMaxConcurrency(cfg.TaskMaxConcurrency), task.WithOutputMaxBytes(cfg.TaskOutputMaxBytes))
 	w.SetActiveTaskCheck(t.ActiveTaskIDTx)
-	var projects *artifact.Projects
-	var a *artifact.Service
-	if !historical {
-		projects = artifact.NewProjects(db, cfg.ArtifactDir, cfg.MaxArtifactSizeBytes)
-		t.UseProjectTemplates()
-		w.UseProjectTemplates(projects)
-	} else {
-		servers.EnableM5FixtureMappings()
-		a = artifact.NewService(db, cfg.DataDir, cfg.MaxArtifactSizeBytes, w.ArtifactReferenceCheck(t.ReferencedWorkloadIDsTx))
-		a.SetLogger(logger)
-	}
-	o := workload.NewOperations(
-		w,
-		t,
-		servers,
-		sd,
-		cd,
-		cfg,
-	)
-	var deletions *server.Deletions
-	if projects != nil {
-		projects.SetHistoryCheck(o.HistoryBoundary)
-		deletions = servers.EnableDeletions(o)
-	}
-	t.SetRunner(o)
-	return &Runtime{Deletions: deletions, completed: completed, Projects: projects, Artifacts: a, Workloads: w, Tasks: t, Operations: o}
+	o := workload.NewOperations(w, t, servers, sd, cd, cfg)
+	return &Runtime{completed: completed, Workloads: w, Tasks: t, Operations: o}
 }
 
 func (r *Runtime) Start(ctx context.Context) error {
 	if err := r.Operations.InitializeHistory(ctx); err != nil {
 		return err
 	}
-	if r.Projects != nil {
-		if err := r.Deletions.Recover(ctx); err != nil {
-			return err
-		}
-		if err := r.Projects.Start(ctx); err != nil {
-			return err
-		}
-	} else if err := r.Artifacts.Cleanup(ctx); err != nil {
+	if err := r.Deletions.Recover(ctx); err != nil {
+		return err
+	}
+	if err := r.Projects.Start(ctx); err != nil {
 		return err
 	}
 	if err := r.Operations.Recover(ctx); err != nil {

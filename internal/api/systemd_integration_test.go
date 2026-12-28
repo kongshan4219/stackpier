@@ -210,11 +210,14 @@ func setupSystemd(t *testing.T) (*workloadTestEnv, *systemdHost, *systemd.Runtim
 	logger := slog.New(slog.NewTextHandler(logBuf, nil))
 	srv := server.NewService(repo, host, 30, 10, logger)
 	runtime := systemd.NewM5Fixture(db, config.Config{DataDir: dir, MasterKey: workloadAPIKey, MaxArtifactSizeBytes: 1024, ProbeTimeoutSec: 10, TaskMaxConcurrency: 2}, repo, host, logger)
-	if err := runtime.Start(context.Background()); err != nil {
+	if err := runtime.StartM5Fixture(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { runtime.Tasks.Stop(context.Background()) })
-	handler := api.NewRouter(workloadAPIKey, logger, func(mux *http.ServeMux) { api.RegisterServerRoutes(mux, srv); api.RegisterSystemdRoutes(mux, runtime) })
+	handler := api.NewRouter(workloadAPIKey, logger, func(mux *http.ServeMux) {
+		api.RegisterServerRoutes(mux, srv)
+		api.RegisterM5FixtureRoutes(mux, runtime)
+	})
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
 	endpoint, err := url.Parse(httpServer.URL)
@@ -771,7 +774,7 @@ func TestEnvironmentHistoryAfterRestart(t *testing.T) {
 	}
 	defer db.Close()
 	r := systemd.NewM5Fixture(db, config.Config{DataDir: filepath.Dir(file), MasterKey: "rotated-api-key", ProbeTimeoutSec: 2}, server.NewRepository(db), host, nil)
-	if err := r.Start(ctx); err != nil {
+	if err := r.StartM5Fixture(ctx); err != nil {
 		t.Fatal(err)
 	}
 	defer r.Tasks.Stop(ctx)

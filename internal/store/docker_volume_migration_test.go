@@ -63,7 +63,7 @@ func TestInventoryUpgradesOnlyProven011RolesAndDeploySources(t *testing.T) {
 	wantDeploySources(t, db, "w", "unix:///a", "F")
 	volumeExec(t, db, `UPDATE workloads SET compose_engine_id='E' WHERE id='w'`)
 	wantDeploySources(t, db, "w", "unix:///a", "E", "empty", "ok")
-	vs, err := ListDockerVolumes(ctx, db, "server")
+	vs, err := ListM5FixtureDockerVolumes(ctx, db, "server")
 	volumeOK(t, err)
 	if len(vs) != 0 {
 		t.Fatalf("011 declarations created history: %+v", vs)
@@ -75,7 +75,7 @@ func TestInventoryUpgradesOnlyProven011RolesAndDeploySources(t *testing.T) {
 	}
 	volumeOK(t, RecordVolumeMounts(ctx, db, fixtureProject, mounts, first))
 	volumeExec(t, db, `DELETE FROM workloads`)
-	vs, err = ListDockerVolumes(ctx, db, "server")
+	vs, err = ListM5FixtureDockerVolumes(ctx, db, "server")
 	volumeOK(t, err)
 	if len(vs) != len(mounts) {
 		t.Fatalf("upgraded history: %+v", vs)

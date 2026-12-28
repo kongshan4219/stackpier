@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -10,33 +9,6 @@ import (
 	"github.com/kongshan4219/stackpier/internal/workload"
 	"github.com/kongshan4219/stackpier/internal/workload/driver"
 )
-
-func registerOperations(mux *http.ServeMux, o *workload.Operations) {
-	mux.HandleFunc("POST /api/v1/workloads/{id}/actions/{action}", func(w http.ResponseWriter, r *http.Request) {
-		var purge *bool
-		if r.ContentLength != 0 {
-			var body map[string]json.RawMessage
-			if err := DecodeJSON(w, r, &body); err != nil {
-				WriteError(w, err)
-				return
-			}
-			for k, v := range body {
-				if k != "purge_volumes" || json.Unmarshal(v, &purge) != nil || purge == nil {
-					WriteError(w, invalidParameter("purge_volumes"))
-					return
-				}
-			}
-		}
-		t, err := o.Enqueue(r.Context(), r.PathValue("id"), r.PathValue("action"), purge)
-		if err != nil {
-			WriteError(w, err)
-			return
-		}
-		t.TaskID = t.ID
-		WriteData(w, http.StatusAccepted, t)
-	})
-	registerProjectReads(mux, o)
-}
 
 func registerProjectReads(mux *http.ServeMux, o *workload.Operations) {
 	mux.HandleFunc("POST /api/v1/workloads/{id}/sync", func(w http.ResponseWriter, r *http.Request) {

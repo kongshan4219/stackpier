@@ -126,7 +126,7 @@ func TestMappingHistoryPatchWaitsForInFlightRemoteDelete(t *testing.T) {
 		release:                make(chan struct{}),
 	}
 	delRemote.mappingOpsRemote = h.remote
-	ops := workload.NewOperations(
+	ops := workload.NewM5FixtureOperations(
 		h.svc,
 		h.tasks,
 		h.servers,
@@ -323,7 +323,7 @@ func TestMappingHistorySnapshotReceiptKind(t *testing.T) {
 			return err
 		},
 	}
-	ops := workload.NewOperations(
+	ops := workload.NewM5FixtureOperations(
 		h.svc,
 		h.tasks,
 		h.servers,
@@ -335,7 +335,7 @@ func TestMappingHistorySnapshotReceiptKind(t *testing.T) {
 	if err := ops.InitializeHistory(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	h.tasks.SetRunner(ops)
+	h.tasks.SetRunner(task.RunnerFunc(ops.RunM5Fixture))
 	if err := h.tasks.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

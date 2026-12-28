@@ -71,7 +71,7 @@ func newMappingTargetTestEnv(t *testing.T) (*mappingOpsHarness, *mappingDeleteOp
 	delRemote := newMappingDeleteOpsRemote()
 	// Rebuild ops with delRemote wired into both drivers.
 	delRemote.mappingOpsRemote = h.remote
-	ops := workload.NewOperations(
+	ops := workload.NewM5FixtureOperations(
 		h.svc,
 		h.tasks,
 		h.servers,
@@ -88,7 +88,7 @@ func newMappingTargetTestEnv(t *testing.T) (*mappingOpsHarness, *mappingDeleteOp
 	if err := ops.InitializeHistory(context.Background()); err != nil {
 		t.Fatalf("InitializeHistory: %v", err)
 	}
-	h.tasks.SetRunner(ops)
+	h.tasks.SetRunner(task.RunnerFunc(ops.RunM5Fixture))
 	h.ops = ops
 	return h, delRemote
 }
@@ -664,7 +664,7 @@ func TestMappingDeleteAfterLastComposeRemove(t *testing.T) {
 		}
 	})
 	t.Run("missing Compose driver", func(t *testing.T) {
-		ops := workload.NewOperations(h.svc, h.tasks, h.servers, driver.NewSystemdDriver(r, nil), nil, config.Config{})
+		ops := workload.NewM5FixtureOperations(h.svc, h.tasks, h.servers, driver.NewSystemdDriver(r, nil), nil, config.Config{})
 		before := r.deleteCalls
 		_, err := ops.DeleteMappingTargetRemote(ctx, "srv-1", target.ID, target.TargetPath)
 		if err == nil || r.deleteCalls != before {

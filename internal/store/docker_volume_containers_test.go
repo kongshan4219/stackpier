@@ -59,7 +59,7 @@ func TestDeployedContainerIDsArePublishedWithTask(t *testing.T) {
 	}
 	wantIDs(nil)
 	wantMount("")
-	vs, err := ListDockerVolumes(ctx, db, p.ServerID)
+	vs, err := ListM5FixtureDockerVolumes(ctx, db, p.ServerID)
 	volumeOK(t, err)
 	if len(vs) != 0 {
 		t.Fatalf("mount committed without successful task: %+v", vs)
@@ -133,7 +133,7 @@ func TestVolumeSampleCannotMoveToAnotherBinding(t *testing.T) {
 			t.Fatalf("stale scope %+v: %v", p, err)
 		}
 	}
-	vs, err := ListDockerVolumes(ctx, db, "server")
+	vs, err := ListM5FixtureDockerVolumes(ctx, db, "server")
 	volumeOK(t, err)
 	if len(vs) != 0 {
 		t.Fatalf("reassigned mount: %+v", vs)

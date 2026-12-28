@@ -1,7 +1,7 @@
 import { version as webVersion } from "../package.json";
 import { ApiError } from "./api";
 import type { Api, Envelope } from "./api";
-import type { Artifact, MappingKind, MappingResult, MappingTarget, Metric, Server, Task, Workload } from "./types";
+import type { MappingResult, Metric, Server, Task, Workload } from "./types";
 
 const demoTime = Date.now();
 const at = (minutesAgo: number) => new Date(demoTime - minutesAgo * 60_000).toISOString();
@@ -59,35 +59,13 @@ function previewResults(interrupted: boolean, updatedAt: string): MappingResult[
 }
 
 const interruptedResults = previewResults(true, at(6));
-const mappingsOfKind = (kind: MappingKind) => interruptedResults.filter((row) => row.kind === kind).map((row) => row.raw_mapping);
 const preview: Workload & { spec_json: Record<string, string> } = {
   id: previewSlug, slug: previewSlug, server_id: "edge", name: "报表预览", type: "systemd_service",
   description: "从后端同步报表配置、模板和静态资源。", spec_json: { exec_start: "/usr/local/bin/report-preview" },
-  data_mappings: { file: mappingsOfKind("file"), directory: mappingsOfKind("directory") },
   desired_state: "running", observed_state: "unknown", config_revision: 1, deployed_revision: 0,
   has_pending_changes: true, last_synced_at: null, created_at: at(30), updated_at: at(6),
 };
 workloads.push(preview);
-
-const mappingTargets: MappingTarget[] = interruptedResults.map((row, index) => ({
-  id: `preview-target-${index}`, server_id: preview.server_id, target_path: row.target_path, kind: row.kind,
-  reference_state: "referenced", sync_state: previewEntries[index].result === "not_started" ? "configured_only" : row.result === "confirmed" ? "synced" : "unknown",
-  first_seen_at: preview.created_at, last_synced_at: row.result === "confirmed" ? row.updated_at : undefined,
-  references: [{ workload_id: preview.id, workload_slug: preview.slug, workload_name: preview.name,
-    raw_mapping: row.raw_mapping, active: true, detached: false, updated_at: preview.created_at }],
-}));
-mappingTargets.push({
-  id: "old-report-assets", server_id: "edge", target_path: "/opt/stackpier/workloads/old-report/assets", kind: "directory",
-  reference_state: "unreferenced", sync_state: "synced", first_seen_at: at(4380), last_synced_at: at(190),
-  references: [{ workload_id: "old-report", workload_slug: "old-report", workload_name: "旧版报表",
-    raw_mapping: "reports/assets:assets", active: false, detached: false, updated_at: at(120) }],
-});
-
-const artifacts: Artifact[] = [
-  { id: "worker-23", name: "build-worker", version: "2.3.0", filename: "worker-linux-amd64", size_bytes: 22_185_574, sha256: "1bba86d899b65078677a33e66ae8d02dbc159f5bf8a8fd100105c7886a0809e53", created_at: at(34) },
-  { id: "worker-22", name: "build-worker", version: "2.2.1", filename: "worker-linux-amd64", size_bytes: 21_153_862, sha256: "fabbc740d798b75be2a131ff09088536dbefd721d68900ca4fed90abce978871a", created_at: at(5193) },
-  { id: "collector-14", name: "collector", version: "1.4.2", filename: "collector-linux-amd64", size_bytes: 9_347_840, sha256: "4dd2816c073e967d25844318a87cf7217936d104268e8b40f1c4daf25a1f30d18", created_at: at(8400) },
-];
 
 function task(id: string, workload: Workload, action: string, status: string, age: number): Task {
   const failed = status === "failed";
@@ -261,7 +239,6 @@ function readFixture(path: string): Envelope<unknown> {
           sample(host, minutes + (count - 1 - index) * step, 169 - count + index));
         return list(history.filter(point => Date.parse(point.collected_at) >= from));
       }
-      if (section === "mapping-targets" && !action) return list(mappingTargets.filter((target) => target.server_id === id));
       return { data: host };
     }
     case "workloads": {
@@ -293,7 +270,6 @@ function readFixture(path: string): Envelope<unknown> {
       primary: { id: "demo", path: "/var/lib/stackpier/workload-backups", kind: "primary", status: "ready", free_bytes: 10737418240, min_free_bytes: 1073741824 },
       destinations: [], webhook_ids: [],
     } };
-    case "artifacts": return id ? { data: find(artifacts, id) } : list(artifacts);
     case "tasks": {
       if (id) return { data: find(tasks, id) };
       const status = searchParams.get("status");

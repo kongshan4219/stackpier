@@ -51,20 +51,9 @@ func volumeSourceIDs(ctx context.Context, db *sql.DB, workloadID, endpoint, engi
 	return ids, nil
 }
 
-func ListDockerVolumes(ctx context.Context, db *sql.DB, serverID string) ([]DockerVolume, error) {
+// ListM5FixtureDockerVolumes is a historical fixture reader; no current HTTP route exposes it.
+func ListM5FixtureDockerVolumes(ctx context.Context, db *sql.DB, serverID string) ([]DockerVolume, error) {
 	return readDockerVolumes(ctx, db, serverID, nil)
-}
-
-// GetDockerVolume requires the persisted ID (not an Engine volume name).
-func GetDockerVolume(ctx context.Context, db *sql.DB, serverID, volumeID string) (DockerVolume, error) {
-	vs, err := readDockerVolumes(ctx, db, serverID, &volumeID)
-	if err != nil {
-		return DockerVolume{}, err
-	}
-	if len(vs) == 0 {
-		return DockerVolume{}, sql.ErrNoRows
-	}
-	return vs[0], nil
 }
 
 func readDockerVolumes(ctx context.Context, db *sql.DB, serverID string, volumeID *string) ([]DockerVolume, error) {

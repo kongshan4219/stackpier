@@ -79,7 +79,7 @@ func TestDockerVolumeFailedUpdateRechecksReleasedVolume(t *testing.T) {
 					f.remote.mu.Lock()
 					f.remote.onSyncHook = func(context.Context, remote.Target, string) { cancel() }
 					f.remote.mu.Unlock()
-					return f.ops.Run(action, e)
+					return f.ops.RunM5Fixture(action, e)
 				}))
 			}
 			f.remote.volumeBindDevices = map[string]string{"retired-data": ""}
@@ -88,7 +88,7 @@ func TestDockerVolumeFailedUpdateRechecksReleasedVolume(t *testing.T) {
 				t.Fatalf("deploy unexpectedly %v", done.Status)
 			}
 			f.checkRevisions(t, 2, 1)
-			vs, err := store.ListDockerVolumes(ctx, f.db, f.w.ServerID)
+			vs, err := store.ListM5FixtureDockerVolumes(ctx, f.db, f.w.ServerID)
 			if err != nil || len(vs) != 1 || vs[0].State != expected || len(vs[0].Mounts) != 1 || vs[0].Mounts[0].Current {
 				t.Fatalf("stale last use after failed update: %+v, %v", vs, err)
 			}
@@ -116,7 +116,7 @@ func TestDockerVolumeFailedDirectoryCleanupRechecksReleasedVolume(t *testing.T) 
 	if dial < 0 || len(tail) < dial+1+len(want) || !slices.Equal(tail[dial+1:dial+1+len(want)], want) {
 		t.Fatalf("missing independent released-volume recheck after veto: %v", tail)
 	}
-	vs, err := store.ListDockerVolumes(ctx, f.db, f.w.ServerID)
+	vs, err := store.ListM5FixtureDockerVolumes(ctx, f.db, f.w.ServerID)
 	if err != nil || len(vs) != 1 || vs[0].Name != "retired-data" || vs[0].State != "unused" || len(vs[0].Mounts) != 1 || vs[0].Mounts[0].Current {
 		t.Fatalf("stale last use after partial down: %+v, %v", vs, err)
 	}

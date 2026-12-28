@@ -28,7 +28,6 @@ async function renderMonitoring(latest: () => Promise<Metric | null>, history: (
       case "/servers/edge": return server;
       case "/servers/edge/metrics/latest": return latest();
       case "/servers/edge/metrics": return history(url, options);
-      case "/servers/edge/mapping-targets": return [];
       default: throw new Error(`Unexpected request ${path}`);
     }
   });
