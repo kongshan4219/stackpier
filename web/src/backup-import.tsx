@@ -1,15 +1,63 @@
 import { ManifestTree } from "./manifest-tree";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
+import { digestImportFile } from "./import-digest";
 import { mutate, plainRisk, PreviewSummary, type Preview } from "./backup-common";
 import { collectDirectory, droppedFolder, type Directory } from "./project-directory";
 import { Dialog, type Project } from "./projects";
 import { useResource } from "./resources";
 import { ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 
-type ImportFile = { path: string; type: "file" | "directory"; size: number };
-type Session = { import_id: string; status: string; expires_at: string; entries: (ImportFile & { index: number; received: boolean })[] };
+type ImportFile = { path: string; type: "file" | "directory"; size: number; sha256?: string };
+type SessionEntry = ImportFile & { index: number; received: boolean; declared_sha256?: string };
+type Session = {
+  import_id: string; status: string; expires_at: string; entries: SessionEntry[];
+  template_id?: string; version?: number; source?: string; data_at?: string;
+};
 type Selection = { entries: ImportFile[]; files: Map<string, File>; size: number };
+type ImportBody = { template_id: string; version: number; source: string; data_at?: string; entries: ImportFile[] };
+const digestPattern = /^[a-f0-9]{64}$/;
+const mismatch = () => new Error("源文件清单或摘要不一致，请重新选择完整原始备份；未继续上传或提交。");
+
+async function hashSelection(selection: Selection, signal: AbortSignal, report: (text: string) => void): Promise<ImportFile[]> {
+  const entries: ImportFile[] = [];
+  let bytes = 0;
+  const paths = new Set<string>();
+  for (const entry of selection.entries) {
+    signal.throwIfAborted();
+    if (paths.has(entry.path)) throw mismatch();
+    paths.add(entry.path);
+    if (entry.type === "directory") { entries.push({ ...entry }); continue; }
+    const file = selection.files.get(entry.path);
+    if (!file || file.size !== entry.size) throw mismatch();
+    const digest = await digestImportFile(file, signal, done =>
+      report("正在校验源文件摘要 · " + entry.path + " · " + formatSize(bytes + done) + " / " + formatSize(selection.size)));
+    entries.push({ ...entry, sha256: digest });
+    bytes += entry.size;
+  }
+  if (bytes !== selection.size || selection.files.size !== entries.filter(e => e.type === "file").length) throw mismatch();
+  return entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+function checkSession(entries: ImportFile[], session: Session) {
+  if (!Array.isArray(session.entries) || session.entries.length !== entries.length) throw mismatch();
+  const originals = new Map(entries.map(e => [e.path, e]));
+  const indexes = new Set<number>();
+  for (const entry of session.entries) {
+    const candidate = originals.get(entry.path);
+    if (!candidate || candidate.type !== entry.type || candidate.size !== entry.size ||
+        typeof entry.received !== "boolean" || !Number.isSafeInteger(entry.index) || entry.index < 0 || indexes.has(entry.index)) throw mismatch();
+    originals.delete(entry.path);
+    indexes.add(entry.index);
+    if (entry.type === "file") {
+      if (!entry.declared_sha256 || !digestPattern.test(entry.declared_sha256)) {
+        throw new Error("此历史会话缺少原始内容摘要，无法证明完整源一致。请保留旧暂存并新建导入会话，或明确取消旧会话。");
+      }
+      if (candidate.sha256 !== entry.declared_sha256 || entry.sha256 !== entry.declared_sha256) throw mismatch();
+    }
+  }
+  if (originals.size) throw mismatch();
+}
 
 function VersionPicker({ api, template, version, select }: {
   api: Api; template: string; version: number; select: (version: number) => void;
@@ -31,16 +79,20 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
   const [source, setSource] = useState("");
   const [date, setDate] = useState("");
   const [selection, setSelection] = useState<Selection>();
-  const [review, setReview] = useState<{ preview: Preview; body: object }>();
+  const [review, setReview] = useState<{ preview: Preview; body: ImportBody }>();
   const [error, fail] = useState<unknown>();
   const [busy, wait] = useState(false);
   const [progress, report] = useState("");
   const [resume, setResume] = useState("");
   const [session, setSession] = useState<Session>();
+  const [checkedSession, setCheckedSession] = useState(false);
+  const [retainedSession, setRetainedSession] = useState("");
+  const [phase, setPhase] = useState<"hash" | "upload" | "remote">("hash");
   const uploading = useRef<AbortController | null>(null);
+  useEffect(() => () => uploading.current?.abort(), []);
 
   async function directory(entry?: FileSystemEntry) {
-    setSelection(undefined); setReview(undefined); fail(undefined); wait(true);
+    setSelection(undefined); setReview(undefined); setCheckedSession(false); fail(undefined); wait(true);
     try {
       const picker = (window as Window & { showDirectoryPicker?: () => Promise<Directory> }).showDirectoryPicker;
       if (!entry && !picker) throw new Error("此浏览器无法完整读取目录。请拖入一个目录，或在 HTTPS 或本机地址使用目录选择器。");
@@ -59,44 +111,88 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
   }
   async function start() {
     if (busy || !selection) return;
-    fail(undefined); wait(true);
+    const controller = new AbortController();
+    const { signal } = controller;
+    uploading.current = controller;
+    setPhase("hash"); fail(undefined); wait(true);
     try {
+      let current: Session | undefined;
+      if (resume) {
+        report("正在读取续传会话…");
+        current = (await api<Session>("/backup-imports/" + encodeURIComponent(resume), { signal })).data;
+        signal.throwIfAborted();
+        setSession(current);
+        if (current.import_id !== resume) throw new Error("续传会话 ID 不一致，请重新核对。");
+        if (current.status === "cancelled" || (current.status === "uploading" && Date.parse(current.expires_at) <= Date.now()))
+          throw new Error("导入会话已过期或取消，请新建导入会话。");
+        if (current.status !== "uploading") return done(current.import_id);
+      }
+      const entries = await hashSelection(selection, signal, report);
+      signal.throwIfAborted();
       if (!review && !resume) {
-        const body = {
+        const body: ImportBody = {
           template_id: template,
           version,
           source,
           data_at: date ? new Date(date).toISOString() : undefined,
-          entries: selection.entries,
+          entries,
         };
-        const { data } = await api<Preview>("/backup-imports/preview", { method: "POST", ...jsonBody(body) });
+        report("正在预览导入…");
+        const { data } = await api<Preview>("/backup-imports/preview", { method: "POST", ...jsonBody(body), signal });
+        signal.throwIfAborted();
         setReview({ preview: data, body });
         return;
       }
-      const current = resume ? (await api<Session>("/backup-imports/" + encodeURIComponent(resume))).data :
-        await mutate<Session>(api, "/backup-imports", { ...review!.body, confirm_token: review!.preview.confirm_token });
-      if (current.status !== "uploading") return done(current.import_id);
-      setSession(current); setResume(current.import_id); setReview(undefined);
+      if (current) {
+        checkSession(entries, current);
+        if (!checkedSession) {
+          setCheckedSession(true);
+          return;
+        }
+      } else {
+        if (!review || JSON.stringify(entries) !== JSON.stringify(review.body.entries)) {
+          setReview(undefined);
+          throw mismatch();
+        }
+        // Session creation and commit retain the existing idempotency/receipt recovery.
+        // Do not abort a mutation after it has been dispatched.
+        setPhase("remote");
+        report("正在创建导入会话…");
+        current = await mutate<Session>(api, "/backup-imports", { ...review.body, confirm_token: review.preview.confirm_token });
+        signal.throwIfAborted();
+        if (current.status !== "uploading") return done(current.import_id);
+        setSession(current); setResume(current.import_id); setReview(undefined);
+        checkSession(entries, current);
+        setCheckedSession(true);
+        uploading.current = controller;
+      }
+      setPhase("upload");
       const path = "/backup-imports/" + encodeURIComponent(current.import_id);
       const missing = current.entries.filter(e => e.type === "file" && !e.received);
-      const controller = new AbortController();
-      uploading.current = controller;
       for (const [i, entry] of missing.entries()) {
         const file = selection.files.get(entry.path);
-        if (!file || file.size !== entry.size) throw new Error("文件清单不一致，请重新选择原始内容。");
+        if (!file || file.size !== entry.size) throw mismatch();
         report("正在上传 " + (i + 1) + " / " + missing.length + " · " + entry.path);
-        await api(path + "/files/" + entry.index, { method: "PUT", body: file, signal: controller.signal,
-          headers: { "Content-Type": "application/octet-stream" } });
+        const receipt = (await api<SessionEntry>(path + "/files/" + entry.index, { method: "PUT", body: file, signal,
+          headers: { "Content-Type": "application/octet-stream" } })).data;
+        if (!receipt?.received || receipt.sha256 !== entry.declared_sha256) throw new Error("上传回执摘要不一致，请暂停并核对会话。");
+        setSession(previous => previous && { ...previous, entries: previous.entries.map(e => e.index === entry.index ?
+          { ...e, received: true, sha256: receipt.sha256 } : e) });
       }
-      controller.signal.throwIfAborted();
-      uploading.current = null;
+      signal.throwIfAborted();
+      setPhase("remote");
       report("正在提交校验…");
       const result = await mutate(api, path + "/commit", {});
       done(result.operation_id ?? current.import_id);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) setReview(undefined);
-      fail(e instanceof DOMException && e.name === "AbortError" ? new Error("已暂停。继续时只重传未完成的文件。") : e);
+      setCheckedSession(false);
+      fail(signal.aborted ? new Error("已暂停。再次继续前会重新校验完整源文件摘要；已传文件保留。") : e);
     } finally { report(""); wait(false); uploading.current = null; }
+  }
+  function startFresh() {
+    if (session) setRetainedSession(session.import_id);
+    setSession(undefined); setResume(""); setReview(undefined); setCheckedSession(false); fail(undefined);
   }
   async function cancel() {
     if (!session || busy) return;
@@ -108,7 +204,7 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
   return <Dialog sheet title="导入备份" close={close} busy={busy}>
     <div className="dialog-body backup-stack">
       <p className="muted">导入已有备份文件或目录并绑定到项目模板版本。管理机保留已传完的文件，24 小时无进度后清理未提交内容。</p>
-      <fieldset className="backup-stack" disabled={busy} onChange={() => { setReview(undefined); fail(undefined); }}>
+      <fieldset className="backup-stack" disabled={busy} onChange={() => { setReview(undefined); setCheckedSession(false); fail(undefined); }}>
         {!session && <>
           <label className="field">续传会话 ID（可选）<input value={resume} onChange={e => setResume(e.target.value.trim())} placeholder="首次导入留空" /></label>
           {!resume && <div className="backup-grid">
@@ -139,18 +235,31 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
           <ManifestTree entries={selection.entries} />
         </details>}
       </fieldset>
-      {session && <p>会话 ID <code>{session.import_id}</code> · 有效至 {formatDate(session.expires_at)}</p>}
+      {session && <section className="project-progress backup-stack">
+        <strong>续传会话</strong>
+        <dl className="backup-stats">
+          <div><dt>会话 ID</dt><dd><code>{session.import_id}</code></dd></div>
+          <div><dt>目标模板版本</dt><dd>{projects.result?.data.find(p => p.template_id === session.template_id)?.template_name || session.template_id || "—"} · {session.version ?? "—"}</dd></div>
+          <div><dt>来源说明</dt><dd>{session.source || "—"}</dd></div>
+          <div><dt>采集时间</dt><dd>{formatDate(session.data_at)}</dd></div>
+          <div><dt>有效至</dt><dd>{formatDate(session.expires_at)}</dd></div>
+          <div><dt>已接收文件</dt><dd>{session.entries?.filter(e => e.type === "file" && e.received).length ?? 0} / {session.entries?.filter(e => e.type === "file").length ?? 0}</dd></div>
+        </dl>
+        {checkedSession && !busy && <p role="status">完整源文件已校验，请核对会话身份后确认继续上传。</p>}
+        {!busy && <button type="button" className="button" onClick={startFresh}>新建会话（保留旧暂存）</button>}
+      </section>}
+      {retainedSession && <p className="muted">旧会话 <code>{retainedSession}</code> 未删除；仍受原会话有效期限制。</p>}
       {review && <><p className="project-warning">{plainRisk}</p><PreviewSummary preview={review.preview} /></>}
       {progress && <p role="status">{progress}</p>}
       <ErrorNotice error={error ?? projects.error?.cause} />
     </div>
     <footer className="dialog-actions">
-      {session && !busy && <button className="button danger" onClick={cancel}>取消并清理暂存</button>}
-      {progress && uploading.current ? <button className="button" onClick={() => uploading.current?.abort()}>暂停上传</button> :
+      {session?.status === "uploading" && !busy && <button className="button danger" onClick={cancel}>取消并清理暂存</button>}
+      {progress && uploading.current && phase !== "remote" ? <button className="button" onClick={() => uploading.current?.abort()}>{phase === "upload" ? "暂停上传" : "取消校验"}</button> :
         <button className="button" disabled={busy} onClick={close}>关闭</button>}
       <button className="button primary" disabled={busy || !selection || !resume && (!template || !version ||
         !!review && (!review.preview.confirm_token || !!review.preview.blockers.length))} onClick={start}>
-        {busy ? "正在处理…" : resume ? "继续上传" : review ? "确认导入" : "预览导入"}
+        {busy ? "正在处理…" : resume ? checkedSession ? "确认继续上传" : "继续上传" : review ? "确认导入" : "预览导入"}
       </button>
     </footer>
   </Dialog>;

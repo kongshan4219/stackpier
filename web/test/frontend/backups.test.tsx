@@ -321,18 +321,18 @@ it("导入备份不查 backup-definition 且不提交 format_id/format_version",
     if (path.endsWith("/versions")) return [{ version: 7, state: "complete" }];
     if (path.endsWith("/preview")) {
       const body = JSON.parse(String(options.body));
-      expect(body).toMatchObject({ template_id: "template", version: 7, entries: [{ path: "db.sql", type: "file", size: 4 }] });
+      expect(body).toMatchObject({ template_id: "template", version: 7, entries: [{ path: "db.sql", type: "file", size: 4, sha256: importHash("data") }] });
       expect(body).not.toHaveProperty("format_id");
       expect(body).not.toHaveProperty("format_version");
       return preview;
     }
     if (path.startsWith("/backup-operations/")) return { status: "succeeded", result_id: "record", kind: "import" };
     if (options.method) writes.push(path);
-    if (path === "/backup-imports") return { import_id: "session", status: "uploading", entries: [{ path: "db.sql", type: "file", size: 4, index: 0, received: false }] };
+    if (path === "/backup-imports") return { import_id: "session", status: "uploading", expires_at: "2099-01-01T00:00:00Z", entries: [{ path: "db.sql", type: "file", size: 4, index: 0, received: false, sha256: importHash("data"), declared_sha256: importHash("data") }] };
     if (path.endsWith("/files/0")) {
       expect(options.body).toBeInstanceOf(File);
       expect(options.method).toBe("PUT");
-      return { received: true };
+      return { received: true, sha256: importHash("data") };
     }
     if (path.endsWith("/commit")) return { operation_id: "session" };
     return [];
@@ -397,6 +397,9 @@ it.each([
     await waitFor(() => expect(resume.hasAttribute("disabled")).toBe(false));
     fireEvent.click(resume);
     if (accepted) {
+      await screen.findByText(/完整源文件已校验/);
+      expect(writes).toEqual([]);
+      await click("确认继续上传");
       await waitFor(() => expect(done).toHaveBeenCalledWith("session"));
       expect(writes).toEqual(["/backup-imports/session/files/2", "/backup-imports/session/commit"]);
     } else {
