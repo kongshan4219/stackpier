@@ -45,6 +45,7 @@ class DesignCanvasTest(unittest.TestCase):
                 source = (PROJECT / name).read_text(encoding="utf-8")
                 self.assertNotIn("服务器存储", source)
                 self.assertNotIn("volumes-inventory", source)
+                self.assertNotIn("viewbox=", source, "native SVG must retain case-sensitive viewBox")
                 links = BoardLinks()
                 links.feed(source)
                 self.assertTrue(set(links.targets) <= boards, set(links.targets) - boards)
