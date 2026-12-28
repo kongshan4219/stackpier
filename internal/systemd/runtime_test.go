@@ -123,7 +123,7 @@ func TestRuntimeAssemblesSystemdAndComposeDrivers(t *testing.T) {
 		TaskMaxConcurrency:   2,
 	}
 	rt := NewM5Fixture(db, cfg, server.NewRepository(db), fake, nil)
-	if err := rt.Start(ctx); err != nil {
+	if err := rt.StartM5Fixture(ctx); err != nil {
 		t.Fatalf("Runtime.Start: %v", err)
 	}
 	t.Cleanup(func() { _ = rt.Tasks.Stop(context.Background()) })

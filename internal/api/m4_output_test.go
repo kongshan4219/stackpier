@@ -87,13 +87,13 @@ func m4OutputEnv(t *testing.T) *m4APIEnv {
 	logger := slog.New(slog.NewTextHandler(&apiSyncBuffer{}, nil))
 	srv := server.NewService(repo, host, 30, 10, logger)
 	rt := systemd.NewM5Fixture(db, config.Config{DataDir: dir, MasterKey: m4TestMasterKey}, repo, host, logger)
-	if err := rt.Start(t.Context()); err != nil {
+	if err := rt.StartM5Fixture(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { rt.Tasks.Stop(context.Background()) })
 	handler := api.NewRouter(m4TestMasterKey, logger, func(m *http.ServeMux) {
 		api.RegisterServerRoutes(m, srv)
-		api.RegisterSystemdRoutes(m, rt)
+		api.RegisterM5FixtureRoutes(m, rt)
 	})
 	return &m4APIEnv{db: db, host: host.m4DualDriverHost, runtime: rt, handler: handler}
 }

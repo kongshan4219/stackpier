@@ -848,14 +848,14 @@ func setupM4APIEnv(t *testing.T) *m4APIEnv {
 		host,
 		logger,
 	)
-	if err := rt.Start(context.Background()); err != nil {
+	if err := rt.StartM5Fixture(context.Background()); err != nil {
 		t.Fatalf("runtime.Start failed: %v", err)
 	}
 	t.Cleanup(func() { _ = rt.Tasks.Stop(context.Background()) })
 
 	router := api.NewRouter(m4TestMasterKey, logger, func(mux *http.ServeMux) {
 		api.RegisterServerRoutes(mux, serverSvc)
-		api.RegisterSystemdRoutes(mux, rt)
+		api.RegisterM5FixtureRoutes(mux, rt)
 	})
 	httpServer := httptest.NewServer(router)
 	t.Cleanup(httpServer.Close)

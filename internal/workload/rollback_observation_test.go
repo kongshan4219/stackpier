@@ -103,7 +103,7 @@ func TestAT13ComposeSuccessAfterServerRecovery(t *testing.T) {
 func isolateRollbackTime(h *m4TestHarness) <-chan [2]time.Time {
 	window := make(chan [2]time.Time, 1)
 	h.tasks.SetRunner(task.RunnerFunc(func(ctx context.Context, e *task.Execution) (task.ExecutionResult, error) {
-		result, err := h.ops.Run(ctx, e)
+		result, err := h.ops.RunM5Fixture(ctx, e)
 		if finish := result.FinalizeExternal; finish != nil {
 			result.FinalizeExternal = func(ctx context.Context, committed bool) error {
 				start := time.Now().Truncate(time.Second).Add(time.Second)
@@ -139,11 +139,11 @@ func TestAT13ComposeRollbackObservation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newM4Harness(t, 1)
 			host := &rollbackObservationHost{m4FakeRemote: h.remote, postSampleFails: !tc.rejectSuccess, fault: tc.fault}
-			h.ops = workload.NewOperations(h.svc, h.tasks, h.servers, nil, driver.NewDockerComposeDriver(host, nil), config.Config{DataDir: h.dataDir, MasterKey: m4MasterKey})
+			h.ops = workload.NewM5FixtureOperations(h.svc, h.tasks, h.servers, nil, driver.NewDockerComposeDriver(host, nil), config.Config{DataDir: h.dataDir, MasterKey: m4MasterKey})
 			if err := h.ops.InitializeHistory(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			h.tasks.SetRunner(h.ops)
+			h.tasks.SetRunner(task.RunnerFunc(h.ops.RunM5Fixture))
 			seedM4Server(t, h.db, "fixture", server.StatusOnline)
 			w, err := h.svc.Create(t.Context(), workload.CreateInput{ServerID: "fixture", Slug: "web", Name: "Web", Type: workload.TypeDockerCompose, Spec: composeHistorySpec(t, oldComposeModel)})
 			if err != nil {

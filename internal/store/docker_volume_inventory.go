@@ -15,12 +15,6 @@ const (
 	VolumeStateUnused  = "unused"
 	VolumeStateAbsent  = "absent"
 	VolumeStateUnknown = "unknown"
-
-	VolumeDeleteDeleted = "deleted"
-	VolumeDeleteInUse   = "in_use"
-	VolumeDeleteAbsent  = "absent"
-	VolumeDeleteUnknown = "unknown"
-	VolumeDeleteFailed  = "failed"
 )
 
 // VolumeMount contains only the Type=volume portion of an actual, verified
@@ -220,37 +214,4 @@ func setVolumeState(ctx context.Context, tx *sql.Tx, serverID, volumeID, state, 
 		return err
 	}
 	return expectOne(r, sql.ErrNoRows)
-}
-
-// RecordVolumeDeleteResult atomically appends one bounded outcome and updates
-// the observation using the normal ordering guard. Ordinary scans never write
-// deletion receipts. No free-form Engine error/inspect data is persisted.
-func RecordVolumeDeleteResult(ctx context.Context, db *sql.DB, serverID, volumeID, state, result, at string) error {
-	switch result {
-	case VolumeDeleteDeleted, VolumeDeleteAbsent:
-		if state != VolumeStateAbsent {
-			return errors.New("absent volume result requires absent state")
-		}
-	case VolumeDeleteInUse:
-		if state != VolumeStateInUse {
-			return errors.New("in-use volume result requires in_use state")
-		}
-	case VolumeDeleteUnknown, VolumeDeleteFailed:
-		if state != VolumeStateUnknown {
-			return errors.New("unverified delete requires unknown state")
-		}
-	default:
-		return errors.New("invalid volume delete result")
-	}
-	at, err := volumeTime(at)
-	if err != nil {
-		return err
-	}
-	return volumeTransaction(ctx, db, func(tx *sql.Tx) error {
-		if err := setVolumeState(ctx, tx, serverID, volumeID, state, at); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO docker_volume_delete_results(volume_id,result,recorded_at) VALUES(?,?,?)`, volumeID, result, at)
-		return err
-	})
 }

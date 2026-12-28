@@ -15,7 +15,7 @@ const (
 
 func onlyInventoryVolume(t *testing.T, db *sql.DB, server string) DockerVolume {
 	t.Helper()
-	vs, err := ListDockerVolumes(t.Context(), db, server)
+	vs, err := ListM5FixtureDockerVolumes(t.Context(), db, server)
 	volumeOK(t, err)
 	if len(vs) != 1 {
 		t.Fatalf("volumes = %+v, want one", vs)
@@ -33,13 +33,13 @@ func TestInventoryActualMountsOnlyAndHistorySurvives(t *testing.T) {
 	}
 	volumeExec(t, db, `UPDATE workloads SET deployed_revision=1 WHERE id='w'`)
 	volumeOK(t, l.Prepare(ctx, "declared", 1, []ComposeVolumeIntent{{LogicalName: "log", ActualName: "never-mounted", External: true}}))
-	if vs, err := ListDockerVolumes(ctx, db, "server"); err != nil || len(vs) != 0 {
+	if vs, err := ListM5FixtureDockerVolumes(ctx, db, "server"); err != nil || len(vs) != 0 {
 		t.Fatalf("declaration became history: %+v %v", vs, err)
 	}
 	if err := RecordVolumeMounts(ctx, db, fixtureProject, []VolumeMount{mounts[0], {}}, first); err == nil {
 		t.Fatal("committed invalid mount batch")
 	}
-	if vs, err := ListDockerVolumes(ctx, db, "server"); err != nil || len(vs) != 0 {
+	if vs, err := ListM5FixtureDockerVolumes(ctx, db, "server"); err != nil || len(vs) != 0 {
 		t.Fatalf("partial observation: %+v %v", vs, err)
 	}
 	volumeOK(t, RecordVolumeMounts(ctx, db, fixtureProject, mounts, second))
@@ -106,7 +106,7 @@ func TestInventorySeparatesServerEndpointEngine(t *testing.T) {
 	volumeOK(t, RecordVolumeMounts(ctx, db, VolumeProject{"w", "server", "unix:///b", "E"}, mounts, second))
 	volumeExec(t, db, `UPDATE workloads SET compose_endpoint='unix:///a',compose_engine_id='F'`)
 	volumeOK(t, RecordVolumeMounts(ctx, db, VolumeProject{"w", "server", "unix:///a", "F"}, mounts, second))
-	vs, err := ListDockerVolumes(ctx, db, "server")
+	vs, err := ListM5FixtureDockerVolumes(ctx, db, "server")
 	volumeOK(t, err)
 	if len(vs) != 3 {
 		t.Fatalf("scopes collapsed: %+v", vs)
@@ -199,7 +199,7 @@ func TestInventoryWholeEngineCheckEndsCurrentMounts(t *testing.T) {
 	volumeExec(t, db, `UPDATE workloads SET deployed_revision=1`)
 	mounts := []VolumeMount{{"c", "data", "/data", true}, {"c", "cache", "/cache", false}}
 	volumeOK(t, RecordVolumeMounts(ctx, db, fixtureProject, mounts, second))
-	vs, err := ListDockerVolumes(ctx, db, "server")
+	vs, err := ListM5FixtureDockerVolumes(ctx, db, "server")
 	volumeOK(t, err)
 	if len(vs) != 2 {
 		t.Fatalf("volumes: %+v", vs)
@@ -230,7 +230,7 @@ func TestInventoryWholeEngineCheckEndsCurrentMounts(t *testing.T) {
 		check(false, second)
 	}
 	volumeOK(t, RecordVolumeMounts(ctx, db, fixtureProject, mounts, "2026-12-01T10:00:05+08:00"))
-	vs, err = ListDockerVolumes(ctx, db, "server")
+	vs, err = ListM5FixtureDockerVolumes(ctx, db, "server")
 	volumeOK(t, err)
 	for _, v := range vs {
 		if !v.Mounts[0].Current || v.Mounts[0].FirstSeenAt != second {

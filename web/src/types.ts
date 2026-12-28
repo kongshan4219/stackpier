@@ -58,23 +58,8 @@ export interface Metric {
   uptime_sec: number;
 }
 
-export interface Artifact {
-  id: string;
-  name: string;
-  version: string;
-  filename: string;
-  sha256: string;
-  size_bytes: number;
-  created_at: string;
-}
-
 export type WorkloadType = "binary" | "systemd_service" | "docker_compose" | "systemd_timer";
 export type MappingKind = "file" | "directory";
-
-export interface DataMappings {
-  file?: string[];
-  directory?: string[];
-}
 
 export interface Workload {
   id: string;
@@ -83,7 +68,6 @@ export interface Workload {
   name: string;
   description: string;
   type: WorkloadType;
-  data_mappings?: DataMappings;
   desired_state: string;
   observed_state: string;
   config_revision: number;
@@ -92,30 +76,6 @@ export interface Workload {
   last_synced_at: string | null;
   created_at: string;
   updated_at: string;
-}
-
-export interface MappingTargetReference {
-  workload_id: string;
-  workload_slug: string;
-  workload_name: string;
-  raw_mapping: string;
-  active: boolean;
-  detached: boolean;
-  updated_at: string;
-}
-
-export interface MappingTarget {
-  id: string;
-  server_id: string;
-  target_path: string;
-  kind: MappingKind;
-  reference_state: string;
-  sync_state: string;
-  first_seen_at: string;
-  last_synced_at?: string | null;
-  last_delete_result?: string;
-  last_delete_at?: string | null;
-  references: MappingTargetReference[] | null;
 }
 
 export interface MappingResult {

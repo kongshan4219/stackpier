@@ -494,7 +494,7 @@ func newM4Harness(t *testing.T, maxConc int) *m4TestHarness {
 		ProbeTimeoutSec:    5,
 		TaskMaxConcurrency: maxConc,
 	}
-	ops := workload.NewOperations(
+	ops := workload.NewM5FixtureOperations(
 		svc,
 		tasks,
 		servers,
@@ -505,7 +505,7 @@ func newM4Harness(t *testing.T, maxConc int) *m4TestHarness {
 	if err := ops.InitializeHistory(context.Background()); err != nil {
 		t.Fatalf("InitializeHistory failed: %v", err)
 	}
-	tasks.SetRunner(ops)
+	tasks.SetRunner(task.RunnerFunc(ops.RunM5Fixture))
 	if err := tasks.Start(context.Background()); err != nil {
 		t.Fatalf("tasks.Start failed: %v", err)
 	}
@@ -598,7 +598,7 @@ func TestOperationsM4_ActionValidationMatrix(t *testing.T) {
 	svc := workload.NewService(db, nil, absentDraftDirectory)
 	tasks := task.NewService(db, nil)
 	fake := newM4FakeRemote()
-	ops := workload.NewOperations(
+	ops := workload.NewM5FixtureOperations(
 		svc,
 		tasks,
 		servers,
@@ -753,7 +753,7 @@ func TestOperationsM4_NilDriverGuards(t *testing.T) {
 		tasks := task.NewService(db, nil, task.WithMaxConcurrency(1))
 		fake := newM4FakeRemote()
 
-		ops := workload.NewOperations(
+		ops := workload.NewM5FixtureOperations(
 			svc, tasks, servers,
 			driver.NewSystemdDriver(fake, nil),
 			nil, // nil DockerComposeDriver
@@ -762,7 +762,7 @@ func TestOperationsM4_NilDriverGuards(t *testing.T) {
 		if err := ops.InitializeHistory(ctx); err != nil {
 			t.Fatalf("InitializeHistory: %v", err)
 		}
-		tasks.SetRunner(ops)
+		tasks.SetRunner(task.RunnerFunc(ops.RunM5Fixture))
 		if err := tasks.Start(ctx); err != nil {
 			t.Fatalf("tasks.Start: %v", err)
 		}
@@ -810,7 +810,7 @@ func TestOperationsM4_NilDriverGuards(t *testing.T) {
 		tasks := task.NewService(db, nil, task.WithMaxConcurrency(1))
 		fake := newM4FakeRemote()
 
-		ops := workload.NewOperations(
+		ops := workload.NewM5FixtureOperations(
 			svc, tasks, servers,
 			nil, // nil SystemdDriver
 			driver.NewDockerComposeDriver(fake, nil),
@@ -819,7 +819,7 @@ func TestOperationsM4_NilDriverGuards(t *testing.T) {
 		if err := ops.InitializeHistory(ctx); err != nil {
 			t.Fatalf("InitializeHistory: %v", err)
 		}
-		tasks.SetRunner(ops)
+		tasks.SetRunner(task.RunnerFunc(ops.RunM5Fixture))
 		if err := tasks.Start(ctx); err != nil {
 			t.Fatalf("tasks.Start: %v", err)
 		}
@@ -1906,7 +1906,7 @@ func TestOperationsM4_RefreshBoundedConcurrencyAndOffline(t *testing.T) {
 	h.remote.mu.Lock()
 	h.remote.onSyncHook = nil
 	h.remote.mu.Unlock()
-	opsZero := workload.NewOperations(
+	opsZero := workload.NewM5FixtureOperations(
 		h.svc,
 		h.tasks,
 		h.servers,

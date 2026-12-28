@@ -205,7 +205,7 @@ func TestRemoveRetainsUnrecordedLocalBindData(t *testing.T) {
 				t.Fatalf("remove: %s/%s %s", done.Status, done.ErrorCode, done.ErrorMessage)
 			}
 			f.checkRevisions(t, 2, 2)
-			vs, err := store.ListDockerVolumes(t.Context(), f.db, f.w.ServerID)
+			vs, err := store.ListM5FixtureDockerVolumes(t.Context(), f.db, f.w.ServerID)
 			if err != nil || len(vs) != 0 {
 				t.Fatalf("directory check imported volume history: %+v err=%v", vs, err)
 			}

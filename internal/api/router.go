@@ -42,21 +42,14 @@ func NewManagementRouter(db *sql.DB, masterKey string, logger *slog.Logger, regi
 	return auth.Middleware(masterKey, logger)(handler)
 }
 
+// RegisterSystemdRoutes mounts only the current project-template runtime.
 func RegisterSystemdRoutes(mux *http.ServeMux, r *systemd.Runtime) {
-	if r.Projects != nil {
-		RegisterProjectRoutes(mux, r.Projects)
-		registerProjectWorkloads(mux, r)
-		RegisterTaskRoutes(mux, r.Tasks)
-		h := &workloadHandlers{svc: r.Workloads}
-		mux.HandleFunc("GET /api/v1/workloads", h.list)
-		mux.HandleFunc("GET /api/v1/workloads/{id}", h.get)
-		return
-	}
-	RegisterArtifactRoutes(mux, r.Artifacts)
-	RegisterWorkloadRoutes(mux, r.Workloads)
+	RegisterProjectRoutes(mux, r.Projects)
+	registerProjectWorkloads(mux, r)
 	RegisterTaskRoutes(mux, r.Tasks)
-	registerOperations(mux, r.Operations)
-	registerMappingTargetRoutes(mux, r.Operations)
+	h := &workloadHandlers{svc: r.Workloads}
+	mux.HandleFunc("GET /api/v1/workloads", h.list)
+	mux.HandleFunc("GET /api/v1/workloads/{id}", h.get)
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

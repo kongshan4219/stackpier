@@ -47,7 +47,7 @@ func TestServiceDeployCompletionFailureKeepsObservation(t *testing.T) {
 	// The terminal callbacks run in a later RFC3339 second than the remote
 	// observation. Generating a new timestamp in the fallback must not pass.
 	h.tasks.SetRunner(task.RunnerFunc(func(ctx context.Context, e *task.Execution) (task.ExecutionResult, error) {
-		result, err := h.ops.Run(ctx, e)
+		result, err := h.ops.RunM5Fixture(ctx, e)
 		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 		return result, err
 	}))

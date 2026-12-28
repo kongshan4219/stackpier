@@ -151,11 +151,11 @@ func TestUpdatePublicationCompletion(t *testing.T) {
 			}
 			completed := make(chan struct{}, 1)
 			ts := task.NewService(f.db, nil, task.WithMaxConcurrency(1), task.WithCompletionSignal(completed))
-			ops := workload.NewOperations(f.svc, ts, f.servers, nil, driver.NewDockerComposeDriver(h, nil), config.Config{DataDir: f.dataDir, MasterKey: m4MasterKey})
+			ops := workload.NewM5FixtureOperations(f.svc, ts, f.servers, nil, driver.NewDockerComposeDriver(h, nil), config.Config{DataDir: f.dataDir, MasterKey: m4MasterKey})
 			if err := ops.InitializeHistory(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			ts.SetRunner(ops)
+			ts.SetRunner(task.RunnerFunc(ops.RunM5Fixture))
 			if err := ts.Start(t.Context()); err != nil {
 				t.Fatal(err)
 			}

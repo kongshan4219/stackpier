@@ -49,3 +49,33 @@ it("keeps schedule controls separate from manual execution and blocks trigger du
   expect((screen.getByRole("button", { name: "停用计划" }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByRole("button", { name: "重启" })).toBeNull();
 });
+
+it("retains rejected edits in the current project editor and resubmits the complete corrected spec", async () => {
+  const send = vi.fn();
+  const state = { ...timer, description: "", latest_version: 55, deployed_version: 55, synced_version: 55 };
+  const api = mockApi((path, opts) => {
+    if (path === "/servers") return [{ id: "s", name: "测试" }];
+    if (path === "/project-templates") return [{ template_name: "reports", latest_version: 55 }];
+    if (path.endsWith("/versions/55")) return { entries: [{ path: "run.sh", type: "file" }] };
+    if (opts.method === "PATCH" && path === "/workloads/timer") {
+      send(JSON.parse(String(opts.body)));
+      if (send.mock.calls.length === 1) throw new Error("无效执行命令");
+      return { ...state, config_revision: 3, spec_json: { ...timer.spec_json, exec_start: "/bin/sh ./run.sh --ok" } };
+    }
+    if (path === "/workloads/timer") return state;
+    return [];
+  });
+  render(<WorkloadsPage selectedId="timer" api={api} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑配置" }));
+  const command = await screen.findByLabelText("执行命令");
+  fireEvent.change(command, { target: { value: "bad command" } });
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存配置" });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+  await screen.findByText("无效执行命令");
+  expect((command as HTMLInputElement).value).toBe("bad command");
+  fireEvent.change(command, { target: { value: "/bin/sh ./run.sh --ok" } });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+  await waitFor(() => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ spec_json: { ...timer.spec_json, exec_start: "/bin/sh ./run.sh --ok" } })));
+});
