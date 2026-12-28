@@ -17,7 +17,7 @@
 
 同一份原型只展示当前产品：**119 张画板，12 个模块页面**。早期示意稿、已被替代的工作负载列表与详情实现、旧实时备份示意状态以及独立卷管理仅保留在 Git 历史；不再列入当前画布。
 
-- **工作负载与部署**：[列表](stackpier-workload-and-backup-prototype/project/Main.dc.html) → [Compose 概览](stackpier-workload-and-backup-prototype/project/WorkloadOverview.dc.html)。详情和四种类型、离线状态、服务与容器、部署记录、日志与备份等页面以 v0.11.11 实际 React 组件渲染后的页面为基准；通过画板链接演示菜单与各状态。保留真实部署预览、编辑、备份及卸载确认，旧背景全部替换为新版详情。两种卸载保留 Docker 卷，完全卸载仍可删除没有挂载或其他引用保护的普通实例目录数据。
+- **工作负载与部署**：[列表](stackpier-workload-and-backup-prototype/project/Main.dc.html) → [Compose 概览](stackpier-workload-and-backup-prototype/project/WorkloadOverview.dc.html)。详情和四种类型、离线状态、服务与容器、部署记录、日志与备份等页面以 v0.11.12 实际 React 组件渲染后的页面为基准；通过画板链接演示菜单与各状态。保留真实部署预览、编辑、备份及卸载确认，旧背景全部替换为新版详情。两种卸载保留 Docker 卷，完全卸载仍可删除没有挂载或其他引用保护的普通实例目录数据。
 - **服务器与监控**：[服务器详情](stackpier-workload-and-backup-prototype/project/ServerDetail.dc.html) → [文件管理根目录](stackpier-workload-and-backup-prototype/project/ServerFiles.dc.html) → [实例目录](stackpier-workload-and-backup-prototype/project/InstanceFiles.dc.html) → [文件编辑](stackpier-workload-and-backup-prototype/project/FileEdit.dc.html)。仅模拟示例资源，编辑保存不执行真实 SFTP。文件管理与服务器详情同一模块，不另建历史 Issue 页面。
 - **备份管理与恢复**：当前计划、批次、实时进度、入库、归档、恢复及存储设置。在实例备份确认后进入当前批次状态，不再跳回早期实时备份示意稿。
 - **系统设置**：[分类编辑、跨组草稿与确认](stackpier-workload-and-backup-prototype/project/Settings.dc.html) 为唯一当前入口；支持示例错误定位、添加目的地与 Webhook、密钥对话框预览。旧版纵向全量表单与独立添加状态已退役，[窄屏设置](stackpier-workload-and-backup-prototype/project/MobileSettingsFlow.dc.html) 使用同版交互。
@@ -29,4 +29,6 @@
 
 ### 关键流程补齐（#45）
 
-- [整机删除](stackpier-workload-and-backup-prototype/project/ServerDelete.dc.html)：预检、阻断、确认、进度与核实。\n- [脚本恢复状态](stackpier-workload-and-backup-prototype/project/RestoreScriptStatus.dc.html) 与 [安全解压状态](stackpier-workload-and-backup-prototype/project/RestoreExtractStatus.dc.html)：新实例草稿、四步恢复、失败/核实及业务验证。\n- [整组下载](stackpier-workload-and-backup-prototype/project/BackupGroupDownload.dc.html)、[业务文件下载](stackpier-workload-and-backup-prototype/project/BackupFilesDownload.dc.html)、[历史审批异常](stackpier-workload-and-backup-prototype/project/ProjectBackupUnavailable.dc.html)：流式传输、重试、异常隔离；仅合成示例，不请求真实服务。\n
+- [整机删除](stackpier-workload-and-backup-prototype/project/ServerDelete.dc.html)：预检、阻断、确认、进度与核实。
+- [脚本恢复状态](stackpier-workload-and-backup-prototype/project/RestoreScriptStatus.dc.html) 与 [安全解压状态](stackpier-workload-and-backup-prototype/project/RestoreExtractStatus.dc.html)：新实例草稿、四步恢复、失败/核实及业务验证。
+- [整组下载](stackpier-workload-and-backup-prototype/project/BackupGroupDownload.dc.html)、[业务文件下载](stackpier-workload-and-backup-prototype/project/BackupFilesDownload.dc.html)、[历史审批异常](stackpier-workload-and-backup-prototype/project/ProjectBackupUnavailable.dc.html)：流式传输、重试、异常隔离；仅合成示例，不请求真实服务。
