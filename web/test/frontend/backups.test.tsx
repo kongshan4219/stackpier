@@ -231,6 +231,7 @@ it("从备份新建支持 script 和 extract 模式，并拦截越界/绝对路�
   });
   render(<BackupsPage api={api} selectedId="records:record" refresh={0} />);
   await click("从备份新建");
+  fireEvent.change(await screen.findByLabelText("目标工作负载类型"), { target: { value: "binary" } });
   const select = await screen.findByLabelText<HTMLSelectElement>("目标模板版本");
   fireEvent.change(select, { target: { value: "0" } });
   const subdir = await screen.findByLabelText("目标相对子目录（extract_subdir）");
@@ -384,6 +385,56 @@ it("下载在同源请求头发送凭据并保持响应流", async () => {
   const [url, options] = mock.mock.calls[0];
   expect(url).toBe("/api/v1/workload-backups/record/download");
   expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer token");
+});
+
+it.each([
+  ["binary", "extract"],
+  ["docker_compose", "script"],
+  ["systemd_service", "script"],
+  ["systemd_timer", "extract"],
+] as const)("从备份新建 %s：类型切换后保留历史版本和 %s 恢复绑定", async (kind, mode) => {
+  const writes: Record<string, unknown>[] = [];
+  const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
+    if (path === "/servers") return [{ id: "server", name: "目标机" }];
+    if (path === "/project-templates") return [{ template_id: "template", template_name: "服务", latest_version: 7 }];
+    if (path.endsWith("/versions/5")) return { entries: [{ type: "file", path: "app" }, { type: "file", path: "compose.yaml" }] };
+    if (path.endsWith("/restore-options")) return {
+      version: 5, snapshot_available: true, recommended_version: 5, template_id: "template",
+      candidates: [{ template_id: "template", target_version: 5, supports_script_restore: true, supports_extract_restore: true, approval_status: "approved" }],
+    };
+    if (path.includes("/events")) return [];
+    if (path === "/workloads") { writes.push(JSON.parse(String(options.body))); return { id: "created" }; }
+    return { id: "record", status: "available", template_id: "template", version: 5, entry_count: 2 };
+  });
+  render(<BackupsPage api={api} selectedId="records:record" refresh={0} />);
+  await click("从备份新建");
+  const target = await screen.findByLabelText("目标工作负载类型");
+  const set = (key: string, value: string) => fireEvent.change(screen.getByLabelText(key), { target: { value } });
+  fireEvent.change(target, { target: { value: kind === "binary" ? "docker_compose" : "binary" } });
+  set("目标模板版本", "0");
+  fireEvent.click(screen.getByRole("radio", { name: mode === "script" ? /执行 restore.sh/ : /安全解压/ }));
+  if (mode === "extract") set("目标相对子目录（extract_subdir）", "restored-data");
+  await click("填写新实例");
+  await screen.findByText("目标机");
+  set("工作负载类型", kind);
+  set("服务器", "server"); set("实例标识", "demo"); set("显示名称", "第二实例");
+  if (kind === "binary") {
+    await screen.findByRole("option", { name: "app" });
+    set("执行文件", "app");
+  } else if (kind === "docker_compose") {
+    await screen.findByRole("option", { name: "compose.yaml" });
+    set("Compose 文件", "compose.yaml");
+  } else {
+    set(kind === "systemd_timer" ? "执行命令" : "启动命令", "/bin/sh ./app");
+    if (kind === "systemd_timer") set("定时表达式", "Mon..Fri 08:00");
+  }
+  await click("保存草稿");
+  await waitFor(() => expect(writes[0]).toMatchObject({
+    type: kind, template_id: "template",
+    initial_backup: { backup_id: "record", target_version: 5, restore_mode: mode,
+      ...(mode === "extract" ? { extract_subdir: "restored-data" } : {}) },
+  }));
 });
 
 it("按地址恢复操作进度，终态刷新清单且不重发请求", async () => {
