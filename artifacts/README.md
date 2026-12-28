@@ -13,9 +13,9 @@
 - Git clone 获得设计源文件，不自动获得已有远程连接。已有远程作品时，由有权限的设备核对并关联原作品；不要因本地服务元数据已忽略就另建同名共享作品。编辑前处理 Git 和 Open Artifacts 同步差异，确认稿与实现一起提交。
 - [Manrope 字体许可证](LICENSE-Manrope.txt)。日常截图、录屏与临时导出不放在设计源码目录；证据归档见[可视化验收](../docs/testing.md#可视化验收)。不保存真实凭据、生产数据或私人评论。
 
-## 当前版（main 2923353：v0.11.11 + 分类设置）
+## 当前版（v0.11.12 + #41–45 本地候选基线 a0d3a16）
 
-同一份原型只展示当前产品：**111 张画板，12 个模块页面**。早期示意稿、已被替代的工作负载列表与详情实现、旧实时备份示意状态以及独立卷管理仅保留在 Git 历史；不再列入当前画布。
+同一份原型只展示当前产品：**119 张画板，12 个模块页面**。早期示意稿、已被替代的工作负载列表与详情实现、旧实时备份示意状态以及独立卷管理仅保留在 Git 历史；不再列入当前画布。
 
 - **工作负载与部署**：[列表](stackpier-workload-and-backup-prototype/project/Main.dc.html) → [Compose 概览](stackpier-workload-and-backup-prototype/project/WorkloadOverview.dc.html)。详情和四种类型、离线状态、服务与容器、部署记录、日志与备份等页面以 v0.11.11 实际 React 组件渲染后的页面为基准；通过画板链接演示菜单与各状态。保留真实部署预览、编辑、备份及卸载确认，旧背景全部替换为新版详情。两种卸载保留 Docker 卷，完全卸载仍可删除没有挂载或其他引用保护的普通实例目录数据。
 - **服务器与监控**：[服务器详情](stackpier-workload-and-backup-prototype/project/ServerDetail.dc.html) → [文件管理根目录](stackpier-workload-and-backup-prototype/project/ServerFiles.dc.html) → [实例目录](stackpier-workload-and-backup-prototype/project/InstanceFiles.dc.html) → [文件编辑](stackpier-workload-and-backup-prototype/project/FileEdit.dc.html)。仅模拟示例资源，编辑保存不执行真实 SFTP。文件管理与服务器详情同一模块，不另建历史 Issue 页面。
@@ -26,3 +26,7 @@
 布局快照 `project/webui-layout.css` 中工作负载样式取自当前 `web/src/instance-workloads.css`，不保留已退出 M3/M5 的样式模块。原型面向交互沟通，仅使用合成资源和示例历史；未模拟的操作标注不可执行。不同状态不是不同版本。真实业务合同和实际行为以项目规范与生产源码为准。
 
 后续修改页面时**原位替换已过期画板**并更新跳转，不能在另一画布页面叠加新版而保留旧页面作为当前入口。旧设计通过 Git 历史追溯。静态结构检查：在仓库根执行 `python3 -m unittest discover -s web/test -p test_design_canvas.py`；此外使用官方 Open Artifacts 原生校验及实际预览核对变更，区分静态检查、预览与真实业务验收。
+
+### 关键流程补齐（#45）
+
+- [整机删除](stackpier-workload-and-backup-prototype/project/ServerDelete.dc.html)：预检、阻断、确认、进度与核实。\n- [脚本恢复状态](stackpier-workload-and-backup-prototype/project/RestoreScriptStatus.dc.html) 与 [安全解压状态](stackpier-workload-and-backup-prototype/project/RestoreExtractStatus.dc.html)：新实例草稿、四步恢复、失败/核实及业务验证。\n- [整组下载](stackpier-workload-and-backup-prototype/project/BackupGroupDownload.dc.html)、[业务文件下载](stackpier-workload-and-backup-prototype/project/BackupFilesDownload.dc.html)、[历史审批异常](stackpier-workload-and-backup-prototype/project/ProjectBackupUnavailable.dc.html)：流式传输、重试、异常隔离；仅合成示例，不请求真实服务。\n
