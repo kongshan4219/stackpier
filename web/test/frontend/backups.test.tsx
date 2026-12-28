@@ -4,6 +4,9 @@ import { expect, it, vi } from "vitest";
 import { ApiError, makeApi } from "../../src/api";
 import { BackupsPage } from "../../src/backups";
 import { WorkloadsPage } from "../../src/instance-workloads";
+import { ImportDialog } from "../../src/backup-import";
+import { createHash } from "node:crypto";
+import type { Directory } from "../../src/project-directory";
 import { ProjectsPage } from "../../src/projects";
 import { describe as describeBackup, mutate, PreviewSummary } from "../../src/backup-common";
 import { TemplateBackupDialog } from "../../src/backup-workload";
@@ -346,6 +349,62 @@ it("导入备份不查 backup-definition 且不提交 format_id/format_version",
   await click("确认导入");
   await screen.findByText("查看备份");
   expect(writes).toEqual(["/backup-imports", "/backup-imports/session/files/0", "/backup-imports/session/commit"]);
+});
+
+const importHash = (content: string) => createHash("sha256").update(content).digest("hex");
+const resumeEntries = [
+  { path: "empty", type: "directory", size: 0, index: 0, received: true },
+  { path: "a.txt", type: "file", size: 2, index: 1, received: true, sha256: importHash("aa"), declared_sha256: importHash("aa") },
+  { path: "b.txt", type: "file", size: 2, index: 2, received: false, sha256: importHash("bb"), declared_sha256: importHash("bb") },
+];
+function backupFolder(a: string | undefined, b: string | undefined, extra = false): Directory {
+  return { name: "snapshot", kind: "directory", async *values() {
+    yield { name: "empty", kind: "directory", async *values() {} };
+    if (a !== undefined) yield { kind: "file", name: "a.txt", getFile: async () => new File([a], "a.txt") };
+    if (b !== undefined) yield { kind: "file", name: "b.txt", getFile: async () => new File([b], "b.txt") };
+    if (extra) yield { kind: "file", name: "extra.txt", getFile: async () => new File(["xx"], "extra.txt") };
+  } };
+}
+
+it.each([
+  ["aa", "bb", false, false, true],
+  ["AA", "bb", false, false, false],
+  ["aa", "BB", false, false, false],
+  ["aa", "bb", true, false, false],
+  [undefined, "bb", false, false, false],
+  ["aa", "bb", false, true, false],
+] as const)("导入续传必须核对全部原始源（%s/%s extra=%s legacy=%s）", async (a, b, extra, legacy, accepted) => {
+  const writes: string[] = [];
+  const done = vi.fn();
+  vi.stubGlobal("showDirectoryPicker", async () => backupFolder(a, b, extra));
+  try {
+    const entries = resumeEntries.map(e => legacy && !e.received ? { ...e, sha256: undefined, declared_sha256: undefined } : e);
+    const api = mockApi((path, options) => {
+      if (path === "/project-templates") return [];
+      if (path === "/backup-imports/session") return {
+        import_id: "session", status: "uploading", expires_at: "2099-01-01T00:00:00Z",
+        template_id: "template", version: 7, source: "snapshot A", entries,
+      };
+      if (options.method) writes.push(path);
+      if (path.endsWith("/files/2")) return { received: true, sha256: importHash("bb") };
+      if (path.endsWith("/commit")) return { operation_id: "session" };
+      return [];
+    });
+    render(<ImportDialog api={api} close={() => {}} done={done} />);
+    fireEvent.change(screen.getByLabelText(/导入会话 ID/), { target: { value: "session" } });
+    await click("选择目录");
+    const resume = await screen.findByRole("button", { name: "继续上传" });
+    await waitFor(() => expect(resume.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(resume);
+    if (accepted) {
+      await waitFor(() => expect(done).toHaveBeenCalledWith("session"));
+      expect(writes).toEqual(["/backup-imports/session/files/2", "/backup-imports/session/commit"]);
+    } else {
+      await screen.findByText(/源文件清单或摘要不一致|缺少原始内容摘要/);
+      expect(writes).toEqual([]);
+      expect(done).not.toHaveBeenCalled();
+    }
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it("导入会话创建回执中断，按原键重新打开会话，保留已传条目", async () => {
