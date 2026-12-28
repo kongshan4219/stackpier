@@ -43,5 +43,6 @@ Text styles are classes: `<h1 class="h1">`.
 - `api/components/SearchField.md` — SearchField
 - `api/components/Table.md` — Table
 - `api/components/TimerShutdown.md` — TimerShutdown
+- `api/components/Toast.md` — Toast
 - `api/README.md` — StackPier Web Design System — agent reference
 <!-- /open-artifacts:usage -->

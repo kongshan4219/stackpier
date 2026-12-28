@@ -23,6 +23,7 @@
     "components/Table/README.md",
     "components/TimerShutdown/README.md",
     "components/TimerShutdown/TimerShutdown.d.ts",
+    "components/Toast/README.md",
     "components/bundle.css",
     "fonts/manrope-latin-wght-normal.woff2",
     "tokens.css"
@@ -78,6 +79,11 @@
       "name": "TimerShutdown",
       "group": "反馈",
       "summary": "定时计划停用结果有明确确认，失败时提示目标机核实。"
+    },
+    {
+      "name": "Toast",
+      "group": "反馈",
+      "summary": "瞬时操作反馈浮于页面右上角，显示操作结果和后续入口，不占文档流空间。"
     }
   ],
   "assetGroups": [
@@ -92,8 +98,8 @@
   ],
   "lastChange": {
     "by": "ruby kong",
-    "at": "2026-12-27T07:33:42.222Z",
-    "via": "StackPier main@91b8d4f",
-    "note": "Initial native design system from actual source tokens and component rules"
+    "at": "2026-12-28T10:15:29.143337Z",
+    "via": "dot",
+    "note": "统一操作反馈 Toast 与持续状态规则"
   }
 }
