@@ -11,7 +11,7 @@ import { Scope, backupRoute, describe } from "./backup-common";
 import { AssignmentDialog, type Assignment } from "./backup-plan-editor";
 import { useQuery } from "./query";
 import { ResourceTable, useResource } from "./resources";
-import type { Server } from "./types";
+import type { Server, Task } from "./types";
 import { TimerShutdown, actionLabels, Badge, Empty, ErrorNotice, FilterToggle, formatDate, Icon, SearchField } from "./ui";
 import "./instance-workloads.css";
 
