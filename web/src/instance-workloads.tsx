@@ -6,7 +6,7 @@ import { ProjectEditor, kinds } from "./instance-editor";
 import type { ProjectWorkload } from "./instance-editor";
 import { Dialog } from "./projects";
 import { BackupConsequences, BackupDialog, WorkloadRecords, type BackupImpact } from "./backup-workload";
-import { RestoreStatus } from "./backup-restore";
+import { RestoreStatus, type InitialBackup } from "./backup-restore";
 import { Scope, backupRoute, describe } from "./backup-common";
 import { AssignmentDialog, type Assignment } from "./backup-plan-editor";
 import { useQuery } from "./query";
@@ -18,7 +18,7 @@ import "./instance-workloads.css";
 type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
 type Change = { path?: string; version?: number; message?: string; reason?: string };
 type Preview = {
-  restore?: object;
+  restore?: InitialBackup & Record<string, unknown>;
   backup_impact?: { affected_plans: number; plans: { plan_id: string; name: string; enabled: boolean; reason: string }[] };
   template_name: string; target_version: number; synced_version: number | null; deployed_version: number | null;
   sync_versions: number[]; config_revision: number; deployed_revision: number; has_pending_changes: boolean;
@@ -73,6 +73,10 @@ function Review({ plan, compose }: { plan: Preview; compose: boolean }) {
     </section>}
     {plan.restore && <section className="project-progress">
       <strong>首次部署恢复</strong>
+      <p>已绑定备份 <code>{plan.restore.backup_id}</code> · 目标模板 {plan.template_name} · 版本 {plan.restore.target_version}</p>
+      <p>恢复模式：{plan.restore.restore_mode === "script" ? "执行 restore.sh（script）" : "安全解压（extract）"}
+        {plan.restore.extract_subdir && <> · 解压目录 <code>{plan.restore.extract_subdir}</code></>}</p>
+      <ol><li>部署模板文件（不启动）</li><li>上传并校验备份</li><li>执行恢复脚本或安全解压</li><li>成功后启动服务</li></ol>
       <p className="project-warning">将初始数据写入空目标。请核对外部依赖、账号和跨环境风险，启动后仍需验证业务。</p>
       <Scope value={plan.restore} />
     </section>}
@@ -333,6 +337,14 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   const [dialog, open] = useState("");
   const [assignment, assign] = useState<Assignment>();
   const [plan, review] = useState<Preview>();
+  const expectedRestore = w?.initial_backup?.phase === "bound" ? w.initial_backup : undefined;
+  const restoreMismatch = !!expectedRestore && !!plan && (
+    plan.restore?.backup_id !== expectedRestore.backup_id ||
+    plan.restore?.target_version !== expectedRestore.target_version ||
+    plan.target_version !== expectedRestore.target_version ||
+    plan.restore?.restore_mode !== expectedRestore.restore_mode ||
+    (plan.restore?.extract_subdir ?? "") !== (expectedRestore.extract_subdir ?? "")
+  );
   const [impact, setImpact] = useState<BackupImpact>();
   const [removeToken, setRemoveToken] = useState<string>();
   const [error, setError] = useState<unknown>();
@@ -505,9 +517,11 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
         query.replace(item); notify({ title: "配置已保存", detail: "已按版本 " + item.validated_version + " 校验并保存。", tone: "green" }); close();
       }} />}
       {dialog === "preview" && plan && <Dialog sheet trigger={deployTrigger} title="部署预览" busy={busy} close={close}>
-        <div className="dialog-body"><Review plan={plan} compose={compose} /></div>
+        <div className="dialog-body"><Review plan={plan} compose={compose} />
+          {restoreMismatch && <p className="project-warning" role="alert">部署预览与已绑定的备份、目标版本或恢复方式不一致。请关闭预览并刷新实例后重新核对，不得按空实例部署。</p>}
+        </div>
         <footer className="dialog-actions"><button className="button" disabled={busy} onClick={close}>取消</button>
-          {plan.deploy_token && !plan.conflicts.length && <button className="button primary" disabled={busy}
+          {plan.deploy_token && !plan.conflicts.length && !restoreMismatch && <button className="button primary" disabled={busy}
             onClick={() => action("deploy", { deploy_token: plan.deploy_token })}>确认部署</button>}</footer>
       </Dialog>}
       {dialog === "logs" && <Dialog sheet trigger={logsTrigger} title="服务日志" busy={false} close={close}>

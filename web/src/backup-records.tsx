@@ -336,7 +336,7 @@ export function RecordDetail({ api, refresh, readOnly, downloadReadOnly, selecte
         {!!r.external_dependencies?.length && <p>外部依赖　{r.external_dependencies.join("、")}</p>}
         <div className="resources-actions">
           {r.batch_id && <a className="button" href={backupRoute("batches", r.batch_id)}>查看批次</a>}
-          <RestoreButtons api={api} id={r.id} disabled={disabled || r.status !== "available"} />
+          <RestoreButtons api={api} id={r.id} sourceWorkloadId={r.workload_id} disabled={disabled || r.status !== "available"} />
           <BackupAction api={api} label="校验文件" confirm="开始校验" path={base + "/verify"} body={{}} disabled={disabled} done={done}>
             <p>重新读取文件并核对摘要，不启动应用，业务验证结果保持不变。</p>
           </BackupAction>

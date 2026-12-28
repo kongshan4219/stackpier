@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Api } from "./api";
 import { BackupAction, Pagination, backupRoute, describe, type BackupProps } from "./backup-common";
 import type { BackupRecord } from "./backup-records";
-import { ProjectEditor, type ProjectWorkload } from "./instance-editor";
+import { ProjectEditor, kinds, type ProjectWorkload } from "./instance-editor";
 import { Dialog } from "./projects";
 import { useResource } from "./resources";
 import { Badge, ErrorNotice, formatDate } from "./ui";
@@ -41,18 +41,30 @@ function isValidExtractSubdir(sub: string): boolean {
   return true;
 }
 
-function RestoreChooser({ api, id, template, kind, close, select }: {
-  api: Api; id: string; template?: string; kind?: Kind; close: () => void; select: (s: RestoreSelection) => void;
+function RestoreChooser({ api, id, template, kind, sourceWorkloadId, close, select }: {
+  api: Api; id: string; template?: string; kind?: Kind; sourceWorkloadId?: string; close: () => void; select: (s: RestoreSelection) => void;
 }) {
   const resource = useResource<Options>(api, "/workload-backups/" + encodeURIComponent(id) + "/restore-options", 0);
   const options = resource.result?.data;
   const candidates = options?.candidates?.filter(c => !template || template === c.template_id) ?? [];
+  const [targetKind, chooseKind] = useState<Kind | "">(kind ?? "");
+  const [recommendedKind, setRecommendedKind] = useState<Kind>();
+  useEffect(() => {
+    if (!sourceWorkloadId || kind) return;
+    const controller = new AbortController();
+    void api<ProjectWorkload>("/workloads/" + encodeURIComponent(sourceWorkloadId), { signal: controller.signal }).then(({ data }) => {
+      if (!controller.signal.aborted && Object.hasOwn(kinds, data.type)) setRecommendedKind(data.type);
+    }).catch(() => { /* Source may have been deleted; explicit choice still works. */ });
+    return () => controller.abort();
+  }, [api, sourceWorkloadId, kind]);
   const [index, choose] = useState("");
   const [mode, setMode] = useState<"script" | "extract">("script");
   const [subdir, setSubdir] = useState("");
   const selected = index !== "" ? candidates[Number(index)] : undefined;
   const scriptAllowed = !!selected?.supports_script_restore;
+  const extractAllowed = !!selected?.supports_extract_restore;
   const effectiveMode = selected ? (mode === "script" && scriptAllowed ? "script" : mode === "extract" ? "extract" : scriptAllowed ? "script" : "extract") : mode;
+  const modeAllowed = effectiveMode === "script" ? scriptAllowed : extractAllowed;
   const subdirTrimmed = subdir.trim();
   const subdirValid = effectiveMode !== "extract" || isValidExtractSubdir(subdirTrimmed);
 
@@ -65,6 +77,14 @@ function RestoreChooser({ api, id, template, kind, close, select }: {
         <p>原版本 {options.version} · {options.snapshot_available ? "原版快照完整" : "缺少完整快照，请评估兼容性后选择"}</p>
         {!!options.missing_dependencies?.length && <p className="project-warning">待补依赖　{options.missing_dependencies.join("、")}</p>}
         {candidates.length ? <>
+          {kind ? <p>目标工作负载类型：{kinds[kind]}</p> :
+            <label className="field">目标工作负载类型<select required value={targetKind}
+              onChange={e => chooseKind(e.target.value as Kind | "")}>
+              <option value="">选择工作负载类型</option>
+              {Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>
+                {label}{value === recommendedKind ? "（源实例类型，推荐）" : ""}
+              </option>)}
+            </select></label>}
           <label className="field">目标模板版本<select value={index} onChange={e => {
             const val = e.target.value;
             choose(val);
@@ -86,7 +106,7 @@ function RestoreChooser({ api, id, template, kind, close, select }: {
               </label>
               <label className="instance-check">
                 <input type="radio" name="restore_mode" value="extract" checked={effectiveMode === "extract"}
-                  onChange={() => setMode("extract")} />
+                  disabled={!extractAllowed} onChange={() => setMode("extract")} />
                 安全解压到相对子目录（extract）
               </label>
             </div>
@@ -109,9 +129,9 @@ function RestoreChooser({ api, id, template, kind, close, select }: {
     </div>
     <footer className="dialog-actions">
       <button type="button" className="button" onClick={close}>取消</button>
-      <button type="button" className="button primary" disabled={!selected || !subdirValid || resource.pending || !!resource.error}
-        onClick={() => selected && select({
-          type: kind ?? "binary",
+      <button type="button" className="button primary" disabled={!selected || !targetKind || !modeAllowed || !subdirValid || resource.pending || !!resource.error}
+        onClick={() => selected && targetKind && modeAllowed && select({
+          type: targetKind,
           template_id: selected.template_id,
           initial_backup: {
             backup_id: id,
@@ -126,13 +146,13 @@ function RestoreChooser({ api, id, template, kind, close, select }: {
   </Dialog>;
 }
 
-export function RestoreButtons({ api, id, disabled }: { api: Api; id: string; disabled: boolean }) {
+export function RestoreButtons({ api, id, disabled, sourceWorkloadId }: { api: Api; id: string; disabled: boolean; sourceWorkloadId?: string }) {
   const [action, open] = useState("");
   const [initial, select] = useState<RestoreSelection>();
   const close = () => { open(""); select(undefined); };
   return <>
     <button className="button primary" disabled={disabled} onClick={() => open("choose")}>从备份新建</button>
-    {action === "choose" && <RestoreChooser api={api} id={id} close={close} select={value => { select(value); open("create"); }} />}
+    {action === "choose" && <RestoreChooser api={api} id={id} sourceWorkloadId={sourceWorkloadId} close={close} select={value => { select(value); open("create"); }} />}
     {action === "create" && initial && <ProjectEditor api={api} initialSelection={initial} close={close}
       saved={w => { close(); location.hash = "#/workloads/" + encodeURIComponent(w.id); }} />}
   </>;
