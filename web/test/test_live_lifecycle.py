@@ -20,7 +20,10 @@ class DeletionFixtureTest(IsolatedAsyncioTestCase):
         async def fetch(path, *, method, data=None, **kwargs):
             status, payload = 200, {}
             if path == "servers":
-                status, payload = 201, server
+                if data.get("username") != "root" or data.get("use_sudo"):
+                    status, payload = 400, dict(code="VALIDATION_ERROR", details=dict(reason="root_required"))
+                else:
+                    status, payload = 201, server
             elif path == "servers/b/delete-preview":
                 self.requests.append("preview")
                 payload = dict(server_id="b", name=server["name"], blockers=[]) | previews.pop(0)

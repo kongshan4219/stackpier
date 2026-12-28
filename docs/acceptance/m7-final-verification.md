@@ -36,7 +36,7 @@
 
 ## 双机数据核验
 
-运行 [live-backup.py](../../web/test/live-backup.py) 两轮，标识为 `spm7f4cb3517fe`、`spm77cfad97ea0`。下列标识来自第二轮，可在同一轮内关联导出、任务和验证记录。样本在收尾时销毁。
+运行 [live-backup.py](https://github.com/kongshan4219/stackpier/blob/51674bd5cd1feb31fc8798a97b6da9cb0ce482ed/web/test/live-backup.py) 两轮，标识为 `spm7f4cb3517fe`、`spm77cfad97ea0`。下列标识来自第二轮，可在同一轮内关联导出、任务和验证记录。样本在收尾时销毁。
 
 - **MySQL 8.4.4**　导入含 A 的 SQL，.211 写入 B，修改 `my.cnf` 后重部署，核对两版连接数上限分别为 152 和 153。导出 `0ed88cd8-65d3-49c9-abeb-7ecc5e8ad05a`，在 .213 恢复 A、B，执行例程并用样本账号连接。只在 .213 写入 C，重部署后仍在，.211 不含 C。未通过业务核验时 SQL 清理预览被阻止，Chrome 勾选五项后单独确认，刷新仍显示结果。两机本次 SQL 已移除，管理机原件可用。
 - **计划和灾备**　批次 `d2db63d6-c5ab-41f1-9eb3-ca080b681f34` 两个成员都成功，生成两条归档并从副本提取单成员。另一单库计划导出样本库，不含系统库。完整包登记新模板，在 .211 创建停止状态实例，首次启动可查 A、B、C。原模板共四版。
@@ -53,10 +53,10 @@
 | 安装及发布 | `test-publish.sh` 的 17 项及 `test-install-offline.sh` 通过。`test-update-guest.py` 在客体 `spbb-1amecn4e` 经本地模拟发行源测试新装、连续升级、快照保护、恢复和删除，注入安装脚本、启动、更新进程、套接字和单元故障后回滚。客体测试、销毁和宿主基线比对均返回 0。未发布版本。 |
 | 旧数据库 | 从 `b3f7961` 在临时目录构建 M6，实际生成结构 5。候选程序升级至 6 再重开，外键检查为空，无计划和首次使用标记。旧程序再次打开返回退出码 1，报错在打开数据库阶段。主数据库和 WAL 摘要不变，候选程序仍可重开。 |
 | 前端 | Node 26.13.0、npm 11.20.0，`npm test` 17 个文件、133 项通过。`npm run build` 含 TypeScript 检查通过。Python 离线夹具测试 7 项通过。 |
-| [打包版控制台](../../web/test/browser-backups.py) | Chrome 使用内嵌页面、实际 API、临时 SQLite 和可控回环 SSH。启用定义、创建和审批、丢回执后按请求 ID 查询、手动触发、等到下一分钟实际定时触发、部分成功、刷新、通知与副本重试、指定成员重试、导入、下载审计、保护、恢复草稿、重建模板及删除通过。核对 390 px 布局、明文提示和 URL。重发通知、补副本均未增加导出次数。 |
+| [打包版控制台](https://github.com/kongshan4219/stackpier/blob/51674bd5cd1feb31fc8798a97b6da9cb0ce482ed/web/test/browser-backups.py) | Chrome 使用内嵌页面、实际 API、临时 SQLite 和可控回环 SSH。启用定义、创建和审批、丢回执后按请求 ID 查询、手动触发、等到下一分钟实际定时触发、部分成功、刷新、通知与副本重试、指定成员重试、导入、下载审计、保护、恢复草稿、重建模板及删除通过。核对 390 px 布局、明文提示和 URL。重发通知、补副本均未增加导出次数。 |
 | Linux 挂载与流处理 | .213 私有挂载命名空间内使用 16 MiB tmpfs。错盘、掉盘、嵌套绑定挂载均被拒绝，实际 `ENOSPC` 仍可读取上次原件，`EBUSY` 中止回收后能核对。2,048 个小文件共 1 MiB，归档、副本、提取全部摘要一致。Windows 128 MiB 单文件经压缩、复制、提取和下载后摘要相符。Go 堆采样从 896,984 到峰值 3,259,160 字节，软限制 32 MiB。采样值不代表进程常驻内存上限。 |
 | 远端协议 | .213 上 `backup_remote_test.py` 5 项和 `project_restore_test.py` 8 项通过。覆盖执行回执、重入、程序、路径、初始化、目录丢失和清理拒绝。 |
-| M6 回归 | [双机生命周期](../../web/test/live-lifecycle.py) `spm6bd0cc296b7` 和单独提权 `spm620d5b0de0b` 通过。二进制、systemd 服务与定时器、Compose 及 Dockerfile、双机版本保护、回滚、卷归属、保卷卸载与整机删除均通过。打包版 `browser-trust` 三种模式、`browser-templates`、`browser-projects`、`browser-binary`、`browser-compose` 及 `loopback-concurrency/recovery/publication/boundaries` 通过。模板上传接受 1 GiB，增加 1 字节即被拒绝。 |
+| M6 回归 | [双机生命周期](https://github.com/kongshan4219/stackpier/blob/51674bd5cd1feb31fc8798a97b6da9cb0ce482ed/web/test/live-lifecycle.py) `spm6bd0cc296b7` 和单独提权 `spm620d5b0de0b` 通过。二进制、systemd 服务与定时器、Compose 及 Dockerfile、双机版本保护、回滚、卷归属、保卷卸载与整机删除均通过。打包版 `browser-trust` 三种模式、`browser-templates`、`browser-projects`、`browser-binary`、`browser-compose` 及 `loopback-concurrency/recovery/publication/boundaries` 通过。模板上传接受 1 GiB，增加 1 字节即被拒绝。 |
 
 **复验中遇到的问题。** Windows Go 1.26.0 在 Git Bash 下启动竞态检测器时出现地址分配错误，改用已安装的 Go 1.27.4 完成全量检查。两台虚拟机的 Compose 2.26.1-4 对离线回放样本返回 `unsupported env_file format "raw"`，离线四组用例在 Windows 独立 Compose 2.39.4 通过。双机实测保留原版本。并行测试时出现过丢回执查询超时、Compose 扫描超时，两者独立重跑通过，备份控制台随后连续两轮通过。
 

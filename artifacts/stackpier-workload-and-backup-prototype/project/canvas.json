@@ -4,7 +4,7 @@
     "v": 1,
     "at": "2026-12-27T07:35:35.542Z"
   },
-  "title": "StackPier WebUI v0.11.7 · 全模块交互原型",
+  "title": "StackPier WebUI · 全模块交互原型",
   "launch": {
     "view": "canvas",
     "page": "overview"
@@ -33,10 +33,6 @@
     {
       "id": "templates",
       "name": "项目模板与版本"
-    },
-    {
-      "id": "storage",
-      "name": "服务器存储"
     },
     {
       "id": "certificates",
@@ -217,7 +213,7 @@
       "y": 1020,
       "w": 1440,
       "h": 900,
-      "title": "服务器详情 · 监控与卷",
+      "title": "服务器详情 · 监控",
       "page": "servers",
       "expand": "fill",
       "is_interactive": true
@@ -449,36 +445,6 @@
       "h": 900,
       "title": "模板审批预览",
       "page": "templates",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "Volumes.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "服务器存储 · 卷清单",
-      "page": "storage",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "VolumeDetail.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "指定服务器卷清单",
-      "page": "storage",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "VolumeDelete.dc.html": {
-      "x": 0,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "Docker 卷删除确认",
-      "page": "storage",
       "expand": "fill",
       "is_interactive": true
     },
@@ -1295,9 +1261,6 @@
     "ProjectVersions.dc.html",
     "ProjectBackup.dc.html",
     "ProjectApproval.dc.html",
-    "Volumes.dc.html",
-    "VolumeDetail.dc.html",
-    "VolumeDelete.dc.html",
     "Tasks.dc.html",
     "TaskDetail.dc.html",
     "Settings.dc.html",

@@ -138,3 +138,10 @@ Linux 下的 Go 测试覆盖模板隔离、摘要、恢复保护和进程超时�
 验证控制台嵌入时，再用实际构建的产物检查同一地址的首页、静态资源、健康检查及鉴权接口。`make publish vX.Y.Z test` 会推送标签并发布测试版。它从固定的 `HEAD` 构建 Web、运行带 `webui` 标签的 Go 测试并生成 Linux amd64 二进制。待发布版本含前端改动时，单独运行该提交的 `npm test`。安装、升级和回滚的实机验收使用一次性 Linux/systemd 客体。[维护者本地发布](../README.md#维护者本地发布) · [安装器实机复跑步骤](../web/test/install-check.md)
 
 交付时记录被测提交或已安装版本、运行的命令、环境、实际观察结果及跳过项。源码覆盖率、本机回环浏览器、双机实测和交叉编译各自注明，里程碑放行按[验收条目矩阵](acceptance/acceptance-spec.md#4-验收条目矩阵)核对。
+
+### M6 当前生产入口与历史夹具
+
+M3/M5 单文件成品、独立映射和服务器卷管理的接口与页面已退役，历史验收链接指向对应 Git 版本。相关测试只证明旧结构或迁移行为，不计作当前 M6 生产验收。详见[历史夹具边界](acceptance/legacy-fixtures.md)。
+
+- 现行 Compose 两种卸载均保留命名卷、匿名卷和外部卷。Linux Go 测试 `TestM6ComposeRemovalPreservesVolumes` 经过实际 M6 API/任务路径，使用模拟 SSH；`TestComposeGoFullRemovalRefusesMountedOrReferencedDirectory` 验证挂载和引用不明时的失败保护。
+- 实机复验使用两台已授权 Debian 的 root SSH，不能通过旧的 sudo 或 Python 业务执行夹具替代。实际 Docker/systemd 可执行场景和清理流程见 [Web 测试入口](../web/test/README.md)。没有可用实机、浏览器或 Open Artifacts 原生预览时，分别记录未覆盖，不用单测、静态链接检查代替实测。

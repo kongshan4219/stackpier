@@ -1,5 +1,8 @@
 # StackPier 数据模型与配置规范
 
+> 当前产品以 M6 目录模板、M7 备份恢复及后续有效合同为准。早期 M3/M5 单文件成品、数据映射、服务器卷清单/删卷及相关 API/验收编号仅供历史追溯，不能作为当前实现要求；生产入口已退役。目标机连接仅支持 root SSH（UID 0），历史 sudo 正向场景不再适用。Compose 两种卸载均保留 Docker 卷及外部挂载来源。
+
+
 > 定义 JSON 配置文件格式、SQLite 运行参数与迁移表、核心数据表 Schema、状态枚举流转及本地数据目录文件布局。
 
 本文属于规范层（`docs/spec/`），只定义持久化结构与配置格式。产品行为见[产品设计](../product/product-design.md)；存储并发与状态所有权见[系统架构设计](../architecture/architecture-design.md)；HTTP DTO 见[API 协议规范](api-protocol-spec.md)；术语见[术语表](../glossary.md)。
