@@ -107,7 +107,7 @@
  </sc-if></div></sc-if>
   <div class="line" style="margin-top:18px"><small>最近操作　09:30　·　{{ record }}</small><button class="button ghost" onClick="{{ history }}">查看应用记录</button></div>
   <sc-if value="{{ dirty }}" hint-placeholder-val="{{ false }}">
-    <div class="line bar"><strong>{{ count }}</strong><div class="actions">
+    <div class="line bar"><strong>{{ count }}<small class="muted"> · 外部修订变化时保留草稿，核对后才可提交</small></strong><div class="actions">
       <button class="button ghost" onClick="{{ discard }}">放弃更改</button>
       <button class="button" onClick="{{ save }}">保存设置</button>
       <button class="button primary" onClick="{{ apply }}">保存并重启</button>
