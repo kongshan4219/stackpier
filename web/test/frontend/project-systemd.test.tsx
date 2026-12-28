@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { render } from "./render-notifications";
 import { expect, it, vi } from "vitest";
 import { WorkloadsPage } from "../../src/instance-workloads";
 import { mockApi } from "./component-api";

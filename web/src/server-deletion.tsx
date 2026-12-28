@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { Dialog } from "./projects";
@@ -60,6 +61,7 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
   const [op, track] = useState(() => saved(key));
   const [progress, show] = useState<Deletion>();
   const [notice, inform] = useState("");
+  const notify = useNotify();
   const [error, fail] = useState<unknown>();
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [preview, review] = useState<Preview>();
@@ -98,7 +100,8 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
         if (signal.aborted) return;
         if (data.status === "succeeded") {
           show(undefined);
-          inform(outcomes[data.result]);
+          inform("");
+          notify({ title: "服务器记录已清除", detail: outcomes[data.result], tone: data.result === "records_only" ? "amber" : "green", persistent: data.result === "records_only", onceKey: "server-delete:" + op });
           setGone(true);
           finish();
         } else {
@@ -127,7 +130,7 @@ export function DeletionPanel({ api, id, server, disabled, reload, setDeleting, 
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [api, id, op, attempt]);
+  }, [api, id, op, attempt, notify]);
 
   async function confirm(submit: boolean) {
     if (pending || disabled || op) return;

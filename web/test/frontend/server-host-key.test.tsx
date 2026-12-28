@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { render } from "./render-notifications";
 import { expect, it, vi } from "vitest";
 import { ApiError } from "../../src/api";
 import { ServersPage } from "../../src/servers";

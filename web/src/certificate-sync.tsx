@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useEffect, useState } from "react";
 import { jsonBody, type Api } from "./api";
 import {
@@ -409,7 +410,7 @@ export function CertificateSyncSection({ props, cert }: { props: Props; cert: Ce
   const [syncingAll, setSyncingAll] = useState(false);
   const [enabling, setEnabling] = useState<SyncTarget>();
   const [removing, setRemoving] = useState<SyncTarget>();
-  const [notice, setNotice] = useState("");
+  const notify = useNotify();
   const write = useSyncWrite(api);
   const blocked = write.busy || !!write.pending;
   const [checks, setChecks] = useState<Record<string, string>>({});
@@ -417,9 +418,9 @@ export function CertificateSyncSection({ props, cert }: { props: Props; cert: Ce
   async function copyDirectory(dir: string) {
     try {
       await navigator.clipboard.writeText(dir);
-      setNotice("已复制目标路径");
+      notify({ title: "已复制目标路径", tone: "green" });
     } catch {
-      setNotice("浏览器无法写入剪贴板，请手动复制路径。");
+      notify({ title: "复制失败", detail: "浏览器无法写入剪贴板，请手动复制路径。", tone: "red" });
     }
   }
 
@@ -429,9 +430,7 @@ export function CertificateSyncSection({ props, cert }: { props: Props; cert: Ce
       tPath,
       { revision: t.revision, auto_sync: false },
       () => {
-        setNotice(t.state === "syncing"
-          ? `已为 ${t.server_name} 关闭自动同步（已开始的任务将继续完成）。`
-          : `已为 ${t.server_name} 关闭自动同步。`);
+        notify({ title: "已关闭自动同步", detail: t.server_name + (t.state === "syncing" ? " · 已开始的任务将继续完成。" : ""), tone: "green" });
         query.reload();
       },
       "PATCH",
@@ -447,7 +446,7 @@ export function CertificateSyncSection({ props, cert }: { props: Props; cert: Ce
       tPath,
       body,
       r => {
-        setNotice(`已受理 ${t.server_name} 同步任务（${r.task_id.slice(0, 8)}）。`);
+        notify({ title: "同步任务已受理", detail: t.server_name, tone: "blue", href: "#/tasks/" + encodeURIComponent(r.task_id), onceKey: "task:" + r.task_id + ":accepted" });
         query.reload();
       },
     );
@@ -460,7 +459,7 @@ export function CertificateSyncSection({ props, cert }: { props: Props; cert: Ce
       { revision: t.revision },
       r => {
         setChecks(prev => ({ ...prev, [t.id]: r.task_id }));
-        setNotice(`已受理 ${t.server_name} 只读核实任务（${r.task_id.slice(0, 8)}）。`);
+        notify({ title: "只读核实任务已受理", detail: t.server_name, tone: "blue", href: "#/tasks/" + encodeURIComponent(r.task_id), onceKey: "task:" + r.task_id + ":accepted" });
         query.reload();
       },
     );
@@ -484,7 +483,6 @@ export function CertificateSyncSection({ props, cert }: { props: Props; cert: Ce
     <ErrorNotice error={query.error?.cause} />
     <Problem error={write.error} />
     {write.pending && <button type="button" className="button" disabled={write.busy} onClick={() => void write.retryReceipt()}>查询原同步请求</button>}
-    {notice && <p role="status">{notice}</p>}
     {query.pending && !query.result && <p role="status">正在读取服务器同步关系…</p>}
     {!query.error && query.result && targets.length === 0 && (
       <Empty title="尚未配置服务器同步" description="可多选已验证 SSH 指纹的服务器，将本证书同步到固定目录。" />
@@ -545,13 +543,13 @@ export function CertificateSyncSection({ props, cert }: { props: Props; cert: Ce
       })}
     </ResourceTable>}
     {adding && <AddServersDialog api={api} cert={cert} existingServerIDs={existingServerIDs} refresh={refresh}
-      close={() => setAdding(false)} done={msg => { setAdding(false); setNotice(msg); query.reload(); }} />}
+      close={() => setAdding(false)} done={msg => { setAdding(false); notify({ title: msg, tone: msg.includes("受理") ? "blue" : "green", ...(msg.includes("受理") ? { href: "#/tasks" } : {}) }); query.reload(); }} />}
     {syncingAll && <SyncAllDialog api={api} cert={cert}
-      close={() => setSyncingAll(false)} done={msg => { setSyncingAll(false); setNotice(msg); query.reload(); }} />}
+      close={() => setSyncingAll(false)} done={msg => { setSyncingAll(false); notify({ title: msg, tone: msg.includes("受理") ? "blue" : "green", ...(msg.includes("受理") ? { href: "#/tasks" } : {}) }); query.reload(); }} />}
     {enabling && <EnableAutoSyncDialog api={api} target={enabling}
-      close={() => setEnabling(undefined)} done={msg => { setEnabling(undefined); setNotice(msg); query.reload(); }} />}
+      close={() => setEnabling(undefined)} done={msg => { setEnabling(undefined); notify({ title: msg, tone: msg.includes("受理") ? "blue" : "green", ...(msg.includes("受理") ? { href: "#/tasks" } : {}) }); query.reload(); }} />}
     {removing && <RemoveTargetDialog api={api} target={removing}
-      close={() => setRemoving(undefined)} done={msg => { setRemoving(undefined); setNotice(msg); query.reload(); }} />}
+      close={() => setRemoving(undefined)} done={msg => { setRemoving(undefined); notify({ title: msg, tone: msg.includes("受理") ? "blue" : "green", ...(msg.includes("受理") ? { href: "#/tasks" } : {}) }); query.reload(); }} />}
   </section>;
 }
 
@@ -559,14 +557,14 @@ export function ServerCertificateSyncSection({ api, serverId, refresh }: { api: 
   const path = "/servers/" + encodeURIComponent(serverId) + "/certificate-sync-targets";
   const query = useResource<SyncTarget[]>(api, path, refresh, pollTargets);
   const targets = query.result?.data ?? [];
-  const [notice, setNotice] = useState("");
+  const notify = useNotify();
 
   async function copyDirectory(dir: string) {
     try {
       await navigator.clipboard.writeText(dir);
-      setNotice("已复制目标路径");
+      notify({ title: "已复制目标路径", tone: "green" });
     } catch {
-      setNotice("浏览器无法写入剪贴板，请手动复制路径。");
+      notify({ title: "复制失败", detail: "浏览器无法写入剪贴板，请手动复制路径。", tone: "red" });
     }
   }
 
@@ -578,7 +576,6 @@ export function ServerCertificateSyncSection({ api, serverId, refresh }: { api: 
       </div>
     </header>
     <ErrorNotice error={query.error?.cause} />
-    {notice && <p role="status">{notice}</p>}
     {query.pending && !query.result && <p className="muted" role="status">正在读取关联证书…</p>}
     {!query.error && query.result && targets.length === 0 && <p className="muted">该服务器尚未关联任何证书同步关系。</p>}
     {targets.length > 0 && <ResourceTable label="服务器已关联证书" columns={["证书", "目标目录", "证书到期", "自动同步", "同步状态", "最近任务"]}>

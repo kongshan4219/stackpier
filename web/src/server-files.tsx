@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { File, Folder, Link2 } from "lucide-react";
 import { ApiError, jsonBody, type Api } from "./api";
@@ -70,7 +71,7 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
   const [dir, setDir] = useState(workload ? "" : "/");
   const [listing, setListing] = useState<Listing>();
   const [error, setError] = useState<unknown>();
-  const [notice, setNotice] = useState("");
+  const notify = useNotify();
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState("");
   const [hide, setHide] = useState(false);
@@ -101,6 +102,7 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
         if (signal.aborted) return;
         setDir(data.path);
         setListing(old ? { ...data, entries: old.entries.concat(data.entries) } : data);
+        return true;
       } catch (e) {
         if (!signal.aborted) setError(e);
       } finally {
@@ -131,7 +133,6 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
         return;
       }
       setSelection(undefined);
-      setNotice("");
       void load(p);
     }
     window.addEventListener("popstate", restore);
@@ -142,7 +143,6 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
       if (!visits.current.length) history.replaceState({ filesIndex: visits.current.push(dir) - 1 }, "");
       history.pushState({ filesIndex: visits.current.push(p) - 1 }, "");
     }
-    setNotice("");
     void load(p);
   }
   const parts = dir.split("/").filter(Boolean);
@@ -220,7 +220,7 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
             <button className="button" onClick={() => setSelection({ action: "path" })}>
               输入路径
             </button>
-            <button className="button" aria-label="刷新目录" onClick={() => navigate(dir)}>
+            <button className="button" aria-label="刷新目录" disabled={loading} onClick={() => void load(dir).then(ok => { if (ok) notify({ title: "目录已刷新", tone: "green" }); })}>
               <Icon name="refresh" size={16} />
             </button>
           </div>
@@ -234,11 +234,6 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
             <button onClick={() => setHide(!hide)}>{hide ? "显示点文件" : "隐藏点文件"}</button>
           </div>
           <ErrorNotice error={error} />
-          {notice && (
-            <div className="fmnote" role="status">
-              {notice}
-            </div>
-          )}
           {loading && (
             <p className="fmnote" role="status">
               正在读取目录…
@@ -326,7 +321,7 @@ export function ServerFiles({ api, id, workload, refresh }: Props) {
           close={() => setSelection(undefined)}
           navigate={navigate}
           done={(msg) => {
-            setNotice(msg);
+            notify({ title: "操作完成", detail: msg, tone: "green" });
             setSelection(undefined);
             void load(dir);
           }}

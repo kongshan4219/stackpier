@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useEffect, useState } from "react";
 import type { Api } from "./api";
 import { BackupAction, backupRoute, describe, mutate, plainRisk, type BackupProps } from "./backup-common";
@@ -89,7 +90,7 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
   const [maxBytes, setMaxBytes] = useState(1073741824);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>();
-  const [savedNotice, setSavedNotice] = useState(false);
+  const notify = useNotify();
 
   useEffect(() => {
     if (!view?.config) return;
@@ -107,7 +108,7 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
 
   async function saveConfig() {
     if (!view || saving || readOnly) return;
-    setSaving(true); setSaveError(undefined); setSavedNotice(false);
+    setSaving(true); setSaveError(undefined);
     const env_names = envText.split(/[,\n，]+/).map(s => s.trim()).filter(Boolean);
     try {
       await mutate(api, base + "/backup-config", {
@@ -120,7 +121,7 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
         timeout_sec: Number(timeoutSec),
         max_bytes: Number(maxBytes),
       }, "PUT");
-      setSavedNotice(true);
+      notify({ title: "备份配置已保存", tone: "green" });
       query.reload();
     } catch (e) {
       setSaveError(e);
@@ -176,7 +177,6 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
             <button type="button" className="button primary" disabled={readOnly || saving} onClick={() => void saveConfig()}>
               {saving ? "保存中…" : "保存配置"}
             </button>
-            {savedNotice && <span role="status" className="muted">配置已保存</span>}
           </div>
         </section>
 

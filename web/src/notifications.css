@@ -1,0 +1,23 @@
+/* Global operation feedback. See the design system's Toast component. */
+
+.sp-toast-stack{position:fixed;z-index:150;inset-block-start:72px;inset-inline-end:16px;width:min(360px,calc(100% - 32px));display:grid;gap:8px;pointer-events:none}
+.sp-toast{pointer-events:auto;display:grid;grid-template-columns:28px minmax(0,1fr) 28px;gap:10px;align-items:start;padding:13px 12px;background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:var(--radius,9px);box-shadow:0 4px 18px #111c1822;line-height:1.45}
+.sp-toast-icon{width:28px;height:28px;display:grid;place-items:center;border-radius:7px;background:var(--blue-soft);color:var(--blue)}
+.sp-toast[data-tone="green"] .sp-toast-icon{background:var(--green-soft);color:var(--green)}
+.sp-toast[data-tone="red"] .sp-toast-icon{background:var(--red-soft);color:var(--red)}
+.sp-toast[data-tone="amber"] .sp-toast-icon{background:var(--amber-soft);color:var(--amber)}
+.sp-toast-body{min-width:0;overflow-wrap:anywhere}
+.sp-toast-title{display:block;font-size:14px;font-weight:650;margin:2px 0 3px}
+.sp-toast-body p{font-size:12px;color:var(--muted);margin:0}
+.sp-toast-body a,.sp-toast-body .sp-toast-link{color:var(--accent-text);font-size:12px;font-weight:600;display:inline-flex;align-items:center;min-height:32px;text-decoration:none;background:transparent;border:0;padding:0;cursor:pointer}
+.sp-toast-close{width:28px;height:28px;display:grid;place-items:center;padding:0;background:transparent;color:var(--muted);border:0;border-radius:6px;cursor:pointer}
+.sp-toast-close:hover{background:var(--soft);color:var(--ink)}
+.sp-toast-close:focus-visible,.sp-toast-body a:focus-visible,.sp-toast-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:600px){.sp-toast-stack{inset-block-start:calc(max(10px,env(safe-area-inset-top)) + 56px);inset-inline:10px;width:auto}.sp-toast{grid-template-columns:28px minmax(0,1fr) 44px;padding:10px;align-items:start}.sp-toast-close{width:44px;height:44px}.sp-toast-body a,.sp-toast-body .sp-toast-link{min-height:44px}}
+
+/* Native dialog layout rules must not add padding or clip the viewport. */
+dialog[open] > .sp-toast-stack { position: fixed; margin: 0; padding: 0; border: 0; overflow: visible; scrollbar-gutter: auto; }
+.sp-toast-stack:empty { display: none; }
+
+.sp-toast-body p { white-space: pre-line; max-height: 24dvh; overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) { .sp-toast { animation: none; transition: none; } }

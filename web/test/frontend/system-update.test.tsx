@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
+import { render } from "./render-notifications";
 import { beforeAll, expect, it } from "vitest";
 import { SystemUpdatePage } from "../../src/system-update";
 import { deferred, mockApi } from "./component-api";

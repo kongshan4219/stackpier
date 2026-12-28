@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useCallback, useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, jsonBody } from "./api";
@@ -170,7 +171,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
   const [editing, setEditing] = useState<Server | null>(null);
   const [probing, setProbing] = useState(false);
   const [failure, setFailure] = useState<{ error: unknown; address: string }>();
-  const [feedback, setFeedback] = useState("");
+  const notify = useNotify();
   const busy = probing || !!pending || deleting || server?.deletion?.status === "running";
 
   async function probe() {
@@ -178,11 +179,10 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
     trust.set({ revision });
     setProbing(true);
     setFailure(undefined);
-    setFeedback("");
     try {
       const { data } = await api<Server>(`${path}/probe`, { method: "POST" });
       detail.replace(withoutCredentials(data));
-      setFeedback("探测完成，主机信息已更新。");
+      notify({ title: "探测完成，主机信息已更新。", tone: "green", detail: server.name });
     } catch (error) {
       setFailure({ error, address: hostAddress(server) });
       detail.reload();
@@ -195,7 +195,6 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
     if (!server || busy || readOnly || trust.get() !== trust.operation) return;
     trust.set({ revision, pending: "trust-host-key" });
     setFailure(undefined);
-    setFeedback("");
     try {
       const { data } = await api<Server>(`${path}/trust-host-key`, { method: "POST", ...jsonBody({ confirm_change: true }) });
       if (data?.id !== server.id || typeof data.host !== "string" || !Number.isInteger(data.port) || !data.host_key_fingerprint) {
@@ -207,7 +206,8 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
       if (data.host_key_fingerprint !== observed) {
         throw new Error(`回执中保存的指纹 ${data.host_key_fingerprint} 与本次检测的指纹不同。`);
       }
-      trust.set({ revision: revision + 1, message: "新指纹已保存。请点击「同步探测」验证连接。" });
+      trust.set({ revision: revision + 1 });
+      notify({ title: "新指纹已保存", detail: "请点击「同步探测」验证连接。", tone: "blue", persistent: true });
     } catch (error) {
       trust.set({ revision: revision + 1, error, message: `本次核对的是 ${hostAddress(server)} 的 ${observed}。请核对服务器详情中最新保存的指纹。` });
     }
@@ -247,9 +247,6 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
         } />}
         <ErrorNotice error={trustError} />
         {message && <p className="servers-feedback muted" role="status">{message}</p>}
-        {probing && <p className="servers-feedback muted" role="status">正在连接主机并读取系统信息…</p>}
-        {pending === "trust-host-key" && <p className="servers-feedback muted" role="status">正在重新读取 SSH 主机指纹…</p>}
-        {feedback && <p className="servers-feedback muted" role="status">{feedback}</p>}
         {server && <ServerFacts server={server} />}
         {!readOnly && <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />}
       </section>
@@ -265,7 +262,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
           trust.set({ revision });
           setEditing(null);
           setFailure(undefined);
-          setFeedback("服务器配置已保存。");
+          notify({ title: "服务器配置已保存", detail: saved.name, tone: "green" });
         }} />
       )}
     </>
