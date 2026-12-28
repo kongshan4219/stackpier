@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { ApiError, makeApi } from "../../src/api";
 import { BackupsPage } from "../../src/backups";
 import { WorkloadsPage } from "../../src/instance-workloads";
+import { ProjectEditor, type ProjectWorkload } from "../../src/instance-editor";
 import { ProjectsPage } from "../../src/projects";
 import { describe as describeBackup, mutate, PreviewSummary } from "../../src/backup-common";
 import { TemplateBackupDialog } from "../../src/backup-workload";
@@ -421,20 +422,144 @@ it.each([
   set("服务器", "server"); set("实例标识", "demo"); set("显示名称", "第二实例");
   if (kind === "binary") {
     await screen.findByRole("option", { name: "app" });
-    set("执行文件", "app");
+    fireEvent.change(await screen.findByLabelText("执行文件"), { target: { value: "app" } });
   } else if (kind === "docker_compose") {
     await screen.findByRole("option", { name: "compose.yaml" });
-    set("Compose 文件", "compose.yaml");
+    fireEvent.change(await screen.findByLabelText("Compose 文件"), { target: { value: "compose.yaml" } });
   } else {
     set(kind === "systemd_timer" ? "执行命令" : "启动命令", "/bin/sh ./app");
     if (kind === "systemd_timer") set("定时表达式", "Mon..Fri 08:00");
   }
+  await waitFor(() => expect(screen.getByRole("button", { name: "保存草稿" }).hasAttribute("disabled")).toBe(false));
   await click("保存草稿");
   await waitFor(() => expect(writes[0]).toMatchObject({
     type: kind, template_id: "template",
     initial_backup: { backup_id: "record", target_version: 5, restore_mode: mode,
       ...(mode === "extract" ? { extract_subdir: "restored-data" } : {}) },
   }));
+});
+
+it.each([true, false])("已绑定恢复的草稿仅在明确确认后清除，模板切换可以取消（直接解除=%s）", async directClear => {
+  const writes: unknown[] = [];
+  const api = mockApi((path, options) => {
+    if (path === "/servers") return [{ id: "server", name: "目标机" }];
+    if (path === "/project-templates") return [
+      { template_id: "old", template_name: "旧模板", latest_version: 7 },
+      { template_id: "new", template_name: "新模板", latest_version: 9 },
+    ];
+    if (path.endsWith("/versions/5") || path.endsWith("/versions/7") || path.endsWith("/versions/9")) return { entries: [{ type: "file", path: "compose.yaml" }] };
+    if (path === "/workloads") { writes.push(JSON.parse(String(options.body))); return { id: "created" }; }
+    return [];
+  });
+  render(<ProjectEditor api={api} initialSelection={{ type: "docker_compose", template_id: "old",
+    initial_backup: { backup_id: "backup-old", target_version: 5, restore_mode: "script" } }}
+    close={() => {}} saved={() => {}} />);
+  await screen.findByRole("option", { name: "compose.yaml" });
+  const set = (key: string, value: string) => fireEvent.change(screen.getByLabelText(key), { target: { value } });
+  set("服务器", "server"); set("实例标识", "instance"); set("显示名称", "测试");
+  set("Compose 文件", "compose.yaml");
+  await click("清除绑定");
+  expect(screen.getByRole("button", { name: "保存草稿" }).hasAttribute("disabled")).toBe(true);
+  await click("保留绑定");
+  expect(screen.getByText("backup-old")).toBeDefined();
+  set("项目模板", "new");
+  await click("取消更换");
+  expect(screen.getByText("backup-old")).toBeDefined();
+  if (directClear) {
+    await click("清除绑定");
+    await click("确认解除绑定");
+  } else {
+    set("项目模板", "new");
+    await click("确认更换");
+  }
+  await screen.findByText(/已明确解除初始备份绑定/);
+  await screen.findByRole("option", { name: "compose.yaml" });
+  set("Compose 文件", "compose.yaml");
+  await waitFor(() => expect(screen.getByRole("button", { name: "保存草稿" }).hasAttribute("disabled")).toBe(false));
+  await click("保存草稿");
+  await waitFor(() => expect(writes[0]).toMatchObject({ type: "docker_compose", template_id: directClear ? "old" : "new" }));
+  expect(writes[0]).not.toHaveProperty("initial_backup");
+});
+
+it("恢复原版不可用时不默认改选，源实例类型仅作推荐，取消返回记录", async () => {
+  const api = mockApi(path => {
+    if (path === "/backup-system/status") return v2Active;
+    if (path === "/workloads/source") return { type: "docker_compose" };
+    if (path === "/servers") return [];
+    if (path === "/project-templates") return [{ template_id: "template", template_name: "服务", latest_version: 7 }];
+    if (path.endsWith("/versions/7")) return { entries: [{ type: "file", path: "compose.yaml" }] };
+    if (path.endsWith("/restore-options")) return {
+      version: 5, snapshot_available: false, template_id: "template",
+      candidates: [{ template_id: "template", target_version: 7, supports_script_restore: true, supports_extract_restore: true, approval_status: "approved" }],
+    };
+    if (path.includes("/events")) return [];
+    return { id: "record", source_kind: "workload", workload_id: "source", status: "available", template_id: "template", version: 5, entry_count: 2 };
+  });
+  render(<BackupsPage api={api} selectedId="records:record" refresh={0} />);
+  await click("从备份新建");
+  await screen.findByRole("option", { name: /Docker Compose.*推荐/ });
+  expect(screen.getByLabelText<HTMLSelectElement>("目标工作负载类型").value).toBe("");
+  expect(screen.getByLabelText<HTMLSelectElement>("目标模板版本").value).toBe("");
+  expect(screen.getByRole("button", { name: "填写新实例" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText("目标工作负载类型"), { target: { value: "docker_compose" } });
+  fireEvent.change(screen.getByLabelText("目标模板版本"), { target: { value: "0" } });
+  await click("填写新实例");
+  await click("取消");
+  expect((await screen.findByLabelText<HTMLSelectElement>("目标工作负载类型")).value).toBe("docker_compose");
+  await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>("目标模板版本").value).toBe("0"));
+  await click("取消");
+  expect(screen.queryByRole("dialog", { name: "选择初始数据" })).toBeNull();
+  await screen.findByRole("button", { name: "从备份新建" });
+});
+
+it.each([true, false])("首次恢复部署预览校验绑定（匹配=%s）", async matches => {
+  const initial = { id: "binding", backup_id: "record", target_version: 5, restore_mode: "extract", extract_subdir: "restored-data", phase: "bound" };
+  const api = mockApi(path => {
+    if (path === "/servers") return [];
+    if (path.endsWith("/restore")) return { ...initial, verification: "pending", awaiting_start: false };
+    if (path.endsWith("/deploy-preview")) return {
+      template_name: "服务", target_version: 5, synced_version: null, deployed_version: null,
+      sync_versions: [5], config_revision: 1, deployed_revision: 0, has_pending_changes: true,
+      file_changes: { added: 1, modified: 0, deleted: 0 }, repairs: [], extra_deletions: [], unexpected_overwrites: [], conflicts: [],
+      deploy_token: "ticket", ...(matches ? { restore: initial } : {}),
+    };
+    return { id: "instance", name: "演练实例", slug: "demo", type: "docker_compose", template_name: "服务",
+      spec_json: { compose_file: "compose.yaml" }, initial_backup: initial, remote_touched: false };
+  });
+  render(<WorkloadsPage api={api} selectedId="instance" refresh={0} />);
+  await click("预览部署");
+  if (matches) {
+    await screen.findByText("部署模板文件（不启动）");
+    expect(screen.getByRole("button", { name: "确认部署" }).hasAttribute("disabled")).toBe(false);
+  } else {
+    await screen.findByText(/部署预览与已绑定的备份/);
+    expect(screen.queryByRole("button", { name: "确认部署" })).toBeNull();
+  }
+});
+
+it("已 consumed 的安全解压恢复工作负载后续编辑不受新模板目录同名影响", async () => {
+  const writes: unknown[] = [];
+  const item = {
+    id: "instance", type: "docker_compose", name: "原实例", server_id: "server", slug: "demo", description: "", desired_state: "running",
+    template_id: "template", template_name: "服务", spec_json: { compose_file: "compose.yaml" }, env_json: {},
+    latest_version: 7, synced_version: 5, deployed_version: 5, config_revision: 1, deployed_revision: 1, has_pending_changes: false,
+    remote_touched: true, uninstalled: false, start_block_reason: null, sync_target_version: null, observed_state: "running",
+    initial_backup: { id: "binding", phase: "consumed", backup_id: "record", target_version: 5, restore_mode: "extract", extract_subdir: "restored-data" },
+  } satisfies ProjectWorkload;
+  const api = mockApi((path, options) => {
+    if (path === "/servers") return [{ id: "server", name: "目标机" }];
+    if (path === "/project-templates") return [{ template_id: "template", template_name: "服务", latest_version: 7 }];
+    if (path.endsWith("/versions/7")) return { entries: [{ type: "file", path: "compose.yaml" }, { type: "directory", path: "restored-data" }] };
+    if (path === "/workloads/instance") { writes.push(JSON.parse(String(options.body))); return item; }
+    return [];
+  });
+  render(<ProjectEditor api={api} item={item} close={() => {}} saved={() => {}} />);
+  await screen.findByRole("option", { name: "compose.yaml" });
+  fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "新名称" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "保存配置" }).hasAttribute("disabled")).toBe(false));
+  await click("保存配置");
+  await waitFor(() => expect(writes[0]).toMatchObject({ name: "新名称" }));
+  expect(writes[0]).not.toHaveProperty("initial_backup");
 });
 
 it("按地址恢复操作进度，终态刷新清单且不重发请求", async () => {

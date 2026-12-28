@@ -90,7 +90,7 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
       && (!binary || entries.some(e => e.type === "file" && e.path === program.executable));
   // Restore approval and source identity are bound to the template/version, not the workload type.
   // Changing type revalidates runtime paths against the same historical manifest.
-  const extractConflict = initial?.restore_mode === "extract" && !!initial.extract_subdir &&
+  const extractConflict = !item?.remote_touched && item?.initial_backup?.phase !== "consumed" && initial?.restore_mode === "extract" && !!initial.extract_subdir &&
     entries.some(e => e.path.split("/")[0] === initial.extract_subdir!.split("/")[0]);
   const valid = ready && pathsValid && !extractConflict && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim());
   const selectFile = (path: string) => setProgram(compose ? { compose_file: path } : { ...program, executable: path });

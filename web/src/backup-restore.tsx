@@ -41,13 +41,13 @@ function isValidExtractSubdir(sub: string): boolean {
   return true;
 }
 
-function RestoreChooser({ api, id, template, kind, sourceWorkloadId, close, select }: {
-  api: Api; id: string; template?: string; kind?: Kind; sourceWorkloadId?: string; close: () => void; select: (s: RestoreSelection) => void;
+function RestoreChooser({ api, id, template, kind, sourceWorkloadId, previous, close, select }: {
+  api: Api; id: string; template?: string; kind?: Kind; sourceWorkloadId?: string; previous?: RestoreSelection; close: () => void; select: (s: RestoreSelection) => void;
 }) {
   const resource = useResource<Options>(api, "/workload-backups/" + encodeURIComponent(id) + "/restore-options", 0);
   const options = resource.result?.data;
   const candidates = options?.candidates?.filter(c => !template || template === c.template_id) ?? [];
-  const [targetKind, chooseKind] = useState<Kind | "">(kind ?? "");
+  const [targetKind, chooseKind] = useState<Kind | "">(kind ?? previous?.type ?? "");
   const [recommendedKind, setRecommendedKind] = useState<Kind>();
   useEffect(() => {
     if (!sourceWorkloadId || kind) return;
@@ -57,9 +57,14 @@ function RestoreChooser({ api, id, template, kind, sourceWorkloadId, close, sele
     }).catch(() => { /* Source may have been deleted; explicit choice still works. */ });
     return () => controller.abort();
   }, [api, sourceWorkloadId, kind]);
-  const [index, choose] = useState("");
-  const [mode, setMode] = useState<"script" | "extract">("script");
-  const [subdir, setSubdir] = useState("");
+  const [chosenIndex, choose] = useState<string>();
+  const [mode, setMode] = useState<"script" | "extract">(previous?.initial_backup.restore_mode ?? "script");
+  const [subdir, setSubdir] = useState(previous?.initial_backup.extract_subdir ?? "");
+  // Returning from the editor reselects exactly the previous candidate, never
+  // a different historical version if that candidate is no longer available.
+  const priorIndex = previous ? candidates.findIndex(c => c.template_id === previous.template_id &&
+    c.target_version === previous.initial_backup.target_version) : -1;
+  const index = chosenIndex ?? (priorIndex < 0 ? "" : String(priorIndex));
   const selected = index !== "" ? candidates[Number(index)] : undefined;
   const scriptAllowed = !!selected?.supports_script_restore;
   const extractAllowed = !!selected?.supports_extract_restore;
@@ -152,8 +157,8 @@ export function RestoreButtons({ api, id, disabled, sourceWorkloadId }: { api: A
   const close = () => { open(""); select(undefined); };
   return <>
     <button className="button primary" disabled={disabled} onClick={() => open("choose")}>从备份新建</button>
-    {action === "choose" && <RestoreChooser api={api} id={id} sourceWorkloadId={sourceWorkloadId} close={close} select={value => { select(value); open("create"); }} />}
-    {action === "create" && initial && <ProjectEditor api={api} initialSelection={initial} close={close}
+    {action === "choose" && <RestoreChooser api={api} id={id} sourceWorkloadId={sourceWorkloadId} previous={initial} close={close} select={value => { select(value); open("create"); }} />}
+    {action === "create" && initial && <ProjectEditor api={api} initialSelection={initial} close={() => open("choose")}
       saved={w => { close(); location.hash = "#/workloads/" + encodeURIComponent(w.id); }} />}
   </>;
 }
