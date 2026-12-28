@@ -93,3 +93,6 @@ class DesignCanvasTest(unittest.TestCase):
         canvas = json.loads((PROJECT / "canvas.json").read_text(encoding="utf-8"))
         self.assertEqual(canvas["boards"]["Settings.dc.html"]["page"], "settings")
         self.assertEqual(canvas["boards"]["MobileSettingsFlow.dc.html"]["page"], "mobile")
+        for board in canvas["boards"].values():
+            if board["w"] == 390:
+                self.assertNotEqual(board.get("expand"), "fill")

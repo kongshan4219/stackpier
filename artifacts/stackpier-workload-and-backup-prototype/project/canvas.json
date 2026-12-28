@@ -1061,7 +1061,6 @@
       "h": 844,
       "title": "窄屏 · 实例目录",
       "page": "mobile",
-      "expand": "fill",
       "is_interactive": true
     },
     "WorkloadOverview.dc.html": {
@@ -1147,7 +1146,6 @@
       "w": 390,
       "h": 844,
       "title": "窄屏 · 展开版本对照",
-      "expand": "fill",
       "is_interactive": true,
       "page": "mobile",
       "x": 980,
@@ -1160,7 +1158,6 @@
       "y": 1928,
       "w": 390,
       "h": 844,
-      "expand": "fill",
       "is_interactive": true
     }
   },
