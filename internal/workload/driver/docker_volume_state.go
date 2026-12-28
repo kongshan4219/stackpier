@@ -7,20 +7,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
-	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
 // Moby v28.5.2 api/server/router/volume/volume_routes.go: getVolumeByName
-// and deleteVolumes gate the cluster backend on clusterVolumesVersion (1.42).
+// gates the cluster backend on clusterVolumesVersion (1.42).
 // A non-forced local miss at 1.41 cannot resolve a different Swarm ID prefix.
 // Pin the URL, not a negotiation hint; never retry at a newer version.
 const localVolumeAPI = "/v1.41"
 
 // encoding/json ordinarily takes the last duplicate. An ambiguous identity or
-// daemon diagnostic must not authorize a mutation or qualify as a receipt.
+// daemon diagnostic must not qualify as a confirmed observation.
 type boundString string
 
 func (s *boundString) UnmarshalJSON(b []byte) error {
@@ -30,11 +28,7 @@ func (s *boundString) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func unconfirmedDelete() error {
-	return dockerUnavailableError("volume_delete_unconfirmed", "no confirmed Docker volume deletion receipt")
-}
-
-func (d *DockerComposeDriver) checkedVolume(ctx context.Context, ref WorkloadRef, name string, remove bool) (string, error) {
+func (d *DockerComposeDriver) checkedVolume(ctx context.Context, ref WorkloadRef, name string) (string, error) {
 	if !inventoryVolumeName.MatchString(name) {
 		return "unknown", validationError("name", "invalid_volume_name", "invalid Docker volume name")
 	}
@@ -49,7 +43,7 @@ func (d *DockerComposeDriver) checkedVolume(ctx context.Context, ref WorkloadRef
 	state, checkErr := "unknown", incompleteVolumeInventory()
 	cmd := cLocaleCmd(priv.dockerEnv() + "docker system dial-stdio")
 	err = exec.ExecDuplex(ctx, ref.Target, cmd, func(stream io.ReadWriter) error {
-		state, checkErr = boundVolumeExchange(ctx, stream, priv.engine.ID, name, remove)
+		state, checkErr = boundVolumeExchange(ctx, stream, priv.engine.ID, name)
 		return checkErr
 	})
 	if err != nil && !errors.Is(err, checkErr) {
@@ -62,10 +56,10 @@ func unconfirmedVolumeEngine() error {
 	return dockerUnavailableError("docker_engine_unconfirmed", "cannot verify the Engine on the volume connection")
 }
 
-func boundVolumeExchange(ctx context.Context, stream io.ReadWriter, engineID, name string, remove bool) (string, error) {
+func boundVolumeExchange(ctx context.Context, stream io.ReadWriter, engineID, name string) (string, error) {
 	// checkedVolume already checked the name and compared priv.engine to the
 	// deployment binding. A fresh dial to that socket may reach another Engine.
-	info, body, err := boundRequest(ctx, stream, http.MethodGet, localVolumeAPI+"/info", 2<<20)
+	info, body, err := boundRequest(ctx, stream, localVolumeAPI+"/info", 2<<20)
 	var identity struct{ ID boundString }
 	if err != nil || info.StatusCode != http.StatusOK || info.Close || json.Unmarshal(body, &identity) != nil || identity.ID == "" {
 		return "unknown", unconfirmedVolumeEngine()
@@ -78,7 +72,7 @@ func boundVolumeExchange(ctx context.Context, stream io.ReadWriter, engineID, na
 		return "unknown", err
 	}
 	volumePath := localVolumeAPI + "/volumes/" + name
-	res, body, err := boundRequest(ctx, stream, http.MethodGet, volumePath, 1<<20)
+	res, body, err := boundRequest(ctx, stream, volumePath, 1<<20)
 	if err != nil {
 		return "unknown", incompleteVolumeInventory()
 	}
@@ -90,18 +84,9 @@ func boundVolumeExchange(ctx context.Context, stream io.ReadWriter, engineID, na
 		return "unknown", incompleteVolumeInventory()
 	}
 	if used {
-		if remove {
-			return volumeInUse()
-		}
 		return "in_use", nil
 	}
-	if !remove {
-		return "unused", nil
-	}
-	if res.Close {
-		return "unknown", incompleteVolumeInventory()
-	}
-	return removeBoundVolume(ctx, stream, name)
+	return "unused", nil
 }
 
 // Use the unfiltered all-container summaries, not full container inspections
@@ -124,43 +109,13 @@ func boundMessage(body []byte) string {
 	return string(diag.Message)
 }
 
-func removeBoundVolume(ctx context.Context, stream io.ReadWriter, name string) (string, error) {
-	res, body, err := boundRequest(ctx, stream, http.MethodDelete, localVolumeAPI+"/volumes/"+name, 64<<10)
-	if err != nil {
-		return "unknown", unconfirmedDelete()
-	}
-	if res.StatusCode == http.StatusNoContent && len(res.TransferEncoding) == 0 && (res.Header.Get("Content-Length") == "" || res.Header.Get("Content-Length") == "0") {
-		return "deleted", nil
-	}
-	msg := boundMessage(body)
-	if msg == "" {
-		return "unknown", unconfirmedDelete()
-	}
-	switch res.StatusCode {
-	case http.StatusNotFound:
-		if msg == "get "+name+": no such volume" {
-			return "absent", nil
-		}
-	case http.StatusConflict:
-		busy := "remove " + name + ": volume is in use"
-		if msg == busy || strings.HasPrefix(msg, busy+" - [") && strings.HasSuffix(msg, "]") {
-			return volumeInUse()
-		}
-	default:
-		if res.StatusCode >= 400 && res.StatusCode < 600 {
-			return "failed", apperr.New(http.StatusInternalServerError, apperr.CodeInternalError, "Docker Engine rejected volume deletion", nil)
-		}
-	}
-	return "unknown", unconfirmedDelete()
-}
-
 // No Transport, redirects, API negotiation or replay. Limit the entire wire
 // response (including status line, headers and chunk framing), not just JSON.
 // Nothing is pipelined, so there must not be a buffered subsequent response.
-func boundRequest(ctx context.Context, stream io.ReadWriter, method, path string, limit int64) (*http.Response, []byte, error) {
+func boundRequest(ctx context.Context, stream io.ReadWriter, path string, limit int64) (*http.Response, []byte, error) {
 	wire := &io.LimitedReader{R: stream, N: limit + 1}
 	r := bufio.NewReader(wire)
-	res, err := openBoundResponse(ctx, stream, r, method, path)
+	res, err := openBoundResponse(ctx, stream, r, path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -176,12 +131,11 @@ func boundRequest(ctx context.Context, stream io.ReadWriter, method, path string
 }
 
 // The caller supplies a reader over this same stream with the appropriate wire limit.
-func openBoundResponse(ctx context.Context, stream io.Writer, r *bufio.Reader, method, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, nil)
+func openBoundResponse(ctx context.Context, stream io.Writer, r *bufio.Reader, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Close = method == http.MethodDelete
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

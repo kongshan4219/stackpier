@@ -145,29 +145,7 @@
 
 #### 4.2.1 独立 Docker 卷（里程碑 `M4`）
 
-三个端点均须管理员 Bearer Token；鉴权不通过返回 `401 UNAUTHORIZED`，不盘点、不执行删除。请求无需正文；客户端只选择服务器及列表返回的记录 ID，不能指定 Engine、宿主路径、任意卷名、批次或强制选项。
-
-| 方法与路径 | 同步语义 | 成功响应 |
-| --- | --- | --- |
-| `GET /api/v1/servers/{id}/docker-volumes` | 读取本地清单，不触发远端发现 | `200`，`data` 为卷记录数组，`meta.total` 为记录数 |
-| `POST /api/v1/servers/{id}/docker-volumes/refresh` | 对已部署项目采集实际挂载，对已有历史卷核对存在性与所有引用；无项目无历史时不访问 Engine | `200`，与列表相同；空清单为 `{"data":[],"meta":{"total":0}}` |
-| `DELETE /api/v1/servers/{id}/docker-volumes/{volume_id}` | 管理员确认删除所选的**一个**远端卷；按持久化绑定现场复查，只执行非强制精确本地名称删除 | `200`，`data` 为该条卷记录（含删除结果），不是 `Task` 或 `deleted: true` |
-
-同服务器存在尚未结束的 Compose 部署或卸载时，刷新和手动删除返回 `409 CONFLICT`（`details.reason=workload_busy`）；读取本地清单不受影响。客户端应在任务结束后重新确认目标。
-
-**卷记录 DTO**（一个绑定下多个使用者不重复列卷）：
-
-| 字段 | 读取方式 |
-| --- | --- |
-| `id`, `server_id`, `endpoint`, `engine_id`, `name` | `id` 是平台记录 ID（用于 `{volume_id}`），`name` 是该绑定下的实际卷名；绑定字段只读，不是操作参数。 |
-| `state`, `state_at` | `in_use` 有引用、`unused` 卷存在且完整盘点无引用、`absent` 已确认不存在、`unknown` 当前无法核实。`state_at` 是持久化状态时间；服务器离线时对外显示 `unknown`。 |
-| `first_seen_at`, `last_seen_at`, `last_checked_state`, `last_checked_at` | 前两项是看到实际挂载的时间，不是创建时间；后两项是最近一次完整检查（从未完成则省略），当前未知时仅作历史参考。 |
-| `managed`, `external` | 布尔。`managed` 表示有成功受管证据且未被 external 否决，不表示当前无人使用；两者都为假表示没有删除授权。 |
-| `mounts` | 平台使用者数组：`workload_id`, `workload_slug`, `workload_name`, `project_name`, `container_id`, `name`, `destination`, `read_only`, `first_seen_at`, `last_seen_at`, `current`。`destination` 是容器内挂载点；`read_only: true` 为只读；`current` 区分项目最近一次采样中的挂载与历史挂载。不公开外部容器详情、宿主源路径或完整 inspect。 |
-| `last_delete_result`, `last_delete_at` | 可选；有操作记录才返回。`deleted` 是确认删除，`in_use` 是占用，`absent` 是目标已不存在，`unknown` 是无法核实，`failed` 是执行失败。刷新本身不产生删除记录。 |
-
-- 服务器不存在或 `volume_id` 不属于该服务器时返回 `404 NOT_FOUND`，不按该字符串当 Docker 名称重试。**本地记录不存在**不同于**记录所指的远端卷已不存在**：若复查或删除时 Engine 明确报告该本地卷不存在，`DELETE` 返回 `200` 与 `state: "absent", last_delete_result: "absent"`；只有收到本次删除的明确回执才是 `state: "absent", last_delete_result: "deleted"`。两种结果均保留历史。
-- 有引用（包括点击后才新增的引用及 Engine 执行时的占用拒绝）、external 或无成功受管证据不能删。现场占用、角色受保护（`details.reason = volume_protected`）、同服务器有在途 Compose 部署/卸载（`workload_busy`）、服务器已标离线而需核验（`server_offline`）均返回 `409 CONFLICT`。无法核实 Engine/完整盘点时返回 `422 DOCKER_UNAVAILABLE`；传输或执行失败按相应结构化错误返回，不自动重发。刷新或删除失败后仍可 `GET` 查看历史与最后一次完整观测。
+已撤销服务器下的 `docker-volumes` 列表、刷新和单卷删除路由。Compose 部署和卸载仍核验挂载，卸载保留卷。
 
 #### 4.2.2 独立映射目标（里程碑 `M5`）
 
@@ -176,7 +154,7 @@
 | 方法与路径 | 同步语义 | 请求体与成功响应 |
 | --- | --- | --- |
 | `GET /api/v1/servers/{id}/mapping-targets` | 读取本地映射目标清单，不触发远端扫描 | 空正文与空查询参数；`200`，`data` 为映射目标记录数组，`meta.total` 为记录数 |
-| `DELETE /api/v1/servers/{id}/mapping-targets/{target_id}` | **远端内容删除**：经路径复述确认与现场复查后删除所选的一个远端文件或目录（对齐 Docker 卷删除语义，保留本地历史） | 必填 JSON 正文 `{"confirm_target_path": "<canonical_abs_path>"}`（`Content-Type: application/json`）；`200`，`data` 为更新后的映射目标记录（`last_delete_result` 为 `deleted` 或 `absent`，含 `last_delete_at`） |
+| `DELETE /api/v1/servers/{id}/mapping-targets/{target_id}` | **远端内容删除**：经路径复述确认与现场复查后删除所选的一个远端文件或目录（保留本地历史） | 必填 JSON 正文 `{"confirm_target_path": "<canonical_abs_path>"}`（`Content-Type: application/json`）；`200`，`data` 为更新后的映射目标记录（`last_delete_result` 为 `deleted` 或 `absent`，含 `last_delete_at`） |
 | `DELETE /api/v1/servers/{id}/mapping-targets/{target_id}/record` | **删除历史记录**：仅删除本地数据库中无有效引用的映射目标历史记录，不操作远端 | 空正文与空查询参数；`200`，`{"data": {"deleted": true}}` |
 
 **映射目标 DTO** 按 `(server_id, target_path)` 归集，`target_path` 为规范化后的完整绝对路径。
@@ -229,7 +207,7 @@
 
 四类工作负载的 `POST` 创建，以及对 `deployed_revision = 0` 且 `remote_touched = 0` 的草稿执行的 `PATCH`，均须在保存前只读核验同一服务器上由 `slug` 确定的工作目录路径。显示名称不参与占用判断。路径已有目录（含空目录）、文件或符号链接时返回 `409 CONFLICT`，`error.details.reason=namespace_residuals_exist`，`error.details.paths` 含被占用的工作目录路径。无法核验时返回对应的连接、权限或检查错误。`POST` 不创建记录，`PATCH` 保留原配置、修订号及映射引用。已部署或已进入远端变更阶段的工作负载可编辑自身配置。
 
-四类工作负载都支持 `deploy`、`start`、`stop` 和 `remove`。`restart` 仅适用于常驻类，`trigger` 仅适用于 `systemd_timer`。尚未成功部署的工作负载只能受理 `deploy` 或 `remove`。动作名和请求体合法后，若同一工作负载已有活跃任务，返回 `409 WORKLOAD_BUSY`。通过互斥检查后，对该负载不适用的动作或参数在入队前返回 `400 VALIDATION_ERROR`。`remove` 接受省略或 `false` 的 `purge_volumes`；`true` 在入队前返回 `400 VALIDATION_ERROR`。Compose 卸载始终保卷。管理员经服务器下的独立 `docker-volumes` 资源列出、刷新及手动删除单卷，不在工作负载动作中清卷。
+四类工作负载都支持 `deploy`、`start`、`stop` 和 `remove`。`restart` 仅适用于常驻类，`trigger` 仅适用于 `systemd_timer`。尚未成功部署的工作负载只能受理 `deploy` 或 `remove`。动作名和请求体合法后，若同一工作负载已有活跃任务，返回 `409 WORKLOAD_BUSY`。通过互斥检查后，对该负载不适用的动作或参数在入队前返回 `400 VALIDATION_ERROR`。`remove` 接受省略或 `false` 的 `purge_volumes`；`true` 在入队前返回 `400 VALIDATION_ERROR`。Compose 卸载始终保卷。
 
 五段 Cron 的字段之间仅允许 ASCII 空格（U+0020）；以 Tab（U+0009）分隔等非法五段 Cron 在创建或 PATCH 时返回 `400 VALIDATION_ERROR`。需要目标机判断的原生 `OnCalendar` 在部署时校验。动作已受理后，客户端通过任务终态 `failed` 和 `error_code = VALIDATION_ERROR` 取得校验失败的结果。
 
@@ -259,7 +237,7 @@
 
 ### 4.7 M6 接口协议
 
-本节用于 M6 全新安装，Web 与后端同步切换。§4.1–4.6 记录前序里程碑接口。M6 退出 §4.4 的单文件接口和 §4.2.2 的映射目标接口，不提供模板目录或历史快照下载，保留 §4.2.1 的独立卷管理。
+本节用于 M6 全新安装，Web 与后端同步切换。§4.1–4.6 记录前序里程碑接口。M6 退出 §4.4 的单文件接口和 §4.2.2 的映射目标接口，不提供模板目录或历史快照下载。
 
 **资源路径与名称（已确认）。** 路径以 `/api/v1` 为前缀。项目模板路径参数优先使用固定的 `template_id`（UUID）。兼容旧客户端按非 UUID 名称寻址。上传以显示名选择目标，工作负载可提交 UUID，返回当前 `template_name` 供展示。历史记录保留当时名称。Compose 的 `project_name` 独立。
 

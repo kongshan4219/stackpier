@@ -136,7 +136,7 @@ const mappingErrors: Record<string, string> = {
   snapshot_missing: "目标版本快照缺失，请选择兼容版本。",
   unsafe_target: "恢复目标不安全，请检查目标目录和文件归属。",
   format_mismatch: "备份格式与恢复定义不匹配。",
-  namespace_residuals_exist: "此服务器上的工作负载标识已有路径占用或历史映射残留。请核对下列路径和服务器存储中的映射目标。确认数据归属后，由管理员处理残留，使工作目录路径不存在。空目录和符号链接（含断链）也算占用。",
+  namespace_residuals_exist: "此服务器上的工作负载标识已有路径占用或历史映射残留。请核对下列路径及其历史映射。确认数据归属后，由管理员处理残留，使工作目录路径不存在。空目录和符号链接（含断链）也算占用。",
   mapping_target_occupied: "目标路径仍被容器或卷使用。",
   mapping_target_in_use: "当前工作负载配置仍引用此路径。",
   mapping_target_not_deletable: "该目标当前不具备远端删除条件，请核对同步状态和最近删除回执。",

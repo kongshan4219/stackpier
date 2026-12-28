@@ -1,7 +1,7 @@
 import { version as webVersion } from "../package.json";
 import { ApiError } from "./api";
 import type { Api, Envelope } from "./api";
-import type { Artifact, MappingKind, MappingResult, MappingTarget, Metric, Server, Task, Volume, Workload } from "./types";
+import type { Artifact, MappingKind, MappingResult, MappingTarget, Metric, Server, Task, Workload } from "./types";
 
 const demoTime = Date.now();
 const at = (minutesAgo: number) => new Date(demoTime - minutesAgo * 60_000).toISOString();
@@ -262,16 +262,6 @@ function readFixture(path: string): Envelope<unknown> {
         return list(history.filter(point => Date.parse(point.collected_at) >= from));
       }
       if (section === "mapping-targets" && !action) return list(mappingTargets.filter((target) => target.server_id === id));
-      if (section === "docker-volumes") {
-        if (id !== "edge") return list([]);
-        const binding = { server_id: id, endpoint: "unix:///var/run/docker.sock", engine_id: "demo-engine", state_at: at(4), last_checked_at: at(4), managed: true, external: false };
-        const mount = { workload_id: "gateway", workload_slug: "gateway", workload_name: "边缘反向代理", project_name: "gateway", container_id: "gateway-1", name: "data", destination: "/data", read_only: false, first_seen_at: at(69), last_seen_at: at(4) };
-        const volumes: Volume[] = [
-          { ...binding, id: "gateway-data", name: "gateway_data", state: "in_use", mounts: [{ ...mount, current: true }] },
-          { ...binding, id: "gateway-cache", name: "gateway_cache", state: "unused", mounts: [{ ...mount, name: "cache", destination: "/cache", current: false }] },
-        ];
-        return list(volumes);
-      }
       return { data: host };
     }
     case "workloads": {

@@ -3,12 +3,10 @@ package driver
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"path"
 	"regexp"
 	"strings"
 
-	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
@@ -240,16 +238,5 @@ func (d *DockerComposeDriver) projectVolumeInventory(ctx context.Context, ref Wo
 // VolumeState revalidates an inventory name on its original Engine. The caller
 // supplies an already recorded name, not a request to discover Engine assets.
 func (d *DockerComposeDriver) VolumeState(ctx context.Context, ref WorkloadRef, name string) (string, error) {
-	return d.checkedVolume(ctx, ref, name, false)
-}
-
-func volumeInUse() (string, error) {
-	return "in_use", apperr.New(http.StatusConflict, apperr.CodeConflict, "Docker volume is in use", nil)
-}
-
-// DeleteVolume does not trust a previous VolumeState. Authorization based on
-// deployment history is the caller's responsibility. Never force, retry or
-// infer an acknowledgement from a subsequent absence.
-func (d *DockerComposeDriver) DeleteVolume(ctx context.Context, ref WorkloadRef, name string) (string, error) {
-	return d.checkedVolume(ctx, ref, name, true)
+	return d.checkedVolume(ctx, ref, name)
 }

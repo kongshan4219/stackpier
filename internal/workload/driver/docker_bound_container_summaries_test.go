@@ -120,35 +120,23 @@ func TestBoundLargeContainerSummaries(t *testing.T) {
 	busy := `{"Id":"` + inventoryID + `","Mounts":[` + volumeRow + `]}]`
 	for _, tc := range []struct {
 		name, tail, want string
-		remove           bool
 	}{
-		{"free", free, "unused", false},
-		{"delete free", free, "deleted", true},
-		{"last container uses volume", busy, "in_use", true},
-		{"bad tail after free", free + ` {}`, "unknown", true},
-		{"bad tail after match", busy + ` !`, "unknown", true},
-		{"truncated after match", strings.TrimSuffix(busy, "]"), "unknown", true},
+		{"free", free, "unused"},
+		{"last container uses volume", busy, "in_use"},
+		{"bad tail after free", free + ` {}`, "unknown"},
+		{"bad tail after match", busy + ` !`, "unknown"},
+		{"truncated after match", strings.TrimSuffix(busy, "]"), "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, prefix+tc.tail), wireReply(200, `{"Name":"abc123"}`), wireReply(204, "")}}
+			duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, prefix+tc.tail), wireReply(200, `{"Name":"abc123"}`)}}
 			d := NewDockerComposeDriver(duplex, nil)
-			check := d.VolumeState
-			if tc.remove {
-				check = d.DeleteVolume
-			}
-			state, err := check(t.Context(), inventoryRef(), "abc123")
+			state, err := d.VolumeState(t.Context(), inventoryRef(), "abc123")
 			requests := []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1"}
 			if tc.want != "unknown" {
 				requests = append(requests, "GET /v1.41/volumes/abc123")
 			}
-			if tc.want == "deleted" {
-				requests = append(requests, "DELETE /v1.41/volumes/abc123")
-			}
-			if state != tc.want || (err != nil) != (state == "unknown" || state == "in_use") || !slices.Equal(duplex.requests, requests) {
+			if state != tc.want || (err != nil) != (state == "unknown") || !slices.Equal(duplex.requests, requests) {
 				t.Fatalf("state=%s err=%v requests=%v", state, err, duplex.requests)
-			}
-			if state == "in_use" {
-				assertVolumeConflict(t, err)
 			}
 		})
 	}

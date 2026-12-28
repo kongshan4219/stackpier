@@ -333,22 +333,28 @@ async def exercise(root, target, api, page, url, key):
     # The task completion signal also requests an automatic status refresh.
     await asyncio.wait_for(target.refresh_failed.wait(), 10)
     target.fault = None
-    volumes = 'servers/' + server['id'] + '/docker-volumes'
-    assert await call(volumes, method='GET') == []
+    def volume_states():
+        with closing(sqlite3.connect(root / 'data/trust.db')) as db:
+            return dict(db.execute('SELECT name,state FROM docker_volumes WHERE server_id=?', (server['id'],)))
+
+    base = 'servers/' + server['id'] + '/docker-volumes'
+    for method, suffix in [('GET', ''), ('POST', '/refresh'), ('DELETE', '/missing')]:
+        assert (await call(base + suffix, method=method, want=404))['code'] == 'NOT_FOUND'
+    assert not volume_states()
     assert len(target.containers) == 4
     generation = target.generation
     receipt = target.dir / 'state/release.json'
     original_receipt = receipt.read_bytes()
     receipt.write_text(json.dumps({**json.loads(original_receipt), 'task_id': 'wrong-attempt'}))
     assert not (await call(path + '/sync'))['deployed_revision']
-    assert await call(volumes, method='GET') == []
+    assert not volume_states()
     receipt.write_bytes(original_receipt)
     with closing(sqlite3.connect(root / 'data/trust.db')) as db:
         with db:
             db.execute("UPDATE compose_volume_attempts SET engine_id='other'")
         await call(path + '/sync', want=500)
         assert not (await call(path, method='GET'))['deployed_revision']
-        assert await call(volumes, method='GET') == []
+        assert not volume_states()
         with db:
             db.execute("UPDATE compose_volume_attempts SET engine_id=?", (target.engine,))
         db.execute("""CREATE TRIGGER fail_sample BEFORE INSERT ON compose_deployed_mounts
@@ -365,21 +371,18 @@ async def exercise(root, target, api, page, url, key):
     assert recovered['deployed_revision'] == w['config_revision']
     assert (await call('tasks/' + lost['id'], method='GET'))['status'] == 'failed'
     assert target.generation == generation
-    inventory = {v['name']: v for v in await call(volumes, method='GET')}
-    assert set(inventory) == {PROJECT + '_store', 'a' * 64}, inventory
-    assert inventory[PROJECT + '_store']['managed'] and not inventory['a' * 64]['managed']
+    assert set(volume_states()) == {PROJECT + '_store', 'a' * 64}
     with closing(sqlite3.connect(root / 'data/trust.db')) as db:
         assert set(db.execute('SELECT container_id,sample_task_id FROM compose_deployed_containers')) == {
             (cid, lost['id']) for cid in target.containers}
         assert db.execute('SELECT count(*) FROM compose_deployed_mounts').fetchone() == (2,)
         assert db.execute('SELECT count(*) FROM recovery_version_refs').fetchone() == (0,)
-    assert len(await call(volumes + '/refresh')) == 2
     await call(path + '/sync')
     assert target.generation == generation
     print('M6 recovered Compose publication, container IDs, mounts and roles passed')
     assert json.loads(receipt.read_text())['service_image_ids']['api'] == IMAGES['local:platform']
     assert (target.dir / 'project/ops/.env').read_text() == 'TAG=default'
-    assert {v['name'] for v in await call(volumes, method='GET')} == {PROJECT + '_store', 'a' * 64}
+    assert set(volume_states()) == {PROJECT + '_store', 'a' * 64}
     detail = await call(path + '/sync')
     assert len(detail['compose_services'][0]['containers']) == 2
     assert detail['compose_services'][2]['containers'][0]['completed']
@@ -387,6 +390,11 @@ async def exercise(root, target, api, page, url, key):
     await page.get_by_placeholder('输入 master_key').fill(key)
     button = lambda name: page.get_by_role('button', name=name, exact=True)
     await button('验证密钥').click()
+    await page.locator('a[href="#/servers"]:visible').first.click()
+    await page.locator('a[href="#/servers/' + server['id'] + '"]').first.click()
+    await expect(page.get_by_role('region', name='主机监控')).to_be_visible()
+    await expect(page.locator('a[href^="#/volumes"]')).to_have_count(0)
+    await expect(page.get_by_role('region', name='Docker 卷清单')).to_have_count(0)
     await page.locator('a[href="#/workloads"]:visible').first.click()
     await page.locator('a[href="#/' + path + '"]').first.click()
     await expect(page.get_by_text('api-2', exact=True)).to_be_visible()
@@ -562,7 +570,7 @@ async def exercise(root, target, api, page, url, key):
     await expect(page.locator('.instance-versions')).to_contain_text(str(p['target_version']))
     await expect(page.locator('.instance-versions')).to_contain_text(str(p['deployed_version']))
     assert (await call(path, method='GET'))['start_block_reason'] == 'sync_incomplete'
-    states = {v['name']: v['state'] for v in await call(volumes, method='GET')}
+    states = volume_states()
     assert states == {PROJECT + '_store': 'in_use', 'a' * 64: 'unused'}, states
     target.shared = False
     target.fault = 'restarting'
@@ -575,9 +583,7 @@ async def exercise(root, target, api, page, url, key):
     assert state['compose_services'][0]['containers'][0]['state'] == 'restarting'
     print('M6 restarting replica after Compose wait rejected without advancing release')
     await deploy()
-    released = await call(volumes, method='GET')
-    assert len(released) == 2 and all(v['state'] == 'unused' for v in released), released
-    assert not any(m['current'] for v in released for m in v['mounts'])
+    assert volume_states() == {PROJECT + '_store': 'unused', 'a' * 64: 'unused'}
     assert (await call(path, method='GET'))['start_block_reason'] is None
     before = receipt.read_bytes()
     target.fault = 'migration'
@@ -607,7 +613,7 @@ async def exercise(root, target, api, page, url, key):
     data.write_text('retained')
     target.uncertain = True
     await action('remove', dict(remove_mode='keep_data'))
-    assert all(v['state'] == 'unknown' for v in await call(volumes, method='GET'))
+    assert set(volume_states().values()) == {'unknown'}
     target.uncertain = False
     assert data.read_text() == 'retained' and not receipt.exists()
     del model['services']['migrate']
@@ -632,10 +638,9 @@ async def exercise(root, target, api, page, url, key):
     target.events.clear()
     await action('remove', dict(remove_mode='full'))
     assert not target.dir.exists() and not target.events
-    released = await call(volumes, method='GET')
-    assert {v['name'] for v in released} == {PROJECT + '_store', 'a' * 64}
-    assert all(v['state'] == 'unused' and v['mounts'] for v in released), released
-    assert not any(m['current'] for v in released for m in v['mounts'])
+    assert volume_states() == {PROJECT + '_store': 'unused', 'a' * 64: 'unused'}
+    with closing(sqlite3.connect(root / 'data/trust.db')) as db:
+        assert db.execute('SELECT count(DISTINCT volume_id) FROM docker_volume_mounts').fetchone() == (2,)
     print('M6 removed service, shared/unknown volume and full uninstall receipt checks passed')
     print('M6 Compose packaged Chrome / loopback SSH, SFTP, Docker CLI fixture passed')
 

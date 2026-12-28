@@ -460,7 +460,7 @@ func (d *DockerComposeDriver) ReadLogs(ctx context.Context, req ReadLogsRequest)
 // Remove tears down the project, never its volumes.
 func (d *DockerComposeDriver) Remove(ctx context.Context, req RemoveComposeRequest) error {
 	if req.PurgeVolumes {
-		return validationError("purge_volumes", "unsupported", "uninstall preserves volumes; use the server's docker-volumes resource")
+		return validationError("purge_volumes", "unsupported", "uninstall preserves volumes")
 	}
 	ns, err := ValidateComposeNamespace(req.ManagedRoot, req.Slug, req.ProjectName, req.WorkloadDir)
 	if err != nil {

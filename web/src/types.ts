@@ -58,35 +58,6 @@ export interface Metric {
   uptime_sec: number;
 }
 
-export interface Volume {
-  id: string;
-  server_id: string;
-  endpoint: string;
-  engine_id: string;
-  name: string;
-  state: string;
-  state_at: string;
-  managed: boolean;
-  external: boolean;
-  last_checked_at?: string;
-  last_checked_state?: string;
-  last_delete_result?: string;
-  last_delete_at?: string;
-  mounts: Array<{
-    workload_id: string;
-    workload_slug: string;
-    workload_name: string;
-    project_name: string;
-    container_id: string;
-    name: string;
-    destination: string;
-    read_only: boolean;
-    first_seen_at: string;
-    last_seen_at: string;
-    current: boolean;
-  }> | null;
-}
-
 export interface Artifact {
   id: string;
   name: string;

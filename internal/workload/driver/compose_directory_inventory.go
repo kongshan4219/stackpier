@@ -62,7 +62,7 @@ type directorySession struct {
 // Keep bodies and parser/transport diagnostics local. Even summary rows or
 // a local driver's Options can include sensitive paths and credentials.
 func (s directorySession) get(path string, limit int64, dst any) error {
-	r, b, err := boundRequest(s.ctx, s.stream, http.MethodGet, s.api+path, limit)
+	r, b, err := boundRequest(s.ctx, s.stream, s.api+path, limit)
 	if err != nil || r.Close || r.StatusCode != http.StatusOK || json.Unmarshal(b, dst) != nil {
 		return directoryReferencesUnknown()
 	}
@@ -205,7 +205,7 @@ func (s directorySession) volumeSources(dirs []string, name string, required boo
 	if !inventoryVolumeName.MatchString(name) {
 		return directoryReferencesUnknown()
 	}
-	r, b, err := boundRequest(s.ctx, s.stream, http.MethodGet, s.api+"/volumes/"+name, 1<<20)
+	r, b, err := boundRequest(s.ctx, s.stream, s.api+"/volumes/"+name, 1<<20)
 	if err != nil || r.Close {
 		return directoryReferencesUnknown()
 	}

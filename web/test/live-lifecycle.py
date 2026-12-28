@@ -513,7 +513,6 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
         c = ssh[1]
         volume = await reserve_volume("receipt")
         path = await draft("B", "docker-compose", "receipt")
-        inventory = "servers/" + servers["B"]["id"] + "/docker-volumes"
 
         async def fail_commit(operation, event, body=None):
             with closing(sqlite3.connect(root / "data/trust.db")) as db:
@@ -529,8 +528,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
         await logs(path, "smoke-v7")
         assert (await call(path + "/sync"))["deployed_revision"] > 0
         assert (await call(lost, method="GET"))["status"] == "failed"
-        row, = [v for v in await call(inventory + "/refresh") if v["name"] == volume]
-        assert row["managed"] and row["state"] == "in_use" and row["mounts"][0]["current"]
+        await c.run(f"docker volume inspect {volume} >/dev/null", check=True)
         full = {"remove_mode": "full"}
         lost = await fail_commit("remove", "DELETE ON workloads", full)
         await c.run(f"test ! -e {folder}/workloads/{run}receipt && docker volume inspect {volume} >/dev/null", check=True)
@@ -538,12 +536,8 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
         await action(path, "remove", full)
         await call(path, method="GET", want=404)
         assert (await call(lost, method="GET"))["status"] == "failed"
-        row, = [v for v in await call(inventory, method="GET") if v["name"] == volume]
-        assert row["state"] == "unused" and row["last_checked_state"] == "unused"
-        assert row["mounts"] and not any(m["current"] for m in row["mounts"])
-        deleted = await call(inventory + "/" + row["id"], method="DELETE")
-        assert deleted["last_delete_result"] == "deleted"
-        print("Compose publication and removal rollback recovery, unused volume and separate deletion passed", flush=True)
+        await c.run(f"docker volume inspect {volume} >/dev/null", check=True)
+        print("Compose publication and removal rollback recovery, volume preserved", flush=True)
 
     async def working_dirs():
         source = root / "data/artifacts/locations"
@@ -665,12 +659,11 @@ test "$(docker inspect -f '{{{{.Image}}}}' {container})" = {release['service_ima
 docker exec {container} sh -ec 'test "$PWD" = /work && grep -qx source proof && test ! -e secret.tmp && test ! -e .env && test ! -e state && test ! -e runtime-file'""", check=True)
             print("Compose runtime and isolated builds passed", suffix, config, flush=True)
         assert len(paths) == 2
-        volumes = await call("servers/" + servers["B"]["id"] + "/docker-volumes/refresh")
-        current = {"workloads/" + m["workload_id"]: m["project_name"] for v in volumes for m in v["mounts"] if m["current"]}
-        assert paths.items() <= current.items()
+        for project in paths.values():
+            await c.run(f"docker volume inspect {project}_data >/dev/null", check=True)
         for path in paths:
             await action(path, "remove", dict(remove_mode="full"))
-        print("261,269,278,279,281,484,485: same template, independent projects, mount history and image IDs")
+        print("261,269,278,279,281,484,485: same template, independent projects, named volumes and image IDs")
 
 
     async def permissions():

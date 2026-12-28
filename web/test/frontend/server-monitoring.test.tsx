@@ -28,13 +28,14 @@ async function renderMonitoring(latest: () => Promise<Metric | null>, history: (
       case "/servers/edge": return server;
       case "/servers/edge/metrics/latest": return latest();
       case "/servers/edge/metrics": return history(url, options);
-      case "/servers/edge/docker-volumes":
       case "/servers/edge/mapping-targets": return [];
       default: throw new Error(`Unexpected request ${path}`);
     }
   });
   render(<ServersPage selectedId={server.id} api={api} refresh={0} readOnly />);
-  return within(await screen.findByRole("region", { name: "主机监控" }));
+  const panel = await screen.findByRole("region", { name: "主机监控" });
+  expect(screen.queryByRole("region", { name: "Docker 卷清单" })).toBeNull();
+  return within(panel);
 }
 
 it("shows independent loading and empty states, then refreshes both monitoring queries", async () => {

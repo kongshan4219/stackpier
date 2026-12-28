@@ -65,7 +65,7 @@ func walkBoundJSON(ctx context.Context, stream io.ReadWriter, path string, walk 
 	// lift that limit without losing any body bytes already buffered by r.
 	wire := &io.LimitedReader{R: stream, N: 64 << 10}
 	r := bufio.NewReader(wire)
-	res, err := openBoundResponse(ctx, stream, r, http.MethodGet, path)
+	res, err := openBoundResponse(ctx, stream, r, path)
 	if err != nil || res.StatusCode != http.StatusOK || res.Close {
 		return incompleteVolumeInventory()
 	}
