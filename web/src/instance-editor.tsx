@@ -170,7 +170,8 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
   const notice = error ?? servers.error ?? projects.error ?? manifest.error;
   return <Dialog title={item ? "编辑" + kinds[kind] : "新建工作负载"} busy={busy} close={closeEditor}>
     <form id={formId} onSubmit={submit} className="dialog-body instance-form" onChange={event => {
-      const target = event.target as HTMLInputElement | HTMLSelectElement;
+      const target: EventTarget = event.target;
+      if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
       if (!Object.hasOwn(nativeDefaults, target.name)) return;
       setNativeEdits(previous => {
         const next = { ...previous };

@@ -363,6 +363,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   const changedKeys = useMemo(() => base && normalizedDraft ? listChangedKeys(base.settings, normalizedDraft) : [], [base, normalizedDraft]);
   const dirty = changedKeys.length > 0;
   const conflict = !!(server && base && dirty && base.revision !== server.revision);
+  const overlap = server && base ? changedKeys.filter(key => listChangedKeys(base.settings, server.settings).includes(key)) : [];
   // Preserve the exact last accepted server baseline while a draft is dirty.
   useEffect(() => {
     if (!server || submitting || (draft && dirty)) return;
@@ -507,6 +508,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
 
   function reviewLatest() {
     if (!server || !draft || !conflict || submitting) return;
+    if (overlap.length && !window.confirm("以下设置同时被其他会话修改：" + overlap.map(key => fieldNames[key]).join("、") + "。确认保留本地值（包含整组配置）并在再次保存时覆盖远端值？取消可继续核对；放弃更改可采用远端配置。")) return;
     // Rebase only locally changed top-level settings; preserve unrelated external changes.
     const next = { ...toDraft(server.settings), ...Object.fromEntries(changedKeys.map(key => [key, draft[key]])) };
     setDraft(next);
@@ -587,7 +589,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     {conflict && <div className="project-warning" role="alert">
       <strong>外部修订已变化，尚未保存的草稿已保留。</strong>
       <p>请核对最新修订后再保存。相同设置可能已被其他会话修改；按最新修订核对时会保留当前已修改项，并采用其他项的最新值。</p>
-      <p>同时变更的设置：{changedKeys.filter(key => base && listChangedKeys(base.settings, server.settings).includes(key)).map(key => fieldNames[key]).join("、") || "无"}</p>
+      <p>同时变更的设置：{overlap.map(key => fieldNames[key]).join("、") || "无"}</p>
       <p>当前草稿仍为原修订；核对后不会自动保存，需再次点击保存。</p>
       <button type="button" className="button" disabled={submitting} onClick={reviewLatest}>按最新修订核对草稿</button>
     </div>}

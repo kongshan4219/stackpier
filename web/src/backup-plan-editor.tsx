@@ -140,6 +140,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
   const edit = !!plan && !copy;
   const [busy, wait] = useState(false);
   const original = useRef(JSON.stringify(draft));
+  const baseRevision = useRef(plan?.revision);
   const guard = useDraftGuard(JSON.stringify(draft) !== original.current, "备份计划草稿", busy);
   const closeEditor = () => { if (guard.allowDiscard()) close(); };
   const [error, fail] = useState<unknown>();
@@ -165,7 +166,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
     wait(true); fail(undefined);
     try {
       const result = await mutate<Plan>(api, "/backup-plans" + (edit ? "/" + encodeURIComponent(plan.id) : ""),
-        { ...draft, ...(edit && { revision: plan.revision }) }, edit ? "PUT" : "POST");
+        { ...draft, ...(edit && { revision: baseRevision.current }) }, edit ? "PUT" : "POST");
       guard.markSaved();
       saved(result.id);
     } catch (err) { fail(err); }

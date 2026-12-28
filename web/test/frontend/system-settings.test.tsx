@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { render } from "./render-notifications";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { SystemSettingsPage } from "../../src/system-settings";
 import { deferred, mockApi } from "./component-api";
 import { ApiError } from "../../src/api";
@@ -346,4 +346,24 @@ it("保存期间冻结设置输入且失败后保留草稿", async () => {
   pending.resolve(makePayload());
   await waitFor(() => expect(input.disabled).toBe(false));
   expect(input.value).toBe("14");
+});
+it("同一配置项的外部冲突不经明确确认不得采用新修订", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  try {
+    let current = makePayload();
+    const api = mockApi(() => current);
+    const view = render(<SystemSettingsPage api={api} refresh={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "监控探测" }));
+    fireEvent.change(screen.getByLabelText("监控历史保留天数"), { target: { value: "14" } });
+    current = makePayload({ revision: "rev-002", settings: { ...current.settings, monitor_retention_days: 30 } });
+    view.rerender(<SystemSettingsPage api={api} refresh={1} />);
+    await screen.findByText(/外部修订已变化/);
+    fireEvent.click(screen.getByRole("button", { name: "按最新修订核对草稿" }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("监控保留天数"));
+    expect((screen.getByRole("button", { name: "保存设置" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("监控历史保留天数") as HTMLInputElement).value).toBe("14");
+    fireEvent.click(screen.getByRole("button", { name: "放弃更改" }));
+    expect((screen.getByLabelText("监控历史保留天数") as HTMLInputElement).value).toBe("30");
+    expect(screen.queryByRole("button", { name: "保存设置" })).toBeNull();
+  } finally { confirm.mockRestore(); }
 });
