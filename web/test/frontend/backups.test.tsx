@@ -422,7 +422,7 @@ it.each([
   set("服务器", "server"); set("实例标识", "demo"); set("显示名称", "第二实例");
   if (kind === "binary") {
     await screen.findByRole("option", { name: "app" });
-    fireEvent.change(await screen.findByLabelText("执行文件"), { target: { value: "app" } });
+    fireEvent.change(await screen.findByLabelText("程序文件"), { target: { value: "app" } });
   } else if (kind === "docker_compose") {
     await screen.findByRole("option", { name: "compose.yaml" });
     fireEvent.change(await screen.findByLabelText("Compose 文件"), { target: { value: "compose.yaml" } });
