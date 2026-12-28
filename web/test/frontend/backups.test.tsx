@@ -410,6 +410,82 @@ it.each([
   } finally { vi.unstubAllGlobals(); }
 });
 
+it("导入预览后源文件内容变化（同长度）必须重新预览，不能创建会话", async () => {
+  const writes: string[] = [];
+  let content = "data";
+  const file = new File([content], "db.sql");
+  vi.spyOn(file, "slice").mockImplementation((start, end) => new Blob([content.slice(start, end)]));
+  const api = mockApi((path, options) => {
+    if (path === "/project-templates") return [{ template_id: "template", template_name: "服务", latest_version: 7 }];
+    if (path.endsWith("/versions")) return [{ version: 7, state: "complete" }];
+    if (path.endsWith("/preview")) return preview;
+    if (options.method) writes.push(path);
+    return [];
+  });
+  render(<ImportDialog api={api} close={() => {}} done={() => {}} />);
+  await screen.findByRole("option", { name: "服务" });
+  fireEvent.change(screen.getByLabelText("项目模板"), { target: { value: "template" } });
+  await screen.findByRole("option", { name: "7" });
+  fireEvent.change(screen.getByLabelText("选择文件"), { target: { files: [file] } });
+  await click("预览导入");
+  await screen.findByText(/明文保存/);
+  content = "DATA";
+  await click("确认导入");
+  await screen.findByText(/源文件清单或摘要不一致/);
+  expect(writes).toEqual([]);
+});
+
+it("过期导入会话无法继续，不删除暂存或提交", async () => {
+  const writes: string[] = [];
+  const done = vi.fn();
+  const api = mockApi((path, options) => {
+    if (path === "/project-templates") return [];
+    if (path === "/backup-imports/session") return { import_id: "session", status: "uploading",
+      expires_at: "2000-01-01T00:00:00Z", entries: resumeEntries };
+    if (options.method) writes.push(path);
+    return [];
+  });
+  render(<ImportDialog api={api} close={() => {}} done={done} />);
+  fireEvent.change(screen.getByLabelText(/续传会话 ID/), { target: { value: "session" } });
+  fireEvent.change(screen.getByLabelText("选择文件"), { target: { files: [new File(["aa"], "a.txt")] } });
+  await click("继续上传");
+  await screen.findByText(/会话已过期或取消/);
+  expect(writes).toEqual([]);
+  expect(done).not.toHaveBeenCalled();
+  await screen.findByRole("button", { name: "新建会话（保留旧暂存）" });
+});
+
+it("上传中暂停保留旧暂存和已完成文件，不发送 commit", async () => {
+  const writes: string[] = [];
+  const done = vi.fn();
+  vi.stubGlobal("showDirectoryPicker", async () => backupFolder("aa", "bb"));
+  try {
+    const api = mockApi((path, options) => {
+      if (path === "/project-templates") return [];
+      if (path === "/backup-imports/session") return { import_id: "session", status: "uploading",
+        expires_at: "2099-01-01T00:00:00Z", entries: resumeEntries };
+      if (options.method) writes.push(path);
+      if (path.endsWith("/files/2")) return new Promise((_, reject) =>
+        options.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true }));
+      return [];
+    });
+    render(<ImportDialog api={api} close={() => {}} done={done} />);
+    fireEvent.change(screen.getByLabelText(/续传会话 ID/), { target: { value: "session" } });
+    await click("选择目录");
+    const resume = await screen.findByRole("button", { name: "继续上传" });
+    await waitFor(() => expect(resume.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(resume);
+    await screen.findByText(/完整源文件已校验/);
+    await click("确认继续上传");
+    await screen.findByText(/正在上传 1/);
+    await click("暂停上传");
+    await screen.findByText(/已暂停.*已传文件保留/);
+    expect(writes).toEqual(["/backup-imports/session/files/2"]);
+    expect(done).not.toHaveBeenCalled();
+    await screen.findByRole("button", { name: "新建会话（保留旧暂存）" });
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("导入会话创建回执中断，按原键重新打开会话，保留已传条目", async () => {
   const paths: string[] = [];
   const session = { import_id: "session", status: "uploading", entries: [{ path: "db.sql", received: true }] };
