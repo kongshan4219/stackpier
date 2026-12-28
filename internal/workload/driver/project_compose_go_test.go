@@ -67,6 +67,8 @@ type composeTestHost struct {
 	actionExit   int
 	actionStderr string
 	onDocker     func(args []string) (remote.CommandResult, bool)
+	removalProbe func(script string) (remote.CommandResult, bool)
+	mountinfo    string
 }
 
 func newComposeTestHost() *composeTestHost {
@@ -86,6 +88,7 @@ func newComposeTestHost() *composeTestHost {
 		uidOut:     "0\n",
 		composeVer: "2.29.1\n",
 		psOutput:   "[]\n",
+		mountinfo:  "1 1 0:1 / / rw - ext4 /dev/root rw\n",
 	}
 }
 
@@ -120,6 +123,23 @@ func (h *composeTestHost) Exec(_ context.Context, _ remote.Target, cmd string) (
 	h.cmds = append(h.cmds, cmd)
 	script := strings.TrimSpace(testExtractScript(cmd))
 
+	if h.removalProbe != nil {
+		if result, ok := h.removalProbe(script); ok {
+			return result, nil
+		}
+	}
+	if script == "cat /proc/self/mountinfo" {
+		return remote.CommandResult{Stdout: h.mountinfo}, nil
+	}
+	if script == removalLocalContext {
+		return remote.CommandResult{Stdout: "unix:///var/run/docker.sock\n"}, nil
+	}
+	if script == removalEngineID {
+		return remote.CommandResult{Stdout: `"fixture"` + "\n"}, nil
+	}
+	if strings.HasPrefix(script, removalContainers) || strings.HasPrefix(script, "docker network ls --quiet --filter ") || script == removalVolumes {
+		return remote.CommandResult{}, nil
+	}
 	if script == "id -u" {
 		return remote.CommandResult{Stdout: h.uidOut, Stderr: h.uidErr, ExitCode: h.uidExit}, nil
 	}
@@ -294,7 +314,7 @@ func (h *composeTestHost) Exec(_ context.Context, _ remote.Target, cmd string) (
 		delete(h.dirs, p)
 		return remote.CommandResult{}, nil
 	}
-	if strings.HasPrefix(script, "rm -rf -- ") {
+	if strings.HasPrefix(script, "rm -rf -- ") || strings.HasPrefix(script, "rm -rf --one-file-system -- ") {
 		args := testUnquoteArgs(script)
 		p := path.Clean(args[0])
 		prefix := p + "/"
@@ -560,7 +580,7 @@ func TestComposeGoLifecycleAndNoOverlay(t *testing.T) {
 		t.Fatal("keep_data deleted independent runtime data")
 	}
 
-	// 9. Remove full: passes -v and deletes workload dir.
+	// 9. Remove full: preserves all Docker volumes, deletes workload dir.
 	host.dockerCmds = nil
 	gone, err := drv.Project(ctx, ref, ProjectCommand{
 		Op:       "remove",
@@ -574,14 +594,17 @@ func TestComposeGoLifecycleAndNoOverlay(t *testing.T) {
 	if gone.Exists {
 		t.Fatal("full remove must delete workload dir")
 	}
-	var sawDownV bool
+	var sawDown bool
 	for _, args := range host.dockerCmds {
-		if hasArg(args, "down") && hasArg(args, "-v") {
-			sawDownV = true
+		if hasArg(args, "down") {
+			if hasArg(args, "-v") || hasArg(args, "--volumes") {
+				t.Fatalf("full remove must preserve Docker volumes: %v", args)
+			}
+			sawDown = true
 		}
 	}
-	if !sawDownV {
-		t.Fatalf("full remove must pass -v: %v", host.dockerCmds)
+	if !sawDown {
+		t.Fatalf("full remove must call down: %v", host.dockerCmds)
 	}
 	if len(host.files) > 2 {
 		for p := range host.files {
@@ -941,4 +964,105 @@ func TestComposeGoInspectBackupScriptEntries(t *testing.T) {
 		t.Fatalf("expected empty entries for missing backup.sh, got %+v", site.Entries)
 	}
 	host.files[backupPath] = origBackup
+}
+
+func TestComposeGoFullRemovalRefusesMountedOrReferencedDirectory(t *testing.T) {
+	root := "/opt/stackpier/workloads/demo"
+	for _, tc := range []struct {
+		name, table, reason string
+		probe               func(string) (remote.CommandResult, bool)
+	}{
+		{name: "root mount", table: "2 1 0:1 /external " + root + " rw - ext4 /dev/root rw\n", reason: "mount_boundary"},
+		{name: "nested bind", table: "2 1 0:1 /external " + root + "/data rw - ext4 /dev/root rw\n", reason: "mount_boundary"},
+		{name: "malformed mount table", table: "malformed\n", reason: "mount_check_failed"},
+		{name: "container bind", reason: "directory_referenced", probe: func(cmd string) (remote.CommandResult, bool) {
+			if cmd == "docker container ls --all --quiet --no-trunc" {
+				return remote.CommandResult{Stdout: strings.Repeat("a", 64) + "\n"}, true
+			}
+			if strings.HasPrefix(cmd, "docker container inspect --format ") {
+				return remote.CommandResult{Stdout: `[{"Type":"bind","Source":"` + root + `/data"}]` + "\n"}, true
+			}
+			return remote.CommandResult{}, false
+		}},
+		{name: "volume device", reason: "directory_referenced", probe: func(cmd string) (remote.CommandResult, bool) {
+			if cmd == "docker volume ls --quiet --filter driver=local" {
+				return remote.CommandResult{Stdout: "shared\n"}, true
+			}
+			if strings.HasPrefix(cmd, "docker volume inspect --format ") {
+				return remote.CommandResult{Stdout: `{"Name":"shared","Driver":"local","Mountpoint":"/var/lib/docker/volumes/shared/_data","Options":{"device":"` + root + `/data","o":"bind","type":"none"}}` + "\n"}, true
+			}
+			return remote.CommandResult{}, false
+		}},
+		{name: "inventory refused", reason: "directory_references_unconfirmed", probe: func(cmd string) (remote.CommandResult, bool) {
+			if cmd == "docker container ls --all --quiet --no-trunc" {
+				return remote.CommandResult{ExitCode: 1}, true
+			}
+			return remote.CommandResult{}, false
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drv, h, ref, id := composeTestFixture()
+			h.ensureParents(root + "/state")
+			b, _ := json.Marshal(id)
+			h.files[root+"/state/identity.json"] = b
+			h.ensureParents(root + "/data")
+			h.files[root+"/data/business"] = []byte("protected")
+			h.mountinfo += tc.table
+			h.removalProbe = tc.probe
+			site, err := drv.Project(t.Context(), ref, ProjectCommand{Op: "remove", Mode: "full", Identity: id, Compose: &ComposeCommand{File: "compose.yaml"}})
+			if err == nil || site.Error != tc.reason {
+				t.Fatalf("expected %s, got %+v %v", tc.reason, site, err)
+			}
+			if string(h.files[root+"/data/business"]) != "protected" {
+				t.Fatal("business data was removed")
+			}
+			for _, cmd := range h.cmds {
+				if strings.Contains(testExtractScript(cmd), "rm -rf") {
+					t.Fatal("destructive command issued despite refusal")
+				}
+			}
+		})
+	}
+}
+
+func TestComposeGoRemoveRefusesAutoRemoveAndLateMount(t *testing.T) {
+	for _, mode := range []string{"keep_data", "full"} {
+		t.Run(mode+"/auto_remove", func(t *testing.T) {
+			drv, h, ref, id := composeTestFixture()
+			root := ref.WorkloadDir
+			h.ensureParents(root + "/state")
+			b, _ := json.Marshal(id)
+			h.files[root+"/state/identity.json"] = b
+			h.removalProbe = func(cmd string) (remote.CommandResult, bool) {
+				if strings.HasPrefix(cmd, removalContainers+" --filter ") {
+					return remote.CommandResult{Stdout: strings.Repeat("b", 64) + "\n"}, true
+				}
+				if strings.Contains(cmd, ".HostConfig.AutoRemove") {
+					return remote.CommandResult{Stdout: "true\n"}, true
+				}
+				return remote.CommandResult{}, false
+			}
+			site, err := drv.Project(t.Context(), ref, ProjectCommand{Op: "remove", Mode: mode, Identity: id})
+			if err == nil || site.Error != "auto_remove_volume_risk" || len(h.dockerCmds) != 0 {
+				t.Fatalf("auto-remove not blocked before down: %+v %v %v", site, err, h.dockerCmds)
+			}
+		})
+	}
+	t.Run("mount appears after down", func(t *testing.T) {
+		drv, h, ref, id := composeTestFixture()
+		root := ref.WorkloadDir
+		h.ensureParents(root + "/state")
+		b, _ := json.Marshal(id)
+		h.files[root+"/state/identity.json"] = b
+		h.onDocker = func(args []string) (remote.CommandResult, bool) {
+			if hasArg(args, "down") {
+				h.mountinfo += "2 1 0:1 /outside " + root + "/child rw - ext4 /dev/root rw\n"
+			}
+			return remote.CommandResult{}, false
+		}
+		site, err := drv.Project(t.Context(), ref, ProjectCommand{Op: "remove", Mode: "full", Identity: id})
+		if err == nil || site.Error != "mount_boundary" || h.files[root+"/state/identity.json"] == nil {
+			t.Fatalf("late mount not blocked: %+v %v", site, err)
+		}
+	})
 }

@@ -146,12 +146,22 @@ func TestBackupOptionsReflectTemplateApprovalAndLimits(t *testing.T) {
 
 type composeBackupHost struct {
 	binaryHost
-	mu      sync.Mutex
-	running bool
+	mu           sync.Mutex
+	running      bool
+	downs        [][]string
+	removalFault bool
 }
 
 func (h *composeBackupHost) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 	script := strings.TrimSpace(extractShellScript(cmd))
+	if script == "docker container ls --all --quiet --no-trunc" {
+		h.mu.Lock()
+		fault := h.removalFault
+		h.mu.Unlock()
+		if fault {
+			return remote.CommandResult{Stderr: "incomplete inventory"}, nil
+		}
+	}
 	if script == "docker compose version --short" {
 		return remote.CommandResult{Stdout: "2.29.0\n"}, nil
 	}
@@ -164,6 +174,13 @@ func (h *composeBackupHost) Exec(ctx context.Context, target remote.Target, cmd 
 				}
 			}
 			return false
+		}
+		if has("down") {
+			h.mu.Lock()
+			h.running = false
+			h.downs = append(h.downs, args)
+			h.mu.Unlock()
+			return remote.CommandResult{}, nil
 		}
 		if has("up") {
 			h.mu.Lock()

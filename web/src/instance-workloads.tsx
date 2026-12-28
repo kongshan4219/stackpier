@@ -516,7 +516,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
           })}>确认删除</button></footer></Dialog>}
       {dialog === "remove" && <Dialog trigger={moreTrigger} title={"卸载 " + w.name} busy={busy} close={close}>
         <div className="dialog-body">
-          {compose && <p>两种卸载方式均保留 Docker 卷、外部挂载来源和镜像。</p>}
+          {compose && <p>两种卸载方式均保留 Docker 卷、外部挂载来源和镜像。完全卸载仍会删除实例目录内普通运行数据；发现挂载或其他容器引用时停止清理。</p>}
           {!w.uninstalled && <p>保留运行数据卸载会移除服务和模板文件，保留独立运行数据、配置和模板关联，之后可重新部署。</p>}
           <p className="project-warning">完全卸载会删除实例目录内的运行数据和工作负载记录，无法撤销。</p>
           <BackupConsequences impact={impact} />
