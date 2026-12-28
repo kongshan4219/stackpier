@@ -147,3 +147,82 @@
   .instance-panel .resources-toolbar { flex-wrap: wrap; }
   .project-dialog .dialog-actions { flex-wrap: wrap; }
 }
+
+/* Workload detail: independent heading, operation focus and compact context. */
+.workload-detail { gap: var(--gutter); container-type: inline-size; }
+.workload-back { display: inline-flex; align-items: center; gap: 6px; justify-self: start; font-size: 13px; }
+.workload-heading, .workload-heading-actions, .workload-identity > div {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.workload-heading { justify-content: space-between; align-items: flex-start; }
+.workload-identity { flex: 1 1 250px; min-width: 0; }
+.workload-identity h2 { font-size: 21px; line-height: 1.35; letter-spacing: -.02em; }
+.workload-identity p { margin: 5px 0 0; font-size: 13px; }
+.workload-heading-actions { justify-content: flex-end; gap: 8px; }
+.workload-more { position: relative; }
+.workload-menu { position: absolute; inset-inline-end: 0; z-index: 3; top: calc(100% + 6px);
+  min-width: 154px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 4px; box-shadow: 0 6px 20px #0002; }
+.workload-menu button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: start;
+  padding: 10px 12px; border: none; background: transparent; border-radius: var(--control-radius); }
+.workload-menu button:not(:disabled):hover, .workload-menu button:focus-visible { background: var(--surface-hover); }
+.workload-menu .workload-remove { color: var(--red); }
+.workload-menu button + .workload-remove { border-top: 1px solid var(--border); border-radius: 0 0 var(--control-radius) var(--control-radius); }
+.workload-tabs { display: flex; align-items: stretch; gap: 16px; border-bottom: 1px solid var(--border);
+  overflow-x: auto; min-width: 0; }
+.workload-tabs > button { flex: none; color: var(--muted); padding: 10px 3px 12px; border: 0;
+  border-bottom: 2px solid transparent; background: transparent; white-space: nowrap; }
+.workload-tabs > button[aria-selected=true] { color: var(--accent-text); border-bottom-color: var(--accent); font-weight: 600; }
+.workload-tabs > button:focus-visible { outline-offset: -3px; }
+.workload-detail [role=tabpanel] { min-width: 0; }
+.workload-overview { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: var(--gutter); align-items: start; }
+.workload-main-column, .workload-side-column { display: grid; gap: var(--gutter); min-width: 0; }
+.workload-card { padding: 18px; display: grid; gap: 14px; min-width: 0; }
+.workload-card > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.workload-card > header h2 { font-size: 16px; }
+.workload-card p { margin: 0; font-size: 13px; }
+.workload-card > .button { justify-self: start; }
+.workload-runtime { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.workload-runtime dt, .workload-facts dt { color: var(--muted); font-size: 12px; }
+.workload-runtime dd, .workload-facts dd { margin: 0; min-width: 0; }
+.workload-runtime dd { margin-top: 7px; }
+.workload-runtime-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 12px; border-top: 1px solid var(--border); }
+.workload-runtime-actions p { width: 100%; }
+.workload-facts { display: grid; margin: 0; gap: 0; }
+.workload-facts > div { display: grid; grid-template-columns: minmax(78px, 32%) minmax(0, 1fr); gap: 12px;
+  padding: 10px 0; border-bottom: 1px solid var(--border); align-items: baseline; }
+.workload-facts > div:last-child { border-bottom: 0; padding-bottom: 0; }
+.workload-facts > div:first-child { padding-top: 0; }
+.workload-facts code { font-size: 12px; overflow-wrap: anywhere; }
+.workload-facts [data-different=true] code { color: var(--amber); }
+.workload-server-id { display: block; margin-top: 4px; }
+.workload-version-ok, .workload-version-warning { display: flex; align-items: flex-start; gap: 7px; padding: 10px;
+  border-radius: var(--control-radius); background: var(--green-soft); color: var(--green); }
+.workload-version-warning { color: var(--amber); background: var(--amber-soft); }
+.workload-version-warning svg, .workload-version-ok svg { flex: none; }
+.workload-versions-card > .badge { justify-self: start; }
+.workload-card .compose-services { border-radius: var(--control-radius); }
+.workload-card .compose-services th[scope=row] { white-space: normal; text-align: start; min-width: 115px; }
+.workload-card .compose-services th[scope=row] code { display: block; color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+.workload-card .compose-services th, .workload-card .compose-services td { padding: 10px; }
+.workload-log-content { display: grid; gap: 12px; min-width: 0; }
+.workload-log-content .resources-actions { align-items: end; }
+.workload-log-content .resources-output { max-height: 450px; min-width: 0; overflow: auto; overflow-wrap: normal; }
+@container (max-width: 740px) {
+  .workload-overview { grid-template-columns: minmax(0, 1fr); }
+  .workload-main-column, .workload-side-column { display: contents; }
+  .workload-runtime-card { order: 0; }
+  .workload-versions-card { order: 1; }
+  .workload-services-card { order: 2; }
+  .workload-logs-card { order: 3; }
+  .workload-info-card { order: 4; }
+  .workload-heading-actions { justify-content: flex-start; }
+  .workload-card { padding: 14px; }
+}
+@container (max-width: 410px) {
+  .workload-runtime { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workload-runtime > div:last-child { grid-column: 1 / -1; }
+  .workload-tabs { gap: 12px; }
+  .workload-heading-actions .button { padding-inline: 8px; }
+}
+.workload-recent-log { max-height: 200px; min-width: 0; overflow: auto; overflow-wrap: normal; }

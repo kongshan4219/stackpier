@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
 import { ProjectEditor, kinds } from "./instance-editor";
 import type { ProjectWorkload } from "./instance-editor";
 import { Dialog } from "./projects";
-import { BackupConsequences, BackupDialog, type BackupImpact } from "./backup-workload";
+import { BackupConsequences, BackupDialog, WorkloadRecords, type BackupImpact } from "./backup-workload";
 import { RestoreStatus } from "./backup-restore";
 import { Scope, backupRoute, describe } from "./backup-common";
 import { AssignmentDialog, type Assignment } from "./backup-plan-editor";
 import { useQuery } from "./query";
-import type { Task } from "./types";
+import { ResourceTable, useResource } from "./resources";
+import type { Server, Task } from "./types";
 import { TimerShutdown, actionLabels, Badge, Empty, ErrorNotice, FilterToggle, formatDate, Icon, SearchField } from "./ui";
 import "./instance-workloads.css";
 
@@ -165,19 +166,151 @@ function WorkloadRow({ item }: { item: ProjectWorkload }) {
 }
 
 const health = { starting: "检查中", healthy: "健康", unhealthy: "不健康", none: "未配置" };
+const containerStates: Record<string, string> = {
+  running: "运行中", exited: "已退出", created: "已创建", restarting: "重启中",
+  paused: "已暂停", dead: "异常退出", removing: "删除中", stopped: "已停止",
+};
 function ComposeServices({ item }: { item: ProjectWorkload }) {
   const services = item.compose_services;
-  if (!services || item.observed_state === "server_offline") return <p className="muted">暂无有效的容器观测</p>;
+  if (!services || item.observed_state === "server_offline" || item.observed_state === "unknown")
+    return <p className="muted">暂无有效的容器观测</p>;
   if (!services.length) return <p className="muted">当前项目没有服务</p>;
   return <div className="compose-services">
     <table aria-label="服务与容器">
-      <thead><tr>{["服务", "容器", "状态", "健康检查", "退出码"].map(name => <th key={name}>{name}</th>)}</tr></thead>
+      <thead><tr>{["服务 / 容器", "状态", "健康检查", "退出码"].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
       <tbody>{services.map(group => group.containers.length ? group.containers.map(c =>
-        <tr key={c.name}><th scope="row">{group.service}</th><td><code>{c.name}</code></td>
-          <td>{c.completed ? "已完成" : c.state}</td><td>{c.health ? health[c.health] : "未知"}</td><td>{c.exit_code ?? "—"}</td></tr>)
-        : <tr key={group.service}><th scope="row">{group.service}</th><td colSpan={4}>暂无容器</td></tr>)}</tbody>
+        <tr key={c.name}><th scope="row">{group.service}<code>{c.name}</code></th>
+          <td><Badge value={c.completed ? "succeeded" : c.state === "dead" ? "failed" : c.state} label={c.completed ? "已完成" : containerStates[c.state] ?? c.state} /></td>
+          <td>{c.health ? health[c.health] : "未知"}</td><td>{c.exit_code ?? "—"}</td></tr>)
+        : <tr key={group.service}><th scope="row">{group.service}</th><td colSpan={3}>暂无容器</td></tr>)}</tbody>
     </table>
   </div>;
+}
+
+function DeploymentVersions({ item }: { item: ProjectWorkload }) {
+  const { latest_version: latest, synced_version: synced, deployed_version: deployed } = item;
+  const syncDiff = latest != null && synced != null && latest !== synced;
+  const deployDiff = synced != null && deployed != null && synced !== deployed;
+  const unknown = latest == null || synced == null || deployed == null;
+  return <>
+    {syncDiff && <p className="workload-version-warning"><Icon name="circle-alert" size={16} />最新登记的版本与完整同步的版本不同。</p>}
+    {deployDiff && <p className="workload-version-warning"><Icon name="circle-alert" size={16} />完整同步的版本与上次成功部署的版本不同。</p>}
+    {unknown && <p className="muted">部分版本未知，无法确认全部版本一致。</p>}
+    {!unknown && !syncDiff && !deployDiff && <p className="workload-version-ok"><Icon name="circle-check" size={16} />登记、同步与部署版本一致</p>}
+    <dl className="workload-facts">
+      <div><dt>最新登记</dt><dd><code>{latest ?? "未知"}</code></dd></div>
+      <div><dt>完整同步</dt><dd data-different={syncDiff}><code>{synced ?? "未知"}</code></dd></div>
+      <div><dt>成功部署</dt><dd data-different={deployDiff}><code>{deployed ?? "未知"}</code></dd></div>
+      <div><dt>配置修订</dt><dd>{item.config_revision ?? "未知"}</dd></div>
+      <div><dt>已发布修订</dt><dd>{item.deployed_revision || "—"}</dd></div>
+    </dl>
+    {item.has_pending_changes && <Badge value="pending" label="配置待部署" />}
+  </>;
+}
+
+function DetailCard({ title, className = "", action, children }: { title: string; className?: string; action?: ReactNode; children: ReactNode }) {
+  return <section className={"panel workload-card " + className}>
+    <header><h2>{title}</h2>{action}</header>
+    {children}
+  </section>;
+}
+
+function WorkloadMenu({ live, disabled, remote, onBackup, onRemove, trigger }: {
+  live: boolean; disabled?: boolean; remote: boolean; onBackup: () => void; onRemove: () => void;
+  trigger: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const [opened, setOpened] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const items = () => Array.from(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+  useEffect(() => {
+    if (!opened) return;
+    (items()[0] ?? menu.current)?.focus();
+    const dismiss = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpened(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [opened]);
+  function choose(action: () => void) {
+    setOpened(false); trigger.current?.focus(); action();
+  }
+  return <div ref={root} className="workload-more" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpened(false);
+  }}>
+    <button ref={trigger} type="button" className="button" aria-label="更多操作" aria-haspopup="menu"
+      aria-expanded={opened} aria-controls={opened ? menuId : undefined} onClick={() => setOpened(!opened)}
+      onKeyDown={event => { if (event.key === "ArrowDown") { event.preventDefault(); setOpened(true); } }}>
+      <Icon name="ellipsis" size={18} />
+    </button>
+    {opened && <div id={menuId} ref={menu} role="menu" tabIndex={-1} aria-label="更多操作" className="workload-menu"
+      onKeyDown={event => {
+        if (event.key === "Escape") { event.preventDefault(); setOpened(false); trigger.current?.focus(); return; }
+        const all = items(), index = all.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "ArrowDown" ? (index + 1) % all.length : event.key === "ArrowUp" ? (index - 1 + all.length) % all.length
+          : event.key === "Home" ? 0 : event.key === "End" ? all.length - 1 : -1;
+        if (next >= 0) { event.preventDefault(); all[next]?.focus(); }
+      }}>
+      {live && <button role="menuitem" type="button" disabled={disabled} onClick={() => choose(onBackup)}><Icon name="database" size={15} />备份</button>}
+      <button role="menuitem" type="button" disabled={disabled} className="workload-remove" onClick={() => choose(onRemove)}>
+        <Icon name="trash" size={15} />{remote ? "卸载" : "删除草稿"}
+      </button>
+    </div>}
+  </div>;
+}
+
+function LogsPanel({ api, path, item }: { api: Api; path: string; item: ProjectWorkload }) {
+  const [service, setService] = useState("");
+  const query = useResource<{ content: string }>(api, path + "/logs" + (service ? "?service=" + encodeURIComponent(service) : ""), 0);
+  return <div className="workload-log-content">
+    <div className="resources-actions">
+      {item.type === "docker_compose" && <label className="field">筛选服务<select value={service}
+        onChange={event => setService(event.target.value)}>
+        <option value="">全部服务</option>{item.compose_services?.map(s => <option key={s.service}>{s.service}</option>)}
+      </select></label>}
+      <button className="button" onClick={query.reload} disabled={query.pending}><Icon name="refresh" size={15} />{query.error ? "重新读取" : "刷新日志"}</button>
+    </div>
+    <ErrorNotice error={query.error?.cause} />
+    {query.pending && <p role="status">正在读取日志…</p>}
+    {!query.pending && !query.error && <pre className="resources-output mono">{query.result?.data?.content || "暂无日志"}</pre>}
+  </div>;
+}
+
+function RecentLogs({ api, path, openLogs }: { api: Api; path: string; openLogs: () => void }) {
+  const [loaded, setLoaded] = useState(false);
+  return <DetailCard title="近期日志" className="workload-logs-card" action={<button className="button" onClick={openLogs}>
+    查看全部<Icon name="arrow-right" size={15} /></button>}>
+    {loaded ? <RecentLogContent api={api} path={path} /> : <>
+      <p className="muted">按需读取最近 20 行目标机日志。</p>
+      <button className="button" onClick={() => setLoaded(true)}>读取近期日志</button>
+    </>}
+  </DetailCard>;
+}
+
+function RecentLogContent({ api, path }: { api: Api; path: string }) {
+  const query = useResource<{ content: string }>(api, path + "/logs?lines=20", 0);
+  return <>
+    <ErrorNotice error={query.error?.cause} />
+    {query.pending && <p role="status">正在读取近期日志…</p>}
+    {!query.pending && !query.error && <pre className="resources-output workload-recent-log mono">{query.result?.data?.content || "暂无日志"}</pre>}
+    <button className="button" disabled={query.pending} onClick={query.reload}>{query.error ? "重新读取" : "刷新近期日志"}</button>
+  </>;
+}
+
+function DeploymentHistory({ api, id, refresh }: { api: Api; id: string; refresh: number }) {
+  const query = useResource<Task[]>(api, "/tasks?workload_id=" + encodeURIComponent(id) + "&limit=20&offset=0", refresh);
+  const tasks = query.result?.data.filter(t => t.action === "deploy") ?? [];
+  return <DetailCard title="部署记录" action={<button className="button" disabled={query.pending} onClick={query.reload}>
+    <Icon name="refresh" size={15} />{query.error ? "重新读取" : "刷新记录"}</button>}>
+    <p className="muted">最近 20 项工作负载任务中的部署记录。<a href="#/tasks">查看全部任务</a></p>
+    <ErrorNotice error={query.error?.cause} />
+    {query.pending && <p role="status">正在读取部署记录…</p>}
+    {!query.pending && !query.error && (tasks.length ? <ResourceTable label="部署记录" columns={["任务", "目标版本", "状态", "创建时间"]}>
+      {tasks.map(t => <tr key={t.id}><td><a href={"#/tasks/" + encodeURIComponent(t.id)}>查看部署任务</a></td>
+        <td><code>{t.target_version ?? "未知"}</code></td><td><Badge value={t.status} /></td><td>{formatDate(t.created_at)}</td></tr>)}
+    </ResourceTable> : <Empty title="最近任务暂无部署记录" />)}
+  </DetailCard>;
 }
 
 function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
@@ -186,14 +319,21 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   const query = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<ProjectWorkload>(path, { signal })).data, [api, path]), refresh + "/" + revision);
   const w = query.data;
+  const serverId = w?.server_id;
+  const servers = useQuery(useCallback(async (signal: AbortSignal) =>
+    serverId ? (await api<Server[]>("/servers", { signal })).data : [], [api, serverId]), refresh);
+  const server = Array.isArray(servers.data) ? servers.data.find(s => s.id === serverId) : undefined;
   const deployTrigger = useRef<HTMLButtonElement>(null);
   const logsTrigger = useRef<HTMLButtonElement>(null);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const [tab, selectTab] = useState("overview");
+  const tabId = useId();
+  const tabsRef = useRef<HTMLDivElement>(null);
   const [dialog, open] = useState("");
   const [assignment, assign] = useState<Assignment>();
   const [plan, review] = useState<Preview>();
   const [impact, setImpact] = useState<BackupImpact>();
   const [removeToken, setRemoveToken] = useState<string>();
-  const [logs, setLogs] = useState("");
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const [receipt, track] = useState<{ id: string; full: boolean }>();
@@ -245,71 +385,48 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   }
   const close = () => open("");
   const compose = w?.type === "docker_compose";
-  const [filter, setFilter] = useState("");
-  function readLogs(service: string) {
-    void perform(async () => {
-      const suffix = service ? "?service=" + encodeURIComponent(service) : "";
-      const { data } = await api<{ content: string }>(path + "/logs" + suffix);
-      setLogs(data.content); setFilter(service); open("logs");
-    });
-  }
   const timer = w?.type === "systemd_timer";
   const actionName = (name: string) => timer && name === "start" ? "启用计划" : timer && name === "stop" ? "停用计划" : actionLabels[name];
   const control = (name: string) => <button key={name} className="button" disabled={disabled || (name !== "stop" && !!w?.start_block_reason)}
     onClick={() => action(name)}><Icon name={name === "stop" ? "pause" : name === "restart" ? "refresh" : "play"} size={14} />{actionName(name)}</button>;
 
-  return <section className="panel resources-panel instance-panel">
-    <header className="resources-toolbar"><h2>{w?.name ?? "工作负载详情"}</h2>
-      {w && !readOnly && <a className="button" href={`#/servers/${encodeURIComponent(w.server_id)}/files/${encodeURIComponent(id)}`}>打开目录</a>}
-      <a className="button" href="#/workloads"><Icon name="arrow-left" size={16} />返回列表</a></header>
-    <ErrorNotice error={error ?? query.error} />
-    {w && <>
-      <div className="instance-meta"><Badge value={w.observed_state} label={label(w)} />
-        <span>{kinds[w.type]} · {w.slug}</span>
-        <a className="resources-link" href={"#/project-templates/" + encodeURIComponent(w.template_id ?? w.template_name)}><Icon name="package" size={15} />{w.template_name}</a>
-        <a className="resources-link" href={"#/servers/" + encodeURIComponent(w.server_id)}><Icon name="server" size={15} />{w.server_id}</a>
+  const tabs = [["overview", "概览"], ...(compose && live ? [["services", "服务与容器"]] : []),
+    ["deployments", "部署记录"], ...(live ? [["logs", "日志"]] : []), ...(w?.remote_touched ? [["backups", "备份"]] : [])];
+  const currentTab = tabs.some(([key]) => key === tab) ? tab : "overview";
+  const remove = () => void perform(async () => {
+    if (!w?.remote_touched) return open("delete");
+    const { data } = await api<{ backup_impact: BackupImpact; confirm_token?: string }>(path + "/remove-preview", { method: "POST" });
+    setRemoveToken(data.confirm_token); setImpact(data.backup_impact); open("remove");
+  });
+  const servicePanel = w && compose && live ? <DetailCard title="服务与容器" className="workload-services-card">
+    <ComposeServices item={w} />
+  </DetailCard> : null;
+  return <section className="collection instance-panel workload-detail">
+    <a className="workload-back resources-link" href="#/workloads"><Icon name="arrow-left" size={16} />返回列表</a>
+    <header className="workload-heading">
+      <div className="workload-identity">
+        <div><h2>{w?.name ?? "工作负载详情"}</h2>{w && <Badge value={w.observed_state} label={label(w)} />}</div>
+        {w && <p className="muted">{kinds[w.type]} · <code>{w.slug}</code></p>}
       </div>
-      <Versions item={w} />
-      <dl className="instance-summary">
-        <div><dt>配置修订</dt><dd>{w.config_revision} · 已发布 {w.deployed_revision || "—"} {w.has_pending_changes && <Badge value="pending" label="配置待部署" />}</dd></div>
-        <div><dt>期望状态</dt><dd>{timer ? w.desired_state === "enabled" ? "启用计划" : "停用计划" : w.desired_state === "running" ? "运行" : "停止"}</dd></div>
-        <div><dt>最近观测</dt><dd>{formatDate(w.last_synced_at)}</dd></div>
-        {compose ? <div><dt>Compose 文件</dt><dd><code>{w.spec_json.compose_file}</code> · 操作应用于整个项目</dd></div> : <>
-          <div><dt>{w.type === "binary" ? "程序" : "命令"}</dt><dd><code>{w.spec_json.executable ?? w.spec_json.exec_start}</code></dd></div>
-          <div><dt>工作目录</dt><dd><code>{w.spec_json.working_dir}</code></dd></div>
-        </>}
-        {timer && <div><dt>{w.spec_json.schedule_type === "cron" ? "Cron" : "OnCalendar"}</dt>
-          <dd><code>{w.spec_json.schedule}</code> · {w.spec_json.persistent ? "错过后补跑" : "不补跑"}</dd></div>}
-        {w.description && <div className="description"><dt>备注</dt><dd>{w.description}</dd></div>}
-      </dl>
+      {w && <div className="workload-heading-actions">
+        {live && <button ref={logsTrigger} className="button" disabled={busy} onClick={() => open("logs")}><Icon name="terminal" size={16} />查看日志</button>}
+        <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
+        <button ref={deployTrigger} className="button primary" disabled={disabled || w.initial_backup?.phase === "abandoned"} onClick={() => void perform(async () => {
+          review((await api<Preview>(path + "/deploy-preview", { method: "POST" })).data); open("preview");
+        })}><Icon name="upload-cloud" size={16} />预览部署</button>
+        <WorkloadMenu live={!!live} remote={!!w.remote_touched} disabled={disabled} trigger={moreTrigger}
+          onBackup={() => open("backup")} onRemove={remove} />
+      </div>}
+    </header>
+    <ErrorNotice error={error ?? query.error} />
+    {query.loading && !w && <p role="status">正在读取工作负载…</p>}
+    {w && <>
       {validated && <p role="status">已按版本 {validated} 校验并保存。</p>}
-      {compose && live && <ComposeServices item={w} />}
       {w.initial_backup && <RestoreStatus api={api} refresh={refresh + revision} selectedId={id} readOnly={disabled} />}
       {w.start_block_reason && <p className="project-warning" role="alert">
         {w.start_block_reason === "sync_incomplete" ? "同步未完成" : "无法核实已发布配置"}
         {w.sync_target_version && " · 目标版本 " + w.sync_target_version}，请重新部署后再{timer ? "启用计划或立即触发" : "启动或重启"}。
       </p>}
-      <div className="resources-actions instance-controls">
-        <button ref={deployTrigger} className="button primary" disabled={disabled || w.initial_backup?.phase === "abandoned"} onClick={() => void perform(async () => {
-          review((await api<Preview>(path + "/deploy-preview", { method: "POST" })).data); open("preview");
-        })}><Icon name="upload-cloud" size={16} />预览部署</button>
-        <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
-        {live && <>
-          <button className="button" disabled={disabled} onClick={() => open("backup")}>备份</button>
-          {["start", "stop", timer ? "trigger" : "restart"].map(control)}
-          <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => void perform(async () => {
-            query.replace((await api<ProjectWorkload>(path + "/sync", { method: "POST" })).data);
-          })}>刷新状态</button>
-          <button ref={logsTrigger} className="button" disabled={busy} onClick={() => readLogs("")}><Icon name="terminal" size={16} />查看日志</button>
-        </>}
-        <button className="button danger" disabled={disabled} onClick={() => void perform(async () => {
-          if (!w.remote_touched) return open("delete");
-          const { data } = await api<{ backup_impact: BackupImpact; confirm_token?: string }>(path + "/remove-preview", { method: "POST" });
-          setRemoveToken(data.confirm_token);
-          setImpact(data.backup_impact); open("remove");
-        })}>
-          {w.remote_touched ? "卸载" : "删除草稿"}</button>
-      </div>
       {busy && <p role="status">正在核对目标状态…</p>}
       {(receipt || task) && <div className="project-progress" role="status">
         <a className="resources-link" href={"#/tasks/" + (receipt?.id ?? task?.id)}>
@@ -319,6 +436,64 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
         {task?.error_message && <p>{task.error_message} {task.error_details?.version} {task.error_details?.service} {task.error_details?.path}</p>}
         {task?.error_details?.reason === "preview_stale" && <p>目标范围已变化，请重新预览部署。</p>}
       </div>}
+      <div ref={tabsRef} className="workload-tabs" role="tablist" aria-label="工作负载详情">
+        {tabs.map(([key, name], index) => <button type="button" key={key} role="tab" id={tabId + "-" + key}
+          aria-selected={currentTab === key} aria-controls={tabId + "-panel"} tabIndex={currentTab === key ? 0 : -1}
+          onClick={() => selectTab(key)} onKeyDown={event => {
+            const target = event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index - 1 + tabs.length) % tabs.length
+              : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
+            if (target < 0) return;
+            event.preventDefault(); selectTab(tabs[target][0]);
+            tabsRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus();
+          }}>{name}</button>)}
+      </div>
+      <div id={tabId + "-panel"} role="tabpanel" tabIndex={0} aria-labelledby={tabId + "-" + currentTab}>
+        {currentTab === "overview" && <div className="workload-overview">
+          <div className="workload-main-column">
+            <DetailCard title="运行状态" className="workload-runtime-card" action={live && <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => void perform(async () => {
+              query.replace((await api<ProjectWorkload>(path + "/sync", { method: "POST" })).data);
+            })}><Icon name="refresh" size={15} />刷新状态</button>}>
+              <dl className="workload-runtime">
+                <div><dt>当前状态</dt><dd><Badge value={w.observed_state} label={label(w)} /></dd></div>
+                <div><dt>期望状态</dt><dd>{timer ? w.desired_state === "enabled" ? "启用计划" : "停用计划" : w.desired_state === "running" ? "运行" : "停止"}</dd></div>
+                <div><dt>最近观测</dt><dd>{formatDate(w.last_synced_at)}</dd></div>
+              </dl>
+              {live && <div className="workload-runtime-actions">
+                {["start", "stop", timer ? "trigger" : "restart"].map(control)}
+                {compose && <p className="muted">操作应用于整个项目</p>}
+              </div>}
+            </DetailCard>
+            {servicePanel}
+            {live && <RecentLogs api={api} path={path} openLogs={() => { selectTab("logs"); document.getElementById(tabId + "-logs")?.focus(); }} />}
+          </div>
+          <div className="workload-side-column">
+            <DetailCard title="基本信息" className="workload-info-card">
+              <dl className="workload-facts">
+                <div><dt>服务器</dt><dd><a className="resources-link" href={"#/servers/" + encodeURIComponent(w.server_id)}>{server?.name || w.server_id}</a>
+                  {server?.name && server.name !== w.server_id && <code className="muted workload-server-id">{w.server_id}</code>}</dd></div>
+                <div><dt>项目模板</dt><dd><a className="resources-link" href={"#/project-templates/" + encodeURIComponent(w.template_id ?? w.template_name)}>{w.template_name}</a></dd></div>
+                <div><dt>类型</dt><dd>{kinds[w.type]}</dd></div>
+                <div><dt>标识</dt><dd><code>{w.slug}</code></dd></div>
+                {compose ? <div><dt>Compose 文件</dt><dd><code>{w.spec_json.compose_file}</code></dd></div> : <>
+                  <div><dt>{w.type === "binary" ? "程序" : "命令"}</dt><dd><code>{w.spec_json.executable ?? w.spec_json.exec_start}</code></dd></div>
+                  <div><dt>工作目录</dt><dd><code>{w.spec_json.working_dir}</code></dd></div>
+                </>}
+                {timer && <div><dt>{w.spec_json.schedule_type === "cron" ? "Cron" : "OnCalendar"}</dt>
+                  <dd><code>{w.spec_json.schedule}</code> · {w.spec_json.persistent ? "错过后补跑" : "不补跑"}</dd></div>}
+                {w.description && <div><dt>备注</dt><dd>{w.description}</dd></div>}
+              </dl>
+              {!readOnly && <a className="button" href={`#/servers/${encodeURIComponent(w.server_id)}/files/${encodeURIComponent(id)}`}>打开目录<Icon name="arrow-up-right" size={15} /></a>}
+            </DetailCard>
+            <DetailCard title="部署信息" className="workload-versions-card"><DeploymentVersions item={w} /></DetailCard>
+          </div>
+        </div>}
+        {currentTab === "services" && servicePanel}
+        {currentTab === "deployments" && <DeploymentHistory api={api} id={id} refresh={refresh + revision} />}
+        {currentTab === "logs" && <DetailCard title="运行日志"><LogsPanel api={api} path={path} item={w} /></DetailCard>}
+        {currentTab === "backups" && <DetailCard title="备份记录" action={live && <button className="button" disabled={disabled} onClick={() => open("backup")}>管理备份</button>}>
+          <WorkloadRecords api={api} id={id} />
+        </DetailCard>}
+      </div>
       {dialog === "backup" && <BackupDialog api={api} id={id} close={close} join={value => { assign(value); open("assign"); }} />}
       {dialog === "assign" && assignment && <AssignmentDialog api={api} assignment={assignment} close={close} />}
       {dialog === "edit" && <ProjectEditor item={w} api={api} close={close} saved={item => {
@@ -330,21 +505,16 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
           {plan.deploy_token && !plan.conflicts.length && <button className="button primary" disabled={busy}
             onClick={() => action("deploy", { deploy_token: plan.deploy_token })}>确认部署</button>}</footer>
       </Dialog>}
-      {dialog === "logs" && <Dialog sheet trigger={logsTrigger} title="服务日志" busy={busy} close={close}>
-        <div className="dialog-body">
-          {compose && <label className="field">筛选服务<select disabled={busy} value={filter} onChange={event => readLogs(event.target.value)}>
-            <option value="">全部服务</option>{w.compose_services?.map(s => <option key={s.service}>{s.service}</option>)}
-          </select></label>}
-          <pre className="resources-output mono">{logs || "暂无日志"}</pre>
-        </div>
+      {dialog === "logs" && <Dialog sheet trigger={logsTrigger} title="服务日志" busy={false} close={close}>
+        <div className="dialog-body"><LogsPanel api={api} path={path} item={w} /></div>
       </Dialog>}
-      {dialog === "delete" && <Dialog title="删除草稿" busy={busy} close={close}>
+      {dialog === "delete" && <Dialog trigger={moreTrigger} title="删除草稿" busy={busy} close={close}>
         <div className="dialog-body"><p>删除「{w.name}」的配置并释放项目模板引用。</p></div>
         <footer className="dialog-actions"><button className="button" disabled={busy} onClick={close}>取消</button>
           <button className="button danger" disabled={busy} onClick={() => void perform(async () => {
             await api(path, { method: "DELETE" }); window.location.hash = "/workloads";
           })}>确认删除</button></footer></Dialog>}
-      {dialog === "remove" && <Dialog title={"卸载 " + w.name} busy={busy} close={close}>
+      {dialog === "remove" && <Dialog trigger={moreTrigger} title={"卸载 " + w.name} busy={busy} close={close}>
         <div className="dialog-body">
           {compose && <p>两种卸载方式均保留 Docker 卷、外部挂载来源和镜像。</p>}
           {!w.uninstalled && <p>保留运行数据卸载会移除服务和模板文件，保留独立运行数据、配置和模板关联，之后可重新部署。</p>}

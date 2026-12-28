@@ -197,7 +197,8 @@ it("单实例备份直接预览并提交 confirm_token（无 method_id/content_m
     return { id: "instance", type: "binary", name: "主库", remote_touched: true, deployed_version: 5, latest_version: 7, spec_json: {} };
   });
   render(<WorkloadsPage api={api} refresh={0} selectedId="instance" />);
-  await click("备份");
+  await click("更多操作");
+  fireEvent.click(screen.getByRole("menuitem", { name: "备份" }));
   await screen.findByText(/已部署版本 5/);
   expect(screen.queryByLabelText("备份方法")).toBeNull();
   await click("立即备份");
@@ -465,7 +466,8 @@ it("实例加入计划预填当前实例，改选另一台机器时清空实例"
     return { id: "one", name: "db-one", remote_touched: true, type: "binary", spec_json: {} };
   });
   render(<WorkloadsPage api={api} refresh={0} selectedId="one" />);
-  await click("备份");
+  await click("更多操作");
+  fireEvent.click(screen.getByRole("menuitem", { name: "备份" }));
   await click("加入计划");
   await click("配置成员");
   await screen.findByRole("option", { name: /db-one/ });
