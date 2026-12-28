@@ -1,3 +1,4 @@
+import { useDraftGuard } from "./draft-guard";
 import { useNotify } from "./notifications";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
@@ -349,7 +350,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   const [category, setCategory] = useState<Category>("服务与安全");
   const [showRecord, setShowRecord] = useState(false);
   const [draft, setDraft] = useState<SettingsDraft>();
-  const [baseRevision, setBaseRevision] = useState("");
+  const [base, setBase] = useState<{ revision: string; settings: EditableSettings }>();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
   const notify = useNotify();
@@ -358,28 +359,26 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   const [keyModal, setKeyModal] = useState(false);
   const [restartingWait, setRestartingWait] = useState<{ listenChanged?: boolean; keyChanged?: boolean }>();
 
-  // Initialize or resync draft when server data loads/revisions change and user has no unsaved edits.
-  useEffect(() => {
-    if (!server) return;
-    if (!draft || baseRevision !== server.revision) {
-      setDraft(toDraft(server.settings));
-      setBaseRevision(server.revision);
-    }
-  }, [server, baseRevision, draft]);
-
   const normalizedDraft = useMemo(() => (draft ? toPayload(draft) : undefined), [draft]);
-  const changedKeys = useMemo(() => {
-    if (!server || !normalizedDraft) return [];
-    return listChangedKeys(server.settings, normalizedDraft);
-  }, [server, normalizedDraft]);
+  const changedKeys = useMemo(() => base && normalizedDraft ? listChangedKeys(base.settings, normalizedDraft) : [], [base, normalizedDraft]);
   const dirty = changedKeys.length > 0;
+  const conflict = !!(server && base && dirty && base.revision !== server.revision);
+  // Preserve the exact last accepted server baseline while a draft is dirty.
+  useEffect(() => {
+    if (!server || submitting || (draft && dirty)) return;
+    if (!base || base.revision !== server.revision) {
+      setDraft(toDraft(server.settings));
+      setBase({ revision: server.revision, settings: server.settings });
+    }
+  }, [server, base, draft, dirty, submitting]);
+  useDraftGuard(dirty, "系统设置", submitting);
   const changedCategories = new Set(changedKeys.map(key => categoryOf[key]));
   const highRiskChanges = changedKeys.filter(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir");
 
   const op = server?.last_operation;
   const record = op && (opStatusLabels[op.status] ?? [op.status, "unknown"]);
   const isRestarting = op?.status === "restarting" || Boolean(restartingWait);
-  const editable = Boolean(server?.can_write && !readOnly && !isRestarting);
+  const editable = Boolean(server?.can_write && !readOnly && !isRestarting && !submitting);
   const canRestart = Boolean(server?.can_restart && !readOnly && !isRestarting);
 
   useEffect(() => {
@@ -389,25 +388,6 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     if (target) target.scrollIntoView?.({ block: "center" });
     else pageRef.current?.scrollIntoView?.({ block: "start" });
   }, [error]);
-
-  // Warn before navigating away with unsaved changes.
-  useEffect(() => {
-    if (!dirty) return;
-    const onHashNav = (event: Event) => {
-      if (!window.confirm("系统设置中有尚未保存的更改，确认离开当前页面吗？")) {
-        event.preventDefault();
-      }
-    };
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("stackpier:before-navigate", onHashNav);
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => {
-      window.removeEventListener("stackpier:before-navigate", onHashNav);
-      window.removeEventListener("beforeunload", onBeforeUnload);
-    };
-  }, [dirty]);
 
   // Poll GET /system/settings while service restart is in progress. Never resubmit writes.
   useEffect(() => {
@@ -420,15 +400,17 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     if (!restartingWait || !server) return;
     if (server.last_operation && server.last_operation.status !== "restarting") {
       setRestartingWait(undefined);
-      setDraft(toDraft(server.settings));
-      setBaseRevision(server.revision);
+      if (!dirty) {
+        setDraft(toDraft(server.settings));
+        setBase({ revision: server.revision, settings: server.settings });
+      }
       if (server.last_operation.status === "succeeded") {
         notify({ tone: "green", title: "服务重启成功", detail: server.last_operation.message || "新配置已生效。" });
       } else if (server.last_operation.status === "rolled_back") {
         notify({ tone: "amber", title: "新配置已回滚", detail: server.last_operation.message || "新配置启动验证失败，已自动回滚原配置。", persistent: true });
       }
     }
-  }, [restartingWait, server, notify]);
+  }, [restartingWait, server, notify, dirty]);
 
   function updateDraft<K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) {
     setDraft(prev => (prev ? { ...prev, [key]: value } : prev));
@@ -441,7 +423,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   }
 
   function handleSaveRequest(restart: boolean) {
-    if (!server || !normalizedDraft || !editable || submitting) return;
+    if (!server || !normalizedDraft || !editable || conflict || submitting) return;
     setError(undefined);
     if (highRiskChanges.length || restart) {
       setConfirmSave({ restart });
@@ -451,7 +433,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   }
 
   async function submitSave(restart: boolean) {
-    if (!server || !normalizedDraft || submitting) return;
+    if (!server || !base || !normalizedDraft || conflict || submitting) return;
     const listenChanged = server.settings.listen_addr !== normalizedDraft.listen_addr;
     setSubmitting(true);
     setError(undefined);
@@ -459,14 +441,14 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       const { data } = await api<SettingsPayload>(endpoint, {
         method: "PUT",
         ...jsonBody({
-          revision: server.revision,
+          revision: base.revision,
           restart,
           settings: normalizedDraft,
         }),
       });
       query.replace(data);
       setDraft(toDraft(data.settings));
-      setBaseRevision(data.revision);
+      setBase({ revision: data.revision, settings: data.settings });
       if (restart) {
         setRestartingWait({ listenChanged });
         notify({
@@ -485,6 +467,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       }
     } catch (e) {
       setError(e);
+      if (e instanceof ApiError && e.status === 409 && e.details?.reason === "revision_changed") query.reload();
       if (e instanceof ApiError && e.code === "VALIDATION_ERROR" && typeof e.details?.field === "string") {
         const field = e.details.field.split(/[.\[]/)[0];
         if (Object.hasOwn(categoryOf, field)) setCategory(categoryOf[field as keyof EditableSettings]);
@@ -518,8 +501,18 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   function discardChanges() {
     if (!server) return;
     setDraft(toDraft(server.settings));
-    setBaseRevision(server.revision);
+    setBase({ revision: server.revision, settings: server.settings });
     setError(undefined);
+  }
+
+  function reviewLatest() {
+    if (!server || !draft || !conflict || submitting) return;
+    // Rebase only locally changed top-level settings; preserve unrelated external changes.
+    const next = { ...toDraft(server.settings), ...Object.fromEntries(changedKeys.map(key => [key, draft[key]])) };
+    setDraft(next);
+    setBase({ revision: server.revision, settings: server.settings });
+    setError(undefined);
+    setConfirmSave(undefined);
   }
 
   function addDestination() {
@@ -591,6 +584,13 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   const pendingLabels = server.pending_fields.map(f => fieldNames[f] ?? f).join("、");
 
   return <div className="settings-page" ref={pageRef}>
+    {conflict && <div className="project-warning" role="alert">
+      <strong>外部修订已变化，尚未保存的草稿已保留。</strong>
+      <p>请核对最新修订后再保存。相同设置可能已被其他会话修改；按最新修订核对时会保留当前已修改项，并采用其他项的最新值。</p>
+      <p>同时变更的设置：{changedKeys.filter(key => base && listChangedKeys(base.settings, server.settings).includes(key)).map(key => fieldNames[key]).join("、") || "无"}</p>
+      <p>当前草稿仍为原修订；核对后不会自动保存，需再次点击保存。</p>
+      <button type="button" className="button" disabled={submitting} onClick={reviewLatest}>按最新修订核对草稿</button>
+    </div>}
     <div className="settings-summary">
       <div>
         <h1>系统设置</h1>
@@ -1052,15 +1052,15 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     </div>}
 
     {/* 浮动保存操作栏 */}
-    {dirty && editable && <div className="settings-sticky-bar" role="region" aria-label="保存系统设置">
+    {dirty && server.can_write && !readOnly && !isRestarting && <div className="settings-sticky-bar" role="region" aria-label="保存系统设置">
       <p role="status">已修改 {changedKeys.length} 项</p>
       <div className="settings-summary-actions">
         <button type="button" className="button ghost" disabled={submitting} onClick={discardChanges}>放弃更改</button>
-        <button type="button" className={canRestart ? "button" : "button primary"} disabled={submitting}
+        <button type="button" className={canRestart ? "button" : "button primary"} disabled={submitting || conflict}
           onClick={() => handleSaveRequest(false)}>
           {submitting ? "正在保存…" : "保存设置"}
         </button>
-        {canRestart && <button type="button" className="button primary" disabled={submitting}
+        {canRestart && <button type="button" className="button primary" disabled={submitting || conflict}
           onClick={() => handleSaveRequest(true)}>
           <Icon name="refresh" size={15} />{submitting ? "正在提交…" : "保存并重启"}
         </button>}
@@ -1088,7 +1088,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       </div>
       <footer className="dialog-actions">
         <button type="button" className="button" disabled={submitting} onClick={() => setConfirmSave(undefined)}>取消</button>
-        <button type="button" className="button primary" disabled={submitting} onClick={() => void submitSave(confirmSave.restart)}>
+        <button type="button" className="button primary" disabled={submitting || conflict} onClick={() => void submitSave(confirmSave.restart)}>
           {submitting ? "正在提交…" : confirmSave.restart ? "确认保存并重启" : "确认保存"}
         </button>
       </footer>
@@ -1119,7 +1119,6 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       close={() => setKeyModal(false)}
       onSaved={(data, restart) => {
         query.replace(data);
-        setBaseRevision(data.revision);
         setKeyModal(false);
         if (restart) {
           setRestartingWait({ keyChanged: true });

@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { render } from "./render-notifications";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { SystemSettingsPage } from "../../src/system-settings";
 import { deferred, mockApi } from "./component-api";
 import { ApiError } from "../../src/api";
