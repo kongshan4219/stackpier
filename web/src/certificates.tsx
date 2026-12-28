@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useState } from "react";
 import { Pagination } from "./backup-common";
 import {
@@ -83,10 +84,10 @@ function List(props: Props) {
 
 const pathNames = { directory: "发布目录", fullchain: "完整证书链", private_key: "私钥路径", cert: "叶证书", chain: "中间证书链" };
 function Paths({ cert }: { cert: Certificate }) {
-  const [message, setMessage] = useState("");
+  const notify = useNotify();
   async function copy(path: string) {
-    try { await navigator.clipboard.writeText(path); setMessage("已复制路径"); }
-    catch { setMessage("浏览器无法写入剪贴板，请选中路径后手动复制。"); }
+    try { await navigator.clipboard.writeText(path); notify({ title: "已复制路径", tone: "green" }); }
+    catch { notify({ title: "复制失败", detail: "浏览器无法写入剪贴板，请选中路径后手动复制。", tone: "red" }); }
   }
   return <section className="panel resources-panel">
     <header className="resources-toolbar"><h2>文件路径</h2><State value={cert.directory_state} /></header>
@@ -98,7 +99,6 @@ function Paths({ cert }: { cert: Certificate }) {
         </dd>
       </div>)}
     </dl>
-    {message && <p role="status">{message}</p>}
   </section>;
 }
 

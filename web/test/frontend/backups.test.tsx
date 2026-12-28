@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { render } from "./render-notifications";
 import { expect, it, vi } from "vitest";
 import { ApiError, makeApi } from "../../src/api";
 import { BackupsPage } from "../../src/backups";
@@ -180,6 +181,10 @@ it("模板备份配置保存、展示 stale_reasons 并显式预览确认审批"
   await click("保存配置");
   await waitFor(() => expect(saves).toHaveLength(1));
   expect(saves[0]).toMatchObject({ revision: 1, enabled: true, run_as: "mysql", env_names: ["DB_PASS"] });
+  await screen.findByText("备份配置已保存");
+  // The save updates the revision asynchronously. Never click a stale disabled approval button.
+  await screen.findByText("修订 2");
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "重新审批此版本" }).disabled).toBe(false));
   await click("重新审批此版本");
   expect(approvals).toHaveLength(0);
   await click("确认审批");

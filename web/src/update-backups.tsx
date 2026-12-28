@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useCallback, useState } from "react";
 import { type Api } from "./api";
 import { Dialog } from "./projects";
@@ -40,7 +41,7 @@ function BackupList({ api, refresh, version, disabled, readOnly, restore, onDele
   const [choice, setChoice] = useState<{ backup: Backup; action: "restore" | "delete" }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [notice, setNotice] = useState("");
+  const notify = useNotify();
   const items = query.data;
   const blocked = disabled || pending || query.loading;
   const locked = blocked || readOnly || !!query.error;
@@ -51,13 +52,12 @@ function BackupList({ api, refresh, version, disabled, readOnly, restore, onDele
     const target = path + "/" + encodeURIComponent(choice.backup.id);
     setPending(true);
     setError(undefined);
-    setNotice("");
     try {
       if (restoring) {
         await restore(target + "/restore", choice.backup.version);
       } else {
         await api(target, { method: "DELETE" });
-        setNotice("已删除 " + timestamp(choice.backup) + " 的备份。");
+        notify({ title: "本机备份已删除", detail: timestamp(choice.backup), tone: "green" });
         onDelete();
         query.reload();
       }
@@ -77,12 +77,11 @@ function BackupList({ api, refresh, version, disabled, readOnly, restore, onDele
           items.length + " 份 · " + formatSize(items.reduce((sum, item) => sum + item.size_bytes, 0)) + " · "}需手动清理</p>
       </div>
       <button className="button" disabled={blocked} onClick={() => {
-        setNotice(""); setError(undefined); query.reload();
+        setError(undefined); query.reload();
       }}><Icon name="refresh" size={15} />刷新备份</button>
     </div>
-    {!!(error || query.error || notice || !items?.length) && <div className="panel-body">
+    {!!(error || query.error || !items?.length) && <div className="panel-body">
       <ErrorNotice error={error ?? query.error} />
-      {notice && <p role="status">{notice}</p>}
       {!query.error && !items?.length && <p className="muted" role="status">
         {query.loading ? "正在读取备份…" : "暂无本机备份。"}
       </p>}

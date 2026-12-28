@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { ApiError, jsonBody } from "./api";
@@ -520,7 +521,7 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
   const [cleanup, setCleanup] = useState<{ name: string; check: CleanupCheck }>();
   const cleanupTrigger = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const notify = useNotify();
   const [error, setError] = useState<unknown>();
   const query = useQuery(useCallback((signal: AbortSignal) => api<Project[]>(base, { signal }), [api]), refresh);
   const { reload } = query;
@@ -529,7 +530,7 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
 
   async function run(action: () => Promise<void>) {
     if (busy) return;
-    setBusy(true); setError(undefined); setMessage("");
+    setBusy(true); setError(undefined);
     try { await action(); } catch (cause) { setError(cause); }
     finally { setBusy(false); }
   }
@@ -575,7 +576,6 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
         </div>
       </>}
       <ErrorNotice error={error ?? query.error} />
-      {message && <p role="status" className="resources-feedback">{message}</p>}
       <TemplateProgress operation={operation} />
       <TemplateProgress operation={editorScan} />
       {!items && query.loading && <p role="status">正在读取模板…</p>}
@@ -606,12 +606,12 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
             {!readOnly && <>
               {!selectedId && <button className="button ghost" aria-label={"编辑文件 " + name}
                 disabled={disabled || item.locked || item.directory_missing || !!item.problem}
-                onClick={() => { setEditing({ item }); setMessage(""); setError(undefined); }}>
+                onClick={() => { setEditing({ item }); setError(undefined); }}>
                 <Icon name="file-text" size={15} />编辑文件
               </button>}
               <button className="button ghost" aria-label={"重命名模板 " + name}
                 disabled={disabled || item.locked || item.directory_missing || !!item.problem}
-                onClick={() => { setRenaming(item); setMessage(""); setError(undefined); }}>
+                onClick={() => { setRenaming(item); setError(undefined); }}>
                 <Icon name="pencil" size={15} />重命名
               </button>
               <button className="button" disabled={disabled || item.locked || item.directory_missing ||
@@ -641,21 +641,22 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
       {!selectedId && <p className="collection-footnote"><Icon name="clock" size={14} />每日 05:00（北京时间）检查已开启提醒的模板。手动扫描会登记有变化的版本。</p>}
     </section>
     {upload && <UploadDialog api={api} limit={query.data?.meta?.max_artifact_size_bytes ?? 1073741824}
-      close={() => setUpload(false)} uploaded={() => { setUpload(false); setMessage("上传完成，请点击「立即扫描」登记版本。"); reload(); }} />}
+      close={() => setUpload(false)} uploaded={() => { setUpload(false); notify({ title: "上传完成", detail: "请点击「立即扫描」登记版本。", tone: "green" }); reload(); }} />}
     {editing && <FileEditor api={api} {...editing} close={() => { setEditing(undefined); reload(); }} />}
     {renaming && <RenameDialog api={api} item={renaming} close={() => { setRenaming(undefined); reload(); }}
       saved={name => {
         setRenaming(undefined);
         if (selectedId && selectedId !== renaming.template_id) location.hash = "#" + project(renaming.template_id ?? name);
         if (!name.toLowerCase().includes(term)) setSearch("");
-        setMessage("项目模板已重命名为「" + name + "」。");
+        notify({ title: "项目模板已重命名", detail: name, tone: "green" });
         reload();
       }} />}
     {prompt && <DeleteDialog trigger={deleteTrigger} api={api} check={prompt} close={() => { setPrompt(undefined); reload(); }}
       removed={() => {
         setPrompt(undefined);
+        notify({ title: "项目模板已删除", tone: "green" });
         if (selectedId) location.hash = "#" + base;
-        else { setMessage("项目模板已删除。"); reload(); }
+        else reload();
       }} />}
     {cleanup && <Dialog title="清理历史版本" close={() => setCleanup(undefined)} busy={busy} trigger={cleanupTrigger}>
       <div className="dialog-body">

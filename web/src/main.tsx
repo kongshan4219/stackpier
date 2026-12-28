@@ -17,6 +17,7 @@ import { WorkloadsPage } from "./instance-workloads";
 import { ServersPage } from "./servers";
 import { clearSavedKey, readSavedKey, saveKey, verifyKey } from "./session";
 import { ErrorNotice, Icon } from "./ui";
+import { NotificationProvider } from "./notifications";
 
 const CertificatesPage = lazy(() => import("./certificates")
   .then(m => ({ default: m.CertificatesPage }))
@@ -302,7 +303,7 @@ function App() {
 
   const toggleLabel = collapsed ? "展开侧栏" : "收起侧栏";
   const themeLabel = theme === "light" ? "切换深色主题" : "切换浅色主题";
-  return <div className="console" data-collapsed={collapsed}>
+  return <NotificationProvider key={connected ? "authenticated" : "demo"}><div className="console" data-collapsed={collapsed}>
     <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); heading.current?.focus(); }}>跳到主要内容</a>
     <aside className="desktop-sidebar"><Sidebar active={route.page} connected={connected} status={status} /></aside>
     <dialog className="mobile-sidebar" ref={sidebar} aria-label="导航菜单" onClick={event => { if (event.currentTarget === event.target) sidebar.current?.close(); }}>
@@ -334,7 +335,7 @@ function App() {
       </main>
     </div>
     {jumpOpen && <QuickJump api={api} pages={destinations} close={() => setJumpOpen(false)} />}
-  </div>;
+  </div></NotificationProvider>;
 }
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

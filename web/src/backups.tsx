@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useState } from "react";
 import { BackupAction, PreviewSummary, Progress, backupRoute, describe, mutate, useOperation, type BackupProps, type Preview } from "./backup-common";
 import { Dialog } from "./projects";
@@ -165,7 +166,7 @@ export function StorageSettings({ api, refresh, readOnly, operationId }: BackupP
 export function BackupsPage(props: BackupProps) {
   const [view = "plans", id, operationId] = props.selectedId?.split(":") ?? [];
   const systemStatus = useResource<SystemStatus>(props.api, "/backup-system/status", props.refresh);
-  const [switchNotice, setSwitchNotice] = useState<SwitchV2Result>();
+  const notify = useNotify();
   const status = systemStatus.result?.data;
   const isFrozen = status?.mode === "frozen_legacy";
   const effectiveReadOnly = !!props.readOnly || isFrozen;
@@ -177,18 +178,11 @@ export function BackupsPage(props: BackupProps) {
       <a href={backupRoute("records")} aria-current={view === "records" ? "page" : undefined}>备份记录</a>
       <a href={backupRoute("storage")} aria-current={view === "storage" ? "page" : undefined}>存储设置</a>
     </nav>
-    {switchNotice && <section className="project-progress backup-stack" role="status">
-      <strong>已切换到新版备份模型</strong>
-      <p>{switchNotice.notice}</p>
-      {!!switchNotice.preserved_archive_paths?.length && <p className="muted">
-        磁盘保留的旧归档路径：{switchNotice.preserved_archive_paths.join("、")}
-      </p>}
-    </section>}
     {isFrozen && status && <FrozenLegacyBanner
       api={props.api}
       status={status}
       readOnly={props.readOnly}
-      onSwitched={res => { setSwitchNotice(res); systemStatus.reload(); }}
+      onSwitched={res => { notify({ title: "已切换到新版备份模型", detail: res.notice + (res.preserved_archive_paths?.length ? "\n磁盘保留的旧归档路径：" + res.preserved_archive_paths.join("、") : ""), tone: "green", persistent: true }); systemStatus.reload(); }}
     />}
     {view === "storage" ? <StorageSettings {...resource} />
       : view === "batches" ? id ? <BatchDetail key={id} {...resource} /> : <Batches {...resource} />

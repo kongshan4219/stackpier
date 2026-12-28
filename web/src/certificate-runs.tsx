@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useState } from "react";
 import { Pagination } from "./backup-common";
 import { label, Problem, route, running, State, useWrite, type Props, type Run, type Settings } from "./certificate-common";
@@ -101,17 +102,17 @@ export function RunDetail({ api, refresh, selectedId, readOnly }: Props) {
 export function CheckSettings({ api, refresh, readOnly }: Props) {
   const path = "/certificate-settings";
   const query = useResource<Settings>(api, path, refresh);
-  const [saved, setSaved] = useState(false);
+  const notify = useNotify();
   const write = useWrite(api);
   const s = query.result?.data;
   return <>
     <ErrorNotice error={query.error?.cause} />
     {query.pending && <p role="status">正在读取设置…</p>}
-    {s && <form key={s.revision} className="panel resources-panel" onChange={() => setSaved(false)} onSubmit={e => {
+    {s && <form key={s.revision} className="panel resources-panel" onSubmit={e => {
       e.preventDefault();
       const data = new FormData(e.currentTarget);
       void write.submit(path, { revision: s.revision, check_time: data.get("time"), webhook_ids: data.getAll("hook") },
-        () => { query.reload(); setSaved(true); }, "PUT");
+        () => { query.reload(); notify({ title: "检查设置已保存", tone: "green" }); }, "PUT");
     }}>
       <header className="resources-toolbar"><h2>检查设置</h2></header>
       {!s.publish_supported && <p className="project-warning">{label(s.reason)}</p>}
@@ -122,7 +123,6 @@ export function CheckSettings({ api, refresh, readOnly }: Props) {
       {s.available_webhook_ids.map(id => <label key={id}><input type="checkbox" name="hook" value={id}
         defaultChecked={s.webhook_ids.includes(id)} /> {id}</label>)}
       <Problem error={write.error} />
-      {saved && <p role="status">检查设置已保存</p>}
       <div><button className="button primary" disabled={readOnly || write.busy || query.pending || !!query.error}>
         {write.pending ? "查询原请求" : "保存设置"}
       </button></div>

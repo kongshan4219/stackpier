@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
@@ -338,7 +339,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   const [busy, setBusy] = useState(false);
   const [receipt, track] = useState<{ id: string; full: boolean }>();
   const [task, show] = useState<Task>();
-  const [validated, setValidated] = useState<number>();
+  const notify = useNotify();
   const disabled = busy || !!receipt || readOnly || w?.server_deleting;
   const live = w?.remote_touched && !w.uninstalled;
 
@@ -352,6 +353,11 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
         if (controller.signal.aborted) return;
         show(data);
         if (data.status === "succeeded" || data.status === "failed") {
+          const name = data.action === "start" && w?.type === "systemd_timer" ? "启用计划"
+            : data.action === "stop" && w?.type === "systemd_timer" ? "停用计划" : actionLabels[data.action] ?? "任务";
+          notify({ title: name + (data.status === "succeeded" ? "成功" : "失败"),
+            tone: data.status === "succeeded" ? "green" : "red", detail: data.status === "succeeded" ? w?.name : [w?.name, data.error_message, data.error_details?.version, data.error_details?.service, data.error_details?.path].filter(Boolean).join(" · "),
+            href: "#/tasks/" + encodeURIComponent(data.id), onceKey: "task:" + data.id + ":terminal" });
           track(undefined);
           if (data.status === "succeeded" && current.full) window.location.hash = "/workloads";
           else update(v => v + 1);
@@ -362,7 +368,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
     }
     void poll(receipt);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [api, receipt]);
+  }, [api, receipt, notify]);
 
   async function perform(fn: () => Promise<void>) {
     if (busy) return;
@@ -379,7 +385,9 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       const { data } = await api<{ task_id: string }>(path + "/actions/" + name, {
         method: "POST", ...(body && jsonBody(body)),
       });
-      open(""); review(undefined); show(undefined); setValidated(undefined);
+      open(""); review(undefined); show(undefined);
+      notify({ title: actionName(name) + "请求已受理", tone: "blue", detail: w?.name,
+        href: "#/tasks/" + encodeURIComponent(data.task_id), onceKey: "task:" + data.task_id + ":accepted" });
       track({ id: data.task_id, full: body?.remove_mode === "full" });
     });
   }
@@ -413,7 +421,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
         <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
         <button ref={deployTrigger} className="button primary" disabled={disabled || w.initial_backup?.phase === "abandoned"} onClick={() => void perform(async () => {
           review((await api<Preview>(path + "/deploy-preview", { method: "POST" })).data); open("preview");
-        })}><Icon name="upload-cloud" size={16} />预览部署</button>
+        })}><Icon name="upload-cloud" size={16} />{receipt ? "任务执行中" : busy ? "正在核对…" : "预览部署"}</button>
         <WorkloadMenu live={!!live} remote={!!w.remote_touched} disabled={disabled} trigger={moreTrigger}
           onBackup={() => open("backup")} onRemove={remove} />
       </div>}
@@ -421,17 +429,13 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
     <ErrorNotice error={error ?? query.error} />
     {query.loading && !w && <p role="status">正在读取工作负载…</p>}
     {w && <>
-      {validated && <p role="status">已按版本 {validated} 校验并保存。</p>}
       {w.initial_backup && <RestoreStatus api={api} refresh={refresh + revision} selectedId={id} readOnly={disabled} />}
       {w.start_block_reason && <p className="project-warning" role="alert">
         {w.start_block_reason === "sync_incomplete" ? "同步未完成" : "无法核实已发布配置"}
         {w.sync_target_version && " · 目标版本 " + w.sync_target_version}，请重新部署后再{timer ? "启用计划或立即触发" : "启动或重启"}。
       </p>}
-      {busy && <p role="status">正在核对目标状态…</p>}
-      {(receipt || task) && <div className="project-progress" role="status">
-        <a className="resources-link" href={"#/tasks/" + (receipt?.id ?? task?.id)}>
-          {receipt ? "任务执行中" : task && actionName(task.action) + (task.status === "succeeded" ? "成功" : "失败")}
-        </a>
+      {task?.status === "failed" && (task.error_details?.timer_shutdown || task.error_details?.reason === "preview_stale") && <div className="project-progress" role="alert">
+        <a className="resources-link" href={"#/tasks/" + encodeURIComponent(task.id)}>查看失败任务及处理原因</a>
         {task?.error_details?.timer_shutdown && <TimerShutdown result={task.error_details.timer_shutdown} />}
         {task?.error_message && <p>{task.error_message} {task.error_details?.version} {task.error_details?.service} {task.error_details?.path}</p>}
         {task?.error_details?.reason === "preview_stale" && <p>目标范围已变化，请重新预览部署。</p>}
@@ -452,6 +456,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
           <div className="workload-main-column">
             <DetailCard title="运行状态" className="workload-runtime-card" action={live && <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => void perform(async () => {
               query.replace((await api<ProjectWorkload>(path + "/sync", { method: "POST" })).data);
+              notify({ title: "状态已刷新", tone: "green", detail: w.name });
             })}><Icon name="refresh" size={15} />刷新状态</button>}>
               <dl className="workload-runtime">
                 <div><dt>当前状态</dt><dd><Badge value={w.observed_state} label={label(w)} /></dd></div>
@@ -497,7 +502,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       {dialog === "backup" && <BackupDialog api={api} id={id} close={close} join={value => { assign(value); open("assign"); }} />}
       {dialog === "assign" && assignment && <AssignmentDialog api={api} assignment={assignment} close={close} />}
       {dialog === "edit" && <ProjectEditor item={w} api={api} close={close} saved={item => {
-        query.replace(item); setValidated(item.validated_version); close();
+        query.replace(item); notify({ title: "配置已保存", detail: "已按版本 " + item.validated_version + " 校验并保存。", tone: "green" }); close();
       }} />}
       {dialog === "preview" && plan && <Dialog sheet trigger={deployTrigger} title="部署预览" busy={busy} close={close}>
         <div className="dialog-body"><Review plan={plan} compose={compose} /></div>
@@ -512,7 +517,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
         <div className="dialog-body"><p>删除「{w.name}」的配置并释放项目模板引用。</p></div>
         <footer className="dialog-actions"><button className="button" disabled={busy} onClick={close}>取消</button>
           <button className="button danger" disabled={busy} onClick={() => void perform(async () => {
-            await api(path, { method: "DELETE" }); window.location.hash = "/workloads";
+            await api(path, { method: "DELETE" }); notify({ title: "草稿已删除", tone: "green", detail: w.name }); window.location.hash = "/workloads";
           })}>确认删除</button></footer></Dialog>}
       {dialog === "remove" && <Dialog trigger={moreTrigger} title={"卸载 " + w.name} busy={busy} close={close}>
         <div className="dialog-body">

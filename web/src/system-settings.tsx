@@ -1,3 +1,4 @@
+import { useNotify } from "./notifications";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { Dialog } from "./projects";
@@ -351,7 +352,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   const [baseRevision, setBaseRevision] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [notice, setNotice] = useState<{ tone: "green" | "blue" | "amber"; text: string }>();
+  const notify = useNotify();
   const [confirmSave, setConfirmSave] = useState<{ restart: boolean }>();
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [keyModal, setKeyModal] = useState(false);
@@ -422,12 +423,12 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       setDraft(toDraft(server.settings));
       setBaseRevision(server.revision);
       if (server.last_operation.status === "succeeded") {
-        setNotice({ tone: "green", text: server.last_operation.message || "服务已重启，新配置已生效。" });
+        notify({ tone: "green", title: "服务重启成功", detail: server.last_operation.message || "新配置已生效。" });
       } else if (server.last_operation.status === "rolled_back") {
-        setNotice({ tone: "amber", text: server.last_operation.message || "新配置启动验证失败，已自动回滚原配置。" });
+        notify({ tone: "amber", title: "新配置已回滚", detail: server.last_operation.message || "新配置启动验证失败，已自动回滚原配置。", persistent: true });
       }
     }
-  }, [restartingWait, server]);
+  }, [restartingWait, server, notify]);
 
   function updateDraft<K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) {
     setDraft(prev => (prev ? { ...prev, [key]: value } : prev));
@@ -442,7 +443,6 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   function handleSaveRequest(restart: boolean) {
     if (!server || !normalizedDraft || !editable || submitting) return;
     setError(undefined);
-    setNotice(undefined);
     if (highRiskChanges.length || restart) {
       setConfirmSave({ restart });
       return;
@@ -455,7 +455,6 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     const listenChanged = server.settings.listen_addr !== normalizedDraft.listen_addr;
     setSubmitting(true);
     setError(undefined);
-    setNotice(undefined);
     try {
       const { data } = await api<SettingsPayload>(endpoint, {
         method: "PUT",
@@ -470,16 +469,16 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       setBaseRevision(data.revision);
       if (restart) {
         setRestartingWait({ listenChanged });
-        setNotice({
-          tone: "blue",
-          text: listenChanged
+        notify({
+          title: "重启请求已受理", tone: "blue", persistent: listenChanged,
+          detail: listenChanged
             ? "已保存配置并触发服务重启。监听地址已变更，如通过反向代理访问请同步更新上游地址。"
             : "已保存配置并触发服务重启，正在等待服务恢复并完成健康检查…",
         });
       } else {
-        setNotice({
-          tone: "green",
-          text: data.can_restart
+        notify({
+          title: "设置已保存", tone: "green",
+          detail: data.can_restart
             ? "配置已写入 config.json。点击上方「立即重启服务生效」可使更改立即生效。"
             : "配置已写入 config.json，请在主机手动重启 StackPier 服务使其生效。",
         });
@@ -500,7 +499,6 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     if (!server || !canRestart || submitting) return;
     setSubmitting(true);
     setError(undefined);
-    setNotice(undefined);
     try {
       const { data } = await api<SettingsPayload>(endpoint + "/restart", { method: "POST" });
       query.replace(data);
@@ -508,7 +506,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         listenChanged: server.pending_fields.includes("listen_addr"),
         keyChanged: server.master_key_changed_pending,
       });
-      setNotice({ tone: "blue", text: "已提交服务重启请求，正在自动重连并核实服务状态…" });
+      notify({ title: "重启请求已受理", tone: "blue", detail: "正在自动重连并核实服务状态…" });
     } catch (e) {
       setError(e);
     } finally {
@@ -522,7 +520,6 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     setDraft(toDraft(server.settings));
     setBaseRevision(server.revision);
     setError(undefined);
-    setNotice(undefined);
   }
 
   function addDestination() {
@@ -630,11 +627,6 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       </button>}
     </div> : null}
 
-    {notice && <div className="panel">
-      <div className="settings-banner" data-tone={notice.tone} role="status" aria-live="polite">
-        <div className="settings-banner-main"><Icon name={notice.tone === "green" ? "circle-check" : notice.tone === "amber" ? "circle-alert" : "loader"} size={16} /><span>{notice.text}</span></div>
-      </div>
-    </div>}
 
     {!isRestarting && <ErrorNotice error={error ?? query.error} />}
 
@@ -1131,11 +1123,11 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         setKeyModal(false);
         if (restart) {
           setRestartingWait({ keyChanged: true });
-          setNotice({ tone: "blue", text: "新访问密钥已写入并触发服务重启。服务恢复后请使用新密钥重新验证控制台。" });
+          notify({ title: "新访问密钥已保存，重启请求已受理", tone: "blue", detail: "服务恢复后请使用新密钥重新验证控制台。", persistent: true });
         } else {
-          setNotice({
-            tone: "green",
-            text: data.can_restart
+          notify({
+            title: "新访问密钥已保存", tone: "green",
+            detail: data.can_restart
               ? "新访问密钥已写入 config.json，重启服务后将生效。"
               : "新访问密钥已写入 config.json，请在主机手动重启服务后使用新密钥登录。",
           });
