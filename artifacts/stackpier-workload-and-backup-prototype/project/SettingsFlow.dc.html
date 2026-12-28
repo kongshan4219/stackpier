@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>系统设置</title><script src="./support.js"></script><link rel="stylesheet" href="ds/stackpier/tokens.css"><link rel="stylesheet" href="ds/stackpier/components/bundle.css"><link rel="stylesheet" href="webui-layout.css"></head><body><x-dc><helmet><style>
+.prefs{max-width:1060px;margin:auto;font-size:14px}
+.prefs .line,.prefs .actions,.prefs .tabs,.prefs .pair{display:flex;align-items:center;gap:10px}
+.prefs .line{justify-content:space-between;flex-wrap:wrap}
+.prefs .actions{flex-wrap:wrap}
+.prefs h1{font-size:24px;letter-spacing:-.6px;margin:0}
+.prefs h2{font-size:17px;margin:0}
+.prefs p,.prefs small{color:var(--muted);font-size:13px;margin:5px 0 0;line-height:1.65}
+.prefs .ok{color:var(--green);font-weight:600;font-size:13px}
+.prefs .ok:before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:2px}
+.prefs .tabs{margin:24px 0;gap:28px;border-bottom:1px solid var(--border)}
+.prefs .tabs button{padding:12px 0;background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);cursor:pointer;font:inherit;font-weight:550}
+.prefs .tabs button[aria-pressed=true],.prefs .tabs button:hover{color:var(--accent-text);border-color:currentColor}
+.prefs .box{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:0 24px}
+.prefs .field{display:grid;grid-template-columns:1fr minmax(220px,43%);align-items:center;gap:24px;padding:20px 0;border-top:1px solid var(--border)}
+.prefs .section{padding:20px 0;display:flex;gap:10px;align-items:center}
+.prefs .section svg{color:var(--accent-text)}
+.prefs label{font-weight:600}
+.prefs input{width:100%;min-width:0;border:1px solid var(--control);border-radius:6px;background:var(--surface);color:var(--ink);font:14px Consolas,monospace;padding:10px 12px}
+.prefs input:focus{outline:2px solid var(--accent);outline-offset:1px}
+.prefs .pair{justify-content:flex-end}
+.prefs .pair span:empty{display:none}
+.prefs .pair span{color:var(--muted);white-space:nowrap}
+.prefs .pair input[type=number]{max-width:150px}
+.prefs .risk{color:var(--amber);font-size:12px;background:var(--amber-soft);padding:3px 7px;border-radius:5px}
+.prefs .alert{background:var(--amber-soft);color:var(--amber);padding:12px;border-radius:6px;margin:0 0 20px}
+.prefs .bar{position:sticky;bottom:12px;background:var(--surface);padding:14px 18px;border:1px solid var(--control);border-radius:9px;box-shadow:0 5px 22px #0001;margin-top:16px;z-index:4}
+.prefs .veil{position:fixed;inset:0;background:#08171466;display:grid;place-items:center;z-index:120;padding:16px}
+.prefs .modal{width:min(450px,100%);padding:24px;max-height:88vh;overflow:auto}
+.prefs .modal p{white-space:pre-line;overflow-wrap:anywhere;margin:16px 0}
+.prefs .modal .actions{justify-content:flex-end}
+.prefs code{overflow-wrap:anywhere}
+.prefs .ok.waiting{color:var(--amber)}
+.prefs .summary>div:last-child{text-align:right}
+@media(max-width:960px){.prefs .tabs{gap:16px}}
+@media(max-width:680px){
+.prefs .summary h1{display:none}
+.prefs .summary{flex-direction:column-reverse;align-items:stretch;gap:2px}
+.prefs .summary>div:last-child{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px}
+.prefs .summary p{margin:0}
+.prefs .tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:16px 0}
+.prefs .tabs button{font-size:13px;padding:9px 0}
+.prefs .box{padding:0 16px}
+.prefs .field{grid-template-columns:100%;gap:12px;padding:16px 0}
+.prefs .pair{justify-content:flex-start}
+.prefs .bar{padding:12px;bottom:4px}
+.prefs .actions{gap:6px}
+.prefs .button{padding-inline:9px;font-size:13px}
+.prefs .modal{padding:18px}
+}
+</style></helmet>
+<div class="oa-root" data-theme="{{ theme }}"><div class="console" data-collapsed="{{ collapsed }}"><a class="skip-link" aria-disabled="true" title="原型不访问外部站点">跳到主要内容</a><aside class="desktop-sidebar"><div class="sidebar-brand"><a href="Overview.dc.html" aria-label="StackPier 总览"><span class="brand"><img width="30" height="30" alt="" src="ds/stackpier/assets/Logos/mark.svg"><strong>StackPier</strong></span></a></div><nav class="navigation" aria-label="主导航"><div class="nav-group"><p>工作空间</p><a href="Overview.dc.html" title="总览" aria-label="总览"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layout-dashboard" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"></rect><rect width="7" height="5" x="14" y="3" rx="1"></rect><rect width="7" height="9" x="14" y="12" rx="1"></rect><rect width="7" height="5" x="3" y="16" rx="1"></rect></svg><span>总览</span></a><a href="Servers.dc.html" title="服务器" aria-label="服务器"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-server" aria-hidden="true"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg><span>服务器</span></a><a href="WorkloadListActual.dc.html" title="工作负载" aria-label="工作负载"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers lucide-layers-3" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg><span>工作负载</span></a></div><div class="nav-group"><p>资源与任务</p><a href="Projects.dc.html" title="项目模板" aria-label="项目模板"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-package" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"></path><path d="M12 22V12"></path><polyline points="3.29 7 12 12 20.71 7"></polyline><path d="m7.5 4.27 9 5.15"></path></svg><span>项目模板</span></a><a href="BackupPlans.dc.html" title="备份管理" aria-label="备份管理"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-archive" aria-hidden="true"><path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M8 12v-1"></path><path d="M8 18v-2"></path><path d="M8 7V6"></path><circle cx="8" cy="20" r="2"></circle></svg><span>备份管理</span></a><a href="Certificates.dc.html" title="证书管理" aria-label="证书管理"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-shield-check" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg><span>证书管理</span></a><a href="DNSZones.dc.html" title="DNS 管理" aria-label="DNS 管理"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-globe" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg><span>DNS 管理</span></a><a href="Tasks.dc.html" title="任务记录" aria-label="任务记录"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clipboard-list" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="M12 11h4"></path><path d="M12 16h4"></path><path d="M8 11h.01"></path><path d="M8 16h.01"></path></svg><span>任务记录</span></a></div><div class="nav-group"><p>系统</p><a href="Settings.dc.html" title="系统设置" aria-label="系统设置" aria-current="page"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></svg><span>系统设置</span></a><a href="Update.dc.html" title="系统更新" aria-label="系统更新"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-down-to-line" aria-hidden="true"><path d="M12 17V3"></path><path d="m6 11 6 6 6-6"></path><path d="M19 21H5"></path></svg><span>系统更新</span></a></div></nav><div class="sidebar-scene" aria-hidden="true"></div><div class="sidebar-footer"><span class="environment-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-shield-check" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg></span><span><strong>原型演示</strong><small>合成数据 · 无真实连接</small></span></div></aside><div class="workspace"><header class="topbar"><div class="breadcrumbs"><button class="icon-button menu-toggle" aria-label="打开导航" onClick="{{ openMobile }}"><svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-menu" aria-hidden="true"><path d="M4 5h16"></path><path d="M4 12h16"></path><path d="M4 19h16"></path></svg></button><button class="icon-button sidebar-toggle" title="收起侧栏" aria-label="收起侧栏" aria-expanded="true" onClick="{{ toggleCollapse }}"><svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-panel-left lucide-sidebar" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg></button><span class="crumb-group">系统</span><h1 tabindex="-1">系统设置</h1></div><div class="top-actions"><a class="jump-button" aria-label="快速跳转" aria-keyshortcuts="Control+k Meta+k" href="QuickJump.dc.html"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" aria-hidden="true"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></svg><span>快速跳转</span><kbd>Ctrl K</kbd></a><button class="icon-button" title="原型未模拟此操作；不会请求真实服务" aria-label="刷新" aria-disabled="true" onClick="{{ noSubmit }}"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg></button><button class="icon-button" title="切换深色主题" aria-label="切换深色主题" onClick="{{ toggleTheme }}"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-moon" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path></svg></button><a class="button session-button" title="退出会话" aria-label="退出会话" href="Login.dc.html"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-log-out" aria-hidden="true"><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path></svg><span>退出会话</span></a></div></header><main class="main-content" id="main-content">
+<div class="prefs">
+  <div class="line summary">
+    <div><h1>系统设置</h1><p><code>/opt/stackpier-server/config.json</code></p></div>
+    <div><span class="{{ statusClass }}">{{ status }}</span><p>托管安装 · 支持在线重启</p></div>
+  </div>
+  <nav class="tabs" aria-label="设置分类">
+    <sc-for list="{{ tabs }}" as="tab" hint-placeholder-count="6">
+      <button aria-pressed="{{ tab.active }}" onClick="{{ tab.pick }}">{{ tab.name }}</button>
+    </sc-for>
+  </nav>
+  <sc-if value="{{ pending }}" hint-placeholder-val="{{ false }}">
+    <div class="line alert">已保存到磁盘，重启后生效<button class="button" onClick="{{ restart }}">立即重启服务</button></div>
+  </sc-if>
+  <section class="box">
+    <div class="section">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ icon }}"></path></svg>
+      <h2>{{ title }}</h2>
+    </div>
+    <sc-for list="{{ fields }}" as="field" hint-placeholder-count="1">
+      <div class="field">
+        <div>
+          <div class="actions"><label for="{{ field.id }}">{{ field.name }}</label>
+            <sc-if value="{{ field.risk }}" hint-placeholder-val="{{ true }}"><span class="risk">高风险</span></sc-if>
+          </div>
+          <p>{{ field.help }}</p>
+        </div>
+        <div class="pair"><input id="{{ field.id }}" type="{{ field.type }}" value="{{ field.value }}" onChange="{{ field.change }}" aria-label="{{ field.name }}"><span>{{ field.unit }}</span></div>
+      </div>
+    </sc-for>
+    <sc-if value="{{ warning }}" hint-placeholder-val="{{ false }}"><div class="alert">监听地址将在重启后生效。请使用固定端口（1–65535），并同步更新反向代理的上游地址。</div></sc-if>
+    <sc-if value="{{ service }}" hint-placeholder-val="{{ true }}">
+      <div class="field"><div><div class="actions"><strong>主访问密钥</strong><span class="ok">已配置</span></div>
+        <p>用于控制台与 API 鉴权。密钥不显示明文，需单独更换。</p></div>
+        <div class="pair"><a class="button" href="SettingsKey.dc.html">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M10 12a6 6 0 1 1 3 3l-2 2H8v3H3v-4zM16 8h1"></path></svg>更换访问密钥</a></div>
+      </div>
+    </sc-if>
+    <sc-if value="{{ storage }}" hint-placeholder-val="{{ false }}">
+      <div class="field"><strong>数据目录 · 只读</strong><code>/var/lib/stackpier</code></div>
+      <div class="field"><strong>SQLite 数据库 · 只读</strong><code>/var/lib/stackpier/stackpier.db</code></div>
+    </sc-if>
+    <sc-if value="{{ hooks }}" hint-placeholder-val="{{ false }}">
+      <div class="field"><div><strong>尚未添加 Webhook</strong><p>配置 HTTPS 地址、目标网段及凭据文件。</p></div><div class="pair"><a class="button" href="SettingsWebhook.dc.html">添加 Webhook</a></div></div>
+    </sc-if>
+  </section>
+  <sc-if value="{{ backup }}" hint-placeholder-val="{{ false }}">
+    <div class="box" style="margin-top:16px"><div class="line section"><h2>备份副本目的地</h2><a class="button" href="SettingsDestination.dc.html">添加目的地</a></div></div>
+  </sc-if>
+  <div class="line" style="margin-top:18px"><small>最近操作　09:30　·　{{ record }}</small><button class="button ghost" onClick="{{ history }}">查看应用记录</button></div>
+  <sc-if value="{{ dirty }}" hint-placeholder-val="{{ false }}">
+    <div class="line bar"><strong>{{ count }}</strong><div class="actions">
+      <button class="button ghost" onClick="{{ discard }}">放弃更改</button>
+      <button class="button" onClick="{{ save }}">保存设置</button>
+      <button class="button primary" onClick="{{ apply }}">保存并重启</button>
+    </div></div>
+  </sc-if>
+  <sc-if value="{{ modal }}" hint-placeholder-val="{{ false }}">
+    <div class="veil"><div class="box modal" role="dialog" aria-modal="true">
+      <h2>{{ modal }}</h2><p>{{ detail }}</p>
+      <div class="actions"><button class="button" onClick="{{ close }}">关闭</button>
+        <sc-if value="{{ action }}" hint-placeholder-val="{{ false }}"><button class="button primary" onClick="{{ confirm }}">{{ action }}</button></sc-if>
+      </div>
+    </div></div>
+  </sc-if>
+</div>
+</main></div></div><sc-if value="{{ mobileOpen }}" hint-placeholder-val="{{ false }}"><div class="oa-backdrop" style="z-index:101" onClick="{{ closeMobile }}"></div><div class="mobile-sidebar oa-dialog" aria-label="导航菜单" open="" style="z-index:102"><div class="mobile-sidebar-inner"><div class="sidebar-brand"><a href="Overview.dc.html" aria-label="StackPier 总览"><span class="brand"><img width="30" height="30" alt="" src="ds/stackpier/assets/Logos/mark.svg"><strong>StackPier</strong></span></a><button class="icon-button" aria-label="关闭导航" onClick="{{ closeMobile }}"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button></div><nav class="navigation" aria-label="主导航"><div class="nav-group"><p>工作空间</p><a href="Overview.dc.html" title="总览" aria-label="总览"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layout-dashboard" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"></rect><rect width="7" height="5" x="14" y="3" rx="1"></rect><rect width="7" height="9" x="14" y="12" rx="1"></rect><rect width="7" height="5" x="3" y="16" rx="1"></rect></svg><span>总览</span></a><a href="Servers.dc.html" title="服务器" aria-label="服务器"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-server" aria-hidden="true"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg><span>服务器</span></a><a href="WorkloadListActual.dc.html" title="工作负载" aria-label="工作负载"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers lucide-layers-3" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg><span>工作负载</span></a></div><div class="nav-group"><p>资源与任务</p><a href="Projects.dc.html" title="项目模板" aria-label="项目模板"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-package" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"></path><path d="M12 22V12"></path><polyline points="3.29 7 12 12 20.71 7"></polyline><path d="m7.5 4.27 9 5.15"></path></svg><span>项目模板</span></a><a href="BackupPlans.dc.html" title="备份管理" aria-label="备份管理"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-archive" aria-hidden="true"><path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M8 12v-1"></path><path d="M8 18v-2"></path><path d="M8 7V6"></path><circle cx="8" cy="20" r="2"></circle></svg><span>备份管理</span></a><a href="Certificates.dc.html" title="证书管理" aria-label="证书管理"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-shield-check" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg><span>证书管理</span></a><a href="DNSZones.dc.html" title="DNS 管理" aria-label="DNS 管理"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-globe" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg><span>DNS 管理</span></a><a href="Tasks.dc.html" title="任务记录" aria-label="任务记录"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clipboard-list" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="M12 11h4"></path><path d="M12 16h4"></path><path d="M8 11h.01"></path><path d="M8 16h.01"></path></svg><span>任务记录</span></a></div><div class="nav-group"><p>系统</p><a href="Settings.dc.html" title="系统设置" aria-label="系统设置" aria-current="page"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></svg><span>系统设置</span></a><a href="Update.dc.html" title="系统更新" aria-label="系统更新"><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-down-to-line" aria-hidden="true"><path d="M12 17V3"></path><path d="m6 11 6 6 6-6"></path><path d="M19 21H5"></path></svg><span>系统更新</span></a></div></nav><div class="sidebar-scene" aria-hidden="true"></div><div class="sidebar-footer"><span class="environment-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-shield-check" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg></span><span><strong>原型演示</strong><small>合成数据 · 无真实连接</small></span></div></div></div></sc-if></div></x-dc><script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  state={theme:'light',collapsed:false,mobileOpen:false,index:0,draft:{},saved:{},pending:false,modal:'',record:'重启成功',last:'健康检查与鉴权检查均已通过。'}
+  renderVals(){
+    const s=this.state,set=v=>this.setState(v)
+    const groups=[
+      ['服务与安全','服务访问','M12 2 3 6v6q0 6 9 10 9-4 9-10V6z M8 12l3 3 5-6',[
+        ['监听地址','0.0.0.0:8081','','HTTP 服务的主机与端口，重启后生效。']]],
+      ['监控探测','监控与探测','M2 12h5l3-9 4 18 3-9h5',[
+        ['默认监控采样间隔',30,'秒','新服务器未指定间隔时使用，最少 5 秒。'],
+        ['监控历史保留时间',7,'天','定期清理超过保留期限的采样记录。'],
+        ['SSH 探测与采样超时',10,'秒','同步探测最多等待 10 秒。']]],
+      ['部署任务','部署与任务执行','M4 4h16v16H4z M8 9l3 3-3 3m5 0h3',[
+        ['单次模板上传上限',1,'GiB','仅限制 Web 上传。'],
+        ['全局部署超时',1800,'秒','包括文件传输、镜像构建与拉取。'],
+        ['Compose 就绪等待超时',120,'秒','启动后等待服务就绪的时间。'],
+        ['任务与证书最大并发数',4,'个'],['任务输出尾部保留上限',64,'KiB']]],
+      ['存储路径','存储路径','M2 6V4h8l2 3h10v13H2z',[
+        ['项目模板存储目录','/var/lib/stackpier/templates'],['业务备份主库目录','/var/lib/stackpier/backups']]],
+      ['业务备份','业务备份限制','M3 4h18v5H3z M5 9v11h14V9 M10 13h4',[
+        ['并发拉取数',2,'个'],['目的地并发复制数',2,'个'],['主库最低保留空间',5,'GiB'],
+        ['单项归档大小上限',10,'GiB'],['归档最大条目数',100000,'项'],['备份导出超时',900,'秒'],['无进度超时',120,'秒']]],
+      ['通知','HTTPS Webhook 通知','M4 18h16l-2-5V9a6 6 0 0 0-12 0v4z M10 21h4',[]]
+    ]
+    const original=([name,value])=>s.saved[name]??String(value)
+    const edited=row=>s.draft[row[0]]!=null&&s.draft[row[0]]!==original(row)
+    const changes=groups.flatMap(g=>g[3]).filter(edited)
+    const diff=changes.map(row=>row[0]+'　'+original(row)+' → '+s.draft[row[0]]).join('\n')
+    const [_,title,icon,rows]=groups[s.index]
+    const save='保存设置',apply='保存并重启',restart='立即重启服务',history='最近配置应用记录'
+    const modal=s.modal,onlySave=modal===save,log=modal===history
+    const open=modal=>()=>set({modal})
+    return {...s,title,icon,service:s.index===0,storage:s.index===3,backup:s.index===4,hooks:s.index===5,
+      tabs:groups.map(([name,,,items],i)=>({name:name+(items.some(edited)?' •':''),active:String(i===s.index),pick:()=>set({index:i})})),
+      fields:rows.map(([name,value,unit='',help=''],i)=>({
+        name,help,unit,id:'setting-'+s.index+'-'+i,risk:s.index===0,type:typeof value==='number'?'number':'text',
+        value:s.draft[name]??original([name,value]),change:e=>set({draft:{...s.draft,[name]:e.target.value}})
+      })),
+      toggleTheme:()=>set({theme:s.theme==='light'?'dark':'light'}),toggleCollapse:()=>set({collapsed:!s.collapsed}),
+      openMobile:()=>set({mobileOpen:true}),closeMobile:()=>set({mobileOpen:false}),noSubmit:e=>e.preventDefault(),
+      statusClass:s.pending?'ok waiting':'ok',
+      status:s.pending?'配置待重启':'运行配置与磁盘一致',warning:s.index===0&&edited(rows[0]),
+      dirty:changes.length>0,count:'已修改 '+changes.length+' 项',discard:()=>set({draft:{}}),
+      history:open(history),save:open(save),apply:open(apply),restart:open(restart),close:open(''),
+      action:log?'':'确认'+modal,
+      detail:log?s.record+'\n'+s.last:(modal===restart?'仅应用已保存的配置。':diff)+'\n\n'+
+        (onlySave?'配置写入磁盘，重启后生效。':'管理端将短暂断开，已部署的工作负载不受影响。30 秒内健康或鉴权检查失败将自动回滚。'),
+      confirm:()=>set({modal:'',pending:onlySave,record:onlySave?'已保存，待重启':'重启成功',
+        last:modal===restart?s.last:diff,saved:modal===restart?s.saved:{...s.saved,...s.draft},draft:modal===restart?s.draft:{}})
+    }
+  }
+}
+</script></body></html>

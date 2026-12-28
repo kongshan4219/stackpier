@@ -468,6 +468,25 @@
       "expand": "fill",
       "is_interactive": true
     },
+    "SettingsFlow.dc.html": {
+      "x": 0,
+      "y": 2040,
+      "w": 1440,
+      "h": 900,
+      "title": "系统设置 · 分组编辑",
+      "page": "settings",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "MobileSettingsFlow.dc.html": {
+      "x": 1520,
+      "y": 2040,
+      "w": 390,
+      "h": 844,
+      "title": "系统设置 · 窄屏",
+      "page": "settings",
+      "is_interactive": true
+    },
     "Settings.dc.html": {
       "x": 0,
       "y": 0,
@@ -1267,6 +1286,8 @@
     "SettingsKey.dc.html",
     "SettingsDestination.dc.html",
     "SettingsWebhook.dc.html",
+    "SettingsFlow.dc.html",
+    "MobileSettingsFlow.dc.html",
     "Update.dc.html",
     "UpdateAvailable.dc.html",
     "UpdateConfirm.dc.html",
