@@ -23,3 +23,5 @@ StackPier 的视觉与交互规范以项目原生 Open Artifacts Design System �
 - 详细视觉与交互规则只在原生 Design System 中维护；本文件仅规定工程流程。正式产品/API 合同和实际业务行为仍以对应规范及源码为准。修改视觉规则时直接更新原生设计系统，按需生成派生文件及同步使用它的原型；不要重复维护另一份规范或把未确认的探索稿当成正式规则。
 - [官方 Git 方案](https://github.com/openartifactsai/open-artifacts/blob/v0.38.0/docs/settings.md#choosing)用于保存设计源文件、所需资源与安装的设计系统副本。本机运行状态、历史快照、分享凭据、临时导出不入库。Git 记录确认的版本，Open Artifacts 负责编辑、预览和协作；远程共享与 git push 是独立操作。跨设备先核对已有远端作品、权限和本地文件，不重新发布同名作品或盲目覆盖，冲突需处理后再提交。
 - 远程数据由 StackPier 独立备份；备份与恢复遵循实际部署模板及 [Open Artifacts 官方备份说明](https://github.com/openartifactsai/open-artifacts/blob/v0.38.0/docs/hosting-server.md#backup-and-restore)。同步不等于备份，Git 不保存远程账号、权限和分享关系。
+
+- 交互原型的当前画布只维护现行 WebUI。同一用户流程的新版设计原位替换旧画板与链接，必要状态（例如展开、对话框、响应式、离线）按实际模块归类。旧版本和探索稿只通过 Git 历史追踪，不在当前入口并排展示。
