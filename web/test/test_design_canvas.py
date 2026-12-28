@@ -9,7 +9,10 @@ from pathlib import Path
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[2] / "artifacts/stackpier-workload-and-backup-prototype/project"
-RETIRED = {"Volumes.dc.html", "VolumeDetail.dc.html", "VolumeDelete.dc.html"}
+RETIRED = {"Volumes.dc.html", "VolumeDetail.dc.html", "VolumeDelete.dc.html",
+           "Detail.dc.html", "DeployPreview.dc.html", "Deployed.dc.html",
+           "WorkloadListActual.dc.html", "WorkloadDetailActual.dc.html", "BackupPreview.dc.html",
+           "ProgressUnknown.dc.html", "ProgressKnown.dc.html", "ProgressDone.dc.html", "Mobile.dc.html"}
 
 
 class BoardLinks(HTMLParser):
@@ -32,7 +35,9 @@ class DesignCanvasTest(unittest.TestCase):
         self.assertEqual(boards, set(canvas["order"]))
         self.assertEqual(len(boards), len(canvas["order"]))
         self.assertTrue(RETIRED.isdisjoint(boards))
-        self.assertNotIn("storage", pages)
+        self.assertTrue({"storage", "files", "workload-detail"}.isdisjoint(pages))
+        self.assertEqual(canvas["boards"]["WorkloadOverview.dc.html"]["page"], "workloads")
+        self.assertEqual(canvas["boards"]["ServerFiles.dc.html"]["page"], "servers")
         for name, board in canvas["boards"].items():
             with self.subTest(board=name):
                 self.assertIn(board["page"], pages)
@@ -44,3 +49,31 @@ class DesignCanvasTest(unittest.TestCase):
                 self.assertTrue(set(links.targets) <= boards, set(links.targets) - boards)
         server = (PROJECT / "ServerDetail.dc.html").read_text(encoding="utf-8")
         self.assertIn('href="ServerFiles.dc.html"', server)
+
+    def test_one_current_workload_detail_layout(self):
+        current = (
+            "WorkloadOverview", "WorkloadWeb", "WorkloadBinary", "WorkloadService",
+            "WorkloadTimer", "WorkloadOffline", "WorkloadDeployDoneActual",
+            "WorkloadDeploy", "WorkloadEdit", "WorkloadLogs", "WorkloadRemove",
+            "WorkloadBackup", "WorkloadBackupConfirm", "WorkloadAssignPlan",
+            "WorkloadServicesTab", "WorkloadDeploymentsTab", "WorkloadLogsTab",
+            "WorkloadBackupsTab", "MobileWorkloadOverview"
+        )
+        for board in current:
+            with self.subTest(board=board):
+                source = (PROJECT / (board + ".dc.html")).read_text(encoding="utf-8")
+                self.assertIn('class="collection instance-panel workload-detail"', source)
+                self.assertIn('role="tablist" aria-label="工作负载详情"', source)
+                self.assertNotIn('class="panel resources-panel instance-panel"', source)
+        main = (PROJECT / "Main.dc.html").read_text(encoding="utf-8")
+        self.assertIn('href="WorkloadOverview.dc.html"', main)
+        self.assertNotIn("v0.11.7", main)
+        mobile = (PROJECT / "MobileWorkloadsActual.dc.html").read_text(encoding="utf-8")
+        self.assertIn('href="MobileWorkloadOverview.dc.html"', mobile)
+        self.assertIn('href="MobileWorkloadComparison.dc.html"', mobile)
+        source = (PROJECT / "ServerDetail.dc.html").read_text(encoding="utf-8")
+        self.assertEqual(source.count('href="ServerFiles.dc.html"'), 1)
+        css = (PROJECT / "webui-layout.css").read_text(encoding="utf-8")
+        self.assertIn(".workload-overview", css)
+        self.assertNotIn("Source: web/src/workloads.css", css)
+        self.assertNotIn("Source: web/src/mapping-targets.css", css)

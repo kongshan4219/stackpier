@@ -4,7 +4,7 @@
     "v": 1,
     "at": "2026-12-27T07:35:35.542Z"
   },
-  "title": "StackPier WebUI · 全模块交互原型",
+  "title": "StackPier WebUI · v0.11.11 当前版交互原型",
   "launch": {
     "view": "canvas",
     "page": "overview"
@@ -57,14 +57,6 @@
     {
       "id": "access",
       "name": "登录与访问"
-    },
-    {
-      "id": "files",
-      "name": "服务器文件管理 · #15"
-    },
-    {
-      "id": "workload-detail",
-      "name": "工作负载详情 · #31"
     }
   ],
   "boards": {
@@ -75,86 +67,6 @@
       "h": 900,
       "title": "工作负载列表",
       "page": "workloads",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "Detail.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "工作负载详情",
-      "page": "workloads",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "DeployPreview.dc.html": {
-      "x": 0,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "部署预览与确认",
-      "page": "workloads",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "Deployed.dc.html": {
-      "x": 1520,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "部署完成",
-      "page": "workloads",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "BackupPreview.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "备份预览与确认",
-      "page": "backup",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "ProgressUnknown.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "实时备份 · 总量未知",
-      "page": "backup",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "ProgressKnown.dc.html": {
-      "x": 0,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "实时备份 · 总量已知",
-      "page": "backup",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "ProgressDone.dc.html": {
-      "x": 1520,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "备份完成与清理确认",
-      "page": "backup",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "Mobile.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 390,
-      "h": 844,
-      "title": "窄屏 390 · 工作负载列表",
-      "page": "mobile",
       "expand": "fill",
       "is_interactive": true
     },
@@ -169,7 +81,7 @@
       "is_interactive": true
     },
     "QuickJump.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
@@ -199,7 +111,7 @@
       "is_interactive": true
     },
     "ServerCreate.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
@@ -209,8 +121,8 @@
       "is_interactive": true
     },
     "ServerDetail.dc.html": {
-      "x": 0,
-      "y": 1020,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "服务器详情 · 监控",
@@ -219,8 +131,8 @@
       "is_interactive": true
     },
     "ServerEdit.dc.html": {
-      "x": 1520,
-      "y": 1020,
+      "x": 0,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "编辑服务器",
@@ -229,7 +141,7 @@
       "is_interactive": true
     },
     "ServerDetailOffline.dc.html": {
-      "x": 0,
+      "x": 1540,
       "y": 2040,
       "w": 1440,
       "h": 900,
@@ -238,29 +150,19 @@
       "expand": "fill",
       "is_interactive": true
     },
-    "WorkloadListActual.dc.html": {
-      "x": 0,
-      "y": 2040,
-      "w": 1440,
-      "h": 900,
-      "title": "工作负载列表 · v0.11.7",
-      "page": "workloads",
-      "expand": "fill",
-      "is_interactive": true
-    },
     "WorkloadComparison.dc.html": {
-      "x": 1520,
-      "y": 2040,
+      "x": 1540,
+      "y": 0,
       "w": 1440,
       "h": 900,
-      "title": "原位版本对照",
+      "title": "工作负载列表 · 展开版本对照",
       "page": "workloads",
       "expand": "fill",
       "is_interactive": true
     },
     "WorkloadCreate.dc.html": {
-      "x": 0,
-      "y": 3060,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "新建工作负载",
@@ -268,18 +170,8 @@
       "expand": "fill",
       "is_interactive": true
     },
-    "WorkloadDetailActual.dc.html": {
-      "x": 1520,
-      "y": 3060,
-      "w": 1440,
-      "h": 900,
-      "title": "Compose 工作负载详情",
-      "page": "workloads",
-      "expand": "fill",
-      "is_interactive": true
-    },
     "WorkloadEdit.dc.html": {
-      "x": 0,
+      "x": 1540,
       "y": 4080,
       "w": 1440,
       "h": 900,
@@ -289,7 +181,7 @@
       "is_interactive": true
     },
     "WorkloadDeploy.dc.html": {
-      "x": 1520,
+      "x": 3080,
       "y": 4080,
       "w": 1440,
       "h": 900,
@@ -309,7 +201,7 @@
       "is_interactive": true
     },
     "WorkloadLogs.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 5100,
       "w": 1440,
       "h": 900,
@@ -319,8 +211,8 @@
       "is_interactive": true
     },
     "WorkloadRemove.dc.html": {
-      "x": 0,
-      "y": 6120,
+      "x": 3080,
+      "y": 5100,
       "w": 1440,
       "h": 900,
       "title": "卸载方式与二次确认",
@@ -329,7 +221,7 @@
       "is_interactive": true
     },
     "WorkloadBackup.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 6120,
       "w": 1440,
       "h": 900,
@@ -339,8 +231,8 @@
       "is_interactive": true
     },
     "WorkloadBackupConfirm.dc.html": {
-      "x": 0,
-      "y": 7140,
+      "x": 1540,
+      "y": 6120,
       "w": 1440,
       "h": 900,
       "title": "实例备份确认",
@@ -349,8 +241,8 @@
       "is_interactive": true
     },
     "WorkloadAssignPlan.dc.html": {
-      "x": 1520,
-      "y": 7140,
+      "x": 3080,
+      "y": 6120,
       "w": 1440,
       "h": 900,
       "title": "加入备份计划",
@@ -363,7 +255,7 @@
       "y": 8160,
       "w": 1440,
       "h": 900,
-      "title": "systemd timer 详情",
+      "title": "systemd 定时任务 · 概览",
       "page": "workloads",
       "expand": "fill",
       "is_interactive": true
@@ -379,7 +271,7 @@
       "is_interactive": true
     },
     "ProjectImport.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
@@ -389,8 +281,8 @@
       "is_interactive": true
     },
     "ProjectDetail.dc.html": {
-      "x": 0,
-      "y": 1020,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "模板工作目录",
@@ -399,7 +291,7 @@
       "is_interactive": true
     },
     "ProjectFile.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 1020,
       "w": 1440,
       "h": 900,
@@ -409,8 +301,8 @@
       "is_interactive": true
     },
     "ProjectNewFile.dc.html": {
-      "x": 0,
-      "y": 2040,
+      "x": 1540,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "新建模板文件",
@@ -419,8 +311,8 @@
       "is_interactive": true
     },
     "ProjectVersions.dc.html": {
-      "x": 1520,
-      "y": 2040,
+      "x": 3080,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "登记版本历史",
@@ -430,7 +322,7 @@
     },
     "ProjectBackup.dc.html": {
       "x": 0,
-      "y": 3060,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "备份配置与审批",
@@ -439,8 +331,8 @@
       "is_interactive": true
     },
     "ProjectApproval.dc.html": {
-      "x": 1520,
-      "y": 3060,
+      "x": 1540,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "模板审批预览",
@@ -459,32 +351,13 @@
       "is_interactive": true
     },
     "TaskDetail.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
       "title": "失败任务详情与日志",
       "page": "tasks",
       "expand": "fill",
-      "is_interactive": true
-    },
-    "SettingsFlow.dc.html": {
-      "x": 0,
-      "y": 2040,
-      "w": 1440,
-      "h": 900,
-      "title": "系统设置 · 分组编辑",
-      "page": "settings",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "MobileSettingsFlow.dc.html": {
-      "x": 1520,
-      "y": 2040,
-      "w": 390,
-      "h": 844,
-      "title": "系统设置 · 窄屏",
-      "page": "settings",
       "is_interactive": true
     },
     "Settings.dc.html": {
@@ -498,7 +371,7 @@
       "is_interactive": true
     },
     "SettingsKey.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
@@ -508,8 +381,8 @@
       "is_interactive": true
     },
     "SettingsDestination.dc.html": {
-      "x": 0,
-      "y": 1020,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "添加备份目的地",
@@ -518,7 +391,7 @@
       "is_interactive": true
     },
     "SettingsWebhook.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 1020,
       "w": 1440,
       "h": 900,
@@ -538,7 +411,7 @@
       "is_interactive": true
     },
     "UpdateAvailable.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
@@ -548,8 +421,8 @@
       "is_interactive": true
     },
     "UpdateConfirm.dc.html": {
-      "x": 0,
-      "y": 1020,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "升级确认",
@@ -558,7 +431,7 @@
       "is_interactive": true
     },
     "UpdateBackups.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 1020,
       "w": 1440,
       "h": 900,
@@ -569,7 +442,7 @@
     },
     "BackupPlans.dc.html": {
       "x": 0,
-      "y": 2040,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "备份计划列表",
@@ -578,8 +451,8 @@
       "is_interactive": true
     },
     "BackupPlanDetail.dc.html": {
-      "x": 1520,
-      "y": 2040,
+      "x": 1540,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "备份计划详情",
@@ -588,8 +461,8 @@
       "is_interactive": true
     },
     "BackupPlanCreate.dc.html": {
-      "x": 0,
-      "y": 3060,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "新建备份计划",
@@ -598,8 +471,8 @@
       "is_interactive": true
     },
     "BackupPlanEdit.dc.html": {
-      "x": 1520,
-      "y": 3060,
+      "x": 0,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "编辑备份计划",
@@ -608,8 +481,8 @@
       "is_interactive": true
     },
     "BackupPlanRun.dc.html": {
-      "x": 0,
-      "y": 4080,
+      "x": 1540,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "立即执行计划确认",
@@ -618,8 +491,8 @@
       "is_interactive": true
     },
     "BackupBatches.dc.html": {
-      "x": 1520,
-      "y": 4080,
+      "x": 3080,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "执行批次列表",
@@ -629,7 +502,7 @@
     },
     "BackupBatchDetail.dc.html": {
       "x": 0,
-      "y": 5100,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "完成批次与独立归档",
@@ -638,8 +511,8 @@
       "is_interactive": true
     },
     "BackupBatchRunning.dc.html": {
-      "x": 1520,
-      "y": 5100,
+      "x": 1540,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "执行批次 · 已知总量",
@@ -648,8 +521,8 @@
       "is_interactive": true
     },
     "BackupBatchUnknown.dc.html": {
-      "x": 0,
-      "y": 6120,
+      "x": 3080,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "执行批次 · 未知总量",
@@ -658,8 +531,8 @@
       "is_interactive": true
     },
     "BackupRecords.dc.html": {
-      "x": 1520,
-      "y": 6120,
+      "x": 0,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "备份记录列表",
@@ -668,8 +541,8 @@
       "is_interactive": true
     },
     "BackupRecordDetail.dc.html": {
-      "x": 0,
-      "y": 7140,
+      "x": 1540,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "备份详情与对象",
@@ -678,8 +551,8 @@
       "is_interactive": true
     },
     "BackupImport.dc.html": {
-      "x": 1520,
-      "y": 7140,
+      "x": 3080,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "导入业务备份",
@@ -689,7 +562,7 @@
     },
     "BackupRestore.dc.html": {
       "x": 0,
-      "y": 8160,
+      "y": 4080,
       "w": 1440,
       "h": 900,
       "title": "恢复 · 选择初始数据",
@@ -698,8 +571,8 @@
       "is_interactive": true
     },
     "BackupRestoreSelected.dc.html": {
-      "x": 1520,
-      "y": 8160,
+      "x": 1540,
+      "y": 4080,
       "w": 1440,
       "h": 900,
       "title": "恢复 · 选择脚本或安全解压",
@@ -708,8 +581,8 @@
       "is_interactive": true
     },
     "BackupRestoreCreate.dc.html": {
-      "x": 0,
-      "y": 9180,
+      "x": 3080,
+      "y": 4080,
       "w": 1440,
       "h": 900,
       "title": "恢复 · 新建实例表单",
@@ -718,8 +591,8 @@
       "is_interactive": true
     },
     "BackupDownload.dc.html": {
-      "x": 1520,
-      "y": 9180,
+      "x": 0,
+      "y": 5100,
       "w": 1440,
       "h": 900,
       "title": "归档成员下载确认",
@@ -728,8 +601,8 @@
       "is_interactive": true
     },
     "BackupStorage.dc.html": {
-      "x": 0,
-      "y": 10200,
+      "x": 1540,
+      "y": 5100,
       "w": 1440,
       "h": 900,
       "title": "备份存储设置",
@@ -748,7 +621,7 @@
       "is_interactive": true
     },
     "CertificateDetail.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
@@ -758,8 +631,8 @@
       "is_interactive": true
     },
     "CertImport.dc.html": {
-      "x": 0,
-      "y": 1020,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "导入证书",
@@ -768,7 +641,7 @@
       "is_interactive": true
     },
     "CertIssue.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 1020,
       "w": 1440,
       "h": 900,
@@ -778,8 +651,8 @@
       "is_interactive": true
     },
     "CertSyncAdd.dc.html": {
-      "x": 0,
-      "y": 2040,
+      "x": 1540,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "添加同步服务器",
@@ -788,8 +661,8 @@
       "is_interactive": true
     },
     "CertConfigure.dc.html": {
-      "x": 1520,
-      "y": 2040,
+      "x": 3080,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "修改证书配置",
@@ -799,7 +672,7 @@
     },
     "CertRenew.dc.html": {
       "x": 0,
-      "y": 3060,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "强制续签",
@@ -808,8 +681,8 @@
       "is_interactive": true
     },
     "CertAccounts.dc.html": {
-      "x": 1520,
-      "y": 3060,
+      "x": 1540,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "ACME 账户列表",
@@ -818,8 +691,8 @@
       "is_interactive": true
     },
     "CertAccountCreate.dc.html": {
-      "x": 0,
-      "y": 4080,
+      "x": 3080,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "注册 ACME 账户",
@@ -828,8 +701,8 @@
       "is_interactive": true
     },
     "CertAccountEdit.dc.html": {
-      "x": 1520,
-      "y": 4080,
+      "x": 0,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "编辑 ACME 账户",
@@ -838,8 +711,8 @@
       "is_interactive": true
     },
     "CertRuns.dc.html": {
-      "x": 0,
-      "y": 5100,
+      "x": 1540,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "证书执行记录",
@@ -848,8 +721,8 @@
       "is_interactive": true
     },
     "CertRunDetail.dc.html": {
-      "x": 1520,
-      "y": 5100,
+      "x": 3080,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "证书执行详情",
@@ -859,7 +732,7 @@
     },
     "CertCredentials.dc.html": {
       "x": 0,
-      "y": 6120,
+      "y": 4080,
       "w": 1440,
       "h": 900,
       "title": "Cloudflare 凭据列表",
@@ -868,8 +741,8 @@
       "is_interactive": true
     },
     "CertCredentialCreate.dc.html": {
-      "x": 1520,
-      "y": 6120,
+      "x": 1540,
+      "y": 4080,
       "w": 1440,
       "h": 900,
       "title": "新增 Cloudflare 凭据",
@@ -878,8 +751,8 @@
       "is_interactive": true
     },
     "CertCredentialEdit.dc.html": {
-      "x": 0,
-      "y": 7140,
+      "x": 3080,
+      "y": 4080,
       "w": 1440,
       "h": 900,
       "title": "编辑凭据",
@@ -888,8 +761,8 @@
       "is_interactive": true
     },
     "CertZones.dc.html": {
-      "x": 1520,
-      "y": 7140,
+      "x": 0,
+      "y": 5100,
       "w": 1440,
       "h": 900,
       "title": "凭据 Zone 清单",
@@ -898,8 +771,8 @@
       "is_interactive": true
     },
     "CertSettings.dc.html": {
-      "x": 0,
-      "y": 8160,
+      "x": 1540,
+      "y": 5100,
       "w": 1440,
       "h": 900,
       "title": "证书检查设置",
@@ -918,7 +791,7 @@
       "is_interactive": true
     },
     "DNS.dc.html": {
-      "x": 1520,
+      "x": 1540,
       "y": 0,
       "w": 1440,
       "h": 900,
@@ -928,8 +801,8 @@
       "is_interactive": true
     },
     "DNSCreate.dc.html": {
-      "x": 0,
-      "y": 1020,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "新增 DNS 记录",
@@ -938,7 +811,7 @@
       "is_interactive": true
     },
     "DNSEdit.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 1020,
       "w": 1440,
       "h": 900,
@@ -948,8 +821,8 @@
       "is_interactive": true
     },
     "DNSDelete.dc.html": {
-      "x": 0,
-      "y": 2040,
+      "x": 1540,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "删除 DNS 记录确认",
@@ -958,8 +831,8 @@
       "is_interactive": true
     },
     "DNSCredentials.dc.html": {
-      "x": 1520,
-      "y": 2040,
+      "x": 3080,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "DNS 共用凭据",
@@ -969,7 +842,7 @@
     },
     "MobileOverview.dc.html": {
       "x": 0,
-      "y": 964,
+      "y": 0,
       "w": 390,
       "h": 844,
       "title": "窄屏 · 运行总览",
@@ -977,8 +850,8 @@
       "is_interactive": true
     },
     "MobileWorkloadsActual.dc.html": {
-      "x": 1520,
-      "y": 964,
+      "x": 490,
+      "y": 0,
       "w": 390,
       "h": 844,
       "title": "窄屏 · 工作负载列表",
@@ -987,7 +860,7 @@
     },
     "MobileServers.dc.html": {
       "x": 0,
-      "y": 1984,
+      "y": 964,
       "w": 390,
       "h": 844,
       "title": "窄屏 · 服务器列表",
@@ -995,8 +868,8 @@
       "is_interactive": true
     },
     "MobileBackups.dc.html": {
-      "x": 1520,
-      "y": 1984,
+      "x": 980,
+      "y": 964,
       "w": 390,
       "h": 844,
       "title": "窄屏 · 备份计划",
@@ -1004,8 +877,8 @@
       "is_interactive": true
     },
     "MobileDNS.dc.html": {
-      "x": 0,
-      "y": 3004,
+      "x": 1470,
+      "y": 964,
       "w": 390,
       "h": 844,
       "title": "窄屏 · DNS 记录",
@@ -1013,8 +886,8 @@
       "is_interactive": true
     },
     "MobileCert.dc.html": {
-      "x": 1520,
-      "y": 3004,
+      "x": 0,
+      "y": 1928,
       "w": 390,
       "h": 844,
       "title": "窄屏 · 证书列表",
@@ -1023,7 +896,7 @@
     },
     "DarkOverview.dc.html": {
       "x": 0,
-      "y": 4024,
+      "y": 2892,
       "w": 1440,
       "h": 900,
       "title": "深色 · 运行总览",
@@ -1032,8 +905,8 @@
       "is_interactive": true
     },
     "DarkWorkloads.dc.html": {
-      "x": 1520,
-      "y": 4024,
+      "x": 1540,
+      "y": 2892,
       "w": 1440,
       "h": 900,
       "title": "深色 · 原位版本对照",
@@ -1042,38 +915,38 @@
       "is_interactive": true
     },
     "WorkloadBinary.dc.html": {
-      "x": 0,
-      "y": 9180,
+      "x": 1540,
+      "y": 7140,
       "w": 1440,
       "h": 900,
-      "title": "二进制工作负载详情",
+      "title": "二进制服务 · 概览",
       "page": "workloads",
       "expand": "fill",
       "is_interactive": true
     },
     "WorkloadService.dc.html": {
-      "x": 1520,
-      "y": 9180,
+      "x": 3080,
+      "y": 7140,
       "w": 1440,
       "h": 900,
-      "title": "systemd 常驻服务详情",
+      "title": "systemd 常驻服务 · 概览",
       "page": "workloads",
       "expand": "fill",
       "is_interactive": true
     },
     "WorkloadWeb.dc.html": {
       "x": 0,
-      "y": 10200,
+      "y": 7140,
       "w": 1440,
       "h": 900,
-      "title": "Compose 应用详情",
+      "title": "Compose · Web 应用 · 概览",
       "page": "workloads",
       "expand": "fill",
       "is_interactive": true
     },
     "WorkloadOffline.dc.html": {
-      "x": 1520,
-      "y": 10200,
+      "x": 1540,
+      "y": 8160,
       "w": 1440,
       "h": 900,
       "title": "定时任务 · 服务器离线",
@@ -1083,7 +956,7 @@
     },
     "WorkloadComposeCreate.dc.html": {
       "x": 0,
-      "y": 11220,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "新建 · Docker Compose",
@@ -1092,8 +965,8 @@
       "is_interactive": true
     },
     "WorkloadServiceCreate.dc.html": {
-      "x": 1520,
-      "y": 11220,
+      "x": 1540,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "新建 · systemd 常驻服务",
@@ -1102,8 +975,8 @@
       "is_interactive": true
     },
     "WorkloadTimerCreate.dc.html": {
-      "x": 0,
-      "y": 12240,
+      "x": 3080,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "新建 · systemd 定时任务",
@@ -1112,8 +985,8 @@
       "is_interactive": true
     },
     "ServerApplication.dc.html": {
-      "x": 0,
-      "y": 3060,
+      "x": 3080,
+      "y": 2040,
       "w": 1440,
       "h": 900,
       "title": "服务器详情 · 应用主机",
@@ -1122,7 +995,7 @@
       "is_interactive": true
     },
     "ServerBuild.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 3060,
       "w": 1440,
       "h": 900,
@@ -1132,8 +1005,8 @@
       "is_interactive": true
     },
     "ServerUnknown.dc.html": {
-      "x": 0,
-      "y": 4080,
+      "x": 1540,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "服务器待探测状态",
@@ -1142,8 +1015,8 @@
       "is_interactive": true
     },
     "TaskRunning.dc.html": {
-      "x": 0,
-      "y": 1020,
+      "x": 3080,
+      "y": 0,
       "w": 1440,
       "h": 900,
       "title": "运行中任务详情",
@@ -1152,7 +1025,7 @@
       "is_interactive": true
     },
     "TaskSuccess.dc.html": {
-      "x": 1520,
+      "x": 0,
       "y": 1020,
       "w": 1440,
       "h": 900,
@@ -1162,8 +1035,8 @@
       "is_interactive": true
     },
     "BackupRestoreExtract.dc.html": {
-      "x": 0,
-      "y": 11220,
+      "x": 3080,
+      "y": 5100,
       "w": 1440,
       "h": 900,
       "title": "恢复 · 安全解压子目录",
@@ -1172,8 +1045,8 @@
       "is_interactive": true
     },
     "ServerRootMigration.dc.html": {
-      "x": 1520,
-      "y": 4080,
+      "x": 3080,
+      "y": 3060,
       "w": 1440,
       "h": 900,
       "title": "迁移旧服务器至 root SSH",
@@ -1183,86 +1056,148 @@
     },
     "ServerFiles.dc.html": {
       "x": 0,
-      "y": 0,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "服务器 · 根目录",
-      "page": "files",
+      "page": "servers",
       "expand": "fill",
       "is_interactive": true
     },
     "InstanceFiles.dc.html": {
-      "x": 1520,
-      "y": 0,
+      "x": 1540,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "工作负载 · 实例目录",
-      "page": "files",
+      "page": "servers",
       "expand": "fill",
       "is_interactive": true
     },
     "FileEdit.dc.html": {
-      "x": 0,
-      "y": 990,
+      "x": 3080,
+      "y": 1020,
       "w": 1440,
       "h": 900,
       "title": "编辑模板文件",
-      "page": "files",
+      "page": "servers",
       "expand": "fill",
       "is_interactive": true
     },
     "MobileFiles.dc.html": {
-      "x": 1520,
-      "y": 990,
+      "x": 490,
+      "y": 964,
       "w": 390,
       "h": 844,
       "title": "窄屏 · 实例目录",
-      "page": "files",
+      "page": "mobile",
       "expand": "fill",
       "is_interactive": true
     },
     "WorkloadOverview.dc.html": {
       "x": 0,
-      "y": 0,
+      "y": 2040,
       "w": 1440,
       "h": 900,
-      "title": "nginx · 双栏概览",
-      "page": "workload-detail",
+      "title": "Compose · 边缘反向代理 · 概览",
+      "page": "workloads",
       "expand": "fill",
       "is_interactive": true
     },
     "MobileWorkloadOverview.dc.html": {
-      "x": 1520,
+      "x": 1470,
       "y": 0,
       "w": 390,
       "h": 844,
-      "title": "nginx · 窄屏",
-      "page": "workload-detail",
+      "title": "窄屏 · 工作负载详情",
+      "page": "mobile",
       "is_interactive": true
+    },
+    "WorkloadRecentLogs.dc.html": {
+      "w": 1440,
+      "h": 900,
+      "expand": "fill",
+      "is_interactive": true,
+      "page": "workloads",
+      "title": "概览 · 已读取近期日志",
+      "x": 3080,
+      "y": 2040
+    },
+    "WorkloadServicesTab.dc.html": {
+      "w": 1440,
+      "h": 900,
+      "expand": "fill",
+      "is_interactive": true,
+      "page": "workloads",
+      "title": "详情 · 服务与容器",
+      "x": 1540,
+      "y": 2040
+    },
+    "WorkloadDeploymentsTab.dc.html": {
+      "w": 1440,
+      "h": 900,
+      "expand": "fill",
+      "is_interactive": true,
+      "page": "workloads",
+      "title": "详情 · 部署记录",
+      "x": 0,
+      "y": 3060
+    },
+    "WorkloadLogsTab.dc.html": {
+      "w": 1440,
+      "h": 900,
+      "expand": "fill",
+      "is_interactive": true,
+      "page": "workloads",
+      "title": "详情 · 日志",
+      "x": 1540,
+      "y": 3060
+    },
+    "WorkloadBackupsTab.dc.html": {
+      "w": 1440,
+      "h": 900,
+      "expand": "fill",
+      "is_interactive": true,
+      "page": "workloads",
+      "title": "详情 · 备份记录",
+      "x": 3080,
+      "y": 3060
+    },
+    "WorkloadMore.dc.html": {
+      "w": 1440,
+      "h": 900,
+      "expand": "fill",
+      "is_interactive": true,
+      "page": "workloads",
+      "title": "详情 · 更多操作",
+      "x": 0,
+      "y": 4080
+    },
+    "MobileWorkloadComparison.dc.html": {
+      "w": 390,
+      "h": 844,
+      "title": "窄屏 · 展开版本对照",
+      "expand": "fill",
+      "is_interactive": true,
+      "page": "mobile",
+      "x": 980,
+      "y": 0
     }
   },
   "order": [
     "Main.dc.html",
-    "Detail.dc.html",
-    "DeployPreview.dc.html",
-    "Deployed.dc.html",
-    "BackupPreview.dc.html",
-    "ProgressUnknown.dc.html",
-    "ProgressKnown.dc.html",
-    "ProgressDone.dc.html",
-    "Mobile.dc.html",
-    "Overview.dc.html",
-    "QuickJump.dc.html",
-    "Login.dc.html",
-    "Servers.dc.html",
-    "ServerCreate.dc.html",
-    "ServerDetail.dc.html",
-    "ServerEdit.dc.html",
-    "ServerDetailOffline.dc.html",
-    "WorkloadListActual.dc.html",
     "WorkloadComparison.dc.html",
     "WorkloadCreate.dc.html",
-    "WorkloadDetailActual.dc.html",
+    "WorkloadComposeCreate.dc.html",
+    "WorkloadServiceCreate.dc.html",
+    "WorkloadTimerCreate.dc.html",
+    "WorkloadOverview.dc.html",
+    "WorkloadServicesTab.dc.html",
+    "WorkloadRecentLogs.dc.html",
+    "WorkloadDeploymentsTab.dc.html",
+    "WorkloadLogsTab.dc.html",
+    "WorkloadBackupsTab.dc.html",
+    "WorkloadMore.dc.html",
     "WorkloadEdit.dc.html",
     "WorkloadDeploy.dc.html",
     "WorkloadDeployDoneActual.dc.html",
@@ -1271,27 +1206,11 @@
     "WorkloadBackup.dc.html",
     "WorkloadBackupConfirm.dc.html",
     "WorkloadAssignPlan.dc.html",
+    "WorkloadWeb.dc.html",
+    "WorkloadBinary.dc.html",
+    "WorkloadService.dc.html",
     "WorkloadTimer.dc.html",
-    "Projects.dc.html",
-    "ProjectImport.dc.html",
-    "ProjectDetail.dc.html",
-    "ProjectFile.dc.html",
-    "ProjectNewFile.dc.html",
-    "ProjectVersions.dc.html",
-    "ProjectBackup.dc.html",
-    "ProjectApproval.dc.html",
-    "Tasks.dc.html",
-    "TaskDetail.dc.html",
-    "Settings.dc.html",
-    "SettingsKey.dc.html",
-    "SettingsDestination.dc.html",
-    "SettingsWebhook.dc.html",
-    "SettingsFlow.dc.html",
-    "MobileSettingsFlow.dc.html",
-    "Update.dc.html",
-    "UpdateAvailable.dc.html",
-    "UpdateConfirm.dc.html",
-    "UpdateBackups.dc.html",
+    "WorkloadOffline.dc.html",
     "BackupPlans.dc.html",
     "BackupPlanDetail.dc.html",
     "BackupPlanCreate.dc.html",
@@ -1309,6 +1228,40 @@
     "BackupRestoreCreate.dc.html",
     "BackupDownload.dc.html",
     "BackupStorage.dc.html",
+    "BackupRestoreExtract.dc.html",
+    "MobileOverview.dc.html",
+    "MobileWorkloadsActual.dc.html",
+    "MobileWorkloadComparison.dc.html",
+    "MobileWorkloadOverview.dc.html",
+    "MobileServers.dc.html",
+    "MobileFiles.dc.html",
+    "MobileBackups.dc.html",
+    "MobileDNS.dc.html",
+    "MobileCert.dc.html",
+    "DarkOverview.dc.html",
+    "DarkWorkloads.dc.html",
+    "Overview.dc.html",
+    "QuickJump.dc.html",
+    "Servers.dc.html",
+    "ServerCreate.dc.html",
+    "ServerDetail.dc.html",
+    "ServerFiles.dc.html",
+    "InstanceFiles.dc.html",
+    "FileEdit.dc.html",
+    "ServerEdit.dc.html",
+    "ServerDetailOffline.dc.html",
+    "ServerApplication.dc.html",
+    "ServerBuild.dc.html",
+    "ServerUnknown.dc.html",
+    "ServerRootMigration.dc.html",
+    "Projects.dc.html",
+    "ProjectImport.dc.html",
+    "ProjectDetail.dc.html",
+    "ProjectFile.dc.html",
+    "ProjectNewFile.dc.html",
+    "ProjectVersions.dc.html",
+    "ProjectBackup.dc.html",
+    "ProjectApproval.dc.html",
     "Certificates.dc.html",
     "CertificateDetail.dc.html",
     "CertImport.dc.html",
@@ -1332,34 +1285,19 @@
     "DNSEdit.dc.html",
     "DNSDelete.dc.html",
     "DNSCredentials.dc.html",
-    "MobileOverview.dc.html",
-    "MobileWorkloadsActual.dc.html",
-    "MobileServers.dc.html",
-    "MobileBackups.dc.html",
-    "MobileDNS.dc.html",
-    "MobileCert.dc.html",
-    "DarkOverview.dc.html",
-    "DarkWorkloads.dc.html",
-    "WorkloadBinary.dc.html",
-    "WorkloadService.dc.html",
-    "WorkloadWeb.dc.html",
-    "WorkloadOffline.dc.html",
-    "WorkloadComposeCreate.dc.html",
-    "WorkloadServiceCreate.dc.html",
-    "WorkloadTimerCreate.dc.html",
-    "ServerApplication.dc.html",
-    "ServerBuild.dc.html",
-    "ServerUnknown.dc.html",
+    "Tasks.dc.html",
+    "TaskDetail.dc.html",
     "TaskRunning.dc.html",
     "TaskSuccess.dc.html",
-    "BackupRestoreExtract.dc.html",
-    "ServerRootMigration.dc.html",
-    "ServerFiles.dc.html",
-    "InstanceFiles.dc.html",
-    "FileEdit.dc.html",
-    "MobileFiles.dc.html",
-    "WorkloadOverview.dc.html",
-    "MobileWorkloadOverview.dc.html"
+    "Settings.dc.html",
+    "SettingsKey.dc.html",
+    "SettingsDestination.dc.html",
+    "SettingsWebhook.dc.html",
+    "Update.dc.html",
+    "UpdateAvailable.dc.html",
+    "UpdateConfirm.dc.html",
+    "UpdateBackups.dc.html",
+    "Login.dc.html"
   ],
   "notes": {},
   "designSystems": [
