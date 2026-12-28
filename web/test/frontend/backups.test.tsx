@@ -391,7 +391,7 @@ it.each([
       return [];
     });
     render(<ImportDialog api={api} close={() => {}} done={done} />);
-    fireEvent.change(screen.getByLabelText(/导入会话 ID/), { target: { value: "session" } });
+    fireEvent.change(screen.getByLabelText(/续传会话 ID/), { target: { value: "session" } });
     await click("选择目录");
     const resume = await screen.findByRole("button", { name: "继续上传" });
     await waitFor(() => expect(resume.hasAttribute("disabled")).toBe(false));
