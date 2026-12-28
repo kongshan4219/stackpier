@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { render } from "./render-notifications";
 import { expect, it, vi } from "vitest";
 import { ApiError, makeApi } from "../../src/api";
+import { PlanEditor } from "../../src/backup-plan-editor";
 import { BackupsPage } from "../../src/backups";
 import { WorkloadsPage } from "../../src/instance-workloads";
 import { ProjectEditor, type ProjectWorkload } from "../../src/instance-editor";
@@ -682,4 +683,25 @@ it("模板备份配置面板展示不可用原因，并在读取失败时结束�
   await screen.findByText(/读取失败/);
   expect(screen.queryByText("正在读取备份配置…")).toBeNull();
   expect(screen.getByRole("button", { name: "重新读取" })).toBeTruthy();
+});
+
+it("备份计划未保存关闭和离开均须确认，复原后无拦截", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const close = vi.fn();
+  try {
+    render(<PlanEditor api={mockApi(() => [])} close={close} saved={vi.fn()} />);
+    const name = await screen.findByLabelText("计划名称") as HTMLInputElement;
+    const initial = name.value;
+    fireEvent.change(name, { target: { value: "暂存计划" } });
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    expect(close).not.toHaveBeenCalled();
+    expect(window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))).toBe(false);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    expect(name.value).toBe("暂存计划");
+    fireEvent.change(name, { target: { value: initial } });
+    expect(window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally { confirm.mockRestore(); }
 });
