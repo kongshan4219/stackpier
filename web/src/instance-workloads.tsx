@@ -197,6 +197,7 @@ function DeploymentVersions({ item }: { item: ProjectWorkload }) {
     {deployDiff && <p className="workload-version-warning"><Icon name="circle-alert" size={16} />完整同步的版本与上次成功部署的版本不同。</p>}
     {unknown && <p className="muted">部分版本未知，无法确认全部版本一致。</p>}
     {!unknown && !syncDiff && !deployDiff && <p className="workload-version-ok"><Icon name="circle-check" size={16} />登记、同步与部署版本一致</p>}
+    {item.has_pending_changes && <Badge value="pending" label="配置待部署" />}
     <dl className="workload-facts">
       <div><dt>最新登记</dt><dd><code>{latest ?? "未知"}</code></dd></div>
       <div><dt>完整同步</dt><dd data-different={syncDiff}><code>{synced ?? "未知"}</code></dd></div>
@@ -204,7 +205,6 @@ function DeploymentVersions({ item }: { item: ProjectWorkload }) {
       <div><dt>配置修订</dt><dd>{item.config_revision ?? "未知"}</dd></div>
       <div><dt>已发布修订</dt><dd>{item.deployed_revision || "—"}</dd></div>
     </dl>
-    {item.has_pending_changes && <Badge value="pending" label="配置待部署" />}
   </>;
 }
 

@@ -149,7 +149,7 @@
 }
 
 /* Workload detail: independent heading, operation focus and compact context. */
-.workload-detail { gap: var(--gutter); container-type: inline-size; }
+.workload-detail { gap: 16px; container-type: inline-size; }
 .workload-back { display: inline-flex; align-items: center; gap: 6px; justify-self: start; font-size: 13px; }
 .workload-heading, .workload-heading-actions, .workload-identity > div {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
@@ -177,7 +177,7 @@
 .workload-detail [role=tabpanel] { min-width: 0; }
 .workload-overview { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: var(--gutter); align-items: start; }
 .workload-main-column, .workload-side-column { display: grid; gap: var(--gutter); min-width: 0; }
-.workload-card { padding: 18px; display: grid; gap: 14px; min-width: 0; }
+.workload-card { padding: 18px; display: grid; gap: 12px; min-width: 0; }
 .workload-card > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .workload-card > header h2 { font-size: 16px; }
 .workload-card p { margin: 0; font-size: 13px; }
@@ -190,10 +190,10 @@
 .workload-runtime-actions p { width: 100%; }
 .workload-facts { display: grid; margin: 0; gap: 0; }
 .workload-facts > div { display: grid; grid-template-columns: minmax(78px, 32%) minmax(0, 1fr); gap: 12px;
-  padding: 10px 0; border-bottom: 1px solid var(--border); align-items: baseline; }
+  padding: 7px 0; border-bottom: 1px solid var(--border); align-items: baseline; }
 .workload-facts > div:last-child { border-bottom: 0; padding-bottom: 0; }
 .workload-facts > div:first-child { padding-top: 0; }
-.workload-facts code { font-size: 12px; overflow-wrap: anywhere; }
+.workload-facts code { font-size: 13px; overflow-wrap: anywhere; }
 .workload-facts [data-different=true] code { color: var(--amber); }
 .workload-server-id { display: block; margin-top: 4px; }
 .workload-version-ok, .workload-version-warning { display: flex; align-items: flex-start; gap: 7px; padding: 10px;
