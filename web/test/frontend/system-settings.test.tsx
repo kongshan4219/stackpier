@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { render } from "./render-notifications";
 import { expect, it } from "vitest";
 import { SystemSettingsPage } from "../../src/system-settings";
@@ -17,7 +17,7 @@ it("跨组保存校验失败时返回出错分类，保留草稿并能统一放�
   fireEvent.click(screen.getByRole("button", { name: "通知" }));
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await screen.findByRole("button", { name: "监控探测", pressed: true });
-  expect(document.activeElement).toBe(screen.getByLabelText("监控历史保留天数"));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("监控历史保留天数")));
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: /监控历史保留天数/ }).value).toBe("0");
   fireEvent.click(screen.getByRole("button", { name: "放弃更改" }));
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: /监控历史保留天数/ }).value).toBe("7");
