@@ -17,7 +17,6 @@ import { WorkloadsPage } from "./instance-workloads";
 import { ServersPage } from "./servers";
 import { clearSavedKey, readSavedKey, saveKey, verifyKey } from "./session";
 import { ErrorNotice, Icon } from "./ui";
-import { VolumesPage } from "./volumes";
 
 const CertificatesPage = lazy(() => import("./certificates")
   .then(m => ({ default: m.CertificatesPage }))
@@ -36,7 +35,6 @@ const pages = {
   servers: { title: "服务器", detail: "服务器详情", icon: "server" },
   workloads: { title: "工作负载", detail: "工作负载详情", icon: "layers" },
   "project-templates": { title: "项目模板", detail: "工作目录", icon: "package" },
-  volumes: { title: "服务器存储", detail: "服务器存储", icon: "database" },
   certificates: { title: "证书管理", detail: "证书管理", icon: "shield" },
   dns: { title: "DNS 管理", detail: "DNS 管理", icon: "globe" },
   backups: { title: "备份管理", detail: "备份管理", icon: "file-archive" },
@@ -52,7 +50,7 @@ type Theme = "light" | "dark";
 
 const navigation: { label: string; pages: Page[] }[] = [
   { label: "工作空间", pages: ["overview", "servers", "workloads"] },
-  { label: "资源与任务", pages: ["project-templates", "volumes", "backups", "certificates", "dns", "tasks"] },
+  { label: "资源与任务", pages: ["project-templates", "backups", "certificates", "dns", "tasks"] },
   { label: "系统", pages: ["system-settings", "system-update"] },
 ];
 
@@ -288,7 +286,7 @@ function App() {
     setRestoreError(undefined);
   }
 
-  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, volumes: VolumesPage, backups: BackupsPage, certificates: CertificatesPage, dns: DNSPage, tasks: TasksPage, "system-settings": SystemSettingsPage, "system-update": SystemUpdatePage };
+  const views = { overview: Overview, servers: ServersPage, workloads: WorkloadsPage, "project-templates": ProjectsPage, backups: BackupsPage, certificates: CertificatesPage, dns: DNSPage, tasks: TasksPage, "system-settings": SystemSettingsPage, "system-update": SystemUpdatePage };
   const View = views[route.page];
 
   if (!api) return <main className="access-screen">
@@ -316,7 +314,7 @@ function App() {
           <button className="icon-button menu-toggle" aria-label="打开导航" onClick={() => sidebar.current?.showModal()}><Icon name="menu" size={21} /></button>
           <button className="icon-button sidebar-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon name="panel" size={19} /></button>
           <span className="crumb-group">{navigation.find(group => group.pages.includes(route.page))?.label}</span>
-          {route.id && route.page !== "volumes" && route.page !== "backups" && route.page !== "certificates" && route.page !== "dns" && <a href={"#/" + route.page}>{current.title}</a>}
+          {route.id && route.page !== "backups" && route.page !== "certificates" && route.page !== "dns" && <a href={"#/" + route.page}>{current.title}</a>}
           <h1 ref={heading} tabIndex={-1}>{title}</h1>
         </div>
         <div className="top-actions">

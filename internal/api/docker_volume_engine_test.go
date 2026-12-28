@@ -32,7 +32,7 @@ import (
 
 // The ordinary M4 host handles SSH, file publication and Compose status. This
 // extension models a single Engine's containers and volumes separately: down
-// changes the former, only an exact non-forced volume delete changes the latter.
+// changes the former. Any volume removal attempt violates the contract.
 // Nothing writes the SQLite inventory other than the real workload operations.
 type volumeEngine struct {
 	*m4DualDriverHost
@@ -41,14 +41,10 @@ type volumeEngine struct {
 	volumes           map[string]bool
 	deletes           []string
 	retired           []string // full container IDs removed, separate from volume deletion
-	calls             int
-	offline           bool
-	swapAfterDown     bool   // new socket connections after down reach a different daemon
-	partialVolumeList bool   // the Engine returns HTTP 200 plus a non-empty Warnings array
-	busyAtDelete      bool   // another client acquired a reference after the final scan
-	streamID          string // ID reported by /info on the actual mutation connection
-	streamAddr        string // loopback test Engine, never a real Docker socket
-	infoChecks        int
+	swapAfterDown     bool     // new socket connections after down reach a different daemon
+	partialVolumeList bool     // the Engine returns HTTP 200 plus a non-empty Warnings array
+	streamID          string   // ID reported by /info on the inventory connection
+	streamAddr        string   // loopback test Engine, never a real Docker socket
 }
 
 type volumeMount struct {
@@ -98,7 +94,7 @@ func newVolumeAPI(t *testing.T) (*m4APIEnv, *volumeEngine) {
 	t.Cleanup(func() { _ = db.Close() })
 	h := &volumeEngine{m4DualDriverHost: newM4DualDriverHost(), containers: map[string]*volumeContainer{}, volumes: map[string]bool{externalVolume: true, outsideVolume: true}}
 	h.streamID = "fixture"
-	h.streamAddr = h.serveMutationEngine(t)
+	h.streamAddr = h.serveInventoryEngine(t)
 	h.containers["outside"] = newVolumeContainer("outside", "exited", volumeMount{"volume", outsideVolume, "/private", false})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	repo := server.NewRepository(db)
@@ -135,19 +131,9 @@ func renderVolumeProjection(format string, v any) (remote.CommandResult, error) 
 	return remote.CommandResult{Stdout: b.String() + "\n"}, err
 }
 
-func (h *volumeEngine) remoteCalls() int {
-	h.engineMu.Lock()
-	defer h.engineMu.Unlock()
-	return h.calls
-}
-
 func (h *volumeEngine) Exec(ctx context.Context, target remote.Target, cmd string) (remote.CommandResult, error) {
 	h.engineMu.Lock()
 	defer h.engineMu.Unlock()
-	h.calls++
-	if h.offline {
-		return remote.CommandResult{}, &remote.ConnectError{Message: "offline test engine"}
-	}
 	project := extractComposeProject(cmd)
 	switch {
 	case strings.Contains(cmd, " config --format json"):
@@ -230,7 +216,7 @@ func (h *volumeEngine) Exec(ctx context.Context, target remote.Target, cmd strin
 		return remote.CommandResult{Stdout: "8:1 / /\n"}, nil
 	case strings.Contains(cmd, "docker volume rm"):
 		h.deletes = append(h.deletes, "forbidden CLI rm") // observable even if the driver ignores the error
-		return remote.CommandResult{ExitCode: 1, Stderr: "must verify identity on the mutation connection"}, nil
+		return remote.CommandResult{ExitCode: 1, Stderr: "volume deletion forbidden"}, nil
 	case strings.Contains(cmd, "docker volume "):
 		return remote.CommandResult{}, fmt.Errorf("unsupported Engine query: %s", cmd)
 	}
@@ -276,13 +262,6 @@ var _ remote.DuplexExecutor = (*volumeEngine)(nil)
 // Stand in only for the remote command: the driver's exchange callback writes
 // and reads real HTTP on one connection to the loopback Engine fixture.
 func (h *volumeEngine) ExecDuplex(ctx context.Context, _ remote.Target, cmd string, exchange func(io.ReadWriter) error) error {
-	h.engineMu.Lock()
-	h.calls++
-	offline := h.offline
-	h.engineMu.Unlock()
-	if offline {
-		return &remote.ConnectError{Message: "offline test engine"}
-	}
 	if cmd != "LC_ALL=C env -u DOCKER_CONTEXT DOCKER_HOST='unix:///run/engine.sock' docker system dial-stdio" {
 		return fmt.Errorf("unexpected Engine stream command: %s", cmd)
 	}
@@ -306,7 +285,7 @@ func (h *m4DualDriverHost) ExecDuplex(ctx context.Context, target remote.Target,
 	fixture := &volumeEngine{}
 	session := &volumeSession{id: "fixture" + cfg.engineID}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fixture.mutationHTTP(w, r.WithContext(context.WithValue(r.Context(), volumeSessionKey{}, session)))
+		fixture.inventoryHTTP(w, r.WithContext(context.WithValue(r.Context(), volumeSessionKey{}, session)))
 	}))
 	defer s.Close()
 	return exchangeFixture(ctx, s.Listener.Addr().String(), exchange)
@@ -326,17 +305,16 @@ func exchangeFixture(ctx context.Context, addr string, exchange func(io.ReadWrit
 	return exchange(c)
 }
 
-// Each dial-stdio stream has its own identity check. A GET on a previous
-// connection cannot authorize a DELETE here, even if its Engine ID matched.
+// Each dial-stdio stream must verify its own Engine identity.
 type volumeSessionKey struct{}
 type volumeSession struct {
 	id      string
 	checked bool
 }
 
-func (h *volumeEngine) serveMutationEngine(t *testing.T) string {
+func (h *volumeEngine) serveInventoryEngine(t *testing.T) string {
 	t.Helper()
-	s := httptest.NewUnstartedServer(http.HandlerFunc(h.mutationHTTP))
+	s := httptest.NewUnstartedServer(http.HandlerFunc(h.inventoryHTTP))
 	s.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
 		h.engineMu.Lock()
 		defer h.engineMu.Unlock()
@@ -351,10 +329,9 @@ func fixtureVolume(name string) map[string]any {
 	return map[string]any{"Name": name, "Driver": "local", "Scope": "local", "Mountpoint": (volumeMount{Name: name}).Source(), "Options": nil}
 }
 
-func (h *volumeEngine) mutationHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *volumeEngine) inventoryHTTP(w http.ResponseWriter, r *http.Request) {
 	h.engineMu.Lock()
 	defer h.engineMu.Unlock()
-	h.calls++
 	s := r.Context().Value(volumeSessionKey{}).(*volumeSession)
 	w.Header().Set("Content-Type", "application/json")
 	fail := func(status int, message string) {
@@ -370,18 +347,15 @@ func (h *volumeEngine) mutationHTTP(w http.ResponseWriter, r *http.Request) {
 		apiPath = strings.TrimPrefix(apiPath, "/v1.41")
 	}
 	if r.Method == http.MethodGet && apiPath == "/info" {
-		h.infoChecks++
 		s.checked = true
 		_ = json.NewEncoder(w).Encode(map[string]string{"ID": s.id})
 		return
 	}
 	name, ok := strings.CutPrefix(apiPath, "/volumes/")
 	if r.Method == http.MethodDelete && ok {
-		if !strings.HasPrefix(r.URL.Path, "/v1.41/volumes/") {
-			fail(http.StatusBadRequest, "volume mutation must pin API v1.41")
-			return
-		}
-		h.deletes = append(h.deletes, name) // record attempts even when vetoed below
+		h.deletes = append(h.deletes, name)
+		fail(http.StatusMethodNotAllowed, "unexpected volume deletion")
+		return
 	}
 	if !s.checked || r.ContentLength != 0 {
 		fail(http.StatusBadRequest, "expected same-stream info before volume inventory")
@@ -444,26 +418,5 @@ func (h *volumeEngine) mutationHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(fixtureVolume(name))
 		return
 	}
-	if r.Method != http.MethodDelete {
-		fail(http.StatusBadRequest, "expected exact non-forced delete")
-		return
-	}
-	busy := h.busyAtDelete
-	for _, c := range h.containers {
-		for _, m := range c.Mounts {
-			if m.Type == "volume" && m.Name == name {
-				busy = true
-			}
-		}
-	}
-	if busy {
-		fail(http.StatusConflict, "remove "+name+": volume is in use - [private-container-id]")
-		return
-	}
-	if !h.volumes[name] {
-		fail(http.StatusNotFound, "get "+name+": no such volume")
-		return
-	}
-	delete(h.volumes, name)
-	w.WriteHeader(http.StatusNoContent)
+	fail(http.StatusMethodNotAllowed, "expected a read-only Engine request")
 }

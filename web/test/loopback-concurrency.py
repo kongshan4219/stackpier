@@ -232,7 +232,7 @@ async def exercise(root, manager, pw, browser, stack, concurrency):
     await call(queued.path, dict(name="blocked"), "PATCH", 409)
     await call("workloads", dict(server_id=a.server["id"], name="blocked", slug="blocked", type="binary",
                                 template_name="demo", desired_state="running", spec_json=dict(executable="app")), want=409)
-    await call(server_path + "/docker-volumes/blocked", method="DELETE", want=409)
+    await call(server_path + "/docker-volumes/blocked", method="DELETE", want=404)
     await call(server_path, accepted.request.post_data_json, "DELETE", 409)
     assert "delete_token" not in await call(server_path + "/delete-preview")
     await page.goto(url + "/#/" + server_path)

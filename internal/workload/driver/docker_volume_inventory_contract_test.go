@@ -13,7 +13,6 @@ import (
 var _ interface {
 	ProjectVolumeMounts(context.Context, WorkloadRef) ([]VolumeMount, error)
 	VolumeState(context.Context, WorkloadRef, string) (string, error)
-	DeleteVolume(context.Context, WorkloadRef, string) (string, error)
 } = (*DockerComposeDriver)(nil)
 
 func TestProjectVolumeMountsRefreshDoesNotEnrollNewIDs(t *testing.T) {

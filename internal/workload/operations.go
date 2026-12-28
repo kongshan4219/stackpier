@@ -96,7 +96,7 @@ type executionSnapshot struct {
 }
 
 func unsupportedPurge() error {
-	return validationError("purge_volumes", "unsupported", "uninstall preserves volumes; use the server's docker-volumes resource")
+	return validationError("purge_volumes", "unsupported", "uninstall preserves volumes")
 }
 
 func validateActionForWorkload(w Workload, action string, purge *bool) error {

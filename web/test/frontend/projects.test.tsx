@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ProjectsPage } from "../../src/projects";
 import { ApiError } from "../../src/api";
 import { collectDirectory, droppedFolder } from "../../src/project-directory";
-import { StorageInventories } from "../../src/volumes";
 import { mockApi } from "./component-api";
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
@@ -386,12 +385,4 @@ it("does not offer upload if the browser cannot enumerate the full directory", a
   fireEvent.click(screen.getByRole("button", { name: "选择目录" }));
   expect((await screen.findByRole("alert")).textContent).toContain("无法完整枚举目录");
   expect(screen.getByRole("button", { name: "检查并上传" }).hasAttribute("disabled")).toBe(true);
-});
-
-it("only queries Docker volumes from server storage", async () => {
-  const paths: string[] = [];
-  render(<StorageInventories api={mockApi((path) => { paths.push(path); return []; })}
-    server={{ id: "edge", name: "edge", host: "edge.test" }} readOnly={false} refresh={0} />);
-  await waitFor(() => expect(paths).toContain("/servers/edge/docker-volumes"));
-  expect(paths).toEqual(["/servers/edge/docker-volumes"]);
 });

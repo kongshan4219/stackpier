@@ -47,7 +47,6 @@ func RegisterSystemdRoutes(mux *http.ServeMux, r *systemd.Runtime) {
 		RegisterProjectRoutes(mux, r.Projects)
 		registerProjectWorkloads(mux, r)
 		RegisterTaskRoutes(mux, r.Tasks)
-		registerDockerVolumeRoutes(mux, r.Operations)
 		h := &workloadHandlers{svc: r.Workloads}
 		mux.HandleFunc("GET /api/v1/workloads", h.list)
 		mux.HandleFunc("GET /api/v1/workloads/{id}", h.get)
@@ -57,7 +56,6 @@ func RegisterSystemdRoutes(mux *http.ServeMux, r *systemd.Runtime) {
 	RegisterWorkloadRoutes(mux, r.Workloads)
 	RegisterTaskRoutes(mux, r.Tasks)
 	registerOperations(mux, r.Operations)
-	registerDockerVolumeRoutes(mux, r.Operations)
 	registerMappingTargetRoutes(mux, r.Operations)
 }
 

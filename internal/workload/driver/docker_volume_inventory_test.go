@@ -2,15 +2,12 @@ package driver
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"text/template"
 
-	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
@@ -41,14 +38,6 @@ func assertInventorySafeError(t *testing.T, err error) {
 		t.Fatal("inventory error leaked a private value")
 	}
 }
-func assertVolumeConflict(t *testing.T, err error) {
-	t.Helper()
-	var app *apperr.AppError
-	if !errors.As(err, &app) || app.Status != http.StatusConflict || app.Code != apperr.CodeConflict {
-		t.Fatalf("expected conflict, got %v", err)
-	}
-}
-
 func TestVolumeInventoryExactExistence(t *testing.T) {
 	present := wireReply(200, `{"Name":"abc123","Mountpoint":"PRIVATE"}`)
 	missing := wireReply(404, `{"message":"get abc123: no such volume"}`)
@@ -66,27 +55,15 @@ func TestVolumeInventoryExactExistence(t *testing.T) {
 		{"missing receipt", `[]`, "", "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, remove := range []bool{false, true} {
-				duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, tc.list), tc.inspect, wireReply(204, "")}}
-				d := NewDockerComposeDriver(duplex, nil)
-				check, want := d.VolumeState, tc.state
-				requests := []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123"}
-				if remove {
-					check = d.DeleteVolume
-					if want == "unused" {
-						want = "deleted"
-						requests = append(requests, "DELETE /v1.41/volumes/abc123")
-					}
-				}
-				state, err := check(t.Context(), inventoryRef(), "abc123")
-				if state != want || (err != nil) != (want == "unknown" || remove && want == "in_use") || !slices.Equal(duplex.requests, requests) {
-					t.Fatalf("remove=%t: state=%q error=%v requests=%v", remove, state, err, duplex.requests)
-				}
-				assertInventorySafeError(t, err)
-				if remove && want == "in_use" {
-					assertVolumeConflict(t, err)
-				}
+			duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, tc.list), tc.inspect}}
+			d := NewDockerComposeDriver(duplex, nil)
+			want := tc.state
+			requests := []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1", "GET /v1.41/volumes/abc123"}
+			state, err := d.VolumeState(t.Context(), inventoryRef(), "abc123")
+			if state != want || (err != nil) != (want == "unknown") || !slices.Equal(duplex.requests, requests) {
+				t.Fatalf("state=%q error=%v requests=%v", state, err, duplex.requests)
 			}
+			assertInventorySafeError(t, err)
 		})
 	}
 }
@@ -105,7 +82,7 @@ func TestVolumeInventoryDoesNotTrustPartialList(t *testing.T) {
 		`[{` + id + `,"Mounts":[` + volumeRow + `,` + volumeRow + `]}]`,
 	} {
 		duplex := &boundPipeFake{Executor: volumeProbeExec(t, inventoryProbe), replies: []string{wireReply(200, `{"ID":"fixture"}`), wireReply(200, body)}}
-		state, err := NewDockerComposeDriver(duplex, nil).DeleteVolume(t.Context(), inventoryRef(), "abc123")
+		state, err := NewDockerComposeDriver(duplex, nil).VolumeState(t.Context(), inventoryRef(), "abc123")
 		if state != "unknown" || err == nil || !slices.Equal(duplex.requests, []string{"GET /v1.41/info", "GET /v1.41/containers/json?all=1"}) {
 			t.Fatalf("list %s: state=%s error=%v requests=%v", body, state, err, duplex.requests)
 		}

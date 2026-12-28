@@ -171,6 +171,8 @@ bash test-install.sh --disposable-vm ./stackpier-linux-amd64 ./install.sh
 
 ## 准备测试数据
 
+以下映射目标流程仅适用于 M5 历史版本，当前控制台已撤销服务器存储入口。
+
 1. 通过上述当前测试入口验证访问密钥后，选一台已登记的 Linux 测试服务器。三个 systemd 用例需要可用的 systemd 和 journal，SSH 账号使用 root 或已配置的免密 sudo。Compose 用例需要可访问的 Docker Engine、Docker Compose v2 和 `busybox:1.37.0` 镜像。四例均无需开放业务端口。
 2. `prepare` 会将本仓库的映射源复制到 `.211` 本轮实例目录下的 `stackpier-smoke-input/`。初始 `message.txt` 的内容为 `smoke-v1`。文件映射读取该目录内的文件，目录映射读取整个目录。成品文件则从开发机通过浏览器上传。[映射源](mapping-source/)
 3. 自动化会按轮次生成 slug。手工复现也使用相同名字，便于按轮次回收 systemd 单元、计时戳和 Compose 资源。下表的 `<tag>` 是 run 的 SHA-256 小写十六进制前 10 位，可用 `python -c "import hashlib;print(hashlib.sha256(b'qa1209a').hexdigest()[:10])"` 计算。新建表单时让名称与 slug 相同，选择本轮服务器，只填下表指定的一种映射。

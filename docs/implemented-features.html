@@ -156,7 +156,6 @@
         <li><a href="#monitoring">主机监控</a></li>
         <li><a href="#templates">项目模板</a></li>
         <li><a href="#workloads">工作负载</a></li>
-        <li><a href="#volumes">Docker 卷管理</a></li>
         <li><a href="#tasks">异步任务</a></li>
         <li><a href="#backups">业务备份与恢复</a></li>
         <li><a href="#certificates">证书管理</a></li>
@@ -257,19 +256,6 @@
             </article>
           </div>
           <p class="note">启停使用已发布配置。编辑配置或登记新版后，需重新部署才能应用变更。同步中断时可核对失败阶段后重新部署。</p>
-        </section>
-
-        <section class="feature-section" id="volumes" aria-labelledby="volumes-title">
-          <header class="section-head">
-            <h2 id="volumes-title">Docker 卷管理</h2><span class="milestone">M4</span>
-          </header>
-          <p class="intro">从服务器下查看卷清单、主动盘点和手动删除单个历史卷。卸载 Compose 项目始终保留卷及历史。</p>
-          <dl class="fact-grid">
-            <div class="fact"><dt>挂载记录</dt><dd>只登记已部署容器实际挂载的 Docker 卷，包含有记录的匿名卷。同一 Engine 上的共享卷只列一条，保留各工作负载、容器、挂载点、读写模式及观测时间。</dd></div>
-            <div class="fact"><dt>本地清单与现场盘点</dt><dd>读取清单直接返回本地历史。主动刷新在已绑定的 Engine 上核对卷和引用，区分 <code>in_use</code>、<code>unused</code>、<code>absent</code>、<code>unknown</code>。外部容器的引用仅显示占用结论。</dd></div>
-            <div class="fact"><dt>单卷删除</dt><dd>仅可删除有成功受管证据、非 external、经现场完整复查无引用的历史卷。已停止或只读容器的挂载仍视为占用。按清单 ID 选卷，执行非强制删除。</dd></div>
-            <div class="fact"><dt>回执与冲突保护</dt><dd>区分本次已删除（<code>deleted</code>）和复查时已不存在（<code>absent</code>），并保留历史。同一服务器的 Compose 部署或卸载进行中时，刷新和删除返回冲突。观测不完整时保留最后一次完整结果。</dd></div>
-          </dl>
         </section>
 
         <section class="feature-section" id="tasks" aria-labelledby="tasks-title">
@@ -377,9 +363,6 @@
                 <tr data-domain="工作负载 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/actions/{action}</code></th><td class="http-status">202</td><td>提交 deploy、start、stop、restart、trigger 或 remove</td></tr>
                 <tr data-domain="工作负载 M6"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/sync</code></th><td class="http-status">200</td><td>同步单项远端状态</td></tr>
                 <tr data-domain="工作负载 M6"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/logs</code></th><td class="http-status">200</td><td>按 lines 读取日志，Compose 可按 service 筛选</td></tr>
-                <tr data-domain="Docker 卷管理"><td><span class="method get">GET</span></td><th scope="row"><code>/servers/{id}/docker-volumes</code></th><td class="http-status">200</td><td>读取本地 Docker 卷清单</td></tr>
-                <tr data-domain="Docker 卷管理"><td><span class="method post">POST</span></td><th scope="row"><code>/servers/{id}/docker-volumes/refresh</code></th><td class="http-status">200</td><td>现场核对卷及引用状态</td></tr>
-                <tr data-domain="Docker 卷管理"><td><span class="method delete">DELETE</span></td><th scope="row"><code>/servers/{id}/docker-volumes/{volume_id}</code></th><td class="http-status">200</td><td>现场复查后删除选定卷，返回卷记录与结果</td></tr>
                 <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks</code></th><td class="http-status">200</td><td>按条件分页查询任务</td></tr>
                 <tr data-domain="异步任务"><td><span class="method get">GET</span></td><th scope="row"><code>/tasks/{id}</code></th><td class="http-status">200</td><td>查询单项任务及输出</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates/{template_id}/versions/{version}/backup-definition</code></th><td class="http-status">200</td><td>读取指定模板版本的备份方法和启用状态</td></tr>

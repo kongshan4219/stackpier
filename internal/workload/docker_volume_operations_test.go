@@ -59,21 +59,6 @@ func TestFirstDeployCannotSucceedWithFailedContainerSample(t *testing.T) {
 	}
 }
 
-func TestDockerVolumeRefreshDoesNotPublishDuringActiveDeploy(t *testing.T) {
-	f := newComposeHistory(t, historyV1, 1)
-	ctx := t.Context()
-	f.remote.clearCommands()
-	if _, err := f.db.ExecContext(ctx, `INSERT INTO tasks(id,server_id,workload_id,action,status,created_at) VALUES('inflight',?,?,'deploy','running','now')`, f.w.ServerID, f.w.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.ops.RefreshDockerVolumes(ctx, f.w.ServerID); err == nil {
-		t.Fatal("published refresh during active deployment")
-	}
-	if cmds := f.remote.commandsFor(f.w.ServerID); len(cmds) > 0 {
-		t.Fatal("busy refresh contacted the Engine")
-	}
-}
-
 func TestDockerVolumeFailedUpdateRechecksReleasedVolume(t *testing.T) {
 	for _, expected := range []string{"unused", "unknown"} {
 		t.Run(expected, func(t *testing.T) {
@@ -103,7 +88,7 @@ func TestDockerVolumeFailedUpdateRechecksReleasedVolume(t *testing.T) {
 				t.Fatalf("deploy unexpectedly %v", done.Status)
 			}
 			f.checkRevisions(t, 2, 1)
-			vs, err := f.ops.ListDockerVolumes(ctx, f.w.ServerID)
+			vs, err := store.ListDockerVolumes(ctx, f.db, f.w.ServerID)
 			if err != nil || len(vs) != 1 || vs[0].State != expected || len(vs[0].Mounts) != 1 || vs[0].Mounts[0].Current {
 				t.Fatalf("stale last use after failed update: %+v, %v", vs, err)
 			}
@@ -131,7 +116,7 @@ func TestDockerVolumeFailedDirectoryCleanupRechecksReleasedVolume(t *testing.T) 
 	if dial < 0 || len(tail) < dial+1+len(want) || !slices.Equal(tail[dial+1:dial+1+len(want)], want) {
 		t.Fatalf("missing independent released-volume recheck after veto: %v", tail)
 	}
-	vs, err := f.ops.ListDockerVolumes(ctx, f.w.ServerID)
+	vs, err := store.ListDockerVolumes(ctx, f.db, f.w.ServerID)
 	if err != nil || len(vs) != 1 || vs[0].Name != "retired-data" || vs[0].State != "unused" || len(vs[0].Mounts) != 1 || vs[0].Mounts[0].Current {
 		t.Fatalf("stale last use after partial down: %+v, %v", vs, err)
 	}
