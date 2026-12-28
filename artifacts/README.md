@@ -41,3 +41,9 @@
 ## 服务器文件管理
 
 在原型中选择「服务器文件管理 · #15」。新增四张画板，分别展示[根目录](stackpier-workload-and-backup-prototype/project/ServerFiles.dc.html)、[实例目录](stackpier-workload-and-backup-prototype/project/InstanceFiles.dc.html)、[编辑模板文件](stackpier-workload-and-backup-prototype/project/FileEdit.dc.html)和[窄屏](stackpier-workload-and-backup-prototype/project/MobileFiles.dc.html)。从实例目录进入 project，打开 compose.yaml，修改后保存并确认覆盖。可通过面包屑返回根目录。改动仅保存在当前画板的内存中，传输、复制、移动和权限操作仅作示意。完整范围见[设计稿](../docs/drafts/designs/server-files.md)。
+
+## 工作负载详情
+
+在原型中选择「工作负载详情 · [#31](https://github.com/kongshan4219/stackpier/issues/31)」，打开[双栏概览](stackpier-workload-and-backup-prototype/project/WorkloadOverview.dc.html)或[窄屏](stackpier-workload-and-backup-prototype/project/MobileWorkloadOverview.dc.html)。以 nginx 的 Compose 项目为例，查看运行状态和版本差异，切换日志、部署记录和备份，点击「预览部署」并模拟确认后对照版本变化。窄屏可在运行状态中展开版本。
+
+两张画板共用响应式布局。记录和日志均为合成数据，操作只改变画板内存，编辑和部署弹窗仅示意入口及反馈，卸载止于预览。关联页面沿用原有示例资源。

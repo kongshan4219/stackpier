@@ -65,6 +65,10 @@
     {
       "id": "files",
       "name": "服务器文件管理 · #15"
+    },
+    {
+      "id": "workload-detail",
+      "name": "工作负载详情 · #31"
     }
   ],
   "boards": {
@@ -1231,6 +1235,25 @@
       "page": "files",
       "expand": "fill",
       "is_interactive": true
+    },
+    "WorkloadOverview.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "nginx · 双栏概览",
+      "page": "workload-detail",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "MobileWorkloadOverview.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "nginx · 窄屏",
+      "page": "workload-detail",
+      "is_interactive": true
     }
   },
   "order": [
@@ -1350,7 +1373,9 @@
     "ServerFiles.dc.html",
     "InstanceFiles.dc.html",
     "FileEdit.dc.html",
-    "MobileFiles.dc.html"
+    "MobileFiles.dc.html",
+    "WorkloadOverview.dc.html",
+    "MobileWorkloadOverview.dc.html"
   ],
   "notes": {},
   "designSystems": [

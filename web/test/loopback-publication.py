@@ -26,8 +26,10 @@ async def restricted(lab, app, reason, timer=False):
         await expect(page.get_by_role("button", name=label, exact=True)).to_be_disabled()
         err = await lab.call(app.path + "/actions/" + action, want=409)
         assert err["code"] == "CONFLICT" and err["details"]["reason"] == reason, err
-    for label in ("预览部署", "停用计划" if timer else "停止", "查看日志", "编辑配置", "卸载"):
+    for label in ("预览部署", "停用计划" if timer else "停止", "查看日志", "编辑配置"):
         await expect(page.get_by_role("button", name=label, exact=True)).to_be_enabled()
+    await page.get_by_role("button", name="更多操作").click()
+    await expect(page.get_by_role("menuitem", name="卸载", exact=True)).to_be_enabled()
     await page.close()
     assert count_tasks(lab) == count
 

@@ -399,7 +399,7 @@ async def exercise(root, target, api, page, url, key):
             db.execute("UPDATE servers SET status='offline' WHERE id=?", (server['id'],))
         try:
             await page.reload()
-            await expect(page.get_by_text('服务器离线', exact=True)).to_be_visible()
+            await expect(page.locator('.workload-heading').get_by_text('服务器离线', exact=True)).to_be_visible()
             await expect(page.get_by_text('暂无有效的容器观测')).to_be_visible()
             await expect(page.get_by_role('table', name='服务与容器')).to_have_count(0)
             await expect(page.get_by_text('最近观测', exact=True).locator('..').locator('dd')).to_have_text(observed)

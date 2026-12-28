@@ -221,13 +221,15 @@ export function BackupOptionsSummary({ api, id }: { api: Api; id: string }) {
   </>;
 }
 
-function WorkloadRecords({ api, id }: { api: Api; id: string }) {
+export function WorkloadRecords({ api, id }: { api: Api; id: string }) {
   const list = useResource<BackupRecord[]>(api, "/workload-backups?workload_id=" + encodeURIComponent(id) + "&limit=10&offset=0", 0);
   return <div className="backup-stack backup-section">
     <strong>本实例最近十份备份</strong>
     <ErrorNotice error={list.error?.cause} />
-    {list.result?.data?.length === 0 && <p className="muted">暂无已保存备份。</p>}
-    {list.result?.data?.map(r => <div key={r.id} className="resources-actions">
+    {list.pending && <p role="status">正在读取备份记录…</p>}
+    {list.error && <button className="button" disabled={list.pending} onClick={list.reload}>重新读取</button>}
+    {!list.error && !list.pending && list.result?.data?.length === 0 && <p className="muted">暂无已保存备份。</p>}
+    {!list.pending && !list.error && list.result?.data?.map(r => <div key={r.id} className="resources-actions">
       <a href={backupRoute("records", r.id)}>{formatDate(r.saved_at)} · v{r.version}</a><Badge value={r.status} />
     </div>)}
   </div>;
@@ -241,7 +243,8 @@ export function BackupDialog({ api, id, close, join }: { api: Api; id: string; c
     <div className="dialog-body backup-stack">
       <ErrorNotice error={options.error?.cause} />
       {options.pending && <p role="status">正在核对已部署版本…</p>}
-      {data && <>
+      {options.error && <button className="button" disabled={options.pending} onClick={options.reload}>重新读取</button>}
+      {!options.pending && !options.error && data && <>
         <p>已部署版本 {data.deployed_version ?? "—"} · 发布修订 {data.deployed_revision ?? "—"}</p>
         <p className="muted">最近保存 {formatDate(data.last_saved_at)} · 最近演练 {formatDate(data.last_verified_at)}</p>
         {!!data.plans?.length && <div className="resources-actions">{data.plans.map(pid => <a key={pid} href={backupRoute("plans", pid)}>计划 {pid}</a>)}</div>}

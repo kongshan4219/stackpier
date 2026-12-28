@@ -137,7 +137,8 @@ async def lifecycle(lab):
         trace = host.trace.copy()
         if web:
             page = await lab.page(draft.path)
-            await page.get_by_role("button", name="删除草稿").click()
+            await page.get_by_role("button", name="更多操作").click()
+            await page.get_by_role("menuitem", name="删除草稿").click()
             await page.get_by_role("button", name="确认删除").click()
             await page.wait_for_url("**/#/workloads")
         else:
@@ -186,8 +187,9 @@ async def lifecycle(lab):
     assert not (await lab.call(path)).get("delete_token")
     for app in (partial, running, stopped, kept):
         page = await lab.page(app.path)
-        await expect(page.get_by_role("button", name="卸载", exact=True)).to_be_visible()
-        await expect(page.get_by_role("button", name="删除草稿")).to_have_count(0)
+        await page.get_by_role("button", name="更多操作").click()
+        await expect(page.get_by_role("menuitem", name="卸载", exact=True)).to_be_visible()
+        await expect(page.get_by_role("menuitem", name="删除草稿")).to_have_count(0)
         await page.close()
         assert (await lab.call(app.path, method="DELETE", want=409))["code"] == "WORKLOAD_REMOTE_ACTIVE"
         assert (await lab.get(app.path))["slug"] == app.dir.name
