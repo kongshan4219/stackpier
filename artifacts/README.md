@@ -13,13 +13,14 @@
 - Git clone 获得设计源文件，不自动获得已有远程连接。已有远程作品时，由有权限的设备核对并关联原作品；不要因本地服务元数据已忽略就另建同名共享作品。编辑前处理 Git 和 Open Artifacts 同步差异，确认稿与实现一起提交。
 - [Manrope 字体许可证](LICENSE-Manrope.txt)。日常截图、录屏与临时导出不放在设计源码目录；证据归档见[可视化验收](../docs/testing.md#可视化验收)。不保存真实凭据、生产数据或私人评论。
 
-## 当前版 v0.11.11
+## 当前版（main 2923353：v0.11.11 + 分类设置）
 
-同一份原型只展示当前产品：**113 张画板，12 个模块页面**。早期示意稿、已被替代的工作负载列表与详情实现、旧实时备份示意状态以及独立卷管理仅保留在 Git 历史；不再列入当前画布。
+同一份原型只展示当前产品：**111 张画板，12 个模块页面**。早期示意稿、已被替代的工作负载列表与详情实现、旧实时备份示意状态以及独立卷管理仅保留在 Git 历史；不再列入当前画布。
 
 - **工作负载与部署**：[列表](stackpier-workload-and-backup-prototype/project/Main.dc.html) → [Compose 概览](stackpier-workload-and-backup-prototype/project/WorkloadOverview.dc.html)。详情和四种类型、离线状态、服务与容器、部署记录、日志与备份等页面以 v0.11.11 实际 React 组件渲染后的页面为基准；通过画板链接演示菜单与各状态。保留真实部署预览、编辑、备份及卸载确认，旧背景全部替换为新版详情。两种卸载保留 Docker 卷，完全卸载仍可删除没有挂载或其他引用保护的普通实例目录数据。
 - **服务器与监控**：[服务器详情](stackpier-workload-and-backup-prototype/project/ServerDetail.dc.html) → [文件管理根目录](stackpier-workload-and-backup-prototype/project/ServerFiles.dc.html) → [实例目录](stackpier-workload-and-backup-prototype/project/InstanceFiles.dc.html) → [文件编辑](stackpier-workload-and-backup-prototype/project/FileEdit.dc.html)。仅模拟示例资源，编辑保存不执行真实 SFTP。文件管理与服务器详情同一模块，不另建历史 Issue 页面。
 - **备份管理与恢复**：当前计划、批次、实时进度、入库、归档、恢复及存储设置。在实例备份确认后进入当前批次状态，不再跳回早期实时备份示意稿。
+- **系统设置**：[分类编辑、跨组草稿与确认](stackpier-workload-and-backup-prototype/project/Settings.dc.html) 为唯一当前入口；支持示例错误定位、添加目的地与 Webhook、密钥对话框预览。旧版纵向全量表单与独立添加状态已退役，[窄屏设置](stackpier-workload-and-backup-prototype/project/MobileSettingsFlow.dc.html) 使用同版交互。
 - **窄屏与主题**：保留 390 px、深色的当前布局；[窄屏列表](stackpier-workload-and-backup-prototype/project/MobileWorkloadsActual.dc.html)、[展开版本对照](stackpier-workload-and-backup-prototype/project/MobileWorkloadComparison.dc.html)、[窄屏详情](stackpier-workload-and-backup-prototype/project/MobileWorkloadOverview.dc.html) 与桌面同版。其余模块保留当前的运行总览、项目模板、证书、DNS、任务、系统设置、系统更新及登录示例。
 
 布局快照 `project/webui-layout.css` 中工作负载样式取自当前 `web/src/instance-workloads.css`，不保留已退出 M3/M5 的样式模块。原型面向交互沟通，仅使用合成资源和示例历史；未模拟的操作标注不可执行。不同状态不是不同版本。真实业务合同和实际行为以项目规范与生产源码为准。

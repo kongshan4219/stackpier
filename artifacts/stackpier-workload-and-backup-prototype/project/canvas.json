@@ -4,7 +4,7 @@
     "v": 1,
     "at": "2026-12-27T07:35:35.542Z"
   },
-  "title": "StackPier WebUI · v0.11.11 当前版交互原型",
+  "title": "StackPier WebUI · 当前版交互原型",
   "launch": {
     "view": "canvas",
     "page": "overview"
@@ -365,37 +365,7 @@
       "y": 0,
       "w": 1440,
       "h": 900,
-      "title": "系统设置",
-      "page": "settings",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "SettingsKey.dc.html": {
-      "x": 1540,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "更换访问密钥",
-      "page": "settings",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "SettingsDestination.dc.html": {
-      "x": 3080,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "添加备份目的地",
-      "page": "settings",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "SettingsWebhook.dc.html": {
-      "x": 0,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "添加通知 Webhook",
+      "title": "系统设置 · 分类编辑与跨组变更",
       "page": "settings",
       "expand": "fill",
       "is_interactive": true
@@ -1182,6 +1152,16 @@
       "page": "mobile",
       "x": 980,
       "y": 0
+    },
+    "MobileSettingsFlow.dc.html": {
+      "title": "窄屏 · 系统设置分类编辑",
+      "page": "mobile",
+      "x": 490,
+      "y": 1928,
+      "w": 390,
+      "h": 844,
+      "expand": "fill",
+      "is_interactive": true
     }
   },
   "order": [
@@ -1238,6 +1218,7 @@
     "MobileBackups.dc.html",
     "MobileDNS.dc.html",
     "MobileCert.dc.html",
+    "MobileSettingsFlow.dc.html",
     "DarkOverview.dc.html",
     "DarkWorkloads.dc.html",
     "Overview.dc.html",
@@ -1290,9 +1271,6 @@
     "TaskRunning.dc.html",
     "TaskSuccess.dc.html",
     "Settings.dc.html",
-    "SettingsKey.dc.html",
-    "SettingsDestination.dc.html",
-    "SettingsWebhook.dc.html",
     "Update.dc.html",
     "UpdateAvailable.dc.html",
     "UpdateConfirm.dc.html",

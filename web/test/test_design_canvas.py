@@ -12,7 +12,8 @@ PROJECT = Path(__file__).resolve().parents[2] / "artifacts/stackpier-workload-an
 RETIRED = {"Volumes.dc.html", "VolumeDetail.dc.html", "VolumeDelete.dc.html",
            "Detail.dc.html", "DeployPreview.dc.html", "Deployed.dc.html",
            "WorkloadListActual.dc.html", "WorkloadDetailActual.dc.html", "BackupPreview.dc.html",
-           "ProgressUnknown.dc.html", "ProgressKnown.dc.html", "ProgressDone.dc.html", "Mobile.dc.html"}
+           "ProgressUnknown.dc.html", "ProgressKnown.dc.html", "ProgressDone.dc.html", "Mobile.dc.html",
+           "SettingsFlow.dc.html", "SettingsKey.dc.html", "SettingsDestination.dc.html", "SettingsWebhook.dc.html"}
 
 
 class BoardLinks(HTMLParser):
@@ -77,3 +78,18 @@ class DesignCanvasTest(unittest.TestCase):
         self.assertIn(".workload-overview", css)
         self.assertNotIn("Source: web/src/workloads.css", css)
         self.assertNotIn("Source: web/src/mapping-targets.css", css)
+
+
+    def test_one_current_settings_flow(self):
+        for name in ("Settings", "MobileSettingsFlow"):
+            with self.subTest(board=name):
+                source = (PROJECT / (name + ".dc.html")).read_text(encoding="utf-8")
+                self.assertIn('class="prefs"', source)
+                self.assertIn('aria-label="设置分类"', source)
+                self.assertIn("添加目的地", source)
+                self.assertIn("添加 Webhook", source)
+                self.assertIn("已定位到监控探测", source)
+                self.assertNotIn('class="settings-page"', source)
+        canvas = json.loads((PROJECT / "canvas.json").read_text(encoding="utf-8"))
+        self.assertEqual(canvas["boards"]["Settings.dc.html"]["page"], "settings")
+        self.assertEqual(canvas["boards"]["MobileSettingsFlow.dc.html"]["page"], "mobile")
