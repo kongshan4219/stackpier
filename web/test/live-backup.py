@@ -252,13 +252,13 @@ docker ps -a --filter label=com.docker.compose.project=stackpier-{slug} --format
         assert len(await self.get("project-templates/mysql-fixture/versions")) == 2
         (base/"my.cnf").write_text(config.format(153), newline="\n")
         v3 = await self.scan(name)
-        b = await self.deploy(213, "sudo", tid, v3, saved)
-        assert await self.sql(213, "sudo", "SELECT @@max_connections;") == ["153"]
-        assert await self.sql(213, "sudo", "CALL sample.show_items();", True) == ["A", "B"]
-        await self.sql(213, "sudo", "INSERT INTO sample.items VALUES ('C');")
+        b = await self.deploy(213, "b", tid, v3, saved)
+        assert await self.sql(213, "b", "SELECT @@max_connections;") == ["153"]
+        assert await self.sql(213, "b", "CALL sample.show_items();", True) == ["A", "B"]
+        await self.sql(213, "b", "INSERT INTO sample.items VALUES ('C');")
         assert await self.sql(211, "a", "CALL sample.show_items();", True) == ["A", "B"]
         await self.publish(b)
-        assert await self.sql(213, "sudo", "CALL sample.show_items();", True) == ["A", "B", "C"]
+        assert await self.sql(213, "b", "CALL sample.show_items();", True) == ["A", "B", "C"]
         (base/"my.cnf").write_text(config.format(154), newline="\n")
         v4 = await self.scan(name)
         assert version < v2 < v3 < v4
@@ -270,7 +270,7 @@ docker ps -a --filter label=com.docker.compose.project=stackpier-{slug} --format
             assert await self.download(entry["backup_id"]) == expected
         print("Native and stable path exports use deployed inputs", v2, v3, "latest", v4, flush=True)
         print("MySQL A+B, routine, login, independent C, redeploy and unchanged template verified", flush=True)
-        for which, suffix, wid in [(211, "a", a), (213, "sudo", b)]:
+        for which, suffix, wid in [(211, "a", a), (213, "b", b)]:
             path = "workloads/"+wid+"/restore"
             status = await self.get(path)
             assert status["phase"] == "consumed" and status["verification"] == "unverified"
@@ -342,7 +342,7 @@ docker ps -a --filter label=com.docker.compose.project=stackpier-{slug} --format
         assert b"sample" in sql and b"show_items" in sql and self.password.encode() not in sql
         saved = batch["items"][1]["backup_id"]
         assert (await self.get("workload-backups/"+saved))["content_mode"] == "disaster"
-        print("Parallel backup via sudo, full and reduced archives, independent copy and member download verified",
+        print("Parallel root SSH backup, full and reduced archives, independent copy and member download verified",
               batch["id"], flush=True)
         single = dict(name="Single schema", schedule=dict(cron="25 2 * * *", timezone="Asia/Shanghai"), rules=[],
                       groups=[dict(mode="serial", members=[dict(member_id="a", workload_id=a,
@@ -632,7 +632,6 @@ async def main():
                                         password=auth["ssh_secret"], client_keys=[]))
                 await conn.run(f"test ! -e /opt/{run} && test ! -L /opt/{run}", check=True)
                 ssh[n] = conn
-            sudo = await stack.enter_async_context(lifecycle["sudo_login"](ssh[213], run))
             relay = lifecycle["Relay"]("192.168.5.213")
             bridge = await stack.enter_async_context(await asyncio.start_server(relay.connect, "127.0.0.1", 0))
             pw = await stack.enter_async_context(async_playwright())
@@ -646,7 +645,7 @@ async def main():
             exercise.relay = relay
             stack.push_async_callback(exercise.teardown)
             await exercise.add(211, auth)
-            await exercise.add(213, sudo, bridge.sockets[0].getsockname()[1])
+            await exercise.add(213, auth, bridge.sockets[0].getsockname()[1])
             selected = os.getenv("M7_ONLY")
             cases = ("mysql","vaultwarden","siyuan","resume")
             if selected and selected not in cases:

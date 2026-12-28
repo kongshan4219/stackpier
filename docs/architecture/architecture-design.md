@@ -1,5 +1,8 @@
 # StackPier 系统架构设计
 
+> 当前产品以 M6 目录模板、M7 备份恢复及后续有效合同为准。早期 M3/M5 单文件成品、数据映射、服务器卷清单/删卷及相关 API/验收编号仅供历史追溯，不能作为当前实现要求；生产入口已退役。目标机连接仅支持 root SSH（UID 0），历史 sudo 正向场景不再适用。Compose 两种卸载均保留 Docker 卷及外部挂载来源。
+
+
 > Go 模块化单体、SQLite 和纯 SSH/SFTP。§1–8 描述 M0–M5 基线。M6 的职责与执行顺序见 [§9.1](#91-m6-部署方案)，M7 备份管理见 [§9.3](#93-m7-备份管理)，M8 证书管理见 [§9.4](#94-m8-证书管理)，M9 服务器证书同步见 [§9.5](#95-m9-服务器证书同步)，M10 Cloudflare DNS 管理见 [§9.6](#96-m10-cloudflare-dns-管理)。
 
 本文定义 StackPier 后端的模块职责边界、状态所有权、进程生命周期、远端执行机制、存储与并发调度架构及关键架构决定。用户可见行为与需求见[产品设计](../product/product-design.md)；API、数据模型与远端落盘格式见 [`docs/spec/`](../spec/api-protocol-spec.md)；通过标准见[验收与测试](../acceptance/acceptance-spec.md)；术语见[术语表](../glossary.md)。

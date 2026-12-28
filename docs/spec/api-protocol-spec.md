@@ -1,5 +1,8 @@
 # StackPier HTTP API 协议与错误码规范
 
+> 当前产品以 M6 目录模板、M7 备份恢复及后续有效合同为准。早期 M3/M5 单文件成品、数据映射、服务器卷清单/删卷及相关 API/验收编号仅供历史追溯，不能作为当前实现要求；生产入口已退役。目标机连接仅支持 root SSH（UID 0），历史 sudo 正向场景不再适用。Compose 两种卸载均保留 Docker 卷及外部挂载来源。
+
+
 > 定义 StackPier 后端对外 HTTP JSON API 的版本前缀、Bearer Token 鉴权、响应封包、标准错误码与各资源端点 DTO 合同。
 
 本文属于规范层（`docs/spec/`），只定义外部接口契约。产品范围与需求见[产品设计](../product/product-design.md)；内部模块与执行机制见[系统架构设计](../architecture/architecture-design.md)；底层配置与表字段见[数据模型规范](data-model-spec.md)；术语见[术语表](../glossary.md)。

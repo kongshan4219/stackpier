@@ -5,14 +5,14 @@
 ## 当前范围与边界
 
 - 本仓库同时维护 **Go + SQLite 后端**和 **Web 控制台**。后端可通过 HTTP API、任务入口和自动化测试独立验收。Linux amd64 发布版将控制台静态文件嵌入同一个可执行文件。
-- M7 增加[工作负载备份与恢复](#工作负载备份与恢复)。已接入服务器监控、项目模板、二进制服务、systemd 常驻服务、定时任务、Docker Compose、任务查询与 Compose 挂载核验。四类工作负载共用草稿、部署预览、逐版同步、日志、两种卸载和原地重部署。常驻服务可启停与重启。定时计划支持五段 Cron 和 OnCalendar，可单独启停或立即执行一次。Compose 在目标机准备镜像、按项目发布与启停，支持按服务查看各副本和日志。
+- M7 增加[工作负载备份与恢复](#工作负载备份与恢复)。已接入服务器监控、项目模板、二进制服务、systemd 常驻服务、定时任务、Docker Compose、任务查询与 Compose 卸载安全核验。四类工作负载共用草稿、部署预览、逐版同步、日志、两种卸载和原地重部署。常驻服务可启停与重启。定时计划支持五段 Cron 和 OnCalendar，可单独启停或立即执行一次。Compose 在目标机准备镜像、按项目发布与启停，支持按服务查看各副本和日志。
 - 「清理历史版本」核对全部相关目标机，保留最早在用版及以后的正文、任务和恢复所需快照、全部版本清单。无法核实时暂缓。服务器详情中的「彻底删除」先统一检查，再逐项完全卸载，最后清除该服务器记录。保留项目模板、Docker 卷和外部挂载。仅在原机已销毁时额外确认只清记录。
 - M8 增加独立的[证书管理](#证书管理)。管理机可导入、签发、续签和恢复证书。M9 支持将发布的证书和私钥同步到指定服务器。M10 增加复用现有 Cloudflare 凭据的[DNS 管理](#dns-管理)。
 - 经核验的 M6 代际结构版本 1 至 7 自动升级到结构版本 8。程序拒绝 M5 及更早的库、空文件和无法核实的库。此时请保留旧数据，另设新的 `db_path`。项目模板默认存放在 `<data_dir>/artifacts/`，可通过 `artifact_dir` 独立设置。Web 单次上传模板文件内容默认上限为 1 GiB，可配置 `max_artifact_size_bytes`。
 - **跨版本升级前请完整备份平台数据和模板。** v0.6.0 升级成功后不能手动回滚到更早版本。首次写入业务备份状态后，禁止手动回滚到不支持业务备份的版本。安装验证失败仍会自动恢复。
 - 管理机自动将已有项目模板迁移到 `<artifact_dir>/<template_id>/`，保留 UUID、历史和未登记内容。显示名保存在 `.history/template.json`。在 Web 中重命名只改显示名，离线实例不影响操作。目标机继续使用 `workloads/<slug>`。请勿手动移动受管目录。
 - 直接放入的普通目录以原目录名作为初始显示名，启动或首次扫描时导入。规范小写 UUID 保留给模板标识。若旧模板使用这种名称或上次改名仍在迁移实例身份，请先用原版完成改名。
-- 部署目标机需支持 SSH、SFTP、systemd、Python 3.8+ 与 Linux `renameat2`，使用 root 或可免密 sudo 的账号。定时任务还需要 `systemd-analyze calendar` 校验日历规则。Compose 使用本机 Docker Engine、Compose v2 插件与 `/var/run/docker.sock`。含 `build` 的服务还需要目标机具备构建能力。目标机不安装常驻代理。`deploy_timeout_sec` 默认 1800 秒，包含传输、拉取和构建。仅运行模式的 Compose 发布额外预留 `compose_wait_timeout_sec`，默认 120 秒。首次部署前可先查看[运行时约束](docs/spec/remote-runtime-spec.md#36-m6-目录成品运行时)。
+- 部署目标机需支持 SSH、SFTP 与所需 Linux 原生命令，仅接受 root SSH（UID 0）；systemd 工作负载需要 systemd。目标机不依赖 Python、rsync 或 renameat2 专用程序。定时任务还需要 `systemd-analyze calendar` 校验日历规则。Compose 使用本机 Docker Engine、Compose v2 插件与 `/var/run/docker.sock`。含 `build` 的服务还需要目标机具备构建能力。目标机不安装常驻代理。`deploy_timeout_sec` 默认 1800 秒，包含传输、拉取和构建。仅运行模式的 Compose 发布额外预留 `compose_wait_timeout_sec`，默认 120 秒。首次部署前可先查看[运行时约束](docs/spec/remote-runtime-spec.md#36-m6-目录成品运行时)。
 - Compose 模板选择项目内的一个普通文件作为入口。当前预览对 `include`、`extends` 和 `build.additional_contexts` 采取保守处理，无法核实快照边界时会阻止部署。`volumes_from` 暂不支持。两种卸载均保留 Docker 卷、镜像及外部挂载来源。
 - 前端源码、依赖锁文件和浏览器验收脚本位于 `web/`。开发与构建见 [Web 控制台](web/README.md)，API 联调见[前端对接说明](.agents/frontend-integration.md)。
 - **权威合同**：产品需求、系统架构、技术规范与验收标准以本仓库 `docs/` 正式主题文档为唯一权威来源。

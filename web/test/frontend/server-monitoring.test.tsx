@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { ServersPage } from "../../src/servers";
 import type { Metric, Server } from "../../src/types";
@@ -122,6 +122,7 @@ it("switches history duration and aggregation step and ignores the late response
     .mockReturnValueOnce(previous.promise).mockResolvedValue([]);
   const panel = await renderMonitoring(async () => null, history);
   const range = panel.getByRole<HTMLSelectElement>("combobox", { name: "时间范围" });
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(1));
   const originalSignal = history.mock.calls[0][1].signal;
 
   fireEvent.change(range, { target: { value: "1" } });
@@ -133,6 +134,7 @@ it("switches history duration and aggregation step and ignores the late response
 
   fireEvent.change(range, { target: { value: "2" } });
   expect(await panel.findByText("此时间范围内暂无样本")).toBeTruthy();
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
   const ranges = history.mock.calls.map(([url]) => {
     const from = Date.parse(url.searchParams.get("from") ?? "");
     const to = Date.parse(url.searchParams.get("to") ?? "");

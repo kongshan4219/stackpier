@@ -19,7 +19,7 @@
 | AT-18、AR-06，305 | v1 升 v4，移走 v3 后预览返回 `history_missing`，准确指出 v3 的 `.history` 路径。修改 v3 正文、改写清单前驱分别返回 `snapshot_damaged` 和 `history_conflict`。v3 首次占用独立运行路径时，实例仍停在 v1。仅 v3 缺少最终入口时可部署到 v4。 |
 | AT-18、AR-06，310 | 预览已列出的额外文件在暂停前、暂停中或同步前消失均可继续，嵌套额外目录整体消失也可继续。更改该文件内容、新增其他文件或改写受管程序时返回 `preview_stale`，原服务恢复运行，现场变更未被覆盖。 |
 
-主要用例见[版本链](../../internal/artifact/projects_test.go)、[恢复](../../web/test/loopback-recovery.py)、[并发](../../web/test/loopback-concurrency.py)和 [Compose](../../web/test/browser-compose.py)。另用交付程序副本和临时夹具验证原机整机删除丢回执、v3 独立路径冲突和中间版缺少最终入口。
+主要用例见[版本链](../../internal/artifact/projects_test.go)、[恢复](https://github.com/kongshan4219/stackpier/blob/51674bd5cd1feb31fc8798a97b6da9cb0ce482ed/web/test/loopback-recovery.py)、[并发](https://github.com/kongshan4219/stackpier/blob/51674bd5cd1feb31fc8798a97b6da9cb0ce482ed/web/test/loopback-concurrency.py)和 [Compose](https://github.com/kongshan4219/stackpier/blob/51674bd5cd1feb31fc8798a97b6da9cb0ce482ed/web/test/browser-compose.py)。另用交付程序副本和临时夹具验证原机整机删除丢回执、v3 独立路径冲突和中间版缺少最终入口。
 
 ## 首次建立
 

@@ -1,14 +1,12 @@
 """Explicit opt-in M6 Linux acceptance. Run only on the two authorized test VMs."""
 
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager, closing
-import ipaddress
+from contextlib import AsyncExitStack, closing
 import json
 import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -16,8 +14,9 @@ import tempfile
 import asyncssh
 from playwright.async_api import async_playwright, expect
 
-from browser_trust_fixture import backend, build, BACKEND, WEB, template_dir
+from browser_trust_fixture import backend, build, WEB, template_dir
 from deletion_fixture import open_deletion, submit_deletion
+from m6_samples import COMPOSE, create_sample
 
 
 def password():
@@ -67,53 +66,7 @@ class Relay:
             client.close()
 
 
-@asynccontextmanager
-async def sudo_login(c, run):
-    """Short-lived SSH account on the authorized test guest only."""
-    assert re.fullmatch("spm[67][0-9a-f]{10}", run)
-    home, rule = "/run/" + run, "/etc/sudoers.d/" + run
-    addr = ipaddress.ip_address(c.get_extra_info("sockname")[0])
-    key = asyncssh.generate_private_key("ssh-ed25519")
-    await c.run(f"set -e; if getent passwd {run} || getent group {run}; then exit 1; fi; "
-                f"test ! -e {rule}; test ! -L {rule}; mkdir {home}", check=True)
-    created = installed = False
-    try:
-        await c.run(f"useradd --system --user-group --no-create-home --no-log-init --home-dir {home} "
-                    f"--shell /bin/sh {run}", check=True)
-        created = True
-        # Root owns the login files. Restrict the one key to this development host.
-        await c.run(f"mkdir {home}/.ssh && cat > {home}/.ssh/authorized_keys",
-                    input=f'restrict,from="{addr}" ' + key.export_public_key().decode(), check=True)
-        suffixes = ("sudo", "vault", "note", "sync", "resume") if run.startswith("spm7") else ("sudo",)
-        paths = ", ".join(f"/usr/bin/sh -c * /opt/{run}/workloads/{run}{suffix}" for suffix in suffixes)
-        await c.run(f"""set -e
-expiry=$(date -u -d '+10 minutes' +%Y%m%d%H%M%SZ)
-echo "{run} ALL=(root) NOTAFTER=$expiry NOPASSWD: /usr/bin/true, {paths}, /usr/bin/python3 -I -c *" > {home}/policy
-chmod 440 {home}/policy
-visudo -cf {home}/policy
-set -C
-umask 337
-cat {home}/policy > {rule}""", check=True)
-        installed = True
-        yield dict(username=run, auth_type="private_key", use_sudo=True, ssh_secret=key.export_private_key().decode())
-    finally:
-        if installed:
-            await c.run(f"cmp {home}/policy {rule} && unlink {rule}", check=True)
-        if created:
-            await c.run(f"""set -e
-for i in $(seq 1 40); do pgrep -u {run} >/dev/null || break; sleep .25; done
-test "$(getent passwd {run} | cut -d: -f6)" = {home}
-userdel {run}""", check=True)
-        await c.run(f"""set -e
-for f in {home}/.ssh/authorized_keys {home}/policy; do if test -f "$f"; then unlink "$f"; fi; done
-if test -d {home}/.ssh; then rmdir {home}/.ssh; fi
-rmdir {home}
-test ! -e {rule}
-if getent passwd {run} || getent group {run}; then exit 1; fi""", check=True)
-        print("Verified temporary account, key and sudo rule removed", run)
-
-
-async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
+async def exercise(root, start, page, key, ssh, relay, port, run):
     api, url = await start()
     folder = "/opt/" + run
     servers = {}
@@ -161,11 +114,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
     async def register(name, version):
         dest = template_dir(root, name)
         if not dest.exists():
-            shutil.copytree(BACKEND / "test-artifacts" / name, dest)
-            for script in dest.glob("*.sh"):
-                script.write_bytes(script.read_bytes().replace(b"\r\n", b"\n"))
-            if name == "dockerfile":
-                (dest / "compose.yaml").write_text("services:\n  built:\n    build: .\n")
+            create_sample(dest, name)
         (dest / "smoke-data/message.txt").write_bytes(f"smoke-v{version}\n".encode())
         scan = await operation(name)
         assert scan["counts"]["registered"] == 1, scan
@@ -207,7 +156,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
 
     async def add(which):
         host = "192.168.5.211" if which == "A" else "127.0.0.1"
-        auth = login or dict(username="root", auth_type="password", ssh_secret=password())
+        auth = dict(username="root", auth_type="password", ssh_secret=password())
         servers[which] = await call("servers", dict(name=run + which, host=host, port=22 if which == "A" else port,
                                     **auth,
                                     monitor_enabled=False, managed_root=folder), want=201)
@@ -217,9 +166,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
         # Both servers have the same slug, but distinct data at the same path.
         name = "retained"
         source = template_dir(root, name)
-        shutil.copytree(BACKEND / "test-artifacts/binary", source)
-        script = source / "heartbeat.sh"
-        script.write_bytes(script.read_bytes().replace(b"\r\n", b"\n"))
+        create_sample(source, "binary")
         instance = f"{folder}/workloads/{run}pair"
         data = instance + "/project/uploads/a.jpg"
         versions, paths = [], []
@@ -410,7 +357,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
                 assert after.count("smoke-v1") > before.count("smoke-v1")
                 await action(path, "start")
                 # Running jobs must reject deployment. Keep this happy path clear
-                # of the ten-second tick. browser-binary covers idle and busy timers.
+                # of the ten-second tick. Go driver tests cover idle and busy timers.
                 # Deployment must restore the enabled desired state and emit v2.
                 await action(path, "stop")
             await register(name, 2)
@@ -428,7 +375,7 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
             await ssh[1].run(f"grep -qx retained {check} && test -f {instance}/state/version.json", check=True)
             if name == "dockerfile":
                 dest = template_dir(root, "dockerfile") / "compose.yaml"
-                direct = (BACKEND / "test-artifacts/docker-compose/compose.yaml").read_text().splitlines()[1:]
+                direct = COMPOSE.splitlines()[1:]
                 with dest.open("a") as f:
                     f.write("\n".join(direct) + "\n")
                 await register(name, 3)
@@ -524,9 +471,9 @@ async def exercise(root, start, page, key, ssh, relay, port, run, login=None):
                     db.execute("DROP TRIGGER fail_commit")
             return "tasks/" + failed["id"]
 
-        lost = await fail_commit("deploy", "INSERT ON compose_deployed_mounts")
+        lost = await fail_commit("deploy", "UPDATE OF deployed_version ON workloads WHEN NEW.deployed_version IS NOT OLD.deployed_version")
         await logs(path, "smoke-v7")
-        assert (await call(path + "/sync"))["deployed_revision"] > 0
+        assert (await call(path + "/sync"))["deployed_version"]
         assert (await call(lost, method="GET"))["status"] == "failed"
         await c.run(f"docker volume inspect {volume} >/dev/null", check=True)
         full = {"remove_mode": "full"}
@@ -666,101 +613,14 @@ docker exec {container} sh -ec 'test "$PWD" = /work && grep -qx source proof && 
         print("261,269,278,279,281,484,485: same template, independent projects, named volumes and image IDs")
 
 
-    async def permissions():
-        c = ssh[1]
-        unit = "stackpier-" + run + "sudo.service"
-        instance = f"{folder}/workloads/{run}sudo"
-        env = instance + "/.env"
-        external = folder + "-external"
-        await c.run(f"mkdir {external} && echo original > {external}/marker", check=True)
-        releases.append(f"grep -qx original {external}/marker && unlink {external}/marker && rmdir {external}")
-        v1 = await register("binary", 1)
-        await c.run(f"mkdir -p {folder}/workloads", check=True)
-        # Exercise the shell stat check and the Python preflight on the actual filesystem.
-        for setup, undo in (("mkdir", "rmdir"), ("touch", "unlink"), ("ln -s nonexistent", "unlink")):
-            await c.run(f"{setup} {instance}", check=True)
-            try:
-                await call("workloads", dict(name="binary", slug=run+"sudo", server_id=servers["B"]["id"],
-                    type="binary", template_name="binary", desired_state="running",
-                    spec_json=dict(executable="heartbeat.sh")), want=409)
-            finally:
-                await c.run(f"{undo} {instance}", check=True)
-        path = await draft("B", "binary", "sudo")
-        assert (await call(path + "/deploy-preview"))["deploy_token"]
-        await c.run(f"test ! -e {instance} && test ! -L {instance}", check=True)
-        identity = dict(server_id=servers["B"]["id"], workload_id=path.split("/")[1], slug=run+"sudo",
-                        type="binary", template_id=(await call(path, method="GET"))["template_id"])
-        identical = f"mkdir -p {instance}/state {instance}/project && echo '{json.dumps(identity)}' > {instance}/state/identity.json"
-        undo_identical = f"unlink {instance}/state/identity.json && rmdir {instance}/state {instance}/project {instance}"
-        for setup, undo in ((f"mkdir {instance}", f"rmdir {instance}"), (f"touch {instance}", f"unlink {instance}"),
-                            (f"ln -s nonexistent {instance}", f"unlink {instance}"), (identical, undo_identical)):
-            await c.run(setup, check=True)
-            try:
-                preview = await call(path + "/deploy-preview")
-                assert "deploy_token" not in preview and preview["conflicts"], preview.get("conflicts")
-            finally:
-                await c.run(undo, check=True)
-        print("470: draft and first preview with missing, occupied and same-identity destinations passed")
-        token = secrets.token_hex(20)
-        await call(path, dict(spec_json=dict(executable="heartbeat.sh", run_user="nobody"),
-                              env_json={"PRIVATE": token}), "PATCH")
-
-        async def deploy(expected):
-            task = await action(path, "deploy", expected=expected)
-            assert token not in json.dumps(task) and re.fullmatch("[a-f0-9-]+", task["id"])
-            await c.run(f"test -z \"$(find /tmp -maxdepth 1 -name 'stackpier-stage-{task['id']}-*' -print -quit)\"",
-                        check=True)
-            return task
-
-        await deploy("succeeded")
-        await logs(path, "smoke-v1")
-        await c.run(f"""set -e
-test "$(stat -c %a:%U {env})" = 600:root
-test "$(stat -c %a:%U {instance}/state)" = 700:root
-test "$(ps -o user= -p $(systemctl show {unit} -p MainPID --value))" = nobody
-test -x {instance}/project/heartbeat.sh""", check=True)
-        assert token not in (await c.run(f"systemctl cat {unit}", check=True)).stdout
-        record = instance + "/state/identity.json"
-        await c.run(f"mv {record} {external}/identity && ln -s {external}/identity {record}", check=True)
-        try:
-            preview = await call(path + "/deploy-preview")
-            assert preview["conflicts"] and "deploy_token" not in preview
-            for name, body in (("restart", None), ("stop", None), ("remove", dict(remove_mode="full"))):
-                await action(path, name, body, expected="failed")
-                await c.run(f"test -L {record} && systemctl is-active --quiet {unit}", check=True)
-            assert json.loads((await c.run(f"cat {external}/identity", check=True)).stdout) == identity
-        finally:
-            await c.run(f"unlink {record} && mv {external}/identity {record}", check=True)
-        print("474: linked identity refused on deploy, control and removal; unit and record preserved")
-        v2 = await register("binary", 2)
-        await c.run(f"chattr +i {env}", check=True)
-        try:
-            failure = await deploy("failed")
-            assert failure["error_details"]["reason"] == "env_write_failed", failure["error_code"]
-            assert (await call(path, method="GET"))["deployed_version"] == v1
-        finally:
-            await c.run(f"chattr -i {env}", check=True)
-        await deploy("succeeded")
-        await logs(path, "smoke-v2")
-        assert (await call(path, method="GET"))["deployed_version"] == v2
-        trap = instance + "/project/trap"
-        for setup, cleanup, reason in (
-                (f"ln -s {external} {trap}", f"unlink {trap}", "unsafe_entry"),
-                (f"mkdir {trap} && mount --bind {external} {trap}", f"umount {trap} && rmdir {trap}", "mount_boundary")):
-            await c.run(setup, check=True)
-            try:
-                preview = await call(path + "/deploy-preview")
-                assert "deploy_token" not in preview and preview["conflicts"][0]["reason"] == reason, preview["conflicts"]
-                op = await submit_deletion(api, servers["B"])
-                failed = await poll("server-deletions/" + op)
-                assert (failed["status"], failed["phase"], failed["completed"]) == ("failed", "precheck", 0), failed
-                assert failed["items"][0]["reason"] == reason, failed
-                await c.run(f"grep -qx original {external}/marker && systemctl is-active --quiet {unit}", check=True)
-            finally:
-                await c.run(cleanup, check=True)
-        await remove_server("B")
-        assert token.encode() not in (root / "backend.log").read_bytes()
-        print("Non-root SSH, sudo, service user, stage cleanup, link and mount checks passed")
+    async def root_only():
+        # Request validation rejects unsupported credentials before any SSH connection.
+        for username, use_sudo in (("deploy", False), ("root", True), ("deploy", True)):
+            err = await call("servers", dict(name=run+"-rejected", host="127.0.0.1", port=port,
+                username=username, auth_type="password", ssh_secret="not-used", use_sudo=use_sudo,
+                monitor_enabled=False, managed_root=folder), want=400)
+            assert err.get("details", {}).get("reason") == "root_required", err
+        print("Root-only registration rejects non-root and sudo", flush=True)
 
     async def deletion():
         # One live service, a retained instance, a Compose project with a
@@ -791,7 +651,7 @@ test -x {instance}/project/heartbeat.sh""", check=True)
         await logs(path, "smoke-v7")
         await c.run(f"docker volume inspect {volume} >/dev/null", check=True)
         obstruction = f"{folder}/workloads/{run}zcompose/unexpected"
-        await c.run(f"touch {obstruction}", check=True)
+        await c.run(f"mkdir {obstruction} && mount --bind {ext} {obstruction}", check=True)
         try:
             srv = servers["B"]
             operation_id = await submit_deletion(api, srv)
@@ -800,7 +660,7 @@ test -x {instance}/project/heartbeat.sh""", check=True)
             assert (await call(live + "/sync"))["observed_state"] == "running"
             assert (await call(path + "/sync"))["observed_state"] == "running"
         finally:
-            await c.run(f"unlink {obstruction}", check=True)
+            await c.run(f"umount {obstruction} && rmdir {obstruction}", check=True)
         if not os.getenv("M6_ONLY") and not page.url.startswith(url):
             await page.goto(url)
             await page.get_by_placeholder("输入 master_key").fill(key)
@@ -821,9 +681,7 @@ test -x {instance}/project/heartbeat.sh""", check=True)
 
     try:
         await add("B")
-        if login:
-            await permissions()
-            return
+        await root_only()
         if not os.getenv("M6_ONLY"):
             await add("A")
             await cross()
@@ -878,6 +736,8 @@ test -x {instance}/project/heartbeat.sh""", check=True)
 async def main():
     if sys.argv[1:] != ["--authorized-vms"]:
         raise SystemExit("Requires explicit authorization for .211 and .213")
+    if "sudo" in os.getenv("M6_ONLY", "").split(","):
+        raise SystemExit("sudo acceptance was retired; both targets require root SSH")
     run = "spm6" + secrets.token_hex(5)
     print("Run", run, flush=True)
     with tempfile.TemporaryDirectory() as base:
@@ -913,11 +773,8 @@ async def main():
             browser = await pw.chromium.launch(channel=os.getenv("STACKPIER_BROWSER") or None)
             stack.push_async_callback(browser.close)
             page = await browser.new_page()
-            login = None
-            if os.getenv("M6_ONLY") == "sudo":
-                login = await stack.enter_async_context(sudo_login(ssh[1], run))
             manager = await stack.enter_async_context(AsyncExitStack())
-            await exercise(root, start, page, key, ssh, relay, bridge.sockets[0].getsockname()[1], run, login)
+            await exercise(root, start, page, key, ssh, relay, bridge.sockets[0].getsockname()[1], run)
 
 
 if __name__ == "__main__":

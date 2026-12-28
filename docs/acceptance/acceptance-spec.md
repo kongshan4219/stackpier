@@ -1,5 +1,8 @@
 # StackPier 后端验收与测试规范
 
+> 当前产品以 M6 目录模板、M7 备份恢复及后续有效合同为准。早期 M3/M5 单文件成品、数据映射、服务器卷清单/删卷及相关 API/验收编号仅供历史追溯，不能作为当前实现要求；生产入口已退役。目标机连接仅支持 root SSH（UID 0），历史 sudo 正向场景不再适用。Compose 两种卸载均保留 Docker 卷及外部挂载来源。
+
+
 > 定义后端独立验收的判定原则、测试分层与隔离夹具策略、里程碑发布门槛，以及与产品需求 ID 双向映射的 P0 和 M6–M10 验收矩阵。
 
 本文属于验收层（`docs/acceptance/`），只定义通过标准与验证方式。需求来源见[产品设计](../product/product-design.md#5-需求清单)；系统机制见[系统架构设计](../architecture/architecture-design.md)；协议、Schema 与远端合同见 [`docs/spec/`](../spec/api-protocol-spec.md)；术语见[术语表](../glossary.md)。
