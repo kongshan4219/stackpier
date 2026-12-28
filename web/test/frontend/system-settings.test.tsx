@@ -2,6 +2,26 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { SystemSettingsPage } from "../../src/system-settings";
 import { mockApi } from "./component-api";
+import { ApiError } from "../../src/api";
+
+it("跨组保存校验失败时返回出错分类，保留草稿并能统一放弃", async () => {
+  const api = mockApi((_, options) => {
+    if (options.method === "PUT") throw new ApiError(400, "VALIDATION_ERROR", "天数至少为 1", { field: "monitor_retention_days" });
+    return makePayload();
+  });
+  render(<SystemSettingsPage api={api} refresh={0} />);
+  const monitor = await screen.findByRole("button", { name: "监控探测" });
+  fireEvent.click(monitor);
+  fireEvent.change(screen.getByLabelText(/监控历史保留天数/), { target: { value: "0" } });
+  fireEvent.click(screen.getByRole("button", { name: "通知" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+  await screen.findByRole("button", { name: "监控探测", pressed: true });
+  expect(document.activeElement).toBe(screen.getByLabelText("监控历史保留天数"));
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: /监控历史保留天数/ }).value).toBe("0");
+  fireEvent.click(screen.getByRole("button", { name: "放弃更改" }));
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: /监控历史保留天数/ }).value).toBe("7");
+  expect(screen.queryByRole("button", { name: "保存设置" })).toBeNull();
+});
 
 function makePayload(overrides: Record<string, unknown> = {}) {
   return {
@@ -86,9 +106,12 @@ it("加载系统设置展示只读路径，不回显密钥，修改常规参数�
   });
 
   render(<SystemSettingsPage api={api} refresh={0} />);
-  await screen.findByText("StackPier 系统设置");
+  await screen.findByText("运行配置与磁盘一致");
+  expect(screen.getByText(/密钥不显示明文/)).toBeTruthy();
+  expect(screen.queryByRole("spinbutton")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "存储路径" }));
   expect(screen.getByText(/\/opt\/stackpier-server\/data\/stackpier\.db/)).toBeTruthy();
-  expect(screen.getByText("不回显当前明文密钥")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "监控探测" }));
 
   const retentionInput = screen.getByLabelText(/监控历史保留天数/) as HTMLInputElement;
   fireEvent.change(retentionInput, { target: { value: "14" } });
@@ -129,17 +152,24 @@ it("修改监听地址或选择保存并重启生效时要求二次确认，确�
   const listenInput = await screen.findByLabelText(/监听地址/) as HTMLInputElement;
   fireEvent.change(listenInput, { target: { value: "127.0.0.1:9090" } });
 
-  fireEvent.click(await screen.findByRole("button", { name: "保存并重启生效" }));
+  expect(screen.getByText(/同步更新上游地址/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "监控探测" }));
+  fireEvent.change(screen.getByLabelText(/监控历史保留天数/), { target: { value: "14" } });
+  expect(screen.getByText("已修改 2 项")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "保存并重启" }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toMatch(/监听地址已变更/);
+  expect(dialog.textContent).toContain("127.0.0.1:8080 → 127.0.0.1:9090");
+  expect(dialog.textContent).toContain("7 → 14");
 
   fireEvent.click(screen.getByRole("button", { name: "确认保存并重启" }));
+  fireEvent.click(await screen.findByRole("button", { name: "查看应用记录" }));
   await screen.findByText("最近配置应用记录");
   expect(screen.getAllByText(/新配置已生效，服务已通过健康与鉴权检查/).length).toBeGreaterThan(0);
   expect(puts).toHaveLength(1);
   expect((puts[0] as { restart: boolean; settings: { listen_addr: string } })).toMatchObject({
     restart: true,
-    settings: { listen_addr: "127.0.0.1:9090" },
+    settings: { listen_addr: "127.0.0.1:9090", monitor_retention_days: 14 },
   });
 });
 
@@ -202,6 +232,7 @@ it("支持动态增删 Webhook 并将逗号分隔的 CIDR 拆分为数组提交"
   });
 
   render(<SystemSettingsPage api={api} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "通知" }));
   fireEvent.click(await screen.findByRole("button", { name: "添加 Webhook" }));
 
   fireEvent.change(screen.getByLabelText("Webhook ID"), { target: { value: "ops-alert" } });
@@ -232,6 +263,7 @@ it("所有大小字段拆分数值与单位下拉框展示，并在修改数值�
   });
 
   render(<SystemSettingsPage api={api} refresh={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "部署任务" }));
   const artifactNum = await screen.findByLabelText(/单次模板上传大小上限/, { selector: "input" }) as HTMLInputElement;
   const artifactUnit = screen.getByLabelText("单次模板上传大小上限单位") as HTMLSelectElement;
   expect(artifactNum.value).toBe("1");
@@ -242,11 +274,6 @@ it("所有大小字段拆分数值与单位下拉框展示，并在修改数值�
   expect(outputNum.value).toBe("512");
   expect(outputUnit.value).toBe("KiB");
 
-  const maxItemNum = screen.getByLabelText(/单项归档大小上限/, { selector: "input" }) as HTMLInputElement;
-  const maxItemUnit = screen.getByLabelText("单项归档大小上限单位") as HTMLSelectElement;
-  expect(maxItemNum.value).toBe("4");
-  expect(maxItemUnit.value).toBe("GiB");
-
   // 改为 512 MiB 与 2 MiB
   fireEvent.change(artifactNum, { target: { value: "512" } });
   fireEvent.change(artifactUnit, { target: { value: "MiB" } });
@@ -254,6 +281,11 @@ it("所有大小字段拆分数值与单位下拉框展示，并在修改数值�
   fireEvent.change(outputUnit, { target: { value: "MiB" } });
 
   // 新增目的地并改为 20 GiB
+  fireEvent.click(screen.getByRole("button", { name: "业务备份" }));
+  const maxItemNum = screen.getByLabelText(/单项归档大小上限/, { selector: "input" }) as HTMLInputElement;
+  const maxItemUnit = screen.getByLabelText("单项归档大小上限单位") as HTMLSelectElement;
+  expect(maxItemNum.value).toBe("4");
+  expect(maxItemUnit.value).toBe("GiB");
   fireEvent.click(screen.getByRole("button", { name: "添加目的地" }));
   fireEvent.change(screen.getByLabelText("目的地 ID"), { target: { value: "nas-1" } });
   fireEvent.change(screen.getByLabelText(/目标路径/), { target: { value: "/mnt/nas/backup" } });

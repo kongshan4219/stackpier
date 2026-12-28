@@ -194,15 +194,29 @@ function toPayload(draft: SettingsDraft): EditableSettings {
   };
 }
 
-function listChangedKeys(base: EditableSettings, next: EditableSettings): string[] {
-  const changed: string[] = [];
-  const keys: (keyof EditableSettings)[] = [
-    "listen_addr", "artifact_dir", "max_artifact_size_bytes", "monitor_default_interval_sec",
-    "monitor_retention_days", "deploy_timeout_sec", "compose_wait_timeout_sec", "probe_timeout_sec",
-    "task_max_concurrency", "task_output_max_bytes", "workload_backup_dir",
-    "backup_limits", "backup_destinations", "backup_webhooks",
-  ];
-  for (const key of keys) {
+const categories = ["服务与安全", "监控探测", "部署任务", "存储路径", "业务备份", "通知"] as const;
+type Category = typeof categories[number];
+
+const categoryOf: Record<keyof EditableSettings, Category> = {
+  listen_addr: "服务与安全",
+  monitor_default_interval_sec: "监控探测",
+  monitor_retention_days: "监控探测",
+  probe_timeout_sec: "监控探测",
+  max_artifact_size_bytes: "部署任务",
+  deploy_timeout_sec: "部署任务",
+  compose_wait_timeout_sec: "部署任务",
+  task_max_concurrency: "部署任务",
+  task_output_max_bytes: "部署任务",
+  artifact_dir: "存储路径",
+  workload_backup_dir: "存储路径",
+  backup_limits: "业务备份",
+  backup_destinations: "业务备份",
+  backup_webhooks: "通知",
+};
+
+function listChangedKeys(base: EditableSettings, next: EditableSettings) {
+  const changed: (keyof EditableSettings)[] = [];
+  for (const key of Object.keys(categoryOf) as (keyof EditableSettings)[]) {
     if (JSON.stringify(base[key]) !== JSON.stringify(next[key])) {
       changed.push(key);
     }
@@ -330,6 +344,9 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   const query = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<SettingsPayload>(endpoint, { signal })).data, [api]), refresh);
   const server = query.data;
+  const pageRef = useRef<HTMLDivElement>(null);
+  const [category, setCategory] = useState<Category>("服务与安全");
+  const [showRecord, setShowRecord] = useState(false);
   const [draft, setDraft] = useState<SettingsDraft>();
   const [baseRevision, setBaseRevision] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -355,11 +372,22 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     return listChangedKeys(server.settings, normalizedDraft);
   }, [server, normalizedDraft]);
   const dirty = changedKeys.length > 0;
+  const changedCategories = new Set(changedKeys.map(key => categoryOf[key]));
+  const highRiskChanges = changedKeys.filter(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir");
 
   const op = server?.last_operation;
+  const record = op && (opStatusLabels[op.status] ?? [op.status, "unknown"]);
   const isRestarting = op?.status === "restarting" || Boolean(restartingWait);
   const editable = Boolean(server?.can_write && !readOnly && !isRestarting);
   const canRestart = Boolean(server?.can_restart && !readOnly && !isRestarting);
+
+  useEffect(() => {
+    if (!error) return;
+    const target = pageRef.current?.querySelector<HTMLElement>('[data-invalid="true"] :is(input, select, textarea)');
+    target?.focus();
+    if (target) target.scrollIntoView?.({ block: "center" });
+    else pageRef.current?.scrollIntoView?.({ block: "start" });
+  }, [error]);
 
   // Warn before navigating away with unsaved changes.
   useEffect(() => {
@@ -415,8 +443,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     if (!server || !normalizedDraft || !editable || submitting) return;
     setError(undefined);
     setNotice(undefined);
-    const highRisk = changedKeys.some(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir");
-    if (highRisk || restart) {
+    if (highRiskChanges.length || restart) {
       setConfirmSave({ restart });
       return;
     }
@@ -459,6 +486,10 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       }
     } catch (e) {
       setError(e);
+      if (e instanceof ApiError && e.code === "VALIDATION_ERROR" && typeof e.details?.field === "string") {
+        const field = e.details.field.split(/[.\[]/)[0];
+        if (Object.hasOwn(categoryOf, field)) setCategory(categoryOf[field as keyof EditableSettings]);
+      }
     } finally {
       setConfirmSave(undefined);
       setSubmitting(false);
@@ -557,68 +588,50 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     </div>;
   }
 
-  const modeBadge = readOnly
-    ? <Badge value="unknown" label="只读演示" />
-    : server.mode === "managed"
-      ? <Badge value={server.can_write ? "enabled" : "pending"} label={server.can_write ? "托管安装 · 支持在线重启" : "托管安装 · 需升级更新服务"} />
-      : <Badge value={server.can_write ? "in_use" : "pending"} label={server.can_write ? "独立运行 · 需手动重启" : "独立运行 · 文件只读"} />;
-
+  const mode = readOnly ? "只读演示" : server.mode === "managed"
+    ? (server.can_restart ? "托管安装 · 支持在线重启" : "托管安装 · 需升级更新服务")
+    : (server.can_write ? "独立运行 · 需手动重启" : "独立运行 · 文件只读");
   const pendingLabels = server.pending_fields.map(f => fieldNames[f] ?? f).join("、");
-  const highRiskChanges = changedKeys.filter(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir");
 
-  return <div className="settings-page">
-    <section className="panel">
-      <div className="panel-header settings-summary">
-        <div className="settings-summary-title">
-          <span className="settings-mark"><Icon name="settings" size={22} /></span>
-          <div>
-            <h2>StackPier 系统设置</h2>
-            <code className="settings-path">{server.config_path}</code>
-          </div>
-        </div>
-        <div className="settings-summary-actions">
-          {modeBadge}
-        </div>
+  return <div className="settings-page" ref={pageRef}>
+    <div className="settings-summary">
+      <div>
+        <h1>系统设置</h1>
+        <code className="settings-path">{server.config_path}</code>
       </div>
-
-      {isRestarting ? <div className="settings-banner" data-tone="blue" role="status" aria-live="polite">
-        <div className="settings-banner-main">
-          <Icon name="loader" size={16} />
-          <span>{query.error ? "服务正在重启中，管理端短暂断开，正在自动重连…" : op?.message || "正在重启服务并校验配置…"}</span>
-        </div>
-        {restartingWait?.keyChanged && <span>新密钥生效后可能需要重新验证会话。</span>}
-      </div> : server.readonly_reason ? <div className="settings-banner" data-tone="amber">
-        <div className="settings-banner-main"><Icon name="circle-alert" size={16} /><span>{server.readonly_reason}</span></div>
-      </div> : server.restart_required ? <div className="settings-banner" data-tone="amber">
-        <div className="settings-banner-main">
-          <Icon name="clock" size={16} />
-          <span>已保存但尚未重启生效：{pendingLabels || "配置已变更"}。{!server.can_restart && "请在主机手动重启 StackPier 服务。"}</span>
-        </div>
-        {canRestart && <button type="button" className="button primary" disabled={submitting} onClick={() => setConfirmRestart(true)}>
-          <Icon name="refresh" size={15} />立即重启服务生效
-        </button>}
-      </div> : <div className="settings-banner">
-        <div className="settings-banner-main">
-          <Icon name="circle-check" size={16} />
-          <span>当前运行配置与磁盘 <code>config.json</code> 一致。</span>
-        </div>
-        {server.can_restart && <span>保存时可直接重启并自动健康校验</span>}
-      </div>}
-    </section>
-
-    {op && op.status !== "restarting" && <section className="panel" aria-live="polite">
-      <div className="panel-header">
-        <div>
-          <h2>最近配置应用记录</h2>
-          <p>{op.updated_at ? formatDate(op.updated_at) : ""}</p>
-        </div>
-        <Badge value={opStatusLabels[op.status]?.[1] ?? "unknown"} label={opStatusLabels[op.status]?.[0] ?? op.status} />
+      <div className="settings-mode">
+        <strong data-pending={server.restart_required || isRestarting}>
+          {isRestarting ? "服务重启中" : server.restart_required ? "配置待重启" : "运行配置与磁盘一致"}
+        </strong>
+        <span>{mode}</span>
       </div>
-      {op.message && <div className="panel-body"><p>{op.message}</p></div>}
-    </section>}
+    </div>
+    <nav className="settings-tabs" aria-label="设置分类">
+      {categories.map(name => <button type="button" key={name} aria-pressed={category === name}
+        data-changed={changedCategories.has(name)} aria-description={changedCategories.has(name) ? "有未保存的更改" : undefined}
+        onClick={() => setCategory(name)}>{name}</button>)}
+    </nav>
+
+    {isRestarting ? <div className="settings-banner" data-tone="blue" role="status" aria-live="polite">
+      <div className="settings-banner-main">
+        <Icon name="loader" size={16} />
+        <span>{query.error ? "服务正在重启中，管理端短暂断开，正在自动重连…" : op?.message || "正在重启服务并校验配置…"}</span>
+      </div>
+      {restartingWait?.keyChanged && <span>新密钥生效后可能需要重新验证会话。</span>}
+    </div> : server.readonly_reason ? <div className="settings-banner" data-tone="amber">
+      <div className="settings-banner-main"><Icon name="circle-alert" size={16} /><span>{server.readonly_reason}</span></div>
+    </div> : server.restart_required ? <div className="settings-banner" data-tone="amber">
+      <div className="settings-banner-main">
+        <Icon name="clock" size={16} />
+        <span>已保存但尚未重启生效：{pendingLabels || "配置已变更"}。{!server.can_restart && "请在主机手动重启 StackPier 服务。"}</span>
+      </div>
+      {canRestart && <button type="button" className="button primary" disabled={submitting} onClick={() => setConfirmRestart(true)}>
+        <Icon name="refresh" size={15} />立即重启服务生效
+      </button>}
+    </div> : null}
 
     {notice && <div className="panel">
-      <div className="settings-banner" data-tone={notice.tone} role="status" aria-live="polite" style={{ borderTop: 0, borderRadius: "var(--radius)" }}>
+      <div className="settings-banner" data-tone={notice.tone} role="status" aria-live="polite">
         <div className="settings-banner-main"><Icon name={notice.tone === "green" ? "circle-check" : notice.tone === "amber" ? "circle-alert" : "loader"} size={16} /><span>{notice.text}</span></div>
       </div>
     </div>}
@@ -626,86 +639,80 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     {!isRestarting && <ErrorNotice error={error ?? query.error} />}
 
     {/* 1. 服务与访问安全 */}
-    <section className="panel">
+    <section className="panel" hidden={category !== "服务与安全"}>
       <div className="panel-header">
         <div>
-          <h2>服务与访问安全</h2>
-          <p>控制 HTTP 监听地址与 API 访问主密钥。</p>
+          <h2><Icon name="shield" size={20} />服务访问</h2>
         </div>
       </div>
-      <div className="panel-body form-grid">
-        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "listen_addr"))}>
+      <div className="settings-fields">
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "listen_addr"))}>
           <label className="settings-field-label" htmlFor="setting-listen-addr">
-            <span>监听地址 <code className="muted">listen_addr</code></span>
-            <span className="settings-unit">TCP host:port</span>
+            监听地址 <span className="settings-risk">高风险</span>
           </label>
           <input id="setting-listen-addr" className="mono" type="text" value={draft.listen_addr} disabled={!editable}
             placeholder="127.0.0.1:8080" onChange={e => updateDraft("listen_addr", e.target.value)} />
-          <span className="settings-warning">高风险：修改后需重启生效。若通过 Nginx 等反向代理访问，请同步更新上游地址；托管安装模式要求固定端口（1–65535）。</span>
+          <span className="settings-hint">HTTP 服务的主机与端口，重启后生效。</span>
+          {changedKeys.includes("listen_addr") && <span className="settings-warning">若通过反向代理访问，请同步更新上游地址。{server.mode === "managed" && "托管安装要求固定端口（1–65535）。"}</span>}
           {fieldErrorOf(error, "listen_addr") && <span className="settings-field-error">{fieldErrorOf(error, "listen_addr")}</span>}
         </div>
 
-        <div className="settings-field-row full">
+        <div className="settings-field-row">
           <div className="settings-field-label">
-            <span>主访问密钥 <code className="muted">master_key</code></span>
+            主访问密钥
+            <Badge value={server.master_key_configured ? "enabled" : "failed"} label={server.master_key_configured ? "已配置" : "未配置"} />
+            {server.master_key_changed_pending && <Badge value="pending" label="新密钥待重启生效" />}
           </div>
           <div className="settings-key-row">
-            <div className="settings-key-meta">
-              <Icon name="lock" size={16} />
-              <span>不回显当前明文密钥</span>
-              <Badge value={server.master_key_configured ? "enabled" : "failed"} label={server.master_key_configured ? "已配置" : "未配置"} />
-              {server.master_key_changed_pending && <Badge value="pending" label="新密钥待重启生效" />}
-            </div>
             <button type="button" className="button" disabled={!editable || submitting} onClick={() => setKeyModal(true)}>
               <Icon name="key" size={15} />更换访问密钥
             </button>
           </div>
-          <span className="settings-hint">用于 Bearer 鉴权连接控制台与 API。更换密钥为独立操作，不随普通配置一起提交。</span>
+          <span className="settings-hint">用于控制台与 API 鉴权。密钥不显示明文，需单独更换。</span>
         </div>
       </div>
     </section>
 
     {/* 2. 监控与探测 */}
-    <section className="panel">
+    <section className="panel" hidden={category !== "监控探测"}>
       <div className="panel-header">
         <div>
-          <h2>监控与探测</h2>
-          <p>控制服务器资源采集频率、历史保留周期与 SSH 探测超时。</p>
+          <h2><Icon name="activity" size={20} />监控与探测</h2>
         </div>
       </div>
-      <div className="panel-body form-grid">
+      <div className="settings-fields">
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "monitor_default_interval_sec"))}>
-          <label className="settings-field-label" htmlFor="setting-monitor-interval">
-            <span>默认监控采样间隔</span>
-            <span className="settings-unit">秒（≥ {server.defaults.min_monitor_interval_sec}）</span>
-          </label>
-          <input id="setting-monitor-interval" type="number" min={server.defaults.min_monitor_interval_sec} step={1}
-            value={draft.monitor_default_interval_sec} disabled={!editable}
-            onChange={e => updateDraft("monitor_default_interval_sec", parseIntInput(e.target.value, draft.monitor_default_interval_sec))} />
+          <label className="settings-field-label" htmlFor="setting-monitor-interval">默认监控采样间隔</label>
+          <div className="settings-number">
+            <input id="setting-monitor-interval" type="number" aria-describedby="setting-monitor-interval-unit" min={server.defaults.min_monitor_interval_sec} step={1}
+              value={draft.monitor_default_interval_sec} disabled={!editable}
+              onChange={e => updateDraft("monitor_default_interval_sec", parseIntInput(e.target.value, draft.monitor_default_interval_sec))} />
+            <span className="settings-unit" id="setting-monitor-interval-unit">秒（≥ {server.defaults.min_monitor_interval_sec}）</span>
+          </div>
           <span className="settings-hint">新建服务器未显式指定间隔时沿用的默认采集周期。</span>
           {fieldErrorOf(error, "monitor_default_interval_sec") && <span className="settings-field-error">{fieldErrorOf(error, "monitor_default_interval_sec")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "monitor_retention_days"))}>
-          <label className="settings-field-label" htmlFor="setting-monitor-retention">
-            <span>监控历史保留天数</span>
-            <span className="settings-unit">天（≥ {server.defaults.min_monitor_retention_days}）</span>
-          </label>
-          <input id="setting-monitor-retention" type="number" min={server.defaults.min_monitor_retention_days} step={1}
-            value={draft.monitor_retention_days} disabled={!editable}
-            onChange={e => updateDraft("monitor_retention_days", parseIntInput(e.target.value, draft.monitor_retention_days))} />
+          <label className="settings-field-label" htmlFor="setting-monitor-retention">监控历史保留天数</label>
+          <div className="settings-number">
+            <input id="setting-monitor-retention" type="number" aria-describedby="setting-monitor-retention-unit" min={server.defaults.min_monitor_retention_days} step={1}
+              value={draft.monitor_retention_days} disabled={!editable}
+              onChange={e => updateDraft("monitor_retention_days", parseIntInput(e.target.value, draft.monitor_retention_days))} />
+            <span className="settings-unit" id="setting-monitor-retention-unit">天（≥ {server.defaults.min_monitor_retention_days}）</span>
+          </div>
           <span className="settings-hint">超过此天数的历史监控采样记录将被定期清理。</span>
           {fieldErrorOf(error, "monitor_retention_days") && <span className="settings-field-error">{fieldErrorOf(error, "monitor_retention_days")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "probe_timeout_sec"))}>
-          <label className="settings-field-label" htmlFor="setting-probe-timeout">
-            <span>SSH 探测与采样超时</span>
-            <span className="settings-unit">秒（≥ {server.defaults.min_probe_timeout_sec}）</span>
-          </label>
-          <input id="setting-probe-timeout" type="number" min={server.defaults.min_probe_timeout_sec} step={1}
-            value={draft.probe_timeout_sec} disabled={!editable}
-            onChange={e => updateDraft("probe_timeout_sec", parseIntInput(e.target.value, draft.probe_timeout_sec))} />
+          <label className="settings-field-label" htmlFor="setting-probe-timeout">SSH 探测与采样超时</label>
+          <div className="settings-number">
+            <input id="setting-probe-timeout" type="number" aria-describedby="setting-probe-timeout-unit" min={server.defaults.min_probe_timeout_sec} step={1}
+              value={draft.probe_timeout_sec} disabled={!editable}
+              onChange={e => updateDraft("probe_timeout_sec", parseIntInput(e.target.value, draft.probe_timeout_sec))} />
+            <span className="settings-unit" id="setting-probe-timeout-unit">秒（≥ {server.defaults.min_probe_timeout_sec}）</span>
+          </div>
           <span className="settings-hint">单次服务器探测和指标采样的超时上限（同步探测同时受 10 秒硬上限约束）。</span>
           {fieldErrorOf(error, "probe_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "probe_timeout_sec")}</span>}
         </div>
@@ -713,15 +720,14 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     </section>
 
     {/* 3. 部署与任务执行 */}
-    <section className="panel">
+    <section className="panel" hidden={category !== "部署任务"}>
       <div className="panel-header">
         <div>
-          <h2>部署与任务执行</h2>
-          <p>调整模板上传限制、部署时限、并发工作线程及日志缓冲。</p>
+          <h2><Icon name="square-terminal" size={20} />部署与任务执行</h2>
         </div>
       </div>
-      <div className="panel-body form-grid">
-        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "max_artifact_size_bytes"))}>
+      <div className="settings-fields">
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "max_artifact_size_bytes"))}>
           <label className="settings-field-label" htmlFor="setting-max-artifact">
             <span>单次模板上传大小上限</span>
             <span className="settings-unit">最小 {formatSize(server.defaults.min_max_artifact_size_bytes)} · {draft.max_artifact_size_bytes.toLocaleString("zh-CN")} 字节</span>
@@ -733,37 +739,37 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "deploy_timeout_sec"))}>
-          <label className="settings-field-label" htmlFor="setting-deploy-timeout">
-            <span>全局部署超时</span>
-            <span className="settings-unit">秒（≥ 1）</span>
-          </label>
-          <input id="setting-deploy-timeout" type="number" min={1} step={1}
-            value={draft.deploy_timeout_sec} disabled={!editable}
-            onChange={e => updateDraft("deploy_timeout_sec", parseIntInput(e.target.value, draft.deploy_timeout_sec))} />
+          <label className="settings-field-label" htmlFor="setting-deploy-timeout">全局部署超时</label>
+          <div className="settings-number">
+            <input id="setting-deploy-timeout" type="number" aria-describedby="setting-deploy-timeout-unit" min={1} step={1}
+              value={draft.deploy_timeout_sec} disabled={!editable}
+              onChange={e => updateDraft("deploy_timeout_sec", parseIntInput(e.target.value, draft.deploy_timeout_sec))} />
+            <span className="settings-unit" id="setting-deploy-timeout-unit">秒（≥ 1）</span>
+          </div>
           <span className="settings-hint">含文件传输、镜像构建与拉取的总执行时限。</span>
           {fieldErrorOf(error, "deploy_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "deploy_timeout_sec")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "compose_wait_timeout_sec"))}>
-          <label className="settings-field-label" htmlFor="setting-compose-wait">
-            <span>Compose 就绪等待超时</span>
-            <span className="settings-unit">秒（≥ 1）</span>
-          </label>
-          <input id="setting-compose-wait" type="number" min={1} step={1}
-            value={draft.compose_wait_timeout_sec} disabled={!editable}
-            onChange={e => updateDraft("compose_wait_timeout_sec", parseIntInput(e.target.value, draft.compose_wait_timeout_sec))} />
+          <label className="settings-field-label" htmlFor="setting-compose-wait">Compose 就绪等待超时</label>
+          <div className="settings-number">
+            <input id="setting-compose-wait" type="number" aria-describedby="setting-compose-wait-unit" min={1} step={1}
+              value={draft.compose_wait_timeout_sec} disabled={!editable}
+              onChange={e => updateDraft("compose_wait_timeout_sec", parseIntInput(e.target.value, draft.compose_wait_timeout_sec))} />
+            <span className="settings-unit" id="setting-compose-wait-unit">秒（≥ 1）</span>
+          </div>
           <span className="settings-hint">期望运行的 Docker Compose 部署在启动后的就绪等待时间。</span>
           {fieldErrorOf(error, "compose_wait_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "compose_wait_timeout_sec")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "task_max_concurrency"))}>
-          <label className="settings-field-label" htmlFor="setting-task-concurrency">
-            <span>任务与证书最大并发数</span>
-            <span className="settings-unit">个（≥ {server.defaults.min_task_max_concurrency}）</span>
-          </label>
-          <input id="setting-task-concurrency" type="number" min={server.defaults.min_task_max_concurrency} step={1}
-            value={draft.task_max_concurrency} disabled={!editable}
-            onChange={e => updateDraft("task_max_concurrency", parseIntInput(e.target.value, draft.task_max_concurrency))} />
+          <label className="settings-field-label" htmlFor="setting-task-concurrency">任务与证书最大并发数</label>
+          <div className="settings-number">
+            <input id="setting-task-concurrency" type="number" aria-describedby="setting-task-concurrency-unit" min={server.defaults.min_task_max_concurrency} step={1}
+              value={draft.task_max_concurrency} disabled={!editable}
+              onChange={e => updateDraft("task_max_concurrency", parseIntInput(e.target.value, draft.task_max_concurrency))} />
+            <span className="settings-unit" id="setting-task-concurrency-unit">个（≥ {server.defaults.min_task_max_concurrency}）</span>
+          </div>
           <span className="settings-hint">同时执行的后台工作负载任务与证书检查并发上限。</span>
           {fieldErrorOf(error, "task_max_concurrency") && <span className="settings-field-error">{fieldErrorOf(error, "task_max_concurrency")}</span>}
         </div>
@@ -782,16 +788,15 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     </section>
 
     {/* 4. 存储路径 */}
-    <section className="panel">
+    <section className="panel" hidden={category !== "存储路径"}>
       <div className="panel-header">
         <div>
-          <h2>存储路径</h2>
-          <p>核心数据目录与数据库路径为只读；模板与业务备份目录可按需调整。</p>
+          <h2><Icon name="database" size={20} />存储路径</h2>
         </div>
       </div>
-      <div className="panel-body form-grid">
+      <div className="settings-fields">
         <div className="settings-field-row">
-          <span className="settings-field-label"><span>数据目录 <code className="muted">data_dir</code></span><span className="settings-unit">只读</span></span>
+          <span className="settings-field-label"><span>数据目录</span><span className="settings-unit">只读</span></span>
           <div className="settings-readonly-box">
             <code>{server.readonly.data_dir}</code>
             <small>实际路径：{server.readonly.data_dir_resolved}</small>
@@ -799,62 +804,63 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         </div>
 
         <div className="settings-field-row">
-          <span className="settings-field-label"><span>SQLite 数据库 <code className="muted">db_path</code></span><span className="settings-unit">只读</span></span>
+          <span className="settings-field-label"><span>SQLite 数据库</span><span className="settings-unit">只读</span></span>
           <div className="settings-readonly-box">
             <code>{server.readonly.db_path}</code>
             <small>实际路径：{server.readonly.db_path_resolved}</small>
           </div>
         </div>
 
-        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "artifact_dir"))}>
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "artifact_dir"))}>
           <label className="settings-field-label" htmlFor="setting-artifact-dir">
-            <span>项目模板存储目录 <code className="muted">artifact_dir</code></span>
+            <span>项目模板存储目录 <span className="settings-risk">高风险</span></span>
             <span className="settings-unit">支持相对路径（相对 config.json）</span>
           </label>
           <input id="setting-artifact-dir" className="mono" type="text" value={draft.artifact_dir} disabled={!editable}
             onChange={e => updateDraft("artifact_dir", e.target.value)} />
           <span className="settings-hint">当前解析路径：<code>{server.readonly.artifact_dir_resolved}</code></span>
-          <span className="settings-warning">风险提示：修改目录不会自动搬迁已有项目模板，也不能与数据、数据库、备份或证书私密目录重叠。</span>
+          {changedKeys.includes("artifact_dir") && <span className="settings-warning">修改目录不会自动搬迁已有项目模板，也不能与数据、数据库、备份或证书私密目录重叠。</span>}
           {fieldErrorOf(error, "artifact_dir") && <span className="settings-field-error">{fieldErrorOf(error, "artifact_dir")}</span>}
         </div>
 
-        <div className="settings-field-row full" data-invalid={Boolean(fieldErrorOf(error, "workload_backup_dir"))}>
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "workload_backup_dir"))}>
           <label className="settings-field-label" htmlFor="setting-backup-dir">
-            <span>业务备份主库目录 <code className="muted">workload_backup_dir</code></span>
+            <span>业务备份主库目录 <span className="settings-risk">高风险</span></span>
             <span className="settings-unit">必须为绝对路径</span>
           </label>
           <input id="setting-backup-dir" className="mono" type="text" value={draft.workload_backup_dir} disabled={!editable}
             onChange={e => updateDraft("workload_backup_dir", e.target.value)} />
-          <span className="settings-warning">风险提示：修改路径不会自动迁移历史业务备份，需确保目标目录存在、归属正确，重启后请在「备份管理 → 存储设置」核对索引。</span>
+          {changedKeys.includes("workload_backup_dir") && <span className="settings-warning">修改路径不会自动迁移历史业务备份，需确保目标目录存在、归属正确，重启后请在「备份管理 → 存储设置」核对索引。</span>}
           {fieldErrorOf(error, "workload_backup_dir") && <span className="settings-field-error">{fieldErrorOf(error, "workload_backup_dir")}</span>}
         </div>
       </div>
     </section>
 
     {/* 5. 业务备份限制 */}
-    <section className="panel">
+    <section className="panel" hidden={category !== "业务备份"}>
       <div className="panel-header">
         <div>
-          <h2>业务备份限制</h2>
-          <p>配置业务备份拉取并发、副本复制并发、保留空间与归档安全阈值。</p>
+          <h2><Icon name="file-archive" size={20} />业务备份限制</h2>
         </div>
       </div>
-      <div className="panel-body form-grid">
+      <div className="settings-fields">
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.fetch_concurrency"))}>
-          <label className="settings-field-label" htmlFor="setting-bl-fetch">
-            <span>并发拉取数</span><span className="settings-unit">≥ 1</span>
-          </label>
-          <input id="setting-bl-fetch" type="number" min={1} step={1} value={draft.backup_limits.fetch_concurrency} disabled={!editable}
-            onChange={e => updateLimit("fetch_concurrency", parseIntInput(e.target.value, draft.backup_limits.fetch_concurrency))} />
+          <label className="settings-field-label" htmlFor="setting-bl-fetch">并发拉取数</label>
+          <div className="settings-number">
+            <input id="setting-bl-fetch" type="number" aria-describedby="setting-bl-fetch-unit" min={1} step={1} value={draft.backup_limits.fetch_concurrency} disabled={!editable}
+              onChange={e => updateLimit("fetch_concurrency", parseIntInput(e.target.value, draft.backup_limits.fetch_concurrency))} />
+            <span className="settings-unit" id="setting-bl-fetch-unit">≥ 1</span>
+          </div>
           {fieldErrorOf(error, "backup_limits.fetch_concurrency") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.fetch_concurrency")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.destination_concurrency"))}>
-          <label className="settings-field-label" htmlFor="setting-bl-dest">
-            <span>目的地并发复制数</span><span className="settings-unit">≥ 1</span>
-          </label>
-          <input id="setting-bl-dest" type="number" min={1} step={1} value={draft.backup_limits.destination_concurrency} disabled={!editable}
-            onChange={e => updateLimit("destination_concurrency", parseIntInput(e.target.value, draft.backup_limits.destination_concurrency))} />
+          <label className="settings-field-label" htmlFor="setting-bl-dest">目的地并发复制数</label>
+          <div className="settings-number">
+            <input id="setting-bl-dest" type="number" aria-describedby="setting-bl-dest-unit" min={1} step={1} value={draft.backup_limits.destination_concurrency} disabled={!editable}
+              onChange={e => updateLimit("destination_concurrency", parseIntInput(e.target.value, draft.backup_limits.destination_concurrency))} />
+            <span className="settings-unit" id="setting-bl-dest-unit">≥ 1</span>
+          </div>
           {fieldErrorOf(error, "backup_limits.destination_concurrency") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.destination_concurrency")}</span>}
         </div>
 
@@ -877,39 +883,42 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.max_entries"))}>
-          <label className="settings-field-label" htmlFor="setting-bl-entries">
-            <span>归档最大条目数</span><span className="settings-unit">≥ 1</span>
-          </label>
-          <input id="setting-bl-entries" type="number" min={1} step={1000} value={draft.backup_limits.max_entries} disabled={!editable}
-            onChange={e => updateLimit("max_entries", parseIntInput(e.target.value, draft.backup_limits.max_entries))} />
+          <label className="settings-field-label" htmlFor="setting-bl-entries">归档最大条目数</label>
+          <div className="settings-number">
+            <input id="setting-bl-entries" type="number" aria-describedby="setting-bl-entries-unit" min={1} step={1000} value={draft.backup_limits.max_entries} disabled={!editable}
+              onChange={e => updateLimit("max_entries", parseIntInput(e.target.value, draft.backup_limits.max_entries))} />
+            <span className="settings-unit" id="setting-bl-entries-unit">≥ 1</span>
+          </div>
           {fieldErrorOf(error, "backup_limits.max_entries") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.max_entries")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.export_timeout_sec"))}>
-          <label className="settings-field-label" htmlFor="setting-bl-export">
-            <span>备份导出超时</span><span className="settings-unit">秒（≥ 1）</span>
-          </label>
-          <input id="setting-bl-export" type="number" min={1} step={60} value={draft.backup_limits.export_timeout_sec} disabled={!editable}
-            onChange={e => updateLimit("export_timeout_sec", parseIntInput(e.target.value, draft.backup_limits.export_timeout_sec))} />
+          <label className="settings-field-label" htmlFor="setting-bl-export">备份导出超时</label>
+          <div className="settings-number">
+            <input id="setting-bl-export" type="number" aria-describedby="setting-bl-export-unit" min={1} step={60} value={draft.backup_limits.export_timeout_sec} disabled={!editable}
+              onChange={e => updateLimit("export_timeout_sec", parseIntInput(e.target.value, draft.backup_limits.export_timeout_sec))} />
+            <span className="settings-unit" id="setting-bl-export-unit">秒（≥ 1）</span>
+          </div>
           {fieldErrorOf(error, "backup_limits.export_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.export_timeout_sec")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.no_progress_timeout_sec"))}>
-          <label className="settings-field-label" htmlFor="setting-bl-noprogress">
-            <span>无进度超时</span><span className="settings-unit">秒（≥ 1）</span>
-          </label>
-          <input id="setting-bl-noprogress" type="number" min={1} step={10} value={draft.backup_limits.no_progress_timeout_sec} disabled={!editable}
-            onChange={e => updateLimit("no_progress_timeout_sec", parseIntInput(e.target.value, draft.backup_limits.no_progress_timeout_sec))} />
+          <label className="settings-field-label" htmlFor="setting-bl-noprogress">无进度超时</label>
+          <div className="settings-number">
+            <input id="setting-bl-noprogress" type="number" aria-describedby="setting-bl-noprogress-unit" min={1} step={10} value={draft.backup_limits.no_progress_timeout_sec} disabled={!editable}
+              onChange={e => updateLimit("no_progress_timeout_sec", parseIntInput(e.target.value, draft.backup_limits.no_progress_timeout_sec))} />
+            <span className="settings-unit" id="setting-bl-noprogress-unit">秒（≥ 1）</span>
+          </div>
           {fieldErrorOf(error, "backup_limits.no_progress_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.no_progress_timeout_sec")}</span>}
         </div>
       </div>
     </section>
 
     {/* 6. 备份副本目的地 */}
-    <section className="panel">
+    <section className="panel" hidden={category !== "业务备份"}>
       <div className="panel-header">
         <div>
-          <h2>备份副本目的地</h2>
+          <h2><Icon name="hard-drive" size={20} />备份副本目的地</h2>
           <p>登记额外的挂载盘、本地目录或同步目录作为业务备份副本目的地。</p>
         </div>
         <button type="button" className="button" disabled={!editable} onClick={addDestination}>
@@ -983,10 +992,10 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     </section>
 
     {/* 7. HTTPS Webhook 通知 */}
-    <section className="panel">
+    <section className="panel" hidden={category !== "通知"}>
       <div className="panel-header">
         <div>
-          <h2>HTTPS Webhook 通知</h2>
+          <h2><Icon name="radio" size={20} />HTTPS Webhook 通知</h2>
           <p>供「备份管理」与「证书管理」按 ID 共用的 HTTPS 通知目标。</p>
         </div>
         <button type="button" className="button" disabled={!editable} onClick={addWebhook}>
@@ -1038,9 +1047,21 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       </div>
     </section>
 
+    {op && record && op.status !== "restarting" && <div className="settings-record" aria-live="polite">
+      <span>最近操作　{formatDate(op.updated_at)}　·　{record[0]}</span>
+      <button type="button" className="button ghost" onClick={() => setShowRecord(true)}>查看应用记录</button>
+      {showRecord && <Dialog title="最近配置应用记录" busy={false} close={() => setShowRecord(false)}>
+        <div className="dialog-body">
+          <Badge value={record[1]} label={record[0]} />
+          <p>{formatDate(op.updated_at)}</p>
+          <p>{op.message}</p>
+        </div>
+      </Dialog>}
+    </div>}
+
     {/* 浮动保存操作栏 */}
     {dirty && editable && <div className="settings-sticky-bar" role="region" aria-label="保存系统设置">
-      <p>已修改 {changedKeys.length} 项设置：{changedKeys.map(k => fieldNames[k] ?? k).join("、")}</p>
+      <p role="status">已修改 {changedKeys.length} 项</p>
       <div className="settings-summary-actions">
         <button type="button" className="button ghost" disabled={submitting} onClick={discardChanges}>放弃更改</button>
         <button type="button" className={canRestart ? "button" : "button primary"} disabled={submitting}
@@ -1049,7 +1070,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         </button>
         {canRestart && <button type="button" className="button primary" disabled={submitting}
           onClick={() => handleSaveRequest(true)}>
-          <Icon name="refresh" size={15} />{submitting ? "正在提交…" : "保存并重启生效"}
+          <Icon name="refresh" size={15} />{submitting ? "正在提交…" : "保存并重启"}
         </button>}
       </div>
     </div>}
@@ -1060,7 +1081,13 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
       <div className="dialog-body">
         <p>本次将修改以下设置并写入 <code>config.json</code>：</p>
         <ul className="settings-confirm-list">
-          {changedKeys.map(k => <li key={k}><strong>{fieldNames[k] ?? k}</strong></li>)}
+          {changedKeys.map(key => {
+            const before = server.settings[key];
+            const after = normalizedDraft?.[key];
+            return <li key={key}><strong>{fieldNames[key]}</strong>
+              {typeof before !== "object" && typeof after !== "object" && <span>　{before} → {after}</span>}
+            </li>;
+          })}
         </ul>
         {highRiskChanges.includes("listen_addr") && <p className="settings-warning">监听地址已变更：若通过反向代理访问，重启后需同步更新上游地址，否则控制台可能暂时失联。</p>}
         {highRiskChanges.includes("artifact_dir") && <p className="settings-warning">项目模板目录已变更：系统不会自动搬迁已有模板文件，请确保主机目录权限与数据已准备就绪。</p>}
