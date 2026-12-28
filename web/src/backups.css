@@ -27,7 +27,7 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 .backup-stack fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .backup-stack .project-progress { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
 .backup-page .resources-pagination { justify-content: flex-end; }
-.backup-filter :is(input, select) { padding: 6px 9px; border: 1px solid var(--control); background: var(--surface); border-radius: var(--control-radius); max-width: 100%; font-size: 13px; }
+.backup-filter :is(input, select) { padding: 6px 9px; border: 1px solid var(--interactive-border); background: var(--surface); border-radius: var(--control-radius); max-width: 100%; font-size: 13px; }
 @media(max-width: 680px) {
   .backup-grid { grid-template-columns: minmax(0,1fr); }
   .backup-tabs { column-gap: 12px; font-size: 13px; }

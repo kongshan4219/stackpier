@@ -22,7 +22,7 @@ npm run build
 
 `npm test` 运行 Vitest。修改某个表单或页面时，可先定向运行，例如在 `web/` 执行 `npm test -- test/frontend/task-detail.test.tsx`。`npm run build` 执行 TypeScript 检查并生成 `web/dist/`。界面改动还要在浏览器操作受影响的入口，例如打开失败任务，核对失败原因是否显示、轮询是否停止。[Web 本地开发](../web/README.md#本地开发)
 
-需要测量前端源码覆盖率时，在 `web/` 运行 `npm run test:coverage`，打开 `web/coverage/frontend/index.html`。该报告统计 Vitest 执行的 TS/TSX，浏览器实测结果单独记录。[前端覆盖率与工作流验收](../web/test/frontend-coverage.md)
+需要测量前端源码覆盖率时，在 `web/` 运行 `npm run test:coverage`，打开 `web/coverage/frontend/index.html`。该报告统计 Vitest 执行的 TS/TSX，浏览器实测结果单独记录。[历史前端覆盖率与工作流验收](../web/test/frontend-coverage.md)
 
 ### 可视化验收
 
@@ -42,6 +42,8 @@ npm run build
 本地只读演示可核对布局，模拟响应只代表覆盖的场景。跨端行为按[跨端验收](#跨端验收)核对同站页面、API 与任务结果，真实远端操作另列授权实测证据。Open Artifacts 原型预览只说明预期效果，原生 check 通过不等于 WebUI 测试通过。
 
 交付时在会话展示脱敏证据，标注环境、状态、视口、主题、实际观察与未测项。无法安全截图或缺少对比基线时说明原因、已做检查与证据缺口。材料存放和脚本能力见[浏览器验收手册](../web/test/README.md#视觉证据)。
+
+设计系统令牌、对比度、共享 CSS 与原型安装副本的离线检查：在仓库根目录执行 `python3 -m unittest discover -s web/test -p test_design_system.py`。该检查不启动业务实例、不替代浏览器验收。
 
 ## 后端测试
 

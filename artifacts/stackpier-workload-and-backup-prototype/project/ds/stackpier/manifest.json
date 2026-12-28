@@ -9,14 +9,17 @@
     "components/Badge/Badge.d.ts",
     "components/Badge/README.md",
     "components/Buttons/README.md",
+    "components/DialogSheet/README.md",
     "components/Empty/Empty.d.ts",
     "components/Empty/README.md",
     "components/ErrorNotice/ErrorNotice.d.ts",
     "components/ErrorNotice/README.md",
+    "components/Field/README.md",
     "components/FilterToggle/FilterToggle.d.ts",
     "components/FilterToggle/README.md",
     "components/Icon/Icon.d.ts",
     "components/Icon/README.md",
+    "components/Navigation/README.md",
     "components/Progress/README.md",
     "components/SearchField/README.md",
     "components/SearchField/SearchField.d.ts",
@@ -41,6 +44,11 @@
       "summary": "CSS .button 族；主按钮、次要按钮、危险、禁用各有明确操作名称。"
     },
     {
+      "name": "DialogSheet",
+      "group": "浮层",
+      "summary": "原生 Dialog/Sheet 使用 showModal 与 close；真实布局见 web/src/styles.css，回焦见 web/src/ui.tsx useModal。"
+    },
+    {
       "name": "Empty",
       "group": "反馈",
       "summary": "空状态解释原因并提供下一步。加载失败不是空数据。"
@@ -51,6 +59,11 @@
       "summary": "错误需提供可以核对的原因及后续操作。"
     },
     {
+      "name": "Field",
+      "group": "表单",
+      "summary": "复用 .field、原生 input/select/textarea、明确 label 与 aria-describedby，校验失败同步 aria-invalid 和错误文本；真实样式来源 web/src/styles.css 与 system-settings.css。"
+    },
+    {
       "name": "FilterToggle",
       "group": "表单",
       "summary": "切换过滤条件，使用 aria-pressed 反映当前状态。"
@@ -59,6 +72,11 @@
       "name": "Icon",
       "group": "图标",
       "summary": "使用 lucide-react 的 Icon，18px / strokeWidth 1.8，装饰图标 aria-hidden，图标按钮必须有可访问名称。"
+    },
+    {
+      "name": "Navigation",
+      "group": "导航",
+      "summary": "区别三种导航语义，而非为相似外观统一 ARIA：路由链接用 nav + aria-current；工作负载内容切换用 role=tablist/tab/tabpanel + roving tab index，支持 ←/→、Home/End；设置分类用按钮 aria-pressed 并保留未保存标记，Tab 自然访问。"
     },
     {
       "name": "Progress",
@@ -98,8 +116,8 @@
   ],
   "lastChange": {
     "by": "ruby kong",
-    "at": "2026-12-28T17:44:50.691221+00:00",
+    "at": "2026-12-28T18:00:53.553779+00:00",
     "via": "dot",
-    "note": "完善会话级任务反馈、通知队列与短屏滚动规则"
+    "note": "完善交互边界、次要文字对比度及核心组件状态契约"
   }
 }

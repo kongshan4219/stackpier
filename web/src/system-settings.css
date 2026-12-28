@@ -358,7 +358,7 @@
 }
 
 .settings-key-input input {
-  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
 }
 

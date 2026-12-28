@@ -108,7 +108,7 @@ const errorLabels: Record<string, string> = {
   NOT_FOUND: "未找到这项资源，它可能已被移除。",
   SSH_AUTH_FAILED: "SSH 认证失败，请核对目标服务器的账号和凭据。",
   SSH_HOSTKEY_MISMATCH: "SSH 主机指纹与已信任的指纹不符，请先核实目标服务器身份。",
-  REMOTE_PERMISSION_DENIED: "远端权限不足，请核对 SSH 账号的路径访问权限及 sudo 配置。",
+  REMOTE_PERMISSION_DENIED: "远端权限不足，请核对 root SSH 连接、目标路径权限和所需系统能力。",
   SSH_CONNECT_FAILED: "无法连接目标服务器。",
   SSH_TIMEOUT: "SSH 请求超时。",
   ARTIFACT_IN_USE: "该成品仍被工作负载或任务引用。",
