@@ -269,7 +269,7 @@
 | `GET /workloads/{id}/logs` | 读取近期运行日志。Compose 可用 `service` 筛选单个服务，省略时查询整个项目。 |
 | `DELETE /workloads/{id}` | 仅删除从未写入目标机且无活跃任务的草稿。成功返回 `200` 和 `{"data":{"deleted":true}}`。有活跃任务返回 `409 WORKLOAD_BUSY`，已写入目标机（含部分写入失败或「已卸载」）返回 `409 WORKLOAD_REMOTE_ACTIVE`。M6 不接受 `force_local` 参数，携带时返回 `400 VALIDATION_ERROR`，不删除记录。 |
 | `POST /workloads/{id}/deploy-preview` | 只读核对目标机与版本链，按[部署预览与确认](#部署预览与确认)返回计划和阻止部署的原因。预览不创建任务。 |
-| `POST /workloads/{id}/actions/{action}` | 沿用 `202` 和任务 ID。`deploy` 仅提交 `deploy_token`，客户端不能指定目标版本。`remove` 仅卸载指定工作负载，显式提交 `remove_mode`。`keep_data` 保留运行数据，`full` 完全卸载。均不删除项目模板，不接受删卷参数。 |
+| `POST /workloads/{id}/actions/{action}` | 沿用 `202` 和任务 ID。`deploy` 仅提交 `deploy_token`，客户端不能指定目标版本。`remove` 仅卸载指定工作负载，显式提交 `remove_mode`。`keep_data` 保留运行数据，`full` 完全卸载普通实例目录及记录。均保留 Docker 卷、外部挂载来源和项目模板，不接受删卷参数。若挂载边界、其他资源引用或检查结果不完整，任务失败，保留目录和记录。 |
 
 **并发冲突。** 同一工作负载已有排队或执行中的变更任务时，重复或冲突动作立即返回 `409 WORKLOAD_BUSY`。同一模板的互斥操作、整机删除与其他变更冲突时返回 `409`，指出资源和占用原因，不再创建任务或操作。扫描全部时将冲突记为该模板的跳过原因，继续其他模板。仅因全局执行名额已满而等待的无冲突任务仍返回 `202`。
 

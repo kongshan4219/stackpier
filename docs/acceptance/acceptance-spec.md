@@ -225,8 +225,8 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 | --- | --- | --- |
 | `AT-17` | `ART-03` | 验证下表文件编辑、上传、扫描和模板改名场景。业务路径增删、改名、类型变化、等长内容修改均产生准确快照。只改时间、权限或扫描标记不登记。跳过复制中的模板，其他模板继续扫描。 |
 | `AT-18` | `WKL-09`, `WKL-10`, `WKL-11` | 四类表单按下方模板选择、配置与部署规则验证。systemd 类首次部署和从「已卸载」状态重新部署直达最新登记版，升级经每个中间版，只发布目标版；Compose 直接同步目标版本模板目录并调用 `docker compose -p stackpier-<slug>`。配置修改、工作目录编辑和新版本登记都不自动部署。入口丢失可定位、修改并重试。 |
-| `AT-19` | `WKL-11`, `ART-04` | 移除旧目录及文件，保留独立运行数据。Compose `keep_data` 卸载保留卷与独立运行数据、`full` 卸载执行 `down --remove-orphans -v` 并安全删除 `<workload_dir>`。双机 v2、v4 和最新 v5 时最多回收 v1 正文，保留所有版本清单。已停止及升级中的旧版仍受保护。服务器离线、无法核实或没有已部署实例时均暂缓。 |
-| `AT-20` | `WKL-10` | 在**无 Python 目标机**以 root SSH 验证纯 Go Compose 驱动：直接使用原始 `compose.yaml`（无 `labels.json`、`MountSHA`、`verifyContainer`）完成 `up -d --build`、`stop`/`start`/`restart`、`ps -a --format json`、`logs --tail`、卸载（区分 `keep_data` 保留卷与 `full` `-v` 清理）；缺少 Docker/Compose v2 返回 `docker_unavailable`，权限不足返回 `permission_denied`。 |
+| `AT-19` | `WKL-11`, `ART-04` | 移除旧目录及文件，保留独立运行数据。Compose `keep_data` 卸载保留卷与独立运行数据、`full` 卸载同样保留 Docker 卷并安全删除 `<workload_dir>`。双机 v2、v4 和最新 v5 时最多回收 v1 正文，保留所有版本清单。已停止及升级中的旧版仍受保护。服务器离线、无法核实或没有已部署实例时均暂缓。 |
+| `AT-20` | `WKL-10` | 在**无 Python 目标机**以 root SSH 验证纯 Go Compose 驱动：直接使用原始 `compose.yaml`（无 `labels.json`、`MountSHA`、`verifyContainer`）完成 `up -d --build`、`stop`/`start`/`restart`、`ps -a --format json`、`logs --tail`、卸载（两种方式都保留 Docker 卷，`full` 仅安全清理实例目录）；缺少 Docker/Compose v2 返回 `docker_unavailable`，权限不足返回 `permission_denied`。 |
 | `AT-21` | `SYS-05` | 按下方数据库启动对照验证全新安装、兼容库重启和旧数据保护。Web 无旧流程，旧单文件、映射接口和内联正文均不能创建或更新资源。服务器管理、监控和任务仍可用，独立卷入口已撤销。 |
 | `AT-22` | `ART-05` | 手动改名、删除或用同名新目录替代时旧关联不转移，缺失记录保留。禁止部署，已发布资源完整可核实的已有实例仍可启停和卸载。恢复原历史后可重新核验。错误复述、锁定、草稿或「已卸载」记录的引用、停止实例、在途任务或无法核实卸载时拒删。确认无引用且满足删除条件后只删管理机上的模板和历史，缺失目录只删记录。 |
 | `AT-23` | `SRV-05`, `ART-04`, `ART-05`, `TSK-03` | 按下方彻底删除服务器的场景核验整机确认、后台进度、成功回执与失效、统一预检查、逐项卸载、部分失败重试、原机已销毁时的处理、关联数据清除、并发保护、模板引用释放及同址重新登记。 |
@@ -289,7 +289,7 @@ A、B 必须是两台独立的 Linux 目标机。同一模板登记到 v2 时首
 | 使用四类表单，另给 Dockerfile 样例副本添加含 `build: .` 的 Compose 文件 | 容器只有 Compose 入口。无独立拉取开关，不能提交 `dockerfile` 类型或旧拉取字段。 |
 | 同一项目混用 `image`、`build` 和同时声明二者的服务，重复部署同一版 | 仅镜像服务遵循 `pull_policy` 或默认行为。每次部署构建全部声明 `build` 的服务，允许缓存，兼有 `image` 时按指定名称标记并使用构建结果。 |
 | 极简直接调用及 root SSH | 部署不生成 `labels.json` overlay、不做 `$$` 转义、不做 `MountSHA` 漂移拦截与重型 `verifyContainer`；在无 Python 目标机仅接受 root SSH；缺 Docker/Compose v2 返回 `docker_unavailable`，缺权限返回 `permission_denied`。 |
-| 卸载模式区分 | `keep_data` 执行 `down --remove-orphans`（保留 Docker 卷、独立运行数据与 `state/identity.json`）；`full` 执行 `down --remove-orphans -v` 并删除 `<workload_dir>`。 |
+| 卸载模式区分 | `keep_data` 执行 `down --remove-orphans`（保留 Docker 卷、独立运行数据与 `state/identity.json`）；`full` 同样执行 `down --remove-orphans` 并安全删除 `<workload_dir>`；两种模式均保留所有 Docker 卷。根目录/子挂载、仍有其他容器或本地卷引用、检查不完整时不递归删除且保留记录。 |
 | M7 备份/恢复衔接 | Compose 工作负载与纯 Go M7 `backup.sh`（含 `requires_running=true`）及 `restore.sh` / 安全解压正常配合。 |
 | 多服务项目整体部署、启停、卸载及按服务查看 | 各容器使用已准备的镜像，更新失败展示实际状态。可查整体和各服务运行状态、可用的健康状态，支持全部及指定服务日志。不能单独控制服务或跨项目读取日志。 |
 | 按[详情协议](../spec/api-protocol-spec.md#compose-服务状态与日志)查询含两个 `api` 副本的项目，分别让其中一个不健康、退出 | 同一服务两行分别显示真实状态。健康检查未配置显示「未配置」，不可用不标为健康。运行中退出码为空，已退出显示实际退出码。 |

@@ -173,6 +173,13 @@ func (f *fakeLinuxFS) exec(cmd string) (remote.CommandResult, error) {
 	case strings.HasPrefix(trimmed, "printf '%s %s\\n' \"$(id -u "):
 		return remote.CommandResult{Stdout: "0 0\n"}, nil
 
+	case strings.HasPrefix(trimmed, "docker context inspect --format "):
+		return remote.CommandResult{Stdout: "unix:///var/run/docker.sock\n"}, nil
+	case strings.HasPrefix(trimmed, "docker info --format "):
+		return remote.CommandResult{Stdout: `"fixture"` + "\n"}, nil
+	case strings.HasPrefix(trimmed, "docker container ls --all --quiet --no-trunc"), strings.HasPrefix(trimmed, "docker network ls --quiet --filter "), trimmed == "docker volume ls --quiet --filter driver=local":
+		return remote.CommandResult{}, nil
+
 	case trimmed == "cat /proc/self/mountinfo":
 		return remote.CommandResult{Stdout: "1 1 0:1 / / rw - ext4 /dev/root rw\n"}, nil
 
@@ -483,7 +490,7 @@ func (f *fakeLinuxFS) exec(cmd string) (remote.CommandResult, error) {
 		f.moveSubtree(src, dst)
 		return remote.CommandResult{}, nil
 
-	case strings.HasPrefix(trimmed, "rm -rf -- "):
+	case strings.HasPrefix(trimmed, "rm -rf -- "), strings.HasPrefix(trimmed, "rm -rf --one-file-system -- "):
 		args := extractQuotedArgs(trimmed)
 		for _, a := range args {
 			f.removeSubtree(path.Clean(a))

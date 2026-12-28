@@ -87,6 +87,14 @@ func (r *systemdProjectRunner) composeDispatch(ctx context.Context, managedRoot,
 		if err != nil {
 			return Site{}, err
 		}
+		if c.Op == "precheck" && c.Mode == "full" && site.Exists {
+			if _, err := r.removalMountTable(ctx, root); err != nil {
+				return Site{}, err
+			}
+			if err := r.removalAutoRemove(ctx, slug); err != nil {
+				return Site{}, err
+			}
+		}
 		if c.Op == "restore_reconcile" && site.Restore != nil && site.Restore.Phase == "publish_intent" {
 			rel := site.Release
 			if rel != nil && rel.Task == site.Restore.Task && rel.Version == site.Restore.Version && rel.Revision == site.Restore.Revision &&
@@ -752,6 +760,16 @@ func (r *systemdProjectRunner) composeRemove(ctx context.Context, managedRoot, r
 		return Site{Exists: false, Unit: "absent", ServiceState: "absent", Compose: &ComposeSite{}}, nil
 	}
 	full := c.Mode == "full"
+	if _, err := r.removalMountTable(ctx, root); err != nil {
+		return Site{}, err
+	}
+	engine, err := r.removalEngine(ctx)
+	if err != nil {
+		return Site{}, err
+	}
+	if err := r.removalAutoRemove(ctx, slug); err != nil {
+		return Site{}, err
+	}
 	downArgs := []string{"-p", ManagedComposeProjectName(slug)}
 	if composeFile != "" {
 		if fileArgs, err := r.composeFileArgs(ctx, root, slug, composeFile); err == nil {
@@ -759,8 +777,8 @@ func (r *systemdProjectRunner) composeRemove(ctx context.Context, managedRoot, r
 		}
 	}
 	downArgs = append(downArgs, "down", "--remove-orphans")
-	if full {
-		downArgs = append(downArgs, "-v")
+	if err := r.removalSameEngine(ctx, engine); err != nil {
+		return Site{}, err
 	}
 	if combined, err := r.runDockerCompose(ctx, downArgs, "down_failed"); err != nil {
 		var ref *projectRefused
@@ -768,12 +786,39 @@ func (r *systemdProjectRunner) composeRemove(ctx context.Context, managedRoot, r
 			return Site{}, err
 		}
 	}
+	if err := r.removalSameEngine(ctx, engine); err != nil {
+		return Site{}, err
+	}
+	if err := r.removalProjectAbsent(ctx, slug); err != nil {
+		return Site{}, err
+	}
+	if _, err := r.removalMountTable(ctx, root); err != nil {
+		return Site{}, err
+	}
 	if full {
 		expected := ManagedWorkloadDir(managedRoot, slug)
 		if root != expected || !strings.HasPrefix(root, path.Clean(managedRoot)+"/workloads/") {
 			return Site{}, &projectRefused{reason: "invalid_path"}
 		}
-		res, err := r.execPrivSh(ctx, "rm -rf -- "+ShellQuote(root))
+		if err := r.removalReferences(ctx, root); err != nil {
+			return Site{}, err
+		}
+		// Recheck identity and ancestor paths immediately before the destructive command.
+		if err := r.checkComposeHost(ctx, root); err != nil {
+			return Site{}, err
+		}
+		if exists, err := r.verifyComposeIdentity(ctx, root, c.Identity); err != nil {
+			return Site{}, err
+		} else if !exists {
+			return Site{}, &projectRefused{reason: "identity_mismatch"}
+		}
+		if _, err := r.removalMountTable(ctx, root); err != nil {
+			return Site{}, err
+		}
+		if err := r.removalSameEngine(ctx, engine); err != nil {
+			return Site{}, err
+		}
+		res, err := r.execPrivSh(ctx, "rm -rf --one-file-system -- "+ShellQuote(root))
 		if err != nil {
 			return Site{}, err
 		}

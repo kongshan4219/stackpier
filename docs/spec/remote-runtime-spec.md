@@ -367,7 +367,7 @@
 | `project/` 内独立的顶层运行数据 | 原地保留 | 仅移除确认属于本实例的受管运行数据 |
 | `state/identity.json` | 保留，即使没有剩余运行数据 | 移除 |
 | `state/version.json`、`state/sync-plan.json`、`state/release.json` | 移除 | 移除 |
-| 所有 Docker 卷及外部挂载来源 | 保留（`keep_data` 执行 `down --remove-orphans` 不传 `-v`） | `full` 执行 `down --remove-orphans -v` 清理本项目 Compose 卷，外部挂载来源仍保留 |
+| 所有 Docker 卷及外部挂载来源 | 保留（`keep_data` 执行 `down --remove-orphans` 不传 `-v`） | 保留（`full` 同样执行 `down --remove-orphans`，不传 `-v`） |
 
 保留运行数据卸载后，`state/` 只保留 `identity.json`。原实例重新部署或继续完全卸载时，须重新核实目标机、实例身份和保留路径的归属，复查路径和占用。不得仅凭相同的 `slug` 或目录名复用或删除数据。管理机保留的上次部署版本仅供追溯。完全卸载须移除本实例的受管目录，不能留下阻止同一标识重新使用的空目录。
 
@@ -388,7 +388,7 @@
 
 等待秒数取自[数据模型 §1.1](data-model-spec.md#11-配置字段)的 `compose_wait_timeout_sec`，仅在运行模式下传入 `--wait --wait-timeout`。就绪超时保留现场与日志，记录失败。
 
-正常控制直接执行 `docker compose -p stackpier-<slug>` 的 `start`、`stop`、`restart`（`start`/`restart` 在 `compose.yaml` 存在时附带对应文件参数）。卸载直接执行 `down --remove-orphans`：`keep_data` 不传 `-v`，保留 Docker 卷、独立运行数据与 `state/identity.json`；`full` 追加 `-v`，清理本项目 Compose 卷并安全删除 `<workload_dir>`。不再执行 `MountSHA` 挂载摘要校验或重型 `verifyContainer` 逐字段核验。
+正常控制直接执行 `docker compose -p stackpier-<slug>` 的 `start`、`stop`、`restart`（`start`/`restart` 在 `compose.yaml` 存在时附带对应文件参数）。卸载直接执行 `down --remove-orphans`：`keep_data` 不传 `-v`，保留 Docker 卷、独立运行数据与 `state/identity.json`；`full` 同样不传 `-v`，保留命名卷、匿名卷和外部卷，仅安全删除 `<workload_dir>`。卸载前核验实例目录根及子挂载（包括 bind mount），检查目标项目容器 `AutoRemove`；`down` 后核实项目容器与网络消失，完全卸载进一步只读核验其余容器及本地卷引用和实际路径别名，复查挂载表后才能递归删除。挂载表错误、仍有引用、Docker 检查不完整或挂载边界冲突时保留目录和管理记录，不重试破坏性命令。此为权限受管目录的静态防线，不承诺抵御同时修改挂载关系的其他 root 进程。不再执行 `MountSHA` 挂载摘要校验或重型 `verifyContainer` 逐字段核验。
 
 **状态与日志。** 通过 `docker compose -p stackpier-<slug> ps -a --format json` 读取容器观测（兼容 JSON 数组与 NDJSON，忽略 `com.docker.compose.oneoff=True` 的临时容器），按[服务与容器字段](api-protocol-spec.md#compose-服务状态与日志)汇总 `services` 与聚合状态（`running` / `stopped` / `failed` / `absent`）。`running` 且未返回健康状态时标记为 `none`。
 

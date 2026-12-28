@@ -150,6 +150,14 @@ func projectSiteError(result Site) error {
 		message = "Compose 发布或等待就绪失败，请检查服务状态和日志"
 	case "image_mismatch":
 		message = "服务实际镜像与准备结果不一致"
+	case "mount_boundary":
+		message = "受管目录存在挂载边界，保留目录，请先核实并解除挂载"
+	case "mount_check_failed", "directory_references_unconfirmed":
+		message = "无法核实目录挂载或引用，已保留目录"
+	case "directory_referenced":
+		message = "其他容器或 Docker 卷仍引用实例目录，已保留目录"
+	case "auto_remove_volume_risk":
+		message = "容器自动移除可能删除 Docker 卷，已拒绝卸载"
 	case "volume_mismatch":
 		message = "服务实际挂载与声明不一致"
 	case "preview_stale":
