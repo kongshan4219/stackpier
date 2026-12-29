@@ -166,3 +166,46 @@ it("快速跳转仅在已接入时可用，按名称查找资源并通过键盘�
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   expect(screen.queryByRole("dialog", { name: "快速跳转" })).toBeNull();
 });
+
+it("主动退出先询问导航守卫，拒绝保留会话，确认仅询问一次", async () => {
+  sessionStorage.setItem(saved, "session-key");
+  history.replaceState(null, "", "/#/servers");
+  await loadApp(async path => Response.json({ data: path === "/api/v1/auth/verify" ? { valid: true } : [] }));
+  const logout = await screen.findByRole("button", { name: "退出会话" });
+  let allow = false;
+  const guard = vi.fn((event: Event) => { if (!allow) event.preventDefault(); });
+  window.addEventListener("stackpier:before-navigate", guard);
+  try {
+    fireEvent.click(logout);
+    expect(sessionStorage.getItem(saved)).toBe("session-key");
+    expect(location.hash).toBe("#/servers");
+    allow = true;
+    fireEvent.click(logout);
+    await screen.findByRole("dialog", { name: "输入访问密钥" });
+    expect(sessionStorage.getItem(saved)).toBeNull();
+    expect(location.hash).toBe("#/overview");
+    expect(guard).toHaveBeenCalledTimes(2);
+  } finally { window.removeEventListener("stackpier:before-navigate", guard); }
+});
+
+it("认证失效不询问放弃草稿，清空密钥并退出", async () => {
+  sessionStorage.setItem(saved, "session-key");
+  history.replaceState(null, "", "/#/servers");
+  let revoked = false;
+  await loadApp(async path => {
+    if (path === "/api/v1/auth/verify") return Response.json({ data: { valid: true } });
+    if (revoked) return Response.json({ error: { code: "UNAUTHORIZED" } }, { status: 401 });
+    return Response.json({ data: [] });
+  });
+  await screen.findByRole("button", { name: "退出会话" });
+  const guard = vi.fn((event: Event) => event.preventDefault());
+  window.addEventListener("stackpier:before-navigate", guard);
+  try {
+    revoked = true;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await screen.findByText("当前密钥已失效。请输入新的访问密钥。");
+    expect(sessionStorage.getItem(saved)).toBeNull();
+    expect(localStorage.getItem(saved)).toBeNull();
+    expect(guard).not.toHaveBeenCalled();
+  } finally { window.removeEventListener("stackpier:before-navigate", guard); }
+});

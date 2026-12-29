@@ -1,4 +1,5 @@
-import { useId, useState, type FormEvent } from "react";
+import { useDraftGuard } from "./draft-guard";
+import { useId, useRef, useState, type FormEvent } from "react";
 import type { Api } from "./api";
 import { backupRoute, describe, mutate, plainRisk, requestKey } from "./backup-common";
 import { BackupOptionsSummary } from "./backup-workload";
@@ -138,6 +139,10 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
   });
   const edit = !!plan && !copy;
   const [busy, wait] = useState(false);
+  const original = useRef(JSON.stringify(draft));
+  const baseRevision = useRef(plan?.revision);
+  const guard = useDraftGuard(JSON.stringify(draft) !== original.current, "备份计划草稿", busy);
+  const closeEditor = () => { if (guard.allowDiscard()) close(); };
   const [error, fail] = useState<unknown>();
   const form = useId();
   const { groups, rules, retry, schedule } = draft;
@@ -161,12 +166,13 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
     wait(true); fail(undefined);
     try {
       const result = await mutate<Plan>(api, "/backup-plans" + (edit ? "/" + encodeURIComponent(plan.id) : ""),
-        { ...draft, ...(edit && { revision: plan.revision }) }, edit ? "PUT" : "POST");
+        { ...draft, ...(edit && { revision: baseRevision.current }) }, edit ? "PUT" : "POST");
+      guard.markSaved();
       saved(result.id);
     } catch (err) { fail(err); }
     finally { wait(false); }
   }
-  return <Dialog sheet title={edit ? "编辑计划" : copy ? "复制计划" : "新建计划"} busy={busy} close={close}>
+  return <Dialog sheet title={edit ? "编辑计划" : copy ? "复制计划" : "新建计划"} busy={busy} close={closeEditor}>
     <form className="dialog-body backup-stack" id={form} onSubmit={submit}>
       <fieldset className="backup-stack" disabled={busy}>
         <ErrorNotice error={workloads.error?.cause ?? stores.error?.cause} />
@@ -251,7 +257,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
       </fieldset>
     </form>
     <footer className="dialog-actions">
-      <button className="button" disabled={busy} onClick={close}>取消</button>
+      <button className="button" disabled={busy} onClick={closeEditor}>取消</button>
       <button className="button primary" type="submit" form={form} disabled={busy || invalid || !draft.name.trim()}>保存计划</button>
     </footer>
   </Dialog>;

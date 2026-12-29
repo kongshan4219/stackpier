@@ -1159,6 +1159,86 @@
       "w": 390,
       "h": 844,
       "is_interactive": true
+    },
+    "ServerDelete.dc.html": {
+      "x": 0,
+      "y": 4140,
+      "w": 1440,
+      "h": 900,
+      "title": "彻底删除 · 预检与进度",
+      "page": "servers",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "BackupRestoreExtractCreate.dc.html": {
+      "x": 0,
+      "y": 6180,
+      "w": 1440,
+      "h": 900,
+      "title": "恢复 · 安全解压新建实例",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "RestoreScriptStatus.dc.html": {
+      "x": 0,
+      "y": 7260,
+      "w": 1440,
+      "h": 900,
+      "title": "恢复状态 · script",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "RestoreExtractStatus.dc.html": {
+      "x": 0,
+      "y": 8340,
+      "w": 1440,
+      "h": 900,
+      "title": "恢复状态 · extract（restore-data）",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "BackupTaskRunning.dc.html": {
+      "x": 0,
+      "y": 2100,
+      "w": 1440,
+      "h": 900,
+      "title": "备份任务 · 运行中",
+      "page": "tasks",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "BackupGroupDownload.dc.html": {
+      "x": 0,
+      "y": 9420,
+      "w": 1440,
+      "h": 900,
+      "title": "打包下载整组",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "BackupFilesDownload.dc.html": {
+      "x": 0,
+      "y": 10500,
+      "w": 1440,
+      "h": 900,
+      "title": "下载业务文件",
+      "page": "backup",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "ProjectBackupUnavailable.dc.html": {
+      "x": 0,
+      "y": 3120,
+      "w": 1440,
+      "h": 900,
+      "title": "备份配置 · 历史版本隔离与重试",
+      "page": "templates",
+      "expand": "fill",
+      "is_interactive": true
     }
   },
   "order": [
@@ -1272,7 +1352,15 @@
     "UpdateAvailable.dc.html",
     "UpdateConfirm.dc.html",
     "UpdateBackups.dc.html",
-    "Login.dc.html"
+    "Login.dc.html",
+    "ServerDelete.dc.html",
+    "BackupRestoreExtractCreate.dc.html",
+    "RestoreScriptStatus.dc.html",
+    "RestoreExtractStatus.dc.html",
+    "BackupTaskRunning.dc.html",
+    "BackupGroupDownload.dc.html",
+    "BackupFilesDownload.dc.html",
+    "ProjectBackupUnavailable.dc.html"
   ],
   "notes": {},
   "designSystems": [
@@ -1281,7 +1369,7 @@
       "namespace": "stackpier",
       "artifact": "open-artifacts://artifact/art_0my5j586g2a3e18202bf0079c",
       "version": null,
-      "copiedAt": "2026-12-27T09:13:32Z"
+      "copiedAt": "2026-12-28T18:03:39Z"
     }
   ]
 }

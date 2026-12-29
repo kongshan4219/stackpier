@@ -1,9 +1,10 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, act } from "@testing-library/react";
 import { render } from "./render-notifications";
 import { expect, it, vi } from "vitest";
 import { WorkloadsPage } from "../../src/instance-workloads";
+import { ApiError } from "../../src/api";
 import { demoApi } from "../../src/demo";
-import { mockApi } from "./component-api";
+import { mockApi, deferred } from "./component-api";
 
 const draft = {
   id: "w", name: "网站", server_id: "s", slug: "site", type: "binary", template_name: "web",
@@ -53,4 +54,34 @@ it("keeps stop available during recovery and blocks a conflicting preview", asyn
   fireEvent.click(screen.getByRole("button", { name: "预览部署" }));
   await screen.findByText(/中间版冲突/);
   expect(screen.queryByRole("button", { name: "确认部署" })).toBeNull();
+});
+
+it("tracks accepted deploy across navigation and retries a transient error without re-posting", async () => {
+  const send = vi.fn();
+  const first = deferred<unknown>();
+  let calls = 0;
+  const api = mockApi((path) => {
+    if (path.endsWith("/deploy-preview")) return plan;
+    if (path.endsWith("/actions/deploy")) { send(); return {task_id:"t"}; }
+    if (path === "/tasks/t") {
+      calls++;
+      if (calls === 1) return first.promise;
+      if (calls === 2) throw new ApiError(503, "UNAVAILABLE", "temporary");
+      return {id:"t",action:"deploy",status:"succeeded"};
+    }
+    return draft;
+  });
+  const view = render(<WorkloadsPage refresh={0} selectedId="w" api={api} />);
+  fireEvent.click(await screen.findByRole("button", {name:"预览部署"}));
+  fireEvent.click(await screen.findByRole("button", {name:"确认部署"}));
+  await screen.findByText("部署请求已受理");
+  await waitFor(() => expect(calls).toBe(1));
+  view.rerender(<div>另一页</div>);
+  await act(async () => first.resolve({id:"t",action:"deploy",status:"running"}));
+  view.rerender(<WorkloadsPage refresh={0} selectedId="w" api={api} />);
+  expect((await screen.findByRole("button", {name:"任务执行中"}) as HTMLButtonElement).disabled).toBe(true);
+  view.rerender(<div>另一页</div>);
+  await screen.findByText("部署成功", {}, {timeout:6000});
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(calls).toBe(3);
 });

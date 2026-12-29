@@ -55,13 +55,13 @@
 .code-editor {
   --syntax-keyword: #7838a3; --syntax-number: #a14311;
   flex: 1; min-height: 200px; min-width: 0; overflow: hidden; background: var(--canvas);
-  border: 1px solid var(--control); border-radius: var(--control-radius);
+  border: 1px solid var(--interactive-border); border-radius: var(--control-radius);
 }
 :root[data-theme="dark"] .code-editor { --syntax-keyword: #d3a6ff; --syntax-number: #ffb47c; }
 .code-editor:focus-within { border-color: var(--accent-text); outline: 3px solid color-mix(in srgb, var(--accent-text) 14%, transparent); }
 .code-editor .cm-editor { height: 100%; outline: none; }
 .code-editor .cm-editor .cm-scroller {
-  overflow: auto; font: 14px/1.65 "Cascadia Mono", Consolas, ui-monospace, monospace;
+  overflow: auto; font: 14px/1.65 var(--font-mono);
 }
 .code-editor .cm-editor .cm-content { padding-block: 10px; caret-color: var(--ink); }
 .code-editor .cm-editor .cm-line { padding-inline: 12px; }

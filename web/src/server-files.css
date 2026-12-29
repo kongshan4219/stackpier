@@ -86,7 +86,7 @@
 .fm textarea {
   background: var(--surface);
   color: var(--ink);
-  border: 1px solid var(--control);
+  border: 1px solid var(--interactive-border);
   border-radius: 6px;
   padding: 8px 11px;
   width: 100%;
@@ -253,8 +253,7 @@
 }
 .fm textarea {
   font:
-    14px/1.75 Consolas,
-    monospace;
+    14px/1.75 var(--font-mono);
   min-height: 250px;
   background: var(--soft);
 }

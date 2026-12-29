@@ -1,4 +1,4 @@
-import { useNotify } from "./notifications";
+import { useNotify, useTaskTracking } from "./notifications";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
@@ -6,7 +6,7 @@ import { ProjectEditor, kinds } from "./instance-editor";
 import type { ProjectWorkload } from "./instance-editor";
 import { Dialog } from "./projects";
 import { BackupConsequences, BackupDialog, WorkloadRecords, type BackupImpact } from "./backup-workload";
-import { RestoreStatus } from "./backup-restore";
+import { RestoreStatus, type InitialBackup } from "./backup-restore";
 import { Scope, backupRoute, describe } from "./backup-common";
 import { AssignmentDialog, type Assignment } from "./backup-plan-editor";
 import { useQuery } from "./query";
@@ -18,7 +18,7 @@ import "./instance-workloads.css";
 type Props = { api: Api; selectedId?: string; refresh: number; readOnly?: boolean };
 type Change = { path?: string; version?: number; message?: string; reason?: string };
 type Preview = {
-  restore?: object;
+  restore?: InitialBackup & Record<string, unknown>;
   backup_impact?: { affected_plans: number; plans: { plan_id: string; name: string; enabled: boolean; reason: string }[] };
   template_name: string; target_version: number; synced_version: number | null; deployed_version: number | null;
   sync_versions: number[]; config_revision: number; deployed_revision: number; has_pending_changes: boolean;
@@ -73,6 +73,10 @@ function Review({ plan, compose }: { plan: Preview; compose: boolean }) {
     </section>}
     {plan.restore && <section className="project-progress">
       <strong>首次部署恢复</strong>
+      <p>已绑定备份 <code>{plan.restore.backup_id}</code> · 目标模板 {plan.template_name} · 版本 {plan.restore.target_version}</p>
+      <p>恢复模式：{plan.restore.restore_mode === "script" ? "执行 restore.sh（script）" : "安全解压（extract）"}
+        {plan.restore.extract_subdir && <> · 解压目录 <code>{plan.restore.extract_subdir}</code></>}</p>
+      <ol><li>部署模板文件（不启动）</li><li>上传并校验备份</li><li>执行恢复脚本或安全解压</li><li>成功后启动服务</li></ol>
       <p className="project-warning">将初始数据写入空目标。请核对外部依赖、账号和跨环境风险，启动后仍需验证业务。</p>
       <Scope value={plan.restore} />
     </section>}
@@ -333,42 +337,31 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   const [dialog, open] = useState("");
   const [assignment, assign] = useState<Assignment>();
   const [plan, review] = useState<Preview>();
+  const expectedRestore = w?.initial_backup?.phase === "bound" ? w.initial_backup : undefined;
+  const restoreMismatch = !!expectedRestore && !!plan && (
+    plan.restore?.backup_id !== expectedRestore.backup_id ||
+    plan.restore?.target_version !== expectedRestore.target_version ||
+    plan.target_version !== expectedRestore.target_version ||
+    plan.restore?.restore_mode !== expectedRestore.restore_mode ||
+    (plan.restore?.extract_subdir ?? "") !== (expectedRestore.extract_subdir ?? "")
+  );
   const [impact, setImpact] = useState<BackupImpact>();
   const [removeToken, setRemoveToken] = useState<string>();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
-  const [receipt, track] = useState<{ id: string; full: boolean }>();
-  const [task, show] = useState<Task>();
+  const { watch, track } = useTaskTracking(id);
+  const receipt = watch?.pending ? watch : undefined;
+  const task = watch?.task;
   const notify = useNotify();
   const disabled = busy || !!receipt || readOnly || w?.server_deleting;
   const live = w?.remote_touched && !w.uninstalled;
-
+  const refreshed = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!receipt) return;
-    const controller = new AbortController();
-    let timer: number;
-    async function poll(current: NonNullable<typeof receipt>) {
-      try {
-        const { data } = await api<Task>("/tasks/" + encodeURIComponent(current.id), { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        show(data);
-        if (data.status === "succeeded" || data.status === "failed") {
-          const name = data.action === "start" && w?.type === "systemd_timer" ? "启用计划"
-            : data.action === "stop" && w?.type === "systemd_timer" ? "停用计划" : actionLabels[data.action] ?? "任务";
-          notify({ title: name + (data.status === "succeeded" ? "成功" : "失败"),
-            tone: data.status === "succeeded" ? "green" : "red", detail: data.status === "succeeded" ? w?.name : [w?.name, data.error_message, data.error_details?.version, data.error_details?.service, data.error_details?.path].filter(Boolean).join(" · "),
-            href: "#/tasks/" + encodeURIComponent(data.id), onceKey: "task:" + data.id + ":terminal" });
-          track(undefined);
-          if (data.status === "succeeded" && current.full) window.location.hash = "/workloads";
-          else update(v => v + 1);
-        } else timer = window.setTimeout(() => void poll(current), 1200);
-      } catch (err) {
-        if (!controller.signal.aborted) { setError(err); track(undefined); }
-      }
+    if (watch && !watch.pending && refreshed.current !== watch.id) {
+      refreshed.current = watch.id;
+      update(v => v + 1);
     }
-    void poll(receipt);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [api, receipt, notify]);
+  }, [watch]);
 
   async function perform(fn: () => Promise<void>) {
     if (busy) return;
@@ -385,10 +378,8 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       const { data } = await api<{ task_id: string }>(path + "/actions/" + name, {
         method: "POST", ...(body && jsonBody(body)),
       });
-      open(""); review(undefined); show(undefined);
-      notify({ title: actionName(name) + "请求已受理", tone: "blue", detail: w?.name,
-        href: "#/tasks/" + encodeURIComponent(data.task_id), onceKey: "task:" + data.task_id + ":accepted" });
-      track({ id: data.task_id, full: body?.remove_mode === "full" });
+      open(""); review(undefined);
+      track(api, { id: data.task_id, workloadId: id, name: w?.name, actionName: actionName(name) ?? "任务", full: body?.remove_mode === "full" });
     });
   }
   const close = () => open("");
@@ -418,7 +409,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       </div>
       {w && <div className="workload-heading-actions">
         {live && <button ref={logsTrigger} className="button" disabled={busy} onClick={() => open("logs")}><Icon name="terminal" size={16} />查看日志</button>}
-        <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
+        <button className="button" disabled={disabled} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
         <button ref={deployTrigger} className="button primary" disabled={disabled || w.initial_backup?.phase === "abandoned"} onClick={() => void perform(async () => {
           review((await api<Preview>(path + "/deploy-preview", { method: "POST" })).data); open("preview");
         })}><Icon name="upload-cloud" size={16} />{receipt ? "任务执行中" : busy ? "正在核对…" : "预览部署"}</button>
@@ -427,6 +418,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       </div>}
     </header>
     <ErrorNotice error={error ?? query.error} />
+    {receipt && <p role="status" className="muted">任务执行中 · <a href={"#/tasks/" + encodeURIComponent(receipt.id)}>查看任务进度</a></p>}
     {query.loading && !w && <p role="status">正在读取工作负载…</p>}
     {w && <>
       {w.initial_backup && <RestoreStatus api={api} refresh={refresh + revision} selectedId={id} readOnly={disabled} />}
@@ -505,9 +497,11 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
         query.replace(item); notify({ title: "配置已保存", detail: "已按版本 " + item.validated_version + " 校验并保存。", tone: "green" }); close();
       }} />}
       {dialog === "preview" && plan && <Dialog sheet trigger={deployTrigger} title="部署预览" busy={busy} close={close}>
-        <div className="dialog-body"><Review plan={plan} compose={compose} /></div>
+        <div className="dialog-body"><Review plan={plan} compose={compose} />
+          {restoreMismatch && <p className="project-warning" role="alert">部署预览与已绑定的备份、目标版本或恢复方式不一致。请关闭预览并刷新实例后重新核对，不得按空实例部署。</p>}
+        </div>
         <footer className="dialog-actions"><button className="button" disabled={busy} onClick={close}>取消</button>
-          {plan.deploy_token && !plan.conflicts.length && <button className="button primary" disabled={busy}
+          {plan.deploy_token && !plan.conflicts.length && !restoreMismatch && <button className="button primary" disabled={busy}
             onClick={() => action("deploy", { deploy_token: plan.deploy_token })}>确认部署</button>}</footer>
       </Dialog>}
       {dialog === "logs" && <Dialog sheet trigger={logsTrigger} title="服务日志" busy={false} close={close}>
