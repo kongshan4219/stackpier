@@ -2,8 +2,8 @@ package backup
 
 import (
 	"archive/tar"
-	"compress/gzip"
 	"bytes"
+	"compress/gzip"
 	"io"
 	"os"
 	"path/filepath"
@@ -196,6 +196,99 @@ func TestImportDirectoryResumeAfterCrash(t *testing.T) {
 		actual, e := io.ReadAll(tr)
 		if e != nil || !ok || string(actual) != content {
 			t.Fatal(h.Name, string(actual), e)
+		}
+		delete(expected, h.Name)
+	}
+	if len(expected) != 0 {
+		t.Fatal("missing entries", expected)
+	}
+}
+
+func TestImportDeclaredManifestRejectsMixedSource(t *testing.T) {
+	db, cfg := libraryFixture(t)
+	ctx := t.Context()
+	l, err := OpenLibrary(ctx, db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	a, b := libraryDigest([]byte("aa")), libraryDigest([]byte("bb"))
+	in := importFixtureWithEntries(t, l, []Entry{
+		{Path: "empty", Type: "directory"},
+		{Path: "a.txt", Type: "file", Size: 2, SHA256: a},
+		{Path: "b.txt", Type: "file", Size: 2, SHA256: b},
+	})
+	now := time.Now().UTC()
+	in.Source, in.DataAt = "snapshot A", &now
+	preview, err := l.PreviewImport(ctx, in)
+	if err != nil || preview["confirm_token"] == nil {
+		t.Fatal(preview, err)
+	}
+	in.ConfirmToken = preview["confirm_token"].(string)
+	s, err := l.CreateImport(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.TemplateID != in.TemplateID || s.Version != in.Version || s.Source != in.Source || s.DataAt == nil || !s.DataAt.Equal(now) {
+		t.Fatalf("session identity: %+v", s)
+	}
+	if s.Entries[1].DeclaredSHA256 != a || s.Entries[2].DeclaredSHA256 != b {
+		t.Fatalf("original declarations missing: %+v", s.Entries)
+	}
+	if _, err = l.Upload(ctx, s.ID, 1, strings.NewReader("aa")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = l.Upload(ctx, s.ID, 1, strings.NewReader("AA")); err == nil {
+		t.Fatal("accepted replacement of received file")
+	}
+	if _, err = l.Upload(ctx, s.ID, 2, strings.NewReader("BB")); err == nil {
+		t.Fatal("accepted same-length replacement for missing file")
+	}
+	current, err := l.Import(ctx, s.ID)
+	if err != nil || current.Entries[1].DeclaredSHA256 != a || !current.Entries[1].Received ||
+		current.Entries[2].DeclaredSHA256 != b || current.Entries[2].Received {
+		t.Fatalf("wrong resume state: %+v %v", current, err)
+	}
+	if err = l.CommitImport(ctx, s.ID); err == nil {
+		t.Fatal("committed incomplete source")
+	}
+	if _, err = l.Upload(ctx, s.ID, 2, strings.NewReader("bb")); err != nil {
+		t.Fatal(err)
+	}
+	if err = l.CommitImport(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	result := waitLibrary(t, l, s.ID)
+	if result.Status != "succeeded" {
+		t.Fatal(result)
+	}
+	dl, err := l.PreviewDownload(ctx, result.ResultID, DownloadInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err = l.Download(ctx, result.ResultID, DownloadInput{Token: dl["confirm_token"].(string)}, func(DownloadTarget) io.Writer { return &out }); err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	expected := map[string]string{"empty/": libraryDigest(nil), "a.txt": a, "b.txt": b}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := io.ReadAll(tr)
+		want, ok := expected[h.Name]
+		if err != nil || !ok || libraryDigest(payload) != want {
+			t.Fatalf("entry %s digest mismatch: %v", h.Name, err)
 		}
 		delete(expected, h.Name)
 	}

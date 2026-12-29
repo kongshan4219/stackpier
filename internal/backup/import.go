@@ -30,15 +30,20 @@ type ImportInput struct {
 
 type ImportEntry struct {
 	Entry
-	Index    int  `json:"index"`
-	Received bool `json:"received"`
+	Index          int    `json:"index"`
+	Received       bool   `json:"received"`
+	DeclaredSHA256 string `json:"declared_sha256,omitempty"`
 }
 
 type ImportSession struct {
-	ID        string        `json:"import_id"`
-	Status    string        `json:"status"`
-	ExpiresAt string        `json:"expires_at"`
-	Entries   []ImportEntry `json:"entries"`
+	ID         string        `json:"import_id"`
+	Status     string        `json:"status"`
+	ExpiresAt  string        `json:"expires_at"`
+	TemplateID string        `json:"template_id"`
+	Version    int64         `json:"version"`
+	Source     string        `json:"source,omitempty"`
+	DataAt     *time.Time    `json:"data_at,omitempty"`
+	Entries    []ImportEntry `json:"entries"`
 }
 
 func (in ImportInput) record() Record {
@@ -178,21 +183,27 @@ func (l *Library) CreateImport(ctx context.Context, in ImportInput) (ImportSessi
 
 func (l *Library) Import(ctx context.Context, id string) (ImportSession, error) {
 	var s ImportSession
-	err := l.db.QueryRowContext(ctx, "SELECT id,status,expires_at FROM backup_operations WHERE id=? AND kind='import'", id).Scan(&s.ID, &s.Status, &s.ExpiresAt)
+	var raw string
+	err := l.db.QueryRowContext(ctx, "SELECT id,status,expires_at,metadata_json FROM backup_operations WHERE id=? AND kind='import'", id).Scan(&s.ID, &s.Status, &s.ExpiresAt, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, missingLibrary()
 	}
 	if err != nil {
 		return s, err
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT entry_index,relative_path,entry_type,size_bytes,CASE WHEN received THEN sha256 ELSE declared_sha256 END,received FROM backup_import_entries WHERE operation_id=? ORDER BY entry_index`, id)
+	var in ImportInput
+	if err = json.Unmarshal([]byte(raw), &in); err != nil {
+		return s, err
+	}
+	s.TemplateID, s.Version, s.Source, s.DataAt = in.TemplateID, in.Version, in.Source, in.DataAt
+	rows, err := l.db.QueryContext(ctx, `SELECT entry_index,relative_path,entry_type,size_bytes,CASE WHEN received THEN sha256 ELSE declared_sha256 END,received,declared_sha256 FROM backup_import_entries WHERE operation_id=? ORDER BY entry_index`, id)
 	if err != nil {
 		return s, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var e ImportEntry
-		if err = rows.Scan(&e.Index, &e.Path, &e.Type, &e.Size, &e.SHA256, &e.Received); err != nil {
+		if err = rows.Scan(&e.Index, &e.Path, &e.Type, &e.Size, &e.SHA256, &e.Received, &e.DeclaredSHA256); err != nil {
 			return s, err
 		}
 		s.Entries = append(s.Entries, e)
@@ -223,7 +234,7 @@ func (l *Library) Upload(ctx context.Context, id string, index int, body io.Read
 	}
 	defer l.uploads.Delete(id)
 	var expiresAt, status string
-	err := l.db.QueryRowContext(ctx, `SELECT e.entry_index,e.relative_path,e.entry_type,e.size_bytes,CASE WHEN e.received THEN e.sha256 ELSE e.declared_sha256 END,e.received,o.status,o.expires_at FROM backup_import_entries e JOIN backup_operations o ON o.id=e.operation_id WHERE o.id=? AND e.entry_index=? AND o.kind='import' AND e.entry_type='file'`, id, index).Scan(&e.Index, &e.Path, &e.Type, &e.Size, &e.SHA256, &e.Received, &status, &expiresAt)
+	err := l.db.QueryRowContext(ctx, `SELECT e.entry_index,e.relative_path,e.entry_type,e.size_bytes,CASE WHEN e.received THEN e.sha256 ELSE e.declared_sha256 END,e.received,e.declared_sha256,o.status,o.expires_at FROM backup_import_entries e JOIN backup_operations o ON o.id=e.operation_id WHERE o.id=? AND e.entry_index=? AND o.kind='import' AND e.entry_type='file'`, id, index).Scan(&e.Index, &e.Path, &e.Type, &e.Size, &e.SHA256, &e.Received, &e.DeclaredSHA256, &status, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, missingLibrary()
 	}

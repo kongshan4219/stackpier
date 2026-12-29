@@ -809,7 +809,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 附件响应使用标准 `Content-Disposition` 文件名编码（含 RFC 5987 UTF-8 文件名，拒绝路径分隔符和控制字符）、`no-store`、`nosniff`，不设置 `Content-Encoding`。主库、独立成员归档与旧组合归档均按流式输出，不落全量解压文件或中间 TAR/Gzip；单成员下载/校验/恢复仅读取目标成员不扫描无关成员，旧组合归档仍核对完整压缩摘要、成员清单、顺序、长度、逐文件摘要和归档结尾。响应前错误使用标准 JSON；响应开始后读取/校验/写入失败或取消则中止 HTTP 流、记 `download/failed`、释放引用，不拼接 JSON 或标记请求完成；重新预览可重试。
 
-**导入。** `POST /backup-imports/preview` 提交 `template_id`、`version`、来源说明 `source`、可空数据时间 `data_at` 和文件树 `entries`（**移除 `format_id`/`format_version`**）。每项为规范相对路径、类型、长度及可选摘要。通过后 `POST /backup-imports` 创建会话，`PUT /backup-imports/{id}/files/{index}` 流式上传，`GET /backup-imports/{id}` 查进度，`POST /backup-imports/{id}/commit` 异步校验封存，`DELETE /backup-imports/{id}` 取消未提交会话。24 小时无进度清理未提交暂存。
+**导入。** `POST /backup-imports/preview` 提交 `template_id`、`version`、来源说明 `source`、可空数据时间 `data_at` 和文件树 `entries`（**移除 `format_id`/`format_version`**）。每项为规范相对路径、类型、长度及可选摘要。WebUI 对每个普通文件声明 SHA-256，并在创建会话和续传前分块复核完整源清单（包括已接收条目）；缺少原始声明或摘要不符的旧会话不得由 WebUI 续传，保留暂存，由用户明确重建或取消。通过后 `POST /backup-imports` 创建会话，`PUT /backup-imports/{id}/files/{index}` 流式上传，`GET /backup-imports/{id}` 查进度（会话包含 `template_id`、`version`、可选 `source` / `data_at`、有效期；文件项同时返回原始 `declared_sha256` [若曾声明]、`sha256` [已接收摘要或未收声明] 及 `received`），`POST /backup-imports/{id}/commit` 异步校验封存，`DELETE /backup-imports/{id}` 取消未提交会话。24 小时无进度清理未提交暂存。
 
 **下载边界。** 响应设置 `Content-Disposition: attachment`、`Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。禁止将主密钥放入 URL。
 
