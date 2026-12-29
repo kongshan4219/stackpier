@@ -4,7 +4,6 @@ This component has no runtime bundle. Use its documented guidelines to implement
 
 ## Notes
 
-
 真实业务阶段与进度分开。总量未知时不展示百分比、ETA；过时观察不展示实时速度。
 
 静态示例；依据 web/src/ui.tsx 与 web/src/styles.css，不连接业务 API。
