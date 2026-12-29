@@ -2,13 +2,15 @@ import { useEffect, useState } from "react";
 import type { Api, Envelope } from "./api";
 import type { Project } from "./projects";
 import { UsageChart } from "./usage-chart";
-import type { Server, Task, Workload } from "./types";
+import type { Server, Task } from "./types";
+import type { ProjectWorkload } from "./instance-editor";
+import { deploymentHint } from "./deployment-hint";
 import { actionLabels, Badge, Empty, ErrorNotice, formatDate, hostAddress, Icon } from "./ui";
 import "./overview.css";
 
 interface Snapshot {
   servers?: Server[];
-  workloads?: Workload[];
+  workloads?: ProjectWorkload[];
   tasks?: Task[];
   templates?: Project[];
   running?: number;
@@ -52,7 +54,7 @@ export function Overview({ api, refresh }: { api: Api; refresh: number }) {
     const controller = new AbortController();
     const options = { signal: controller.signal };
     Promise.allSettled([
-      api<Server[]>("/servers", options), api<Workload[]>("/workloads", options),
+      api<Server[]>("/servers", options), api<ProjectWorkload[]>("/workloads", options),
       api<Project[]>("/project-templates", options), api<Task[]>("/tasks?limit=5", options),
       api<Task[]>("/tasks?limit=1&status=running", options), api<Task[]>("/tasks?limit=1&status=pending", options),
     ]).then((results) => {
@@ -75,7 +77,10 @@ export function Overview({ api, refresh }: { api: Api; refresh: number }) {
   const templates = snapshot?.templates;
   const offline = servers?.filter(s => s.status === "offline");
   const unknown = servers?.filter(s => s.status === "unknown");
-  const pending = workloads?.filter(w => w.has_pending_changes);
+  const pending = workloads?.flatMap(w => {
+    const label = deploymentHint(w);
+    return label ? [{ ...w, label }] : [];
+  });
   const running = snapshot?.running;
   const queued = snapshot?.queued;
   const empty = servers?.length === 0 && workloads?.length === 0 && snapshot?.tasks?.length === 0
@@ -95,7 +100,7 @@ export function Overview({ api, refresh }: { api: Api; refresh: number }) {
   for (const workload of workloads ?? []) counts.set(workload.server_id, (counts.get(workload.server_id) ?? 0) + 1);
   const attention = [
     ...offline?.map(s => ({ id: s.id, name: s.name, route: "servers", icon: "wifi-off", label: "服务器离线" })) ?? [],
-    ...pending?.map(w => ({ id: w.id, name: w.name, route: "workloads", icon: "layers", label: "配置待部署" })) ?? [],
+    ...pending?.map(w => ({ id: w.id, name: w.name, route: "workloads", icon: "layers", label: w.label })) ?? [],
     ...unknown?.map(s => ({ id: s.id, name: s.name, route: "servers", icon: "radio", label: "待探测" })) ?? [],
   ];
 

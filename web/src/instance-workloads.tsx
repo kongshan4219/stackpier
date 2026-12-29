@@ -4,6 +4,7 @@ import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
 import { ProjectEditor, kinds } from "./instance-editor";
 import type { ProjectWorkload } from "./instance-editor";
+import { deploymentHint } from "./deployment-hint";
 import { Dialog } from "./projects";
 import { BackupConsequences, BackupDialog, WorkloadRecords, type BackupImpact } from "./backup-workload";
 import { RestoreStatus, type InitialBackup } from "./backup-restore";
@@ -106,7 +107,7 @@ function List({ api, refresh, readOnly }: Props) {
   const query = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<ProjectWorkload[]>("/workloads", { signal })).data, [api]), refresh);
   const term = search.trim().toLowerCase();
-  const visible = query.data?.filter(item => (!pendingOnly || item.has_pending_changes) && (!kind || item.type === kind) && (!term ||
+  const visible = query.data?.filter(item => (!pendingOnly || deploymentHint(item) !== null) && (!kind || item.type === kind) && (!term ||
     [item.name, item.slug, item.template_name, item.server_id].some(field => field.toLowerCase().includes(term))));
   return <section className="collection instance-panel">
     <header className="page-heading">
@@ -141,7 +142,7 @@ function List({ api, refresh, readOnly }: Props) {
 
 function WorkloadRow({ item }: { item: ProjectWorkload }) {
   const [expanded, setExpanded] = useState(false);
-  const hint = item.start_block_reason ? "需重新部署" : item.has_pending_changes ? "配置待部署" : null;
+  const hint = deploymentHint(item);
   const deployed = item.deployed_version;
   return <tbody>
     <tr className="instance-row">

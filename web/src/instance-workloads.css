@@ -46,7 +46,8 @@
 .instance-table th:nth-child(2), .instance-table th:nth-child(3) { width: max(12.5%, 124px); }
 .instance-table th:last-child { width: max(18%, 164px); }
 .instance-table .instance-row td { padding-block: 15px; }
-.instance-hint span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.instance-hint span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; word-break: keep-all; }
+.instance-hint svg { flex-shrink: 0; }
 .instance-hint span:not(.muted) { color: var(--amber); }
 .instance-location > span { display: none; }
 .version-toggle {
