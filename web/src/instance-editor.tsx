@@ -48,6 +48,8 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
   const [kind, setKind] = useState<Kind>(item?.type ?? initialSelection?.type ?? "binary");
   const [picker, showPicker] = useState(false);
   const [binding, bind] = useState<RestoreSelection | null | undefined>(initialSelection);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearedBinding, setClearedBinding] = useState(false);
   const initial = binding === undefined ? item?.initial_backup : binding?.initial_backup;
   const timer = kind === "systemd_timer";
   const binary = kind === "binary";
@@ -86,11 +88,16 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
   const pathsValid = compose ? entries.some(e => e.type === "file" && e.path === program.compose_file)
     : (program.working_dir === "." || entries.some(e => e.type === "directory" && e.path === program.working_dir))
       && (!binary || entries.some(e => e.type === "file" && e.path === program.executable));
-  const valid = ready && pathsValid && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim());
+  // Restore approval and source identity are bound to the template/version, not the workload type.
+  // Changing type revalidates runtime paths against the same historical manifest.
+  const extractConflict = !item?.remote_touched && item?.initial_backup?.phase !== "consumed" && initial?.restore_mode === "extract" && !!initial.extract_subdir &&
+    entries.some(e => e.path.split("/")[0] === initial.extract_subdir!.split("/")[0]);
+  const valid = ready && pathsValid && !extractConflict && (compose || binary || !!program.exec_start?.trim()) && (!timer || !!program.schedule?.trim());
   const selectFile = (path: string) => setProgram(compose ? { compose_file: path } : { ...program, executable: path });
   const selectDirectory = (path: string) => setProgram({ ...program, working_dir: path });
   function reset(value: string) {
-    bind(null);
+    if (initial) setClearedBinding(true);
+    bind(null); setConfirmClear(false);
     setName(value); setProgram(defaults(kind)); setEnv([]); setError(undefined); setPendingName(undefined); setSearch("");
   }
   function choose(value: string) {
@@ -112,7 +119,7 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!valid || busy || waiting || pendingName !== undefined) return;
+    if (!valid || busy || waiting || pendingName !== undefined || confirmClear) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (new Set(env.map(([key]) => key)).size !== env.length) return setError(new Error("环境变量名不能重复。"));
     const changes: Record<string, unknown> = {
@@ -152,7 +159,8 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
       <fieldset disabled={busy || waiting}>
         <label className="field wide">工作负载类型<select disabled={!!item} value={kind} onChange={event => {
           const next = event.target.value as Kind;
-          bind(null); setKind(next); setProgram(defaults(next)); setError(undefined); setSearch("");
+          bind(previous => previous ? { ...previous, type: next } : previous);
+          setConfirmClear(false); setKind(next); setProgram(defaults(next)); setError(undefined); setSearch("");
         }}>
           {Object.entries(kinds).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
         </select></label>
@@ -188,11 +196,28 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
         <TemplateProgress operation={operation} />
         {!item?.remote_touched && selected?.template_id && <div className="project-progress wide">
           <strong>初始数据</strong>
-          <p>{initial ? `备份 ${initial.backup_id} · 恢复到版本 ${initial.target_version} · ${initial.restore_mode}${initial.extract_subdir ? "（" + initial.extract_subdir + "）" : ""}` : "不导入备份"}</p>
+          {initial ? <>
+            <dl className="backup-stats">
+              <div><dt>已绑定备份</dt><dd><code>{initial.backup_id}</code></dd></div>
+              <div><dt>目标工作负载类型</dt><dd>{kinds[kind]}</dd></div>
+              <div><dt>目标模板版本</dt><dd>{selected.template_name} · {initial.target_version}</dd></div>
+              <div><dt>恢复模式</dt><dd>{initial.restore_mode === "script" ? "执行 restore.sh（script）" : "安全解压（extract）"}</dd></div>
+              {initial.extract_subdir && <div><dt>解压目录</dt><dd><code>{initial.extract_subdir}</code></dd></div>}
+            </dl>
+            <small className="muted">切换工作负载类型保留恢复绑定，请按目标类型重新核对运行配置。首次部署按四步恢复。</small>
+            {extractConflict && <p className="project-warning" role="alert">安全解压目录与所选模板版本的现有路径冲突，请更换备份或解压目录。</p>}
+          </> : <p>{clearedBinding ? "已明确解除初始备份绑定，本次保存后将不恢复备份数据。" : "不导入备份"}</p>}
           <div className="resources-actions">
             <button type="button" className="button" onClick={() => showPicker(true)}>{initial ? "更换备份" : "选择备份"}</button>
-            {initial && <button type="button" className="button" onClick={() => bind(null)}>清除绑定</button>}
+            {initial && <button type="button" className="button" onClick={() => setConfirmClear(true)}>清除绑定</button>}
           </div>
+          {confirmClear && <div className="project-warning">
+            <p>解除后将不恢复此备份，首次部署可能成为空实例。确定解除？</p>
+            <div className="resources-actions">
+              <button type="button" className="button" onClick={() => setConfirmClear(false)}>保留绑定</button>
+              <button type="button" className="button danger" onClick={() => { bind(null); setClearedBinding(true); setConfirmClear(false); }}>确认解除绑定</button>
+            </div>
+          </div>}
         </div>}
         {projects.data?.length === 0 && <a href="#/project-templates" className="resources-link wide">先上传项目模板</a>}
         {entries.length > 0 && <>
@@ -246,12 +271,12 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
       </fieldset>
     </form>
     {picker && <DraftPicker api={api} template={name} kind={kind} close={() => showPicker(false)}
-      select={value => { bind(value); showPicker(false); }} />}
+      select={value => { bind(value); setClearedBinding(false); setConfirmClear(false); showPicker(false); }} />}
     <footer className="instance-footer">
       {notice ? <ErrorNotice error={notice} /> : <p className="muted">保存时核对项目路径，部署后配置生效。</p>}
       <div className="dialog-actions">
         <button type="button" className="button" onClick={close} disabled={busy}>取消</button>
-        <button type="submit" form={formId} className="button primary" disabled={busy || waiting || !valid || pendingName !== undefined}>{item ? "保存配置" : "保存草稿"}</button>
+        <button type="submit" form={formId} className="button primary" disabled={busy || waiting || !valid || pendingName !== undefined || confirmClear}>{item ? "保存配置" : "保存草稿"}</button>
       </div>
     </footer>
   </Dialog>;
