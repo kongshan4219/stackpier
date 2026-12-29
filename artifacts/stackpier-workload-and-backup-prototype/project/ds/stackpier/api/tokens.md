@@ -16,9 +16,10 @@ Themes: `light` (浅色), `dark` (深色).
 | `--surface-hover` | `#f8faf9` | `#222625` | 可交互行悬停 |
 | `--ink` | `#191c1b` | `#f1f3f2` | 主要文字和数值 |
 | `--muted` | `#606765` | `#a7afac` | 辅助文字 |
-| `--subtle` | `#757d7a` | `#949c98` | 次级说明与分组 |
+| `--subtle` | `#66716c` | `#949c98` | 次要说明与占位文字（普通文字需至少 4.5:1） |
 | `--border` | `#e2e5e4` | `#303433` | 内容分隔线 |
-| `--control` | `#d4d8d6` | `#434846` | 控件边界 |
+| `--control` | `#d4d8d6` | `#434846` | 装饰边界；不能充当输入控件的唯一可识别边界 |
+| `--interactive-border` | `#838e88` | `#6d7772` | 输入、搜索、筛选及其他主要可识别交互边界（至少 3:1） |
 | `--accent` | `#087e6a` | `#087c67` | 主操作按钮 |
 | `--accent-hover` | `#076954` | `#076f59` | 主按钮悬停 |
 | `--accent-soft` | `#ddf4ec` | `#163c31` | 选中背景 |
@@ -58,7 +59,7 @@ Themes: `light` (浅色), `dark` (深色).
 ## Font families
 
 - `--font-sans`: "Manrope Variable", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif
-- `--font-mono`: ui-monospace, monospace
+- `--font-mono`: "Cascadia Mono", Consolas, ui-monospace, monospace
 
 ## Font files
 
@@ -86,6 +87,15 @@ padding: var(--sidebar-width);
 | `--gutter-max` | `22px` | gutter clamp 上限 |
 | `--inset-min` | `22px` | inset clamp 下限 |
 | `--inset-max` | `44px` | inset clamp 上限 |
+| `--sidebar-width-medium` | `192px` | ≤1140px 桌面侧栏 |
+| `--sidebar-width-compact` | `64px` | 折叠侧栏（≥761px） |
+| `--gutter-mobile` | `12px` | ≤760px 的组间距 |
+| `--inset-mobile` | `14px` | ≤760px 的页面内边距 |
+| `--breakpoint-sidebar` | `1140px` | 桌面侧栏变窄 |
+| `--breakpoint-header` | `940px` | 隐藏顶部次要层级 |
+| `--breakpoint-mobile` | `760px` | 切换手机导航 |
+| `--breakpoint-form` | `520px` | 单列窄表单 |
+| `--breakpoint-toast` | `600px` | 通知移动端尺寸 |
 
 ## Radius
 

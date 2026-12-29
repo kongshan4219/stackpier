@@ -75,7 +75,7 @@ const labels: Record<string, string> = {
   transfer: "传输", verify: "校验", switch: "切换", readback: "回读核验", rollback: "回滚",
   authorization_frozen: "平台恢复后授权已冻结，请解除关系后重新添加。",
   server_offline: "目标服务器离线或连接超时。",
-  permission_denied: "目标机权限不足或未配置免密 sudo。",
+  permission_denied: "目标机权限不足，请核对 root SSH 连接、证书目录权限及文件系统状态。",
   source_invalid: "管理机当前证书或目录状态异常，无法下发。",
   transfer_failed: "远端传输失败。",
   verification_failed: "目标机文件或权限核验未通过。",

@@ -34,12 +34,15 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 | 用途 | StackPier 样式 | 使用方式 |
 | --- | --- | --- |
 | 页面与表面 | `--canvas`、`--surface`、`--soft` | 分别用于页面底色、内容面板和局部弱底色 |
-| 边界与悬停 | `--border`、`--control`、`--surface-hover` | 区分内容分隔线、控件轮廓和可交互行 |
+| 边界与悬停 | `--border`、`--control`、`--interactive-border`、`--surface-hover` | 区分内容分隔线、控件轮廓和可交互行 |
 | 文字 | `--ink`、`--muted` | 名称、数值和正文用主要文字色，次要说明降低对比度并保持可读 |
 | 操作与焦点 | `--accent`、`--accent-hover`、`--accent-text`、`--accent-soft` | 分别用于主按钮、悬停、链接与焦点环、选中背景 |
 | 状态 | `Badge` 和对应的色调 | 运行中用绿，部署中用蓝，排队中用琥珀色，失败用红，已停止用中性色。始终配文字 |
 
 复用全局字体和中文回退字体。桌面页标题、区块标题、正文分别沿用 `h1`、`h2`、正文样式，当前为 21、16、14 px。控件沿用 `.button`、`.field` 的字号、圆角与高度。连续变化的数值使用等宽数字，命令和路径使用等宽字体。
+
+- **对比度**：普通文字（含次要及占位）≥4.5:1，大字≥3:1；必要的交互边界和焦点≥3:1，装饰性分隔线 `--control` 不作输入唯一边界，输入/筛选用 `--interactive-border`。禁用状态例外。
+- 桌面侧栏216px，≤1140px 192px，折叠64px；≤940px 顶栏精简，≤760px 移动导航、inset14px/gutter12px，≤520px 单列表单，≤600px Toast 移动尺寸。等宽采用 Cascadia Mono、Consolas、ui-monospace、monospace。
 
 ## 4. 列表与监控
 
@@ -76,6 +79,8 @@ StackPier 控制台采用 [Supabase Design System](https://supabase.com/design-s
 - 对卸载、删除等高风险操作，确认前展示目标、影响范围、保留项和阻止原因。危险按钮与普通操作分开，写明「删除项目模板」等具体动作，沿用相应流程的预览与确认要求。
 - 按 [Supabase 无障碍指南](https://supabase.com/design-system/docs/accessibility)优先使用原生按钮、链接、标签与表单控件。纯图标按钮提供可访问名称，键盘焦点清晰可见。快捷键保留可点击入口，键位见 Web README 的访问控制台（仓库路径：`web/README.md#访问控制台`）。
 - 模态弹层打开时将焦点移入并限制在内部，可取消时支持 Esc，关闭后将焦点交还触发控件。遵循系统的减少动态效果与强制颜色设置，避免动画或颜色成为唯一反馈。
+
+- **共享组件示例**：Field、DialogSheet、Navigation 按实际 WebUI 规则提供正常/禁用/读取/错误/长内容及键盘语义；Progress 保留最后观测时间或终态，Toast 保留队列、持久警告和短屏入口。组件卡仅演示语义，不调用业务 API。
 
 ## 7. 界面检查
 

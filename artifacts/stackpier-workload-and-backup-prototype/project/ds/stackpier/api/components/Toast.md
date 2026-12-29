@@ -11,4 +11,6 @@ This component has no runtime bundle. Use its documented guidelines to implement
 
 最多三条可见；第四条及后续显示队列数量和轮转按钮。全组在短视口内滚动，长详情可单独滚动。受理与终态按任务 ID 去重，会话内切页继续观测，不自动重发。
 
+警告（amber）可持久保留，例如任务结果未核实，不将未知状态冒充已失败或已成功。
+
 Preview: `components/Toast/preview.html`.
