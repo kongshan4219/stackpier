@@ -300,3 +300,22 @@ it.each(["binary", "docker_compose", "systemd_service", "systemd_timer"])("brows
   click("设为工作目录 .");
   expect(value("工作目录")).toBe(".");
 });
+
+it("工作负载草稿关闭、Esc 和导航均须确认；拒绝后保留输入", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const close = vi.fn();
+  render(<ProjectEditor api={mockApi(() => [])} close={close} saved={vi.fn()} />);
+  const field = await screen.findByLabelText("显示名称") as HTMLInputElement;
+  expect(window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))).toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: "保留的草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(close).not.toHaveBeenCalled();
+  expect(window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))).toBe(false);
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  expect(field.value).toBe("保留的草稿");
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(close).toHaveBeenCalledTimes(1);
+});

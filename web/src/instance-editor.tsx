@@ -1,4 +1,5 @@
-import { useCallback, useId, useState } from "react";
+import { useDraftGuard } from "./draft-guard";
+import { useCallback, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { jsonBody } from "./api";
 import type { Api } from "./api";
@@ -63,6 +64,18 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
   const [updated, setUpdated] = useState<ProjectWorkload>();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
+  // Named native inputs are uncontrolled; compare them against their original
+  // defaults while the remaining editor values are held in React state.
+  const [nativeEdits, setNativeEdits] = useState<Record<string, string>>({});
+  const nativeDefaults: Record<string, string> = {
+    server_id: item?.server_id ?? "", slug: item?.slug ?? "", name: item?.name ?? "",
+    description: item?.description ?? "", desired_state: item?.desired_state ?? (timer ? "enabled" : "running"),
+  };
+  const snapshot = JSON.stringify({ kind, program, env, name, initial });
+  const original = useRef(snapshot);
+  const dirty = snapshot !== original.current || Object.keys(nativeEdits).length > 0;
+  const guard = useDraftGuard(dirty, "工作负载草稿", busy && !updated);
+  const closeEditor = () => { if (guard.allowDiscard()) close(); };
   const servers = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<{ id: string; name: string; deletion?: { status: string } }[]>("/servers", { signal })).data, [api]), 0);
   const projects = useQuery(useCallback(async (signal: AbortSignal) =>
@@ -134,13 +147,14 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
         if (name !== (item.template_id ?? item.template_name) && (key === "spec_json" || key === "env_json")) continue;
         if (JSON.stringify(changes[key]) === JSON.stringify(item[key])) delete changes[key];
       }
-      if (!Object.keys(changes).length) return close();
+      if (!Object.keys(changes).length) { guard.markSaved(); return close(); }
     } else changes.type = kind;
     setBusy(true); setError(undefined);
     try {
       const { data } = await api<ProjectWorkload>(item ? "/workloads/" + encodeURIComponent(item.id) : "/workloads", {
         method: item ? "PATCH" : "POST", ...jsonBody(changes),
       });
+      guard.markSaved();
       if (data.validated_version && data.validated_version !== latest) setUpdated(data);
       else saved(data);
     } catch (err) { setError(err); projects.reload(); }
@@ -154,12 +168,23 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
     </div>
   </Dialog>;
   const notice = error ?? servers.error ?? projects.error ?? manifest.error;
-  return <Dialog title={item ? "编辑" + kinds[kind] : "新建工作负载"} busy={busy} close={close}>
-    <form id={formId} onSubmit={submit} className="dialog-body instance-form">
+  return <Dialog title={item ? "编辑" + kinds[kind] : "新建工作负载"} busy={busy} close={closeEditor}>
+    <form id={formId} onSubmit={submit} className="dialog-body instance-form" onChange={event => {
+      const target: EventTarget = event.target;
+      if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
+      if (!Object.hasOwn(nativeDefaults, target.name)) return;
+      setNativeEdits(previous => {
+        const next = { ...previous };
+        if (target.value === nativeDefaults[target.name]) delete next[target.name];
+        else next[target.name] = target.value;
+        return next;
+      });
+    }}>
       <fieldset disabled={busy || waiting}>
         <label className="field wide">工作负载类型<select disabled={!!item} value={kind} onChange={event => {
           const next = event.target.value as Kind;
           bind(previous => previous ? { ...previous, type: next } : previous);
+          setNativeEdits(previous => { const nextEdits = { ...previous }; delete nextEdits.desired_state; return nextEdits; });
           setConfirmClear(false); setKind(next); setProgram(defaults(next)); setError(undefined); setSearch("");
         }}>
           {Object.entries(kinds).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
@@ -275,7 +300,7 @@ export function ProjectEditor({ api, item, initialSelection, close, saved }: Pro
     <footer className="instance-footer">
       {notice ? <ErrorNotice error={notice} /> : <p className="muted">保存时核对项目路径，部署后配置生效。</p>}
       <div className="dialog-actions">
-        <button type="button" className="button" onClick={close} disabled={busy}>取消</button>
+        <button type="button" className="button" onClick={closeEditor} disabled={busy}>取消</button>
         <button type="submit" form={formId} className="button primary" disabled={busy || waiting || !valid || pendingName !== undefined || confirmClear}>{item ? "保存配置" : "保存草稿"}</button>
       </div>
     </footer>

@@ -1,3 +1,4 @@
+import { allowNavigation } from "./draft-guard";
 import { lazy, Suspense, StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
@@ -185,7 +186,7 @@ function App() {
   useEffect(() => {
     const update = (event: HashChangeEvent) => {
       // Hash navigation doesn't trigger the browser's beforeunload prompt.
-      if (!window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))) {
+      if (!allowNavigation()) {
         history.replaceState(history.state, "", event.oldURL);
         return;
       }
@@ -273,13 +274,15 @@ function App() {
   }
 
   function stopSession() {
+    if (!allowNavigation()) return;
     clearSavedKey(activeSession.current?.token);
     activeSession.current?.abort.abort();
     activeSession.current = null;
     setSession(undefined);
     setRestoreError(undefined);
     setRefresh(0);
-    location.hash = "#/overview";
+    history.replaceState(history.state, "", "#/overview");
+    setRoute(readRoute());
   }
 
   function retryRestore() {
