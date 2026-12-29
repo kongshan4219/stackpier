@@ -99,7 +99,7 @@ it("运行状态和部署提示独立展示，版本对照可在原行展开收�
   expect(screen.queryByText("成功部署")).toBeNull();
 });
 
-it("版本不同不产生部署提示，缺失值不参与比较，配置待部署可与版本一致并存", async () => {
+it("部署版本缺失不产生模板更新提示，配置待部署可与版本一致并存", async () => {
   const items = [
     { ...workloads[1], latest_version: 11, synced_version: 10, deployed_version: null },
     { ...workloads[0], latest_version: 11, synced_version: 11, deployed_version: 11 },
@@ -118,6 +118,45 @@ it("版本不同不产生部署提示，缺失值不参与比较，配置待部�
   fireEvent.click(screen.getByRole("button", { name: /夜间备份.*版本/ }));
   expect(screen.getByText("成功部署").textContent).toContain("11");
   expect(screen.queryByText(/不同/)).toBeNull();
+});
+
+it("已登记新模板时列表、仅待部署筛选和总览保持一致", async () => {
+  const version = { latest_version: 1798543560715, synced_version: 1798541115517, deployed_version: 1798541115517,
+    remote_touched: true, observed_state: "running", has_pending_changes: false };
+  const items = [
+    { ...workloads[1], ...version, id: "template", name: "模板更新" },
+    { ...workloads[1], ...version, id: "both", name: "模板和配置", has_pending_changes: true },
+    { ...workloads[1], ...version, id: "repair", name: "需要恢复", start_block_reason: "sync_incomplete" },
+    { ...workloads[1], ...version, id: "current", name: "版本一致", latest_version: version.deployed_version },
+    { ...workloads[1], ...version, id: "unknown", name: "未知版本", deployed_version: null },
+    { ...workloads[0], ...version, id: "config", name: "仅配置修改", latest_version: version.deployed_version, has_pending_changes: true },
+  ];
+  const api = mockApi(path => path === "/workloads" ? items : path === "/servers" ? servers : []);
+  const list = render(<WorkloadsPage api={api} refresh={0} />);
+  const hint = async (name: string) => (await screen.findByRole("row", { name: new RegExp(name) })).querySelector(".instance-hint")?.textContent;
+  expect(await hint("模板更新")).toBe("模板有更新");
+  expect(await hint("模板和配置")).toBe("模板有更新 · 配置待部署");
+  expect(await hint("需要恢复")).toBe("需重新部署");
+  expect(await hint("版本一致")).toBe("—");
+  expect(await hint("未知版本")).toBe("—");
+  expect(await hint("仅配置修改")).toBe("配置待部署");
+  fireEvent.click(screen.getByRole("button", { name: "仅待部署" }));
+  expect(screen.queryByText("版本一致")).toBeNull();
+  expect(screen.queryByText("未知版本")).toBeNull();
+  expect(screen.getByText("模板更新")).toBeTruthy();
+  expect(screen.getByText("模板和配置")).toBeTruthy();
+  expect(screen.getByText("需要恢复")).toBeTruthy();
+  expect(screen.getByText("仅配置修改")).toBeTruthy();
+  list.unmount();
+  render(<Overview api={api} refresh={0} />);
+  const stats = within(await screen.findByRole("region", { name: "资源统计" }));
+  expect((await stats.findByRole("link", { name: /工作负载.*4 待部署/ })).textContent).toContain("4 待部署");
+  const attention = within(screen.getByRole("region", { name: "待处理" }));
+  expect(attention.getByRole("link", { name: /模板更新.*模板有更新/ })).toBeTruthy();
+  expect(attention.getByRole("link", { name: /模板和配置.*模板有更新.*配置待部署/ })).toBeTruthy();
+  expect(attention.getByRole("link", { name: /需要恢复.*需重新部署/ })).toBeTruthy();
+  expect(attention.getByRole("link", { name: /仅配置修改.*配置待部署/ })).toBeTruthy();
+  expect(attention.queryByRole("link", { name: /版本一致|未知版本/ })).toBeNull();
 });
 
 it("空实例给出接入与部署入口，不请求没有目标的监控", async () => {
