@@ -79,3 +79,19 @@ it("moves the accessible notification viewport into the open dialog and back wit
   await waitFor(() => expect(dialog.contains(region())).toBe(false));
   expect(within(region()).getByText("普通消息")).toBeTruthy();
 });
+
+function PersistentActions() {
+  const notify = useNotify();
+  return <button onClick={() => {
+    for (let i=1; i<=4; i++) notify({title: "失败", tone: "red", onceKey: "task:"+i+":terminal", href: "#/tasks/"+i});
+  }}>生成四条失败</button>;
+}
+it("exposes pending persistent failures with keyboard-accessible queue navigation", () => {
+  render(<NotificationProvider><PersistentActions /></NotificationProvider>);
+  click("生成四条失败");
+  expect(within(region()).getAllByRole("alert")).toHaveLength(3);
+  const next = within(region()).getByRole("button", {name: "查看队列中 1 条通知"});
+  fireEvent.click(next);
+  expect(within(region()).getAllByRole("link").some(link => link.getAttribute("href") === "#/tasks/4")).toBe(true);
+  expect(within(region()).getAllByRole("alert")).toHaveLength(3);
+});

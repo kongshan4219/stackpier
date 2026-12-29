@@ -364,7 +364,8 @@ dialog::backdrop { background: #0b14115e; backdrop-filter: blur(2px); }
   @keyframes enter { from { opacity: .5; transform: translateY(5px); } }
 }
 
-/* Operation feedback — overlay, not page layout. */
+/* Global operation feedback. See the design system's Toast component. */
+
 .sp-toast-stack{position:fixed;z-index:150;inset-block-start:72px;inset-inline-end:16px;width:min(360px,calc(100% - 32px));display:grid;gap:8px;pointer-events:none}
 .sp-toast{pointer-events:auto;display:grid;grid-template-columns:28px minmax(0,1fr) 28px;gap:10px;align-items:start;padding:13px 12px;background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:var(--radius,9px);box-shadow:0 4px 18px #111c1822;line-height:1.45}
 .sp-toast-icon{width:28px;height:28px;display:grid;place-items:center;border-radius:7px;background:var(--blue-soft);color:var(--blue)}
@@ -379,3 +380,16 @@ dialog::backdrop { background: #0b14115e; backdrop-filter: blur(2px); }
 .sp-toast-close:hover{background:var(--soft);color:var(--ink)}
 .sp-toast-close:focus-visible,.sp-toast-body a:focus-visible,.sp-toast-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media(max-width:600px){.sp-toast-stack{inset-block-start:calc(max(10px,env(safe-area-inset-top)) + 56px);inset-inline:10px;width:auto}.sp-toast{grid-template-columns:28px minmax(0,1fr) 44px;padding:10px;align-items:start}.sp-toast-close{width:44px;height:44px}.sp-toast-body a,.sp-toast-body .sp-toast-link{min-height:44px}}
+
+/* Native dialog layout rules must not add padding or clip the viewport. */
+dialog[open] > .sp-toast-stack { position: fixed; margin: 0; padding: 0; border: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.sp-toast-stack:empty { display: none; }
+
+.sp-toast-body p { white-space: pre-line; max-height: 24dvh; overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) { .sp-toast { animation: none; transition: none; } }
+
+/* Keep all three cards and the queue control reachable on short screens. */
+.sp-toast-stack { --toast-top: 72px; max-height: calc(100dvh - var(--toast-top) - max(12px, env(safe-area-inset-bottom))); overflow-y: auto; overscroll-behavior: contain; pointer-events: auto; align-content: start; padding: 3px; }
+.sp-toast-stack > * { flex-shrink: 0; }
+.sp-toast-queue { position: sticky; bottom: 0; min-height: 34px; border: 1px solid var(--control); border-radius: var(--control-radius); background: var(--surface); color: var(--accent-text); font-size: 13px; font-weight: 600; }
+@media(max-width:600px){.sp-toast-stack{--toast-top:calc(max(10px,env(safe-area-inset-top)) + 56px)}.sp-toast-queue{min-height:44px}}

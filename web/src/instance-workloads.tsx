@@ -1,4 +1,4 @@
-import { useNotify } from "./notifications";
+import { useNotify, useTaskTracking } from "./notifications";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
@@ -349,38 +349,19 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
   const [removeToken, setRemoveToken] = useState<string>();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
-  const [receipt, track] = useState<{ id: string; full: boolean }>();
-  const [task, show] = useState<Task>();
+  const { watch, track } = useTaskTracking(id);
+  const receipt = watch?.pending ? watch : undefined;
+  const task = watch?.task;
   const notify = useNotify();
   const disabled = busy || !!receipt || readOnly || w?.server_deleting;
   const live = w?.remote_touched && !w.uninstalled;
-
+  const refreshed = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!receipt) return;
-    const controller = new AbortController();
-    let timer: number;
-    async function poll(current: NonNullable<typeof receipt>) {
-      try {
-        const { data } = await api<Task>("/tasks/" + encodeURIComponent(current.id), { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        show(data);
-        if (data.status === "succeeded" || data.status === "failed") {
-          const name = data.action === "start" && w?.type === "systemd_timer" ? "启用计划"
-            : data.action === "stop" && w?.type === "systemd_timer" ? "停用计划" : actionLabels[data.action] ?? "任务";
-          notify({ title: name + (data.status === "succeeded" ? "成功" : "失败"),
-            tone: data.status === "succeeded" ? "green" : "red", detail: data.status === "succeeded" ? w?.name : [w?.name, data.error_message, data.error_details?.version, data.error_details?.service, data.error_details?.path].filter(Boolean).join(" · "),
-            href: "#/tasks/" + encodeURIComponent(data.id), onceKey: "task:" + data.id + ":terminal" });
-          track(undefined);
-          if (data.status === "succeeded" && current.full) window.location.hash = "/workloads";
-          else update(v => v + 1);
-        } else timer = window.setTimeout(() => void poll(current), 1200);
-      } catch (err) {
-        if (!controller.signal.aborted) { setError(err); track(undefined); }
-      }
+    if (watch && !watch.pending && refreshed.current !== watch.id) {
+      refreshed.current = watch.id;
+      update(v => v + 1);
     }
-    void poll(receipt);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [api, receipt, notify]);
+  }, [watch]);
 
   async function perform(fn: () => Promise<void>) {
     if (busy) return;
@@ -397,10 +378,8 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       const { data } = await api<{ task_id: string }>(path + "/actions/" + name, {
         method: "POST", ...(body && jsonBody(body)),
       });
-      open(""); review(undefined); show(undefined);
-      notify({ title: actionName(name) + "请求已受理", tone: "blue", detail: w?.name,
-        href: "#/tasks/" + encodeURIComponent(data.task_id), onceKey: "task:" + data.task_id + ":accepted" });
-      track({ id: data.task_id, full: body?.remove_mode === "full" });
+      open(""); review(undefined);
+      track(api, { id: data.task_id, workloadId: id, name: w?.name, actionName: actionName(name) ?? "任务", full: body?.remove_mode === "full" });
     });
   }
   const close = () => open("");
@@ -430,7 +409,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       </div>
       {w && <div className="workload-heading-actions">
         {live && <button ref={logsTrigger} className="button" disabled={busy} onClick={() => open("logs")}><Icon name="terminal" size={16} />查看日志</button>}
-        <button className="button" disabled={busy || readOnly || w.server_deleting} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
+        <button className="button" disabled={disabled} onClick={() => open("edit")}><Icon name="pencil" size={15} />编辑配置</button>
         <button ref={deployTrigger} className="button primary" disabled={disabled || w.initial_backup?.phase === "abandoned"} onClick={() => void perform(async () => {
           review((await api<Preview>(path + "/deploy-preview", { method: "POST" })).data); open("preview");
         })}><Icon name="upload-cloud" size={16} />{receipt ? "任务执行中" : busy ? "正在核对…" : "预览部署"}</button>
@@ -439,6 +418,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
       </div>}
     </header>
     <ErrorNotice error={error ?? query.error} />
+    {receipt && <p role="status" className="muted">任务执行中 · <a href={"#/tasks/" + encodeURIComponent(receipt.id)}>查看任务进度</a></p>}
     {query.loading && !w && <p role="status">正在读取工作负载…</p>}
     {w && <>
       {w.initial_backup && <RestoreStatus api={api} refresh={refresh + revision} selectedId={id} readOnly={disabled} />}
