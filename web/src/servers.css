@@ -384,3 +384,21 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Server identity stays lightweight; monitoring gets the main content area. */
+.servers-detail-heading { min-width: 0; }
+.servers-detail-heading > .servers-header { justify-content: space-between; gap: 0.75rem; }
+.servers-detail-heading .servers-heading h2 { font-size: 20px; }
+.servers-detail-heading .servers-header p { margin: 0.3rem 0 0; overflow-wrap: anywhere; }
+.servers-host-details { margin-top: 0.75rem; min-width: 0; border-top: 1px solid var(--border); }
+.servers-host-details > summary {
+  padding: 0.65rem 0;
+  cursor: pointer;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.servers-host-details > summary strong { margin-right: 0.75rem; font-weight: 650; }
+.servers-host-details > summary .muted { font-size: 0.8rem; }
+.servers-host-details > .servers-facts { padding: 0.5rem 0 0.75rem; }
+.servers-page > .server-removal:not(:empty) { margin: 0; }
+.servers-page > .server-removal:empty { display: none; }

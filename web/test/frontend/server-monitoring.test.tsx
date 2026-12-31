@@ -177,3 +177,17 @@ it("switches history duration and aggregation step and ignores the late response
     { to: now, hours: 168, step: "3600s" },
   ]);
 });
+
+it("keeps host information collapsed by default and exposes its details on demand", async () => {
+  const panel = await renderMonitoring(async () => sample, async () => []);
+  const host = screen.getByRole("region", { name: "服务器详情" });
+  const info = host.querySelector("details")!;
+  expect(info.open).toBe(false);
+  expect(host.textContent).toContain("root@edge.test:22");
+  expect(host.textContent).toContain("Linux · 4 核 · 4 KiB");
+  expect(info.querySelector("summary")?.textContent).toContain("主机信息");
+  fireEvent.click(info.querySelector("summary")!);
+  expect(info.open).toBe(true);
+  expect(within(host).getByText("SSH 主机指纹（SHA-256）")).toBeTruthy();
+  expect(panel.getByText("32.5%")).toBeTruthy();
+});

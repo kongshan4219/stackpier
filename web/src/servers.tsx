@@ -216,8 +216,8 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
   return (
     <>
       <a className="servers-back servers-link" href="#/servers"><Icon name="arrow-left" size={16} />返回服务器列表</a>
-      <section className="panel servers-panel" aria-label="服务器详情">
-        <header className="panel-header servers-header">
+      <section className="servers-detail-heading" aria-label="服务器详情">
+        <header className="servers-header">
           <div>
             <div className="servers-heading">
               <h2>{server?.name ?? "服务器详情"}</h2>
@@ -247,8 +247,15 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
         } />}
         <ErrorNotice error={trustError} />
         {message && <p className="servers-feedback muted" role="status">{message}</p>}
-        {server && <ServerFacts server={server} />}
-        {!readOnly && <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />}
+        {deleting && <p className="servers-feedback muted" role="status">正在处理服务器删除任务，详情见页面底部。</p>}
+        {server?.last_error && <p className="servers-last-error"><strong>最近连接错误</strong> {server.last_error}</p>}
+        {server && <details className="servers-host-details" open={trustError != null || !!message || undefined}>
+          <summary>
+            <strong>主机信息</strong>
+            <span className="muted">{[server.os_info, server.cpu_cores > 0 ? `${server.cpu_cores} 核` : "", server.memory_total_bytes > 0 ? formatSize(server.memory_total_bytes) : ""].filter(Boolean).join(" · ") || "待探测"}</span>
+          </summary>
+          <ServerFacts server={server} />
+        </details>}
       </section>
       {server && (
         <>
@@ -256,6 +263,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
           <ServerCertificateSyncSection api={api} serverId={server.id} refresh={refresh} />
         </>
       )}
+      {!readOnly && <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />}
       {editing && !readOnly && (
         <ServerForm api={api} server={editing} onClose={() => setEditing(null)} onSaved={(saved) => {
           detail.replace(saved);
@@ -277,7 +285,6 @@ function ServerFacts({ server }: { server: Server }) {
   const probed = Boolean(server.os_info || server.arch || server.cpu_cores || server.memory_total_bytes);
   return (
     <>
-      {server.last_error && <p className="servers-last-error"><strong>最近连接错误</strong> {server.last_error}</p>}
       <dl className="servers-facts">
         <div><dt>操作系统</dt><dd>{server.os_info || "—"}</dd></div>
         <div><dt>CPU 架构与核数</dt><dd>{[server.arch, server.cpu_cores > 0 ? `${server.cpu_cores} 核` : ""].filter(Boolean).join(" · ") || "—"}</dd></div>
