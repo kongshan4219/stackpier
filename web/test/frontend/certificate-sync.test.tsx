@@ -281,6 +281,7 @@ it("服务器详情只读展示已关联证书，任务详情支持无工作负�
   });
 
   const { unmount } = render(<ServersPage api={api} selectedId="srv-a" refresh={0} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "主机配置" }));
   await screen.findByText("已关联证书（只读）");
   await screen.findByText("泛域名证书");
   await screen.findByText("/opt/stackpier/cert/example.com");

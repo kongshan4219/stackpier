@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
-import { useMetricHistory, ranges, resources, percentLabel, type HistoryRange } from "./metrics";
+import { useMetricHistory, ranges, resources, percentLabel, diskMounts, diskMountKey, diskResource, loadLabel, loadResource, type HistoryRange } from "./metrics";
 import { MetricChart } from "./usage-chart";
 import { useQuery } from "./query";
 import { useResourceOperation } from "./resource-operation";
@@ -156,6 +156,11 @@ function serverStatus(server: Server) {
   return server.username !== "root" || server.status === "root_required" ? "root_required" : server.status === "online" || server.status === "offline" ? server.status : "unknown";
 }
 
+const detailTabs = [
+  { id: "overview", label: "概览" }, { id: "history", label: "监控历史" }, { id: "config", label: "主机配置" },
+] as const;
+type DetailTab = typeof detailTabs[number]["id"];
+
 function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string }) {
   const path = serverPath(id);
   const read = useCallback(async (signal: AbortSignal) => {
@@ -169,10 +174,16 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
   const [gone, setGone] = useState(false);
   const server = gone ? undefined : detail.data;
   const [editing, setEditing] = useState<Server | null>(null);
+  const [tab, setTab] = useState<DetailTab>("overview");
+  const tabId = useId();
   const [probing, setProbing] = useState(false);
   const [failure, setFailure] = useState<{ error: unknown; address: string }>();
   const notify = useNotify();
   const busy = probing || !!pending || deleting || server?.deletion?.status === "running";
+
+  useEffect(() => {
+    if (deleting || server?.deletion?.status === "running" || trustError != null || message) setTab("config");
+  }, [deleting, server?.deletion?.status, trustError, message]);
 
   async function probe() {
     if (!server || trust.get().pending) return;
@@ -216,14 +227,21 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
   return (
     <>
       <a className="servers-back servers-link" href="#/servers"><Icon name="arrow-left" size={16} />返回服务器列表</a>
-      <section className="panel servers-panel" aria-label="服务器详情">
-        <header className="panel-header servers-header">
+      <section className="servers-detail-page" aria-label="服务器详情">
+      <div className="servers-detail-heading">
+        <header className="servers-header">
           <div>
             <div className="servers-heading">
               <h2>{server?.name ?? "服务器详情"}</h2>
               {server && <Badge value={serverStatus(server)} />}
             </div>
-            {server && <p className="muted"><span className="mono">{server.username}@{hostAddress(server)}</span>{readOnly && " · 本地只读演示"}</p>}
+            {server && <p className="servers-identity-line muted">
+              <span className="mono">{server.username}@{hostAddress(server)}</span>
+              {server.os_info && <span>{server.os_info}</span>}
+              {server.cpu_cores > 0 && <span>{server.cpu_cores} 核</span>}
+              {server.memory_total_bytes > 0 && <span>{formatSize(server.memory_total_bytes)}</span>}
+              {readOnly && <span>本地只读演示</span>}
+            </p>}
           </div>
           {server && !readOnly && (
             <div className="servers-actions">
@@ -247,15 +265,43 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
         } />}
         <ErrorNotice error={trustError} />
         {message && <p className="servers-feedback muted" role="status">{message}</p>}
-        {server && <ServerFacts server={server} />}
-        {!readOnly && <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />}
-      </section>
-      {server && (
-        <>
-          <ServerMonitoring api={api} path={path} server={server} refresh={refresh} />
+        {(deleting || server?.deletion) && <p className="servers-feedback muted" role="status">
+          {server?.deletion ? deletionSummary(server.deletion) : "正在处理服务器删除任务。"} <button type="button" className="button ghost" onClick={() => setTab("config")}>查看删除进度</button>
+        </p>}
+        {server?.last_error && <p className="servers-last-error"><strong>最近连接错误</strong> {server.last_error}</p>}
+      </div>
+      {server && <nav className="servers-detail-tabs" role="tablist" aria-label="服务器详情标签">
+        {detailTabs.map(({ id: key, label }, index) => <button key={key} type="button" role="tab"
+          id={`${tabId}-tab-${key}`} aria-controls={`${tabId}-panel-${key}`} aria-selected={tab === key}
+          tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)} onKeyDown={event => {
+            const next = event.key === "ArrowRight" ? (index + 1) % detailTabs.length :
+              event.key === "ArrowLeft" ? (index + detailTabs.length - 1) % detailTabs.length :
+              event.key === "Home" ? 0 : event.key === "End" ? detailTabs.length - 1 : -1;
+            if (next < 0) return;
+            event.preventDefault();
+            setTab(detailTabs[next].id);
+            document.getElementById(`${tabId}-tab-${detailTabs[next].id}`)?.focus();
+          }}>{label}</button>)}
+      </nav>}
+      {server && <ServerMonitoring api={api} path={path} server={server} refresh={refresh} tab={tab} tabId={tabId} onHistory={() => setTab("history")} />}
+      <div className="servers-detail-pane" role={server ? "tabpanel" : undefined} id={`${tabId}-panel-config`}
+        aria-labelledby={server ? `${tabId}-tab-config` : undefined} hidden={!!server && tab !== "config"}>
+        {server && <>
+          <section className="panel servers-host-config" aria-label="基本信息与连接配置">
+            <header className="servers-header">
+              <h3>基本信息与连接配置</h3>
+              {!readOnly && <button type="button" className="button" disabled={busy} onClick={() => setEditing(server)}>编辑配置</button>}
+            </header>
+            <ServerFacts server={server} />
+          </section>
           <ServerCertificateSyncSection api={api} serverId={server.id} refresh={refresh} />
-        </>
-      )}
+        </>}
+        {!readOnly && <div className="servers-config-danger">
+          {server && <div><strong>彻底删除服务器</strong><p className="muted">预览受管资源与备份影响，确认后才能执行。</p></div>}
+          <DeletionPanel api={api} id={id} server={server} setDeleting={setDeleting} setGone={setGone} disabled={busy} reload={detail.reload} />
+        </div>}
+      </div>
+      </section>
       {editing && !readOnly && (
         <ServerForm api={api} server={editing} onClose={() => setEditing(null)} onSaved={(saved) => {
           detail.replace(saved);
@@ -277,7 +323,6 @@ function ServerFacts({ server }: { server: Server }) {
   const probed = Boolean(server.os_info || server.arch || server.cpu_cores || server.memory_total_bytes);
   return (
     <>
-      {server.last_error && <p className="servers-last-error"><strong>最近连接错误</strong> {server.last_error}</p>}
       <dl className="servers-facts">
         <div><dt>操作系统</dt><dd>{server.os_info || "—"}</dd></div>
         <div><dt>CPU 架构与核数</dt><dd>{[server.arch, server.cpu_cores > 0 ? `${server.cpu_cores} 核` : ""].filter(Boolean).join(" · ") || "—"}</dd></div>
@@ -503,98 +548,152 @@ function capacity(used: number, total: number) {
   return total > 0 ? `${formatSize(used)} / ${formatSize(total)}` : "暂无容量数据";
 }
 
-function ServerMonitoring({ api, path, server, refresh }: { api: Api; path: string; server: Server; refresh: number }) {
+function ServerMonitoring({ api, path, server, refresh, tab, tabId, onHistory }: {
+  api: Api; path: string; server: Server; refresh: number; tab: DetailTab; tabId: string; onHistory: () => void;
+}) {
   const read = useCallback(async (signal: AbortSignal) => (
     await api<Metric | null>(`${path}/metrics/latest`, { signal })
   ).data, [api, path]);
   const latest = useQuery(read, refresh);
   const [range, setRange] = useState(0);
   const [historyRevision, setHistoryRevision] = useState(0);
+  const [diskChoice, chooseDisk] = useState("");
   const sample = latest.data;
   const stale = sample && server.monitor_enabled &&
     (server.status === "offline" || Date.now() - Date.parse(sample.collected_at) > server.monitor_interval_sec * 3_000);
-
-  return (
-    <section className="panel servers-panel" aria-label="主机监控">
-      <header className="panel-header servers-header">
-        <div>
-          <h2>主机监控</h2>
-          {sample && <p className="muted">最近采集 {displayDate(sample.collected_at)}{stale && " · 样本已过期"}</p>}
-        </div>
-        <button type="button" className="button ghost" disabled={latest.loading} onClick={() => {
-          latest.reload();
-          setHistoryRevision((previous) => previous + 1);
-        }}><Icon name="refresh" size={15} />刷新监控</button>
-      </header>
-      {latest.error != null && <ErrorNotice error={latest.error} />}
-      {latest.loading && sample === undefined && <p className="muted" role="status">正在读取最近采样…</p>}
-      {sample === null && <Empty title="暂无监控样本" description={server.monitor_enabled ? "首次采集完成后会显示资源占用。" : "此服务器已停用监控采集。"} />}
-      {sample && (
-        <div className="servers-metric-grid">
-          {resources.map((resource) => {
-            const value = resource.read(sample);
-            return (
-              <div className="servers-metric" data-resource={resource.key} key={resource.key}>
-                <span><Icon name={resource.icon} size={16} />{resource.label}</span>
-                <strong>{percentLabel(value)}</strong>
-                <div className="metric-track" aria-hidden="true"><span style={{ width: `${value ?? 0}%` }} /></div>
-                <small className="muted">{resource.key === "cpu" ? "使用率" : resource.key === "memory" ?
-                  capacity(sample.mem_used_bytes, sample.mem_total_bytes) : capacity(sample.disk_used_bytes, sample.disk_total_bytes)}</small>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <div className="servers-history">
-        <header className="servers-header">
-          <h3>监控历史</h3>
-          <label className="field servers-history-range">
-            <span>时间范围</span>
-            <select value={range} onChange={(event) => setRange(Number(event.target.value))}>
-              {ranges.map(({ label }, index) => <option key={label} value={index}>{label}</option>)}
-            </select>
-          </label>
-        </header>
-        <MetricHistory key={range} api={api} path={path} range={ranges[range]} refresh={refresh} revision={historyRevision}
-          interval={server.monitor_interval_sec} />
-      </div>
-    </section>
-  );
-}
-
-function MetricHistory({ api, path, range, refresh, revision, interval }: {
-  api: Api;
-  path: string;
-  range: HistoryRange;
-  refresh: number;
-  revision: number;
-  interval: number;
-}) {
-  const history = useMetricHistory(api, path, range, `${refresh}:${revision}`);
-  const { data, loading, error, reload } = history;
+  const mounts = sample ? diskMounts(sample) : [];
 
   return (
     <>
-      {error != null && (
-        <div className="servers-feedback">
-          <ErrorNotice error={error} />
-          <button type="button" className="button ghost" onClick={reload}>重试历史查询</button>
-        </div>
-      )}
-      {loading && !data && <p className="muted" role="status">正在读取监控历史…</p>}
-      {data && (data.samples.length ? (
-        <>
-          <div className="servers-metric-grid">
-            {resources.map(resource => <MetricChart key={resource.key + data.to} data={data}
-              resource={resource} gap={Math.max(range.step, interval) * 2_500} />)}
-          </div>
-          <p className="servers-history-dates muted">
-            <span>{formatDate(new Date(Math.min(data.from, data.samples[0].time)).toISOString())}</span>
-            <span>每 {range.step / 60} 分钟汇总，时间为区间起点</span>
-            <span>{formatDate(new Date(data.to).toISOString())}</span>
-          </p>
-        </>
-      ) : <Empty title="此时间范围内暂无样本" />)}
+      <div className="servers-detail-pane" role="tabpanel" id={`${tabId}-panel-overview`}
+        aria-labelledby={`${tabId}-tab-overview`} hidden={tab !== "overview"}>
+        <section className="servers-detail-pane" aria-label="主机监控">
+          <header className="servers-header servers-monitor-toolbar">
+            <div>
+              <h3>实时资源</h3>
+              <p className="muted">{sample ? <>最近采集 {displayDate(sample.collected_at)}{stale && " · 样本已过期"}</> : "最近采集 —"}
+                {" · "}{server.monitor_enabled ? `每 ${server.monitor_interval_sec} 秒采集` : "监控采集已停用"}</p>
+            </div>
+            <div className="servers-actions">
+              <button type="button" className="button ghost" onClick={onHistory}>监控历史 <Icon name="arrow-right" size={14} /></button>
+              <button type="button" className="button" disabled={latest.loading} onClick={() => {
+                latest.reload();
+                setHistoryRevision(previous => previous + 1);
+              }}><Icon name="refresh" size={15} />刷新监控</button>
+            </div>
+          </header>
+          {latest.error != null && <ErrorNotice error={latest.error} />}
+          {latest.loading && sample === undefined && <p className="muted" role="status">正在读取最近采样…</p>}
+          {sample === null && <div className="panel servers-panel"><Empty title="暂无监控样本" description={server.monitor_enabled ? "首次采集完成后会显示资源占用。" : "此服务器已停用监控采集。"} /></div>}
+          {sample && <>
+            <div className="panel servers-metric-grid servers-health-grid">
+              {resources.slice(0, 2).map(resource => {
+                const value = resource.read(sample);
+                return <div className="servers-metric servers-health-stat" data-resource={resource.key} key={resource.key}>
+                  <span>{resource.label}使用率</span>
+                  <strong>{percentLabel(value)}</strong>
+                  <div className="metric-track" aria-hidden="true"><span style={{ width: `${value ?? 0}%` }} /></div>
+                  <small className="muted">{resource.key === "cpu" ? server.cpu_cores > 0 ? `${server.cpu_cores} 核 · 当前使用率` : "当前使用率" :
+                    capacity(sample.mem_used_bytes, sample.mem_total_bytes)}</small>
+                </div>;
+              })}
+              <div className="servers-health-stat servers-load-stat">
+                <span>平均负载（1 分钟）</span>
+                <strong>{loadLabel(loadResource.read(sample))}</strong>
+                <div className="servers-load-detail"><span>5 分钟 <b>{loadLabel(sample.load_5)}</b></span><span>15 分钟 <b>{loadLabel(sample.load_15)}</b></span></div>
+                <small className="muted">{server.cpu_cores > 0 ? `${server.cpu_cores} 核 · ` : ""}负载与 CPU 使用率分别统计</small>
+              </div>
+            </div>
+            <section className="panel servers-disk-panel" aria-label="磁盘分区">
+              <header className="panel-header">
+                <div><h3>磁盘分区</h3><p>{mounts.length ? `${mounts.length} 个挂载点 · 容量与使用情况` : "旧采样 · 仅根分区容量"}</p></div>
+                <button type="button" className="button ghost" onClick={onHistory}>查看磁盘历史 <Icon name="arrow-right" size={14} /></button>
+              </header>
+              <div className="table-scroll servers-disks-table" role="region" aria-label="磁盘容量" tabIndex={0}>
+                <table className="data-table">
+                  <thead><tr><th scope="col">挂载点 / 设备</th><th scope="col">总容量</th><th scope="col">已用</th><th scope="col">可用</th><th scope="col">使用率</th></tr></thead>
+                  <tbody>{mounts.length ? mounts.map(disk => {
+                    const value = diskResource(disk).read(sample);
+                    return <tr key={diskMountKey(disk)} aria-label={`${disk.mount_point} · ${disk.device}`}>
+                      <td><strong className="mono">{disk.mount_point}</strong><small className="mono">{disk.device} · {disk.fs_type}</small></td>
+                      <td>{formatSize(disk.total_bytes)}</td><td>{formatSize(disk.used_bytes)}</td><td>{formatSize(disk.avail_bytes)}</td>
+                      <td><DiskUsage value={value} /></td>
+                    </tr>;
+                  }) : <tr>
+                    <td><strong className="mono">/</strong><small>根分区（旧采样）</small></td>
+                    <td>{sample.disk_total_bytes > 0 ? formatSize(sample.disk_total_bytes) : "—"}</td>
+                    <td>{sample.disk_total_bytes > 0 ? formatSize(sample.disk_used_bytes) : "—"}</td>
+                    <td>—</td><td><DiskUsage value={resources[2].read(sample)} /></td>
+                  </tr>}</tbody>
+                </table>
+              </div>
+              {!mounts.length && sample.disk_total_bytes <= 0 ? <p className="servers-disk-note muted">暂无容量数据</p> :
+                <p className="servers-disk-note muted">可用空间按文件系统报告值显示</p>}
+            </section>
+          </>}
+        </section>
+      </div>
+      <div className="servers-detail-pane" role="tabpanel" id={`${tabId}-panel-history`}
+        aria-labelledby={`${tabId}-tab-history`} hidden={tab !== "history"}>
+        <MetricHistory key={range} api={api} path={path} range={ranges[range]} rangeIndex={range} setRange={setRange} refresh={refresh}
+          revision={historyRevision} interval={server.monitor_interval_sec} diskChoice={diskChoice} chooseDisk={chooseDisk} />
+      </div>
     </>
+  );
+}
+
+function DiskUsage({ value }: { value: number | null }) {
+  return <div className="servers-disk-usage" data-resource="disk">
+    <div className="metric-track" aria-hidden="true"><span style={{ width: `${value ?? 0}%` }} /></div>
+    <strong>{percentLabel(value)}</strong>
+  </div>;
+}
+
+function MetricHistory({ api, path, range, rangeIndex, setRange, refresh, revision, interval, diskChoice, chooseDisk }: {
+  api: Api; path: string; range: HistoryRange; rangeIndex: number; setRange: (range: number) => void;
+  refresh: number; revision: number; interval: number; diskChoice: string; chooseDisk: (key: string) => void;
+}) {
+  const { data, loading, error, reload } = useMetricHistory(api, path, range, `${refresh}:${revision}`);
+  const disks = new Map((data?.samples ?? []).flatMap(({ sample }) =>
+    diskMounts(sample).map(disk => [diskMountKey(disk), disk] as const)));
+  const options = [...disks.entries()].sort(([, a], [, b]) =>
+    Number(b.mount_point === "/") - Number(a.mount_point === "/") ||
+    a.mount_point.localeCompare(b.mount_point) || a.device.localeCompare(b.device));
+  const selected = disks.get(diskChoice) ?? [...disks.values()].sort((a, b) => b.total_bytes - a.total_bytes)[0];
+  const disk = selected ? diskResource(selected) : resources[2];
+  const gap = Math.max(range.step, interval) * 2_500;
+
+  return (
+    <section className="servers-detail-pane" aria-label="监控历史">
+      <header className="servers-header servers-monitor-toolbar">
+        <div><h3>监控历史</h3>
+          {data && <p className="muted">{displayDate(new Date(data.from).toISOString())} – {displayDate(new Date(data.to).toISOString())} · 每 {range.step / 60} 分钟汇总</p>}
+        </div>
+        <div className="servers-actions">
+          <select aria-label="时间范围" value={rangeIndex} onChange={event => setRange(Number(event.target.value))}>
+            {ranges.map(({ label }, index) => <option key={label} value={index}>{label}</option>)}
+          </select>
+          <button type="button" className="button" disabled={loading} onClick={reload}><Icon name="refresh" size={15} />刷新</button>
+        </div>
+      </header>
+      {error != null && <div className="servers-feedback"><ErrorNotice error={error} />
+        <button type="button" className="button ghost" onClick={reload}>重试历史查询</button></div>}
+      {loading && !data && <p className="muted" role="status">正在读取监控历史…</p>}
+      {data && (data.samples.length ? <>
+        <div className="servers-history-grid">
+          {[...resources.slice(0, 2), loadResource].map(resource => <div className="panel servers-history-card" key={resource.key}>
+            <MetricChart key={resource.key + data.to} data={data} resource={resource} gap={gap} showTimeAxis /></div>)}
+          <section className="panel servers-history-card servers-disk-chart" aria-label="磁盘分区历史">
+            <header className="servers-header"><h3>磁盘使用率</h3>
+              {selected && <select aria-label="选择磁盘分区" value={diskMountKey(selected)} onChange={event => chooseDisk(event.target.value)}>
+                {options.map(([key, item]) => <option key={key} value={key}>{item.mount_point} · {item.device} · {item.fs_type}</option>)}
+              </select>}
+            </header>
+            <MetricChart key={(selected ? diskMountKey(selected) : "legacy-root") + data.to} data={data} resource={disk} gap={gap} showTimeAxis />
+          </section>
+        </div>
+        <p className="servers-history-dates muted"><span>每 {range.step / 60} 分钟汇总，时间为区间起点</span><span>时间范围采用浏览器本地时间</span></p>
+      </> : <div className="panel servers-panel"><Empty title="此时间范围内暂无样本" /></div>)}
+    </section>
   );
 }

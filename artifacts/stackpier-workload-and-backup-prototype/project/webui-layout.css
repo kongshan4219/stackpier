@@ -1970,3 +1970,60 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 .workload-menu > a { display:flex;align-items:center;gap:8px;padding:8px 10px;width:100%;text-align:left;color:inherit;text-decoration:none;border-radius:6px; }
 .workload-menu > a:hover{background:var(--surface-hover)}
 .workload-menu > a.workload-remove{color:var(--red)}
+
+/* Server monitoring: detailed mounted storage, shared with current WebUI. */
+.servers-disk-section {
+  margin-top: 1rem;
+}
+
+.servers-disk-section h3 { margin-bottom: 0.625rem; }
+
+.servers-disk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem;
+}
+
+.servers-disk-grid > * {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.servers-disk-metric > span:first-child svg { flex: none; }
+.servers-disk-history-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.servers-disk-history-grid > .chart { overflow-wrap: normal; }
+.servers-disk-history-grid .chart-legend > span { min-width: 0; overflow-wrap: anywhere; }
+.servers-disk-history-grid .chart-legend > span::before { flex: none; }
+.servers-disk-history-grid .chart-legend strong,
+.servers-disk-history-grid .chart-rule span { white-space: nowrap; }
+
+@container (max-width: 64rem) {
+  .servers-disk-history-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 48rem) {
+  .servers-disk-history-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.servers-metric-grid-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (max-width: 48rem) { .servers-metric-grid-pair { grid-template-columns: 1fr; } }
+
+/* Server identity stays lightweight; monitoring gets the main content area. */
+.servers-detail-heading { min-width: 0; }
+.servers-detail-heading > .servers-header { justify-content: space-between; gap: 0.75rem; }
+.servers-detail-heading .servers-heading h2 { font-size: 20px; }
+.servers-detail-heading .servers-header p { margin: 0.3rem 0 0; overflow-wrap: anywhere; }
+.servers-host-details { margin-top: 0.75rem; min-width: 0; border-top: 1px solid var(--border); }
+.servers-host-details > summary {
+  padding: 0.65rem 0;
+  cursor: pointer;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.servers-host-details > summary strong { margin-right: 0.75rem; font-weight: 650; }
+.servers-host-details > summary .muted { font-size: 0.8rem; }
+.servers-host-details > .servers-facts { padding: 0.5rem 0 0.75rem; }
+.servers-page > .server-removal:not(:empty) { margin: 0; }
+.servers-page > .server-removal:empty { display: none; }

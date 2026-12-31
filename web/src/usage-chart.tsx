@@ -1,6 +1,6 @@
 import { useId, useState, type PointerEvent } from "react";
 import type { Api } from "./api";
-import { percentLabel, ranges, resources, useMetricHistory, type HistoryRange } from "./metrics";
+import { loadLabel, percentLabel, ranges, resources, useMetricHistory, type HistoryRange } from "./metrics";
 import type { Server } from "./types";
 import { Empty, ErrorNotice, formatDate, Icon } from "./ui";
 
@@ -42,7 +42,7 @@ function ChartQuery({ api, server, range, refresh }: { api: Api; server: Server;
   return <MetricChart key={data.to} data={data} gap={Math.max(range.step, server.monitor_interval_sec) * 2500} />;
 }
 
-export function MetricChart({ data, gap, resource }: { data: History; gap: number; resource?: typeof resources[number] }) {
+export function MetricChart({ data, gap, resource, showTimeAxis = false }: { data: History; gap: number; resource?: typeof resources[number]; showTimeAxis?: boolean }) {
   const id = useId();
   const series = resource ? [resource] : overviewSeries;
   const [cursor, setCursor] = useState<number>();
@@ -51,12 +51,18 @@ export function MetricChart({ data, gap, resource }: { data: History; gap: numbe
   const span = Math.max(1, to - from);
   const x = (time: number) => 100 * (time - from) / span;
   const last = samples.length - 1;
-  const index = cursor ?? last;
+  const index = Math.min(cursor ?? last, last);
   const current = samples[index];
   const date = formatDate(current.sample.collected_at);
   const values = resource ? samples.map(p => resource.read(p.sample)).filter(value => value !== null) : [];
-  const summary = values.length ? `最低 ${percentLabel(Math.min(...values))}，最高 ${percentLabel(Math.max(...values))}` : "暂无有效数据";
-  const ticks = resource ? [] : Array.from({ length: 7 }, (_, i) => formatDate(new Date(from + i * span / 6).toISOString()));
+  const label = (r: typeof resources[number], value: number | null) => r.unit === "load" ? loadLabel(value) : percentLabel(value);
+  const maxValue = resource?.unit === "load" ? Math.max(1, ...values) : 100;
+  // Load average is an absolute count, not a percentage; let the scale grow beyond 100.
+  const maxAxis = resource?.unit === "load" ? Math.ceil(maxValue / Math.pow(10, Math.floor(Math.log10(maxValue)))) * Math.pow(10, Math.floor(Math.log10(maxValue))) : 100;
+  const position = (value: number) => value * 100 / maxAxis;
+  const summary = values.length && resource ? `最低 ${label(resource, Math.min(...values))}，最高 ${label(resource, Math.max(...values))}` : "暂无有效数据";
+  const tickCount = showTimeAxis ? 5 : 7;
+  const ticks = resource && !showTimeAxis ? [] : Array.from({ length: tickCount }, (_, i) => formatDate(new Date(from + i * span / (tickCount - 1)).toISOString()));
 
   function pointAt(event: PointerEvent<HTMLDivElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -67,14 +73,14 @@ export function MetricChart({ data, gap, resource }: { data: History; gap: numbe
 
   return <div className={resource ? "chart mini-chart" : "chart"}>
     {resource && <p className="trend-summary" role={values.length ? "img" : undefined}
-      aria-label={values.length ? resource.label + "使用率趋势，" + summary : undefined}>{summary}</p>}
+      aria-label={values.length ? resource.label + (resource.unit === "load" ? "趋势，" : "使用率趋势，") + summary : undefined}>{summary}</p>}
     <div className="chart-legend">
-      {series.map(r => <span key={r.key} data-line={r.key}>{r.label}<strong>{percentLabel(r.read(current.sample))}</strong></span>)}
+      {series.map(r => <span key={r.key} data-line={r.key}>{r.label}<strong>{label(r, r.read(current.sample))}</strong></span>)}
       <time dateTime={current.sample.collected_at}>{date}</time>
     </div>
     {(!resource || values.length > 0) && <div className="chart-area" role="slider" tabIndex={0}
       aria-label={resource ? "查看 " + resource.label + " 历史采样" : "查看历史采样"} aria-valuemin={0} aria-valuemax={last}
-      aria-valuenow={index} aria-valuetext={[date, ...series.map(r => r.label + " " + percentLabel(r.read(current.sample)))].join("，")}
+      aria-valuenow={index} aria-valuetext={[date, ...series.map(r => r.label + " " + label(r, r.read(current.sample)))].join("，")}
       onKeyDown={event => {
         if (event.key === "ArrowLeft" || event.key === "ArrowDown") setCursor(Math.max(0, index - 1));
         else if (event.key === "ArrowRight" || event.key === "ArrowUp") setCursor(Math.min(last, index + 1));
@@ -86,7 +92,7 @@ export function MetricChart({ data, gap, resource }: { data: History; gap: numbe
       onBlur={() => setCursor(undefined)}
       onPointerDown={pointAt} onPointerMove={pointAt}
       onPointerLeave={event => { if (event.pointerType === "mouse") setCursor(undefined); }}>
-      {(resource ? [0, 50, 100] : [0, 25, 50, 75, 100]).map(value => <div className="chart-rule" key={value} style={{ bottom: value + "%" }}><span>{value}%</span></div>)}
+      {(resource && !showTimeAxis ? [0, 50, 100] : [0, 25, 50, 75, 100]).map(value => <div className="chart-rule" key={value} style={{ bottom: value + "%" }}><span>{resource?.unit === "load" ? loadLabel(value * maxAxis / 100) : value + "%"}</span></div>)}
       {series.map(resource => {
         // Keep gaps and single samples visible, including when a capacity is unknown.
         const parts: { time: number; value: number }[][] = [];
@@ -106,20 +112,20 @@ export function MetricChart({ data, gap, resource }: { data: History; gap: numbe
               <stop offset="1" stopColor="currentColor" stopOpacity=".02" />
             </linearGradient></defs>
             {parts.map((part, i) => {
-              const points = part.map(p => x(p.time) + "," + (100 - p.value)).join(" ");
+              const points = part.map(p => x(p.time) + "," + (100 - position(p.value))).join(" ");
               return <g key={i}>
                 <polygon fill={"url(#" + id + resource.key + ")"} points={x(part[0].time) + ",100 " + points + " " + x(part.at(-1)!.time) + ",100"} />
                 <polyline fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" points={points} />
               </g>;
             })}
           </svg>
-          {parts.filter(part => part.length === 1).map(([p], i) => <i key={i} style={{ left: x(p.time) + "%", bottom: p.value + "%" }} />)}
-          {value !== null && <i className="chart-point" style={{ left: x(current.time) + "%", bottom: value + "%" }} />}
+          {parts.filter(part => part.length === 1).map(([p], i) => <i key={i} style={{ left: x(p.time) + "%", bottom: position(p.value) + "%" }} />)}
+          {value !== null && <i className="chart-point" style={{ left: x(current.time) + "%", bottom: position(value) + "%" }} />}
         </div>;
       })}
       {cursor !== undefined && <div className="chart-cursor" style={{ left: x(current.time) + "%" }} />}
       <div className="chart-times">{ticks.map((tick, i) =>
-        <span key={i} style={{ left: i * 100 / 6 + "%" }}>{span > 2 * 86400000 ? tick.slice(0, 5) : tick.slice(-5)}</span>)}</div>
+        <span key={i} style={{ left: i * 100 / (tickCount - 1) + "%" }}>{span > 2 * 86400000 ? tick.slice(0, 5) : tick.slice(-5)}</span>)}</div>
     </div>}
   </div>;
 }

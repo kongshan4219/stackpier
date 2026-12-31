@@ -1,0 +1,71 @@
+
+/* Server detail: overview, history, configuration */
+.demo-host-page { gap: 16px; }
+.demo-host-page .servers-back { font-size: 13px; }
+.demo-host-page .servers-detail-heading .servers-header { align-items: center; }
+.demo-host-page .brief { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; color:var(--muted); margin-top:8px!important; font-size:13px; }
+.demo-host-page .brief span + span::before { content:'·'; margin-right:12px; color:var(--subtle); }
+.demo-host-page .backup-tabs { gap:4px 26px; }
+.demo-host-page .backup-tabs a { padding:7px 3px 10px; font-size:14px; }
+.demo-host-page .monitor-toolbar { display:flex; align-items:center; gap:10px; justify-content:space-between; flex-wrap:wrap; }
+.demo-host-page .monitor-toolbar h3 { margin:0; font-size:16px; }
+.demo-host-page .monitor-toolbar .muted { font-size:12px; margin-top:4px; }
+.demo-host-page .monitor-actions { display:flex; align-items:center; gap:8px; }
+.demo-host-page .health-card { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); }
+.demo-host-page .health-stat { padding:20px 22px; min-width:0; display:grid; gap:7px; }
+.demo-host-page .health-stat + .health-stat { border-left:1px solid var(--border); }
+.demo-host-page .health-label { font-weight:600; color:var(--muted); font-size:13px; }
+.demo-host-page .health-value { font-size:32px; font-weight:650; line-height:1.2; letter-spacing:-.04em; font-variant-numeric:tabular-nums; }
+.demo-host-page .health-sub { color:var(--muted); font-size:12px; }
+.demo-host-page .health-stat .metric-track { height:6px; margin:4px 0; }
+.demo-host-page .load-detail { display:flex; gap:12px; align-items:center; font-size:12px; color:var(--muted); flex-wrap:wrap; }
+.demo-host-page .load-detail b { color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums; }
+.demo-host-page .disk-panel .panel-header { padding:14px 18px; }
+.demo-host-page .disk-panel h3 {font-size:15px; margin:0;}
+.demo-host-page .disk-panel .data-table td { padding-block:12px; }
+.demo-host-page .disk-panel .data-table th { padding-block:9px; }
+.demo-host-page .disk-panel .disk-name { font-weight:650; color:var(--ink); }
+.demo-host-page .disk-panel small { display:block; margin-top:3px; font-size:11px; }
+.demo-host-page .disk-panel .usage-cell { min-width:132px; }
+.demo-host-page .disk-panel .usage-wrap { display:flex; align-items:center; gap:10px; }
+.demo-host-page .disk-panel .usage-wrap .metric-track { flex:1; height:6px; background:var(--soft); border-radius:6px; overflow:hidden; min-width:50px; }
+.demo-host-page .disk-panel .usage-wrap .metric-track span { display:block; height:100%; background:var(--accent); border-radius:6px; }
+.demo-host-page .disk-panel .usage-wrap strong { min-width:40px; font-size:12px; font-variant-numeric:tabular-nums; text-align:right; }
+.demo-host-page .disk-panel .disk-cell-link { color:var(--accent-text); font-size:12px; white-space:nowrap; }
+.demo-host-page .sample-line { font-size:12px; color:var(--muted); text-align:right; margin:0; }
+.demo-host-page .history-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.demo-host-page .history-card { padding:16px 18px 12px; min-width:0; }
+.demo-host-page .history-card__top { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+.demo-host-page .history-title { font-size:14px; font-weight:650; }
+.demo-host-page .history-value { font-size:24px; font-weight:650; line-height:1.4; margin-right:7px; }
+.demo-host-page .history-meta { font-size:12px; color:var(--muted); }
+.demo-host-page .history-plot { margin:12px 4px 5px 0; }
+.demo-host-page .history-plot svg { width:100%; height:145px; display:block; overflow:visible; }
+.demo-host-page .history-plot text { font-size:10px; fill:var(--muted); }
+.demo-host-page .history-plot .grid-line { stroke:var(--border); stroke-dasharray:3 3; }
+.demo-host-page .history-axis { display:flex; justify-content:space-between; margin:5px 0 0 35px; font-size:11px; color:var(--muted); }
+.demo-host-page .history-card select { max-width:160px; min-width:100px; }
+.demo-host-page .config-panel { padding:18px 20px; }
+.demo-host-page .config-panel .servers-facts { grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px 22px; }
+.demo-host-page .config-panel .servers-fingerprint { grid-column:1/-1; }
+.demo-host-page .config-section-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+.demo-host-page .config-section-head h3 { font-size:15px; margin:0; }
+.demo-host-page .config-danger { display:flex; align-items:center; justify-content:space-between; border-top:1px solid var(--border); gap:10px; padding-top:14px; flex-wrap:wrap; }
+.demo-host-page .config-danger strong { display:block; margin-bottom:4px; }
+.demo-host-page .config-danger p { color:var(--muted); font-size:12px; }
+@container (max-width: 39rem) { .demo-host-page .health-card,.demo-host-page .history-grid{grid-template-columns:1fr;} .demo-host-page .health-stat + .health-stat{border-left:0;border-top:1px solid var(--border);} .demo-host-page .config-panel .servers-facts{grid-template-columns:repeat(2,minmax(0,1fr));} .demo-host-page .disk-panel .data-table {min-width:720px;} }
+/* Fit the vital overview in a standard desktop viewport. */
+.demo-host-page {gap:14px;}
+.demo-host-page .health-stat {padding:15px 20px;gap:5px;}
+.demo-host-page .disk-panel .panel-header {padding:11px 18px;}
+.demo-host-page .disk-panel .data-table td {padding-block:8px;}
+.demo-host-page .disk-panel .data-table th {padding-block:8px;}
+.demo-host-page .disk-panel small {display:inline;margin:0 0 0 10px;}
+.demo-host-page .history-card {padding:13px 18px 10px;}
+.demo-host-page .history-plot {margin-top:8px;}
+.demo-host-page .history-plot svg {height:124px;}
+.demo-host-page .config-panel .servers-facts {gap:13px 22px;}
+
+.demo-host-page .backup-tabs button { border:0; background:none; border-bottom:2px solid transparent; color:var(--muted); padding:7px 3px 10px; font-weight:600; font-size:14px; }
+.demo-host-page .backup-tabs button[aria-selected="true"] { border-bottom-color:var(--accent); color:var(--accent-text); }
+.demo-host-page .backup-tabs button:focus-visible { outline-offset:-3px; }
