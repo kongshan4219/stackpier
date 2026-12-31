@@ -125,7 +125,7 @@
       "y": 0,
       "w": 1440,
       "h": 900,
-      "title": "服务器详情 · 监控",
+      "title": "服务器详情 · 概览",
       "page": "servers",
       "expand": "fill",
       "is_interactive": true
@@ -1239,6 +1239,26 @@
       "page": "templates",
       "expand": "fill",
       "is_interactive": true
+    },
+    "ServerMonitorHistory.dc.html": {
+      "x": 4620,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "服务器详情 · 监控历史",
+      "page": "servers",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "ServerHostConfig.dc.html": {
+      "x": 6160,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "服务器详情 · 主机配置",
+      "page": "servers",
+      "expand": "fill",
+      "is_interactive": true
     }
   },
   "order": [
@@ -1303,6 +1323,8 @@
     "Servers.dc.html",
     "ServerCreate.dc.html",
     "ServerDetail.dc.html",
+    "ServerMonitorHistory.dc.html",
+    "ServerHostConfig.dc.html",
     "ServerFiles.dc.html",
     "InstanceFiles.dc.html",
     "FileEdit.dc.html",

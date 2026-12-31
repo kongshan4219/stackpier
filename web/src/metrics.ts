@@ -20,11 +20,28 @@ function ratio(used: number, total: number) {
   return total > 0 ? percentage((used / total) * 100) : null;
 }
 
-export const resources = [
+export type MetricResource = {
+  key: string;
+  label: string;
+  icon: string;
+  read: (sample: Metric) => number | null;
+  unit?: "load";
+};
+
+export const resources: MetricResource[] = [
   { key: "cpu", label: "CPU", icon: "cpu", read: (sample: Metric) => percentage(sample.cpu_percent) },
   { key: "memory", label: "内存", icon: "memory", read: (sample: Metric) => ratio(sample.mem_used_bytes, sample.mem_total_bytes) },
   { key: "disk", label: "根分区磁盘", icon: "hard-drive", read: (sample: Metric) => ratio(sample.disk_used_bytes, sample.disk_total_bytes) },
 ];
+
+export function loadLabel(value: number | null) {
+  return value === null || !Number.isFinite(value) || value < 0 ? "—" : Number(value.toFixed(2)).toString();
+}
+
+export const loadResource: MetricResource = {
+  key: "load", icon: "activity", label: "平均负载（1 分钟）", unit: "load",
+  read: sample => Number.isFinite(sample.load_1) && sample.load_1 >= 0 ? sample.load_1 : null,
+};
 
 export type DiskMount = NonNullable<Metric["disks"]>[number];
 

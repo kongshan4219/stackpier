@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { ServersPage } from "../../src/servers";
-import type { Metric, Server } from "../../src/types";
+import type { Deletion, Metric, Server } from "../../src/types";
 import { deferred, mockApi } from "./component-api";
+import { render as renderWithNotifications } from "./render-notifications";
 
 const now = Date.parse("2026-01-12T12:00:00Z");
 const server: Server = {
@@ -28,6 +29,7 @@ async function renderMonitoring(latest: () => Promise<Metric | null>, history: (
       case "/servers/edge": return server;
       case "/servers/edge/metrics/latest": return latest();
       case "/servers/edge/metrics": return history(url, options);
+      case "/servers/edge/certificate-sync-targets": return [];
       default: throw new Error(`Unexpected request ${path}`);
     }
   });
@@ -35,6 +37,13 @@ async function renderMonitoring(latest: () => Promise<Metric | null>, history: (
   const panel = await screen.findByRole("region", { name: "主机监控" });
   expect(screen.queryByRole("region", { name: "Docker 卷清单" })).toBeNull();
   return within(panel);
+}
+
+function selectTab(name: string) {
+  fireEvent.click(screen.getByRole("tab", { name }));
+}
+function historyPanel() {
+  return within(screen.getByRole("region", { name: "监控历史" }));
 }
 
 it("shows independent loading and empty states, then refreshes both monitoring queries", async () => {
@@ -46,13 +55,19 @@ it("shows independent loading and empty states, then refreshes both monitoring q
   const refresh = panel.getByRole<HTMLButtonElement>("button", { name: "刷新监控" });
   expect(refresh.disabled).toBe(true);
   expect(panel.getByText("正在读取最近采样…")).toBeTruthy();
-  expect(panel.getByText("正在读取监控历史…")).toBeTruthy();
+  // History is loaded independently but is not presented in the overview.
+  expect(screen.queryByRole("region", { name: "监控历史" })).toBeNull();
+  selectTab("监控历史");
+  expect(historyPanel().getByText("正在读取监控历史…")).toBeTruthy();
+  selectTab("概览");
 
   await act(async () => firstLatest.resolve(null));
   expect(panel.getByText("暂无监控样本")).toBeTruthy();
-  expect(panel.getByText("正在读取监控历史…")).toBeTruthy();
+  selectTab("监控历史");
+  expect(historyPanel().getByText("正在读取监控历史…")).toBeTruthy();
   await act(async () => firstHistory.resolve([]));
-  expect(panel.getByText("此时间范围内暂无样本")).toBeTruthy();
+  expect(historyPanel().getByText("此时间范围内暂无样本")).toBeTruthy();
+  selectTab("概览");
   expect(refresh.disabled).toBe(false);
 
   fireEvent.click(refresh);
@@ -74,7 +89,9 @@ it("preserves the last sample when refreshing it fails and clears the error on r
   fireEvent.click(refresh);
   expect((await panel.findByRole("alert")).textContent).toContain("最近采样读取失败");
   expect(panel.getByText("32.5%")).toBeTruthy();
-  expect(panel.getByText("此时间范围内暂无样本")).toBeTruthy();
+  selectTab("监控历史");
+  expect(historyPanel().getByText("此时间范围内暂无样本")).toBeTruthy();
+  selectTab("概览");
   fireEvent.click(refresh);
   expect(await panel.findByText("48%")).toBeTruthy();
   expect(panel.queryByText("32.5%")).toBeNull();
@@ -90,23 +107,29 @@ it("keeps the latest sample visible when history fails and retries only the hist
     { ...sample, collected_at: "invalid", cpu_percent: 100 },
   ]);
   const panel = await renderMonitoring(latest, history);
-  expect((await panel.findByRole("alert")).textContent).toContain("历史查询暂不可用");
-  expect(panel.getByText("32.5%")).toBeTruthy();
+  expect(await panel.findByText("32.5%")).toBeTruthy();
   expect(panel.queryByText(/样本已过期/)).toBeNull();
+  selectTab("监控历史");
+  const historic = historyPanel();
+  expect((await historic.findByRole("alert")).textContent).toContain("历史查询暂不可用");
 
-  fireEvent.click(panel.getByRole("button", { name: "重试历史查询" }));
-  expect(await panel.findByRole("img", { name: "CPU使用率趋势，最低 32.5%，最高 61%" })).toBeTruthy();
-  expect(panel.getByText("暂无有效数据")).toBeTruthy();
-  expect(panel.queryByRole("alert")).toBeNull();
+  fireEvent.click(historic.getByRole("button", { name: "重试历史查询" }));
+  expect(await historic.findByRole("img", { name: "CPU使用率趋势，最低 32.5%，最高 61%" })).toBeTruthy();
+  expect(historic.getByText("暂无有效数据")).toBeTruthy();
+  expect(historic.queryByRole("alert")).toBeNull();
+  selectTab("概览");
+  expect(panel.getByText("32.5%")).toBeTruthy();
   expect(latest).toHaveBeenCalledTimes(1);
   expect(history).toHaveBeenCalledTimes(2);
 });
 
 it("可用键盘查看主机历史采样，区分零值和缺失值", async () => {
-  const panel = await renderMonitoring(async () => null, async () => [
+  await renderMonitoring(async () => null, async () => [
     { ...sample, cpu_percent: 0 },
     { ...sample, collected_at: new Date(now).toISOString(), mem_total_bytes: 0 },
   ]);
+  selectTab("监控历史");
+  const panel = historyPanel();
   const cpu = await panel.findByRole("slider", { name: "查看 CPU 历史采样" });
   fireEvent.keyDown(cpu, { key: "ArrowLeft" });
   expect(cpu.getAttribute("aria-valuetext")).toContain("CPU 0%");
@@ -133,38 +156,47 @@ it("renders real mounts and independent histories without inventing values", asy
     current,
   ]);
   const disks = within(await panel.findByRole("region", { name: "磁盘分区" }));
-  expect(disks.getAllByRole("group")).toHaveLength(5);
-  expect(within(disks.getByRole("group", { name: "/data · /dev/sdc1" })).getByText("75%")).toBeTruthy();
-  expect(within(disks.getByRole("group", { name: "/data-backup · /dev/sda1" })).getByText("可用 512 B")).toBeTruthy();
-  expect(disks.getByRole("group", { name: "/var · /dev/nvme0n1" })).toBeTruthy();
+  expect(disks.getAllByRole("row").length).toBe(6);
+  expect(within(disks.getByRole("row", { name: "/data · /dev/sdc1" })).getByText("75%")).toBeTruthy();
+  expect(within(disks.getByRole("row", { name: "/data-backup · /dev/sda1" })).getByText("512 B")).toBeTruthy();
+  expect(disks.getByRole("row", { name: "/var · /dev/nvme0n1" })).toBeTruthy();
   expect(disks.queryByText(/efivarfs/)).toBeNull();
-  const history = within(await panel.findByRole("region", { name: "磁盘分区历史" }));
+  selectTab("监控历史");
+  const history = within(await historyPanel().findByRole("region", { name: "磁盘分区历史" }));
+  const selector = history.getByRole<HTMLSelectElement>("combobox", { name: "选择磁盘分区" });
+  expect(selector.options).toHaveLength(6);
+  fireEvent.change(selector, { target: { value: JSON.stringify(["/dev/sdc1", "/data", "xfs"]) } });
   const dataHistory = history.getByRole("slider", { name: "查看 /data · /dev/sdc1 历史采样" });
   expect(dataHistory.getAttribute("aria-valuetext")).toContain("75%");
   fireEvent.keyDown(dataHistory, { key: "Home" });
   expect(dataHistory.getAttribute("aria-valuetext")).not.toContain("100%");
   expect(dataHistory.getAttribute("aria-valuetext")).toContain("—");
+  expect(history.queryByRole("slider", { name: "查看 /data · /dev/old 历史采样" })).toBeNull();
+  fireEvent.change(selector, { target: { value: JSON.stringify(["/dev/old", "/data", "ext4"]) } });
   expect(history.getByRole("slider", { name: "查看 /data · /dev/old 历史采样" })).toBeTruthy();
+  selectTab("概览"); selectTab("监控历史");
+  expect(selector.value).toBe(JSON.stringify(["/dev/old", "/data", "ext4"]));
 });
 
 it("switches history duration and aggregation step and ignores the late response for the old range", async () => {
   const previous = deferred<Metric[]>();
   const history = vi.fn<(url: URL, options: RequestInit) => Promise<Metric[]>>()
     .mockReturnValueOnce(previous.promise).mockResolvedValue([]);
-  const panel = await renderMonitoring(async () => null, history);
-  const range = panel.getByRole<HTMLSelectElement>("combobox", { name: "时间范围" });
+  await renderMonitoring(async () => null, history);
+  selectTab("监控历史");
+  const range = () => historyPanel().getByRole<HTMLSelectElement>("combobox", { name: "时间范围" });
   await waitFor(() => expect(history).toHaveBeenCalledTimes(1));
   const originalSignal = history.mock.calls[0][1].signal;
 
-  fireEvent.change(range, { target: { value: "1" } });
-  expect(await panel.findByText("此时间范围内暂无样本")).toBeTruthy();
+  fireEvent.change(range(), { target: { value: "1" } });
+  expect(await historyPanel().findByText("此时间范围内暂无样本")).toBeTruthy();
   expect(originalSignal?.aborted).toBe(true);
   await act(async () => previous.resolve([sample]));
-  expect(panel.getByText("此时间范围内暂无样本")).toBeTruthy();
-  expect(panel.queryByRole("img", { name: /使用率趋势/ })).toBeNull();
+  expect(historyPanel().getByText("此时间范围内暂无样本")).toBeTruthy();
+  expect(historyPanel().queryByRole("img", { name: /使用率趋势/ })).toBeNull();
 
-  fireEvent.change(range, { target: { value: "2" } });
-  expect(await panel.findByText("此时间范围内暂无样本")).toBeTruthy();
+  fireEvent.change(range(), { target: { value: "2" } });
+  expect(await historyPanel().findByText("此时间范围内暂无样本")).toBeTruthy();
   await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
   const ranges = history.mock.calls.map(([url]) => {
     const from = Date.parse(url.searchParams.get("from") ?? "");
@@ -178,16 +210,73 @@ it("switches history duration and aggregation step and ignores the late response
   ]);
 });
 
-it("keeps host information collapsed by default and exposes its details on demand", async () => {
+it("keeps host identity compact and switches tabs by keyboard without losing the current sample", async () => {
   const panel = await renderMonitoring(async () => sample, async () => []);
   const host = screen.getByRole("region", { name: "服务器详情" });
-  const info = host.querySelector("details")!;
-  expect(info.open).toBe(false);
   expect(host.textContent).toContain("root@edge.test:22");
-  expect(host.textContent).toContain("Linux · 4 核 · 4 KiB");
-  expect(info.querySelector("summary")?.textContent).toContain("主机信息");
-  fireEvent.click(info.querySelector("summary")!);
-  expect(info.open).toBe(true);
-  expect(within(host).getByText("SSH 主机指纹（SHA-256）")).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "概览" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("region", { name: "基本信息与连接配置" })).toBeNull();
+  expect(await panel.findByText("32.5%")).toBeTruthy();
+  const overview = screen.getByRole("tab", { name: "概览" });
+  fireEvent.keyDown(overview, { key: "End" });
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "主机配置" }));
+  expect(within(screen.getByRole("region", { name: "基本信息与连接配置" })).getByText("SSH 主机指纹（SHA-256）")).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("tab", { name: "主机配置" }), { key: "Home" });
   expect(panel.getByText("32.5%")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "彻底删除" })).toBeNull();
+});
+
+it("shows absolute load averages including values over 100 without percentage clamping", async () => {
+  await renderMonitoring(async () => ({ ...sample, load_1: 123.45, load_5: 80, load_15: 45 }), async () => [
+    { ...sample, load_1: 0 }, { ...sample, collected_at: new Date(now).toISOString(), load_1: 123.45 },
+  ]);
+  expect(await within(screen.getByRole("region", { name: "主机监控" })).findByText("123.45")).toBeTruthy();
+  selectTab("监控历史");
+  const load = await historyPanel().findByRole("slider", { name: "查看 平均负载（1 分钟） 历史采样" });
+  expect(load.getAttribute("aria-valuetext")).toContain("123.45");
+  expect(load.getAttribute("aria-valuetext")).not.toContain("123.45%");
+  fireEvent.keyDown(load, { key: "Home" });
+  expect(load.getAttribute("aria-valuetext")).toContain("平均负载（1 分钟） 0");
+});
+
+it("keeps the offline warning visible on every tab and labels disabled collection", async () => {
+  const api = mockApi(path => {
+    if (path === "/servers/edge") return { ...server, status: "offline", last_error: "SSH timeout", monitor_enabled: false };
+    if (path.endsWith("/metrics/latest")) return sample;
+    return [];
+  });
+  render(<ServersPage selectedId={server.id} api={api} refresh={0} readOnly />);
+  expect(await screen.findByText(/SSH timeout/)).toBeTruthy();
+  expect(await screen.findByText(/监控采集已停用/)).toBeTruthy();
+  selectTab("监控历史");
+  expect(screen.getByText(/SSH timeout/)).toBeTruthy();
+  selectTab("主机配置");
+  expect(screen.getByText(/SSH timeout/)).toBeTruthy();
+});
+
+it("does not interrupt an in-flight deletion query when changing tabs and exposes failed deletion progress", async () => {
+  const running: Deletion = { operation_id: "delete-tab", status: "running", phase: "uninstall", completed: 0, total: 1, items: [] };
+  const failed: Deletion = { ...running, status: "failed", reason: "stop_failed" };
+  const receipt = deferred<Deletion>();
+  const poll = vi.fn((_options: RequestInit) => receipt.promise);
+  let current = { ...server, deletion: running };
+  const api = mockApi((path, options) => {
+    if (path === "/servers/edge") return current;
+    if (path === "/server-deletions/delete-tab") return poll(options);
+    if (path.endsWith("/metrics/latest")) return sample;
+    return [];
+  });
+  renderWithNotifications(<ServersPage selectedId={server.id} api={api} refresh={0} />);
+  await waitFor(() => expect(poll).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("tab", { name: "主机配置" }).getAttribute("aria-selected")).toBe("true");
+  const signal = poll.mock.calls[0][0].signal;
+  selectTab("概览");
+  expect(signal?.aborted).toBe(false);
+  current = { ...server, deletion: failed };
+  await act(async () => receipt.resolve(failed));
+  expect(await screen.findByRole("button", { name: "查看删除进度" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看删除进度" }));
+  expect(await screen.findByText("停止失败")).toBeTruthy();
+  expect(poll).toHaveBeenCalledTimes(1);
+  sessionStorage.clear();
 });
