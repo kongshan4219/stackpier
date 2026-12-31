@@ -122,7 +122,7 @@ func scanDirectTemplateVersion(t *testing.T, templates *artifact.Projects, artif
 	return "", 0
 }
 
-func findVersionStatus(t *testing.T, view TemplateBackupConfigView, version int64) TemplateApprovalStatus {
+func findVersionStatus(t *testing.T, view TemplateBackupConfigView, version int64) TemplateVersionStatus {
 	t.Helper()
 	for _, st := range view.Versions {
 		if st.TemplateVersion == version {
@@ -130,7 +130,7 @@ func findVersionStatus(t *testing.T, view TemplateBackupConfigView, version int6
 		}
 	}
 	t.Fatalf("version %d not found in %+v", version, view.Versions)
-	return TemplateApprovalStatus{}
+	return TemplateVersionStatus{}
 }
 
 func TestTemplateBackupConfigSkipsSnapshotBodyReads(t *testing.T) {
@@ -162,14 +162,6 @@ func TestTemplateBackupConfigSkipsSnapshotBodyReads(t *testing.T) {
 	if _, err := lib.SaveTemplateBackupConfig(ctx, tmplID, TemplateBackupConfigInput{
 		Enabled: true, RunAs: "root", TimeoutSec: 300, MaxBytes: 1 << 20,
 	}); err != nil {
-		t.Fatal(err)
-	}
-	prev, err := lib.PreviewTemplateApproval(ctx, tmplID, latest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok, _ := prev["confirm_token"].(string)
-	if _, err := lib.ApproveTemplateVersion(ctx, tmplID, latest, tok); err != nil {
 		t.Fatal(err)
 	}
 
@@ -207,10 +199,10 @@ func TestTemplateBackupConfigSkipsSnapshotBodyReads(t *testing.T) {
 	if view.Versions[0].TemplateVersion != latest {
 		t.Fatalf("expected latest version %d first, got %d", latest, view.Versions[0].TemplateVersion)
 	}
-	if st := findVersionStatus(t, view, latest); st.Status != "approved" || !st.HasBackupScript || !st.HasRestoreScript {
+	if st := findVersionStatus(t, view, latest); st.Status != "available" || !st.HasBackupScript || !st.HasRestoreScript {
 		t.Fatalf("unexpected latest status: %+v", st)
 	}
-	if st := findVersionStatus(t, view, versions[0]); st.Status != "required" || !st.HasBackupScript || st.HasRestoreScript {
+	if st := findVersionStatus(t, view, versions[0]); st.Status != "available" || !st.HasBackupScript || st.HasRestoreScript {
 		t.Fatalf("unexpected historical status: %+v", st)
 	}
 }
@@ -246,13 +238,6 @@ func TestTemplateBackupConfigHandlesMissingDamagedAndMismatchedManifests(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev, err := lib.PreviewTemplateApproval(ctx, tmplID, v5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := lib.ApproveTemplateVersion(ctx, tmplID, v5, prev["confirm_token"].(string)); err != nil {
-		t.Fatal(err)
-	}
 
 	// Verify v1 (no backup.sh) -> unavailable/script_missing, v5 -> approved.
 	view, err := lib.TemplateBackupConfig(ctx, tmplID)
@@ -262,7 +247,7 @@ func TestTemplateBackupConfigHandlesMissingDamagedAndMismatchedManifests(t *test
 	if st := findVersionStatus(t, view, v1); st.Status != "unavailable" || !slices.Contains(st.Reasons, "script_missing") {
 		t.Fatalf("expected v1 script_missing, got %+v", st)
 	}
-	if st := findVersionStatus(t, view, v5); st.Status != "approved" {
+	if st := findVersionStatus(t, view, v5); st.Status != "available" {
 		t.Fatalf("expected v5 approved, got %+v", st)
 	}
 
@@ -308,11 +293,12 @@ func TestTemplateBackupConfigHandlesMissingDamagedAndMismatchedManifests(t *test
 	assertUnavailableReason(v4, "manifest_digest_mismatch")
 
 	// Latest version v5 must remain unaffected and approved.
-	if st := findVersionStatus(t, view, v5); st.Status != "approved" {
+	if st := findVersionStatus(t, view, v5); st.Status != "available" {
 		t.Fatalf("expected v5 to remain approved, got %+v", st)
 	}
 
-	// Security config change makes v5 stale with exact reasons.
+	// Security config change updates the digest, not eligibility.
+	oldDigest := findVersionStatus(t, view, v5).SecurityConfigDigest
 	if _, err := lib.SaveTemplateBackupConfig(ctx, tmplID, TemplateBackupConfigInput{
 		Revision: saved.Revision, Enabled: true, RunAs: "app", ContainerAccess: true,
 		EnvNames: []string{"APP_SECRET"}, TimeoutSec: 300, MaxBytes: 1 << 20,
@@ -324,14 +310,10 @@ func TestTemplateBackupConfigHandlesMissingDamagedAndMismatchedManifests(t *test
 		t.Fatal(err)
 	}
 	st5 := findVersionStatus(t, view, v5)
-	if st5.Status != "stale" {
-		t.Fatalf("expected v5 stale after security config change, got %+v", st5)
+	if st5.Status != "available" || st5.SecurityConfigDigest == oldDigest {
+		t.Fatalf("expected updated digest without approval: %+v", st5)
 	}
-	for _, r := range []string{"run_as", "container_access", "env_names"} {
-		if !slices.Contains(st5.Reasons, r) {
-			t.Fatalf("expected stale reason %q in %+v", r, st5.Reasons)
-		}
-	}
+
 }
 
 func TestSecurityPathsRejectTamperedSnapshotBodyFiles(t *testing.T) {
@@ -360,14 +342,6 @@ func TestSecurityPathsRejectTamperedSnapshotBodyFiles(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			prev, err := lib.PreviewTemplateApproval(ctx, tmplID, ver)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tok := prev["confirm_token"].(string)
-			if _, err := lib.ApproveTemplateVersion(ctx, tmplID, ver, tok); err != nil {
-				t.Fatal(err)
-			}
 
 			// Tamper the real snapshot body file on disk without changing version.json.
 			target := filepath.Join(artifactDir, tmplID, ".history", strconv.FormatInt(ver, 10), tc.tamperFile)
@@ -384,29 +358,15 @@ func TestSecurityPathsRejectTamperedSnapshotBodyFiles(t *testing.T) {
 				t.Fatalf("expected Chain to read snapshot body files")
 			}
 
-			// 2. CheckTemplateApproval (used by backup/restore/approval execution) MUST NOT return approved.
-			st, err := lib.CheckTemplateApproval(ctx, tmplID, ver)
+			// 2. CheckTemplateVersion (used by backup/restore/approval execution) MUST NOT return approved.
+			st, err := lib.CheckTemplateVersion(ctx, tmplID, ver)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if st.Status != "unavailable" || !slices.Contains(st.Reasons, "snapshot_missing") {
-				t.Fatalf("CheckTemplateApproval must reject tampered %s, got %+v", tc.tamperFile, st)
+				t.Fatalf("CheckTemplateVersion must reject tampered %s, got %+v", tc.tamperFile, st)
 			}
 
-			// 3. PreviewTemplateApproval MUST block approval.
-			tamperedPrev, err := lib.PreviewTemplateApproval(ctx, tmplID, ver)
-			if err != nil {
-				t.Fatal(err)
-			}
-			blockers, _ := tamperedPrev["blockers"].([]map[string]any)
-			if len(blockers) == 0 {
-				t.Fatalf("PreviewTemplateApproval must block tampered %s, got %+v", tc.tamperFile, tamperedPrev)
-			}
-
-			// 4. ApproveTemplateVersion MUST reject.
-			if _, err := lib.ApproveTemplateVersion(ctx, tmplID, ver, tok); err == nil {
-				t.Fatalf("ApproveTemplateVersion unexpectedly accepted tampered %s", tc.tamperFile)
-			}
 		})
 	}
 }

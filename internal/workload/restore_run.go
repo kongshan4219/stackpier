@@ -109,7 +109,7 @@ func (r *projectRun) restoreData(ctx context.Context, site driver.Site, v *resto
 		if err != nil {
 			return site, err
 		}
-		if _, err := r.o.workloads.restoreApproval(ctx, r.w.TemplateID, in.Target, &v.ApprovalDigest); err != nil {
+		if _, err := r.o.workloads.restoreScriptBinding(ctx, r.w.TemplateID, in.Target, &v.ApprovalDigest); err != nil {
 			return site, err
 		}
 		chain, err := r.o.workloads.templates.Chain(ctx, r.w.TemplateID, in.Target, in.Target)

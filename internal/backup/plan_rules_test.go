@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 )
@@ -76,7 +75,7 @@ func (r *testRunner) ReconcileBackup(_ context.Context, run Run) (string, error)
 	panic("no new execution")
 }
 
-func TestPlanApprovalScope(t *testing.T) {
+func TestPlanScopeIgnoresScriptVersionButRejectsSourceChange(t *testing.T) {
 	r := &testRunner{sources: map[string]Source{"w1": {WorkloadID: "w1", ServerID: "s", ApprovalDigest: "a"}, "w2": {WorkloadID: "w2", ServerID: "s2", ApprovalDigest: "b"}}}
 	c := &Controller{runner: r}
 	p := samplePlan()
@@ -87,7 +86,31 @@ func TestPlanApprovalScope(t *testing.T) {
 	c.inspect(t.Context(), &p, true)
 	r.sources["w1"] = Source{WorkloadID: "w1", ServerID: "s", ApprovalDigest: "a-changed"}
 	c.inspect(t.Context(), &p, false)
-	if !strings.Contains(p.Groups[0].Members[0].Reason, "approval") || p.Groups[1].Members[0].Reason != "" {
+	if p.Groups[0].Members[0].Reason != "" || p.Groups[1].Members[0].Reason != "" {
+		t.Fatal(p)
+	}
+}
+
+func TestLegacyPlanScopeMigratesWithoutReapproval(t *testing.T) {
+	r := &testRunner{sources: map[string]Source{"w1": {WorkloadID: "w1", ServerID: "s", TemplateID: "t", ApprovalDigest: "old"}, "w2": {WorkloadID: "w2", ServerID: "s2", ApprovalDigest: "b"}}}
+	c := &Controller{runner: r}
+	p := samplePlan()
+	p.Rules = []Rule{}
+	if err := p.normalize(nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.inspect(t.Context(), &p, true)
+	for _, m := range p.members() {
+		m.Approved = c.planScope(&p, m, true)
+	}
+	r.sources["w1"] = Source{WorkloadID: "w1", ServerID: "s", TemplateID: "t", ApprovalDigest: "new"}
+	c.inspect(t.Context(), &p, false)
+	if p.Groups[0].Members[0].Reason != "" {
+		t.Fatal(p)
+	}
+	r.sources["w1"] = Source{WorkloadID: "w1", ServerID: "other", TemplateID: "t", ApprovalDigest: "new"}
+	c.inspect(t.Context(), &p, false)
+	if p.Groups[0].Members[0].Reason != "plan_scope_changed" {
 		t.Fatal(p)
 	}
 }

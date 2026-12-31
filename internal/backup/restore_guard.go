@@ -37,7 +37,7 @@ func PauseRestoredPlans(ctx context.Context, db *sql.DB) error {
 	for _, p := range plans {
 		changed := p.Enabled
 		for _, m := range p.members() {
-			changed = changed || m.Approved != "" || m.Reason != "approval_required"
+			changed = changed || m.Approved != "" || m.Reason != "plan_scope_changed"
 		}
 		if !changed {
 			continue
@@ -46,7 +46,7 @@ func PauseRestoredPlans(ctx context.Context, db *sql.DB) error {
 		p.Revision++
 		for _, m := range p.members() {
 			m.Approved = ""
-			m.Reason = "approval_required"
+			m.Reason = "plan_scope_changed"
 			if _, err = tx.ExecContext(ctx, "UPDATE backup_members SET member_json=? WHERE plan_id=? AND member_id=?", jsonText(m), p.ID, m.ID); err != nil {
 				return err
 			}

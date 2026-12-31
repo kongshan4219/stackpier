@@ -16,3 +16,24 @@ func TestRootMigrationResumeOnly(t *testing.T) {
 		t.Fatal("changed target accepted")
 	}
 }
+
+func TestFreshRunRejectsChangedOperationalLimits(t *testing.T) {
+	p := publishedInputs{work: Workload{ServerID: "s", ProjectStatus: ProjectStatus{TemplateID: "t"}}, source: backup.Source{ApprovalDigest: "same", Version: 3, Revision: 2, TimeoutSec: 120, MaxBytes: 100, RequiresRunning: true}}
+	r := backup.Run{Source: backup.Source{ServerID: "s", TemplateID: "t", Version: 3, Revision: 2, ApprovalDigest: "same", TimeoutSec: 60, MaxBytes: 100, RequiresRunning: true}}
+	if frozenSource(p, r, false) || !frozenSource(p, r, true) {
+		t.Fatal("queued export must reject changed timeout; existing recovery remains valid")
+	}
+	r.Source.TimeoutSec = 120
+	if !frozenSource(p, r, false) {
+		t.Fatal("matching run rejected")
+	}
+	r.Source.MaxBytes = 99
+	if frozenSource(p, r, false) {
+		t.Fatal("changed size bound accepted")
+	}
+	r.Source.MaxBytes = 100
+	r.Source.RequiresRunning = false
+	if frozenSource(p, r, false) {
+		t.Fatal("changed runtime condition accepted")
+	}
+}

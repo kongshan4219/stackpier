@@ -26,21 +26,19 @@ type BackupLimits = {
   export_timeout_sec: number;
   fetch_concurrency: number;
 };
-type TemplateApprovalStatus = {
+type TemplateVersionStatus = {
   template_id: string;
   template_version: number;
   status: string;
   has_backup_script: boolean;
   has_restore_script: boolean;
   security_config_digest?: string;
-  approved_digest?: string;
-  approved_at?: string;
   reasons?: string[];
 };
 type TemplateBackupConfigView = {
   config: TemplateBackupConfig;
   limits: BackupLimits;
-  versions: TemplateApprovalStatus[];
+  versions: TemplateVersionStatus[];
 };
 type Options = {
   workload_id: string;
@@ -48,26 +46,23 @@ type Options = {
   deployed_revision?: number;
   supported: boolean;
   config?: TemplateBackupConfig;
-  approval?: TemplateApprovalStatus;
+  script_status?: TemplateVersionStatus;
   last_saved_at?: string;
   last_verified_at?: string;
   reason?: string;
   plans?: string[];
 };
 
-function ConfigSummary({ cfg, approval }: { cfg?: TemplateBackupConfig; approval?: TemplateApprovalStatus }) {
-  if (!cfg && !approval) return null;
+function ConfigSummary({ cfg, scriptStatus }: { cfg?: TemplateBackupConfig; scriptStatus?: TemplateVersionStatus }) {
+  if (!cfg && !scriptStatus) return null;
   return <div className="project-progress backup-stack">
-    {approval && <div className="resources-actions">
-      <Badge value={approval.status} label={describe(approval.status)} />
-      <span>{approval.has_backup_script ? "含 backup.sh" : "缺 backup.sh"}</span>
-      <span>{approval.has_restore_script ? "含 restore.sh" : "无 restore.sh（支持下载或安全解压）"}</span>
+    {scriptStatus && <div className="resources-actions">
+      <Badge value={scriptStatus.status} label={describe(scriptStatus.status)} />
+      <span>{scriptStatus.has_backup_script ? "含 backup.sh" : "缺 backup.sh"}</span>
+      <span>{scriptStatus.has_restore_script ? "含 restore.sh" : "无 restore.sh（支持下载或安全解压）"}</span>
     </div>}
-    {approval?.status === "stale" && !!approval.reasons?.length && <p className="project-warning">
-      需要重审：{approval.reasons.map(describe).join("、")}
-    </p>}
-    {approval?.status === "unavailable" && !!approval.reasons?.length && <p className="project-warning">
-      不可用原因：{approval.reasons.map(describe).join("、")}
+    {scriptStatus?.status === "unavailable" && !!scriptStatus.reasons?.length && <p className="project-warning">
+      不可用原因：{scriptStatus.reasons.map(describe).join("、")}
     </p>}
     {cfg && <>
       <p>执行用户 {cfg.run_as || "root"} · {cfg.container_access ? "允许访问容器" : "不访问容器"} · {cfg.requires_running ? "要求运行中" : "无需运行"}</p>
@@ -104,7 +99,6 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
   }, [view?.config.revision, view?.config.updated_at]);
 
   const currentVersion = view?.versions?.find(v => v.template_version === version);
-  const canApprove = !!view?.config.enabled && !!currentVersion?.has_backup_script && currentVersion.status !== "approved";
 
   async function saveConfig() {
     if (!view || saving || readOnly) return;
@@ -130,7 +124,7 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
     }
   }
 
-  return <Dialog sheet title="备份配置与审批" busy={saving} close={close}>
+  return <Dialog sheet title="备份配置" busy={saving} close={close}>
     <div className="dialog-body backup-stack">
       <p>当前查看版本 <strong>{version}</strong> · 模板根目录存在 <code>backup.sh</code> 即支持备份，可选 <code>restore.sh</code> 支持脚本恢复。</p>
       <ErrorNotice error={query.error?.cause ?? saveError} />
@@ -172,7 +166,7 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
           <label className="field">透传环境变量名（env_names，逗号分隔）
             <input className="mono" value={envText} disabled={readOnly || saving} onChange={e => setEnvText(e.target.value)} placeholder="APP_TOKEN, DB_PASS" />
           </label>
-          <small className="muted">禁止透传高危环境变量（STACKPIER_*、LD_*、DOCKER_*、COMPOSE_*、PYTHON*、PATH、HOME 等）。仅模板版本、run_as、container_access、env_names 变更触发重审；调整 timeout_sec、max_bytes、requires_running 不触发重审。</small>
+          <small className="muted">禁止透传高危环境变量（STACKPIER_*、LD_*、DOCKER_*、COMPOSE_*、PYTHON*、PATH、HOME 等）。启用配置且部署对应版本后可直接备份；执行前仍校验脚本内容和权限。</small>
           <div className="resources-actions">
             <button type="button" className="button primary" disabled={readOnly || saving} onClick={() => void saveConfig()}>
               {saving ? "保存中…" : "保存配置"}
@@ -181,25 +175,8 @@ export function TemplateBackupDialog({ api, refresh, selectedId, version, readOn
         </section>
 
         <section className="project-progress backup-stack">
-          <strong>版本 {version} 审批状态</strong>
-          {currentVersion ? <>
-            <ConfigSummary approval={currentVersion} />
-            {currentVersion.approved_at && <small className="muted">审批时间：{formatDate(currentVersion.approved_at)}</small>}
-            {canApprove && <BackupAction
-              api={api}
-              label={currentVersion.status === "stale" ? "重新审批此版本" : "审批此版本"}
-              confirm="确认审批"
-              primary
-              previewPath={base + "/versions/" + version + "/backup-approval/preview"}
-              path={base + "/versions/" + version + "/backup-approval"}
-              body={{}}
-              disabled={readOnly || query.pending || !!query.error}
-              done={query.reload}
-            >
-              <p>请核对模板根目录下的 <code>backup.sh</code>、可选的 <code>restore.sh</code>、执行用户及透传环境变量。</p>
-              <p className="project-warning">审批绑定 (template_id, template_version, 安全配置摘要)。审批后禁止手动回滚到不支持业务备份的版本。</p>
-            </BackupAction>}
-          </> : <p className="muted">未查到版本 {version} 的审批状态。</p>}
+          <strong>版本 {version} 脚本状态</strong>
+          {currentVersion ? <ConfigSummary scriptStatus={currentVersion} /> : <p className="muted">未查到版本 {version} 的脚本状态。</p>}
         </section>
       </>}
     </div>
@@ -215,8 +192,8 @@ export function BackupOptionsSummary({ api, id }: { api: Api; id: string }) {
     {data && <>
       <p>已部署版本 {data.deployed_version ?? "—"} · 发布修订 {data.deployed_revision ?? "—"}</p>
       {data.reason && !data.supported && <p className="project-warning">{describe(data.reason)}</p>}
-      <ConfigSummary cfg={data.config} approval={data.approval} />
-      {!data.supported && <p className="muted">请在项目模板的「备份配置与审批」中启用并审批对应版本。</p>}
+      <ConfigSummary cfg={data.config} scriptStatus={data.script_status} />
+      {!data.supported && <p className="muted">请在项目模板的「备份配置」中启用备份并部署对应版本。</p>}
     </>}
   </>;
 }
@@ -248,8 +225,8 @@ export function BackupDialog({ api, id, close, join }: { api: Api; id: string; c
         <p>已部署版本 {data.deployed_version ?? "—"} · 发布修订 {data.deployed_revision ?? "—"}</p>
         <p className="muted">最近保存 {formatDate(data.last_saved_at)} · 最近演练 {formatDate(data.last_verified_at)}</p>
         {!!data.plans?.length && <div className="resources-actions">{data.plans.map(pid => <a key={pid} href={backupRoute("plans", pid)}>计划 {pid}</a>)}</div>}
-        <ConfigSummary cfg={data.config} approval={data.approval} />
-        {!data.supported ? <p className="project-warning">{describe(data.reason)}。请前往项目模板配置并审批对应版本。</p> : <>
+        <ConfigSummary cfg={data.config} scriptStatus={data.script_status} />
+        {!data.supported ? <p className="project-warning">{describe(data.reason)}。请前往项目模板配置并部署对应版本。</p> : <>
           <BackupAction api={api} primary label="立即备份" confirm="确认备份" path={base + "/backups"}
             previewPath={base + "/backup-preview"} previewBody={{}} body={{}} done={r => { location.hash = backupRoute("batches", r.batch_id || r.id); }}>
             <p className="project-warning">{plainRisk}</p>

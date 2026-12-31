@@ -125,25 +125,25 @@ func TestRestoreV2DraftBindingValidation(t *testing.T) {
 			t.Fatalf("want %s, got %#v", want, err)
 		}
 	}
-	checkReason("approval_required")
+	checkReason("config_disabled")
 	cfg, err := env.lib.SaveTemplateBackupConfig(ctx, tplID, backup.TemplateBackupConfigInput{Enabled: true, RunAs: "root"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev, err := env.lib.PreviewTemplateApproval(ctx, tplID, ver)
+	first, err := svc.planDraftBinding(ctx, w, chain, true)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.lib.ApproveTemplateVersion(ctx, tplID, ver, prev["confirm_token"].(string)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.planDraftBinding(ctx, w, chain, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.lib.SaveTemplateBackupConfig(ctx, tplID, backup.TemplateBackupConfigInput{Revision: cfg.Revision, Enabled: true, RunAs: "nobody"}); err != nil {
 		t.Fatal(err)
 	}
-	checkReason("approval_stale")
+	updated, err := svc.planDraftBinding(ctx, w, chain, true)
+	if err != nil || first.approvalDigest == updated.approvalDigest {
+		t.Fatalf("changed config should be usable with new binding: %+v %v", updated, err)
+	}
+	if _, err := svc.restoreScriptBinding(ctx, tplID, ver, &first.approvalDigest); err == nil {
+		t.Fatal("old restore binding must not be reused")
+	}
 
 	// Extract mode conflicting with template top-level path must fail.
 	w.InitialBackup = &InitialBackup{BackupID: saved.ID, Target: ver, RestoreMode: "extract", ExtractSubdir: "app/sub"}
@@ -180,15 +180,11 @@ func TestRestoreV2FourStepStopsBeforePublishOnFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	prev, err := env.lib.PreviewTemplateApproval(ctx, tplID, ver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appRec, err := env.lib.ApproveTemplateVersion(ctx, tplID, ver, prev["confirm_token"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
 
+	appRec, err := env.lib.CheckTemplateVersion(ctx, tplID, ver)
+	if err != nil || appRec.Status != "available" {
+		t.Fatalf("script not available: %+v %v", appRec, err)
+	}
 	archiveData, archiveSHA := makeBackupRunArchive(t, map[string]string{"data.txt": "payload"})
 	saved, err := env.lib.SaveFromArchive(ctx, backup.Record{
 		AttemptID: uuid.NewString(), BatchID: uuid.NewString(),

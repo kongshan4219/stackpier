@@ -85,7 +85,7 @@ function FrozenLegacyBanner({ api, status, readOnly, onSwitched }: {
       </button>
     </div>
     <p className="project-warning">
-      旧版 M7 备份已进入只读冻结态（检测时间 {formatDate(status.legacy_detected_at)}）：已停用全部旧计划并禁止新备份、配置与审批操作，仍可查询和下载导出旧记录。磁盘上的旧归档不会被自动删除。
+      旧版 M7 备份已进入只读冻结态（检测时间 {formatDate(status.legacy_detected_at)}）：已停用全部旧计划并禁止新备份、配置操作，仍可查询和下载导出旧记录。磁盘上的旧归档不会被自动删除。
     </p>
     {!!summary.length && <p className="muted">旧版元数据摘要：{summary.map(([k, n]) => `${k}: ${n}`).join(" · ")}</p>}
     {open && <Dialog sheet title="切换到新版备份模型" busy={busy} close={() => setOpen(false)}>

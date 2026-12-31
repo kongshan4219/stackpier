@@ -387,13 +387,7 @@ func setupBackupRunEnv(t *testing.T, approve bool) *backupRunEnv {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		prev, err := lib.PreviewTemplateApproval(ctx, tplID, ver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := lib.ApproveTemplateVersion(ctx, tplID, ver, prev["confirm_token"].(string)); err != nil {
-			t.Fatal(err)
-		}
+
 	}
 
 	srvID := uuid.NewString()

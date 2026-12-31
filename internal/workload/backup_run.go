@@ -45,6 +45,11 @@ func (o *Operations) ReconcileBackup(ctx context.Context, run backup.Run) (strin
 
 func frozenSource(p publishedInputs, r backup.Run, resume bool) bool {
 	s := r.Source
+	// Operational tuning applies to the next run, not a queued export.
+	// Existing reconciliation remains compatible: it never reruns backup.sh.
+	if !resume && (p.source.TimeoutSec != s.TimeoutSec || p.source.MaxBytes != s.MaxBytes || p.source.RequiresRunning != s.RequiresRunning) {
+		return false
+	}
 	return (p.source.ApprovalDigest == s.ApprovalDigest || resume && p.legacyApprovalDigest != "" && p.legacyApprovalDigest == s.ApprovalDigest) &&
 		p.source.Version == s.Version &&
 		p.source.Revision == s.Revision &&

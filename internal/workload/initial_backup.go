@@ -99,19 +99,23 @@ func (s *Service) backupCheck(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *Service) restoreApproval(ctx context.Context, templateID string, version int64, boundDigest *string) (string, error) {
-	st, err := s.backupLibrary.CheckTemplateApproval(ctx, templateID, version)
+func (s *Service) restoreScriptBinding(ctx context.Context, templateID string, version int64, boundDigest *string) (string, error) {
+	st, err := s.backupLibrary.CheckTemplateVersion(ctx, templateID, version)
 	if err != nil {
 		return "", err
 	}
 	if !st.HasRestoreScript {
 		return "", incompatible("restore_script_missing")
 	}
-	if st.Status == "stale" || (st.Status == "approved" && boundDigest != nil && st.SecurityConfigDigest != *boundDigest) {
-		return "", projectConflict("approval_stale")
+	if st.Status != "available" {
+		reason := "source_unverified"
+		if len(st.Reasons) > 0 {
+			reason = st.Reasons[0]
+		}
+		return "", projectConflict(reason)
 	}
-	if st.Status != "approved" {
-		return "", projectConflict("approval_required")
+	if boundDigest != nil && st.SecurityConfigDigest != *boundDigest {
+		return "", projectConflict("preview_stale")
 	}
 	return st.SecurityConfigDigest, nil
 }
@@ -160,7 +164,7 @@ func (s *Service) planDraftBinding(ctx context.Context, w Workload, chain []arti
 		b.extractSubdir = in.ExtractSubdir
 		return b, nil
 	}
-	b.approvalDigest, err = s.restoreApproval(ctx, w.TemplateID, in.Target, nil)
+	b.approvalDigest, err = s.restoreScriptBinding(ctx, w.TemplateID, in.Target, nil)
 	return b, err
 }
 
@@ -249,7 +253,7 @@ func (s *Service) restorePreview(ctx context.Context, w Workload, p *syncPlan, s
 		return err
 	}
 	if v.RestoreMode == "script" {
-		_, err = s.restoreApproval(ctx, w.TemplateID, in.Target, &v.ApprovalDigest)
+		_, err = s.restoreScriptBinding(ctx, w.TemplateID, in.Target, &v.ApprovalDigest)
 		return err
 	}
 	if v.RestoreMode == "extract" {
@@ -271,7 +275,7 @@ type restoreCandidate struct {
 	TargetVersion         int64  `json:"target_version"`
 	SupportsScriptRestore bool   `json:"supports_script_restore"`
 	SupportsExtract       bool   `json:"supports_extract_restore"`
-	ApprovalStatus        string `json:"approval_status"`
+	ScriptStatus          string `json:"script_status"`
 }
 
 func (o *Operations) RestoreOptions(ctx context.Context, id string) (map[string]any, error) {
@@ -303,7 +307,7 @@ func (o *Operations) RestoreOptions(ctx context.Context, id string) (map[string]
 		if v.State != "complete" {
 			break
 		}
-		st, err := o.library.CheckTemplateApproval(ctx, record.TemplateID, v.Number)
+		st, err := o.library.CheckTemplateVersion(ctx, record.TemplateID, v.Number)
 		if err != nil {
 			continue
 		}
@@ -312,12 +316,16 @@ func (o *Operations) RestoreOptions(ctx context.Context, id string) (map[string]
 			options["recommended_version"] = v.Number
 			options["recommendation"] = "original_version"
 		}
+		scriptStatus := st.Status
+		if scriptStatus == "available" && !st.HasRestoreScript {
+			scriptStatus = "unavailable"
+		}
 		candidates = append(candidates, restoreCandidate{
 			TemplateID:            record.TemplateID,
 			TargetVersion:         v.Number,
-			SupportsScriptRestore: st.HasRestoreScript && st.Status == "approved",
+			SupportsScriptRestore: st.HasRestoreScript && st.Status == "available",
 			SupportsExtract:       true,
-			ApprovalStatus:        st.Status,
+			ScriptStatus:          scriptStatus,
 		})
 	}
 	options["candidates"] = candidates

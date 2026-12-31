@@ -67,13 +67,13 @@ func (c *Controller) previewPlan(ctx context.Context, p *Plan, action string) (m
 	sizes := map[string]int64{}
 	dests := map[string]int64{"": 0}
 	for _, m := range p.members() {
-		// A plan confirmation cannot substitute for template approval.
+		// Execution eligibility is checked independently of plan confirmation.
 		if m.Reason != "" {
 			blockers = append(blockers, map[string]any{"member_id": m.ID, "reason": m.Reason})
 			continue
 		}
-		if previous[m.ID] != m.Approved {
-			warnings = append(warnings, map[string]any{"member_id": m.ID, "reason": "approval_required"})
+		if p.ID != "" && previous[m.ID] != "" && previous[m.ID] != m.Approved {
+			warnings = append(warnings, map[string]any{"member_id": m.ID, "reason": "plan_scope_changed"})
 		}
 		size := m.Source.MaxBytes
 		if size <= 0 {
@@ -208,9 +208,6 @@ func (c *Controller) Single(ctx context.Context, id string, preview bool, a Acti
 	view, err := c.previewPlan(ctx, &p, "single")
 	if err != nil || preview {
 		return view, err
-	}
-	if reason := p.Groups[0].Members[0].Reason; reason == "approval_required" || reason == "approval_stale" {
-		return nil, planConflict(reason)
 	}
 	if err = confirmView("single", view, a.Token); err != nil {
 		return nil, err

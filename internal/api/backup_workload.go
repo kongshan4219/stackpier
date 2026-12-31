@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/systemd"
@@ -70,45 +69,6 @@ func RegisterBackupWorkloadRoutes(mux *http.ServeMux, r *systemd.Runtime, l *bac
 				return
 			}
 			WriteData(w, 200, cfg)
-		})
-		mux.HandleFunc("POST "+template+"/versions/{version}/backup-approval/preview", func(w http.ResponseWriter, req *http.Request) {
-			v, err := strconv.ParseInt(req.PathValue("version"), 10, 64)
-			if err != nil || v < 1 {
-				WriteError(w, invalidParameter("version"))
-				return
-			}
-			if req.ContentLength != 0 {
-				if err := DecodeJSON(w, req, &struct{}{}); err != nil {
-					WriteError(w, err)
-					return
-				}
-			}
-			p, err := l.PreviewTemplateApproval(req.Context(), req.PathValue("template_id"), v)
-			if err != nil {
-				WriteError(w, err)
-				return
-			}
-			WriteData(w, 200, p)
-		})
-		mux.HandleFunc("POST "+template+"/versions/{version}/backup-approval", func(w http.ResponseWriter, req *http.Request) {
-			v, err := strconv.ParseInt(req.PathValue("version"), 10, 64)
-			if err != nil || v < 1 {
-				WriteError(w, invalidParameter("version"))
-				return
-			}
-			var in struct {
-				ConfirmToken string `json:"confirm_token"`
-			}
-			if err := DecodeJSON(w, req, &in); err != nil {
-				WriteError(w, err)
-				return
-			}
-			rec, err := l.ApproveTemplateVersion(req.Context(), req.PathValue("template_id"), v, in.ConfirmToken)
-			if err != nil {
-				WriteError(w, err)
-				return
-			}
-			WriteData(w, 200, rec)
 		})
 	}
 	mux.HandleFunc("GET "+instance+"/restore", func(w http.ResponseWriter, req *http.Request) {

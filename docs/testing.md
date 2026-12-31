@@ -97,7 +97,7 @@ unshare --mount --propagation private -- env STACKPIER_TEST_PRIVATE_MOUNTS=1 STA
 
 **无 Python Debian root SSH 验收**：在隔离 Linux 目标机以 root SSH 执行以下完整业务矩阵；非 root（包括具备免密 sudo）仅做拒绝测试，不再做双身份完整业务矩阵。另验证旧连接原地迁移与独立业务用户：
 - **M6 极简 Compose**：纯 Go 同步与直接调用 `docker compose -p stackpier-<slug>`（`up -d --build`、停止态 `up --no-start`、`start`/`stop`/`restart`、`ps -a --format json`、`logs --tail`、`keep_data` 与 `full` 都保卷卸载，后者安全删除实例目录）、路径越界拦截、`docker_unavailable` / `permission_denied` 报错。
-- **M7 备份与恢复**：多实例编排备份（含 Compose `requires_running=true`）、三步导出/取回/入库后清理、断线续取不重跑、`systemd-run` 超时整树强杀、安全拦截、审批绑定与重审、四步顺序恢复（含 `restore.sh` 及无 `restore.sh` 指定空相对子目录安全解压）及旧 M7 只读冻结态显式切换。
+- **M7 备份与恢复**：多实例编排备份（含 Compose `requires_running=true`）、三步导出/取回/入库后清理、断线续取不重跑、`systemd-run` 超时整树强杀、安全拦截、执行绑定与模板更新无需人工审批、四步顺序恢复（含 `restore.sh` 及无 `restore.sh` 指定空相对子目录安全解压）及旧 M7 只读冻结态显式切换。
 
 用独立的打包版程序按下列步骤复验控制台与本轮隔离环境（浏览器夹具见[备份管理回环检查](../web/test/README.md#备份管理回环检查)）。完整判据见[验收规范 §4.6](acceptance/acceptance-spec.md#46-m7-备份管理)。
 

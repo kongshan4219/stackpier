@@ -20,7 +20,7 @@ type Candidate = {
   target_version: number;
   supports_script_restore: boolean;
   supports_extract_restore: boolean;
-  approval_status: string;
+  script_status: string;
 };
 type Options = {
   version: number;
@@ -99,7 +99,7 @@ function RestoreChooser({ api, id, template, kind, sourceWorkloadId, previous, c
             <option value="">选择版本</option>
             {candidates.map((c, i) => <option key={c.target_version} value={i}>
               {c.target_version}{options.recommended_version === c.target_version ? "（原版，推荐）" : ""}
-              {c.supports_script_restore ? " · 支持 restore.sh" : " · 无已审批 restore.sh（仅安全解压/下载）"}
+              {c.supports_script_restore ? " · 支持 restore.sh" : " · 无可用 restore.sh（仅安全解压/下载）"}
             </option>)}
           </select></label>
           {selected && <>
@@ -116,7 +116,7 @@ function RestoreChooser({ api, id, template, kind, sourceWorkloadId, previous, c
               </label>
             </div>
             {!scriptAllowed && <p className="project-warning">
-              该版本无已审批的 restore.sh（当前审批状态：{describe(selected.approval_status)}）。可先前往模板页审批，或改用安全解压到新子目录，或回到记录详情下载归档手工恢复。
+              该版本的 restore.sh 不可用（当前状态：{describe(selected.script_status)}）。可调整模板备份配置或改用安全解压到新子目录，也可回到记录详情下载归档手工恢复。
             </p>}
             {effectiveMode === "extract" && <>
               <label className="field">目标相对子目录（extract_subdir）

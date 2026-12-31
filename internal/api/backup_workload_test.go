@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +36,7 @@ func writeV2Scripts(t *testing.T, dir string, withRestore bool) {
 	}
 }
 
-func (b *binaryAPI) enableAndApproveTemplate(t *testing.T, templateID string, version int64, runAs string, containerAccess bool, envNames []string) map[string]any {
+func (b *binaryAPI) enableTemplateBackup(t *testing.T, templateID string, version int64, runAs string, containerAccess bool, envNames []string) map[string]any {
 	t.Helper()
 	base := "project-templates/" + templateID
 	cur := b.call("GET", base+"/backup-config", "", 200)
@@ -56,12 +55,7 @@ func (b *binaryAPI) enableAndApproveTemplate(t *testing.T, templateID string, ve
 		"timeout_sec":      300,
 		"max_bytes":        10 << 20,
 	})
-	b.call("PUT", base+"/backup-config", string(putBody), 200)
-	preview := b.call("POST", fmt.Sprintf("%s/versions/%d/backup-approval/preview", base, version), "{}", 200)
-	if preview["confirm_token"] == nil {
-		t.Fatalf("expected confirm_token in approval preview: %v", preview)
-	}
-	return b.call("POST", fmt.Sprintf("%s/versions/%d/backup-approval", base, version), fmt.Sprintf(`{"confirm_token":"%v"}`, preview["confirm_token"]), 200)
+	return b.call("PUT", base+"/backup-config", string(putBody), 200)
 }
 
 func TestBackupUnknownClaimBlocksWorkloadActions(t *testing.T) {
@@ -95,7 +89,7 @@ func TestRestoreDraftUsesHistoricalSnapshotAndPinsChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.add("one", "v3")
-	b.enableAndApproveTemplate(t, template, v, "root", false, nil)
+	b.enableTemplateBackup(t, template, v, "root", false, nil)
 	sum := sha256.Sum256([]byte("payload"))
 	saved, err := lib.Save(t.Context(), backup.Record{
 		AttemptID: uuid.NewString(), BatchID: uuid.NewString(),
@@ -302,7 +296,7 @@ func TestM7EmptyBackupResponse(t *testing.T) {
 	}
 }
 
-func TestM7TemplateBackupConfigAndApproval(t *testing.T) {
+func TestM7TemplateBackupConfigWithoutApproval(t *testing.T) {
 	b := binaryFixture(t)
 	b.registerBackupAPI()
 	writeV2Scripts(t, b.templatePath("one"), true)
@@ -341,26 +335,19 @@ func TestM7TemplateBackupConfigAndApproval(t *testing.T) {
 	// Stale revision must fail with 409.
 	b.call("PUT", base+"/backup-config", `{"revision":0,"enabled":true,"run_as":"root","env_names":["APP_TOKEN"],"timeout_sec":300,"max_bytes":1048576}`, 409)
 
-	// Preview must not write backup store usage marker until explicit approval.
-	preview := b.call("POST", fmt.Sprintf("%s/versions/%d/backup-approval/preview", base, version), "{}", 200)
-	if preview["confirm_token"] == nil {
-		t.Fatal(preview)
+	// Old approval endpoints are gone. Configuration does not create approvals.
+	for _, suffix := range []string{"/backup-approval/preview", "/backup-approval"} {
+		req := httptest.NewRequest("POST", fmt.Sprintf("/api/v1/%s/versions/%d%s", base, version, suffix), strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer key")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		b.handler.ServeHTTP(w, req)
+		if w.Code != 404 { t.Fatalf("retired route %s: %d %s", suffix, w.Code, w.Body) }
 	}
-	appCfg := config.Config{DataDir: filepath.Dir(b.root)}
-	if marker, _ := appCfg.BackupStoreID(); marker != "" {
-		t.Fatal("preview marked backup used")
+	var approvals int
+	if err := b.db.QueryRow("SELECT count(*) FROM backup_template_approvals").Scan(&approvals); err != nil || approvals != 0 {
+		t.Fatalf("unexpected approval records: %d %v", approvals, err)
 	}
-	rec := b.call("POST", fmt.Sprintf("%s/versions/%d/backup-approval", base, version), fmt.Sprintf(`{"confirm_token":"%v"}`, preview["confirm_token"]), 200)
-	if rec["has_backup_script"] != true || rec["has_restore_script"] != true {
-		t.Fatal(rec)
-	}
-	if marker, _ := appCfg.BackupStoreID(); marker == "" {
-		t.Fatal("missing backup usage marker after approval")
-	}
-
-	// Re-using consumed/stale token fails with 409.
-	b.call("POST", fmt.Sprintf("%s/versions/%d/backup-approval", base, version), fmt.Sprintf(`{"confirm_token":"%v"}`, preview["confirm_token"]), 409)
-
 	// Operational tuning (timeout_sec, max_bytes, requires_running) MUST NOT trigger re-approval.
 	b.call("PUT", base+"/backup-config", `{"revision":1,"enabled":true,"run_as":"root","requires_running":true,"container_access":false,"env_names":["APP_TOKEN"],"timeout_sec":600,"max_bytes":2097152}`, 200)
 	view = b.call("GET", base+"/backup-config", "", 200)
@@ -374,26 +361,18 @@ func TestM7TemplateBackupConfigAndApproval(t *testing.T) {
 		t.Fatalf("version %d not found in %v", v, view["versions"])
 		return nil
 	}
-	if st := findVer(version); st["status"] != "approved" {
+	if st := findVer(version); st["status"] != "available" {
 		t.Fatalf("operational tuning invalidated approval: %v", st)
 	}
 
-	// Security config change (run_as, container_access, env_names) MUST trigger stale with exact reasons.
+	// Security config change leaves the version available.
 	b.call("PUT", base+"/backup-config", `{"revision":2,"enabled":true,"run_as":"appuser","requires_running":true,"container_access":true,"env_names":["APP_TOKEN","EXTRA_KEY"],"timeout_sec":600,"max_bytes":2097152}`, 200)
 	view = b.call("GET", base+"/backup-config", "", 200)
 	st := findVer(version)
-	if st["status"] != "stale" {
-		t.Fatalf("expected stale after security change: %v", st)
+	if st["status"] != "available" {
+		t.Fatalf("expected available after config change: %v", st)
 	}
-	var reasons []string
-	for _, r := range st["reasons"].([]any) {
-		reasons = append(reasons, r.(string))
-	}
-	for _, want := range []string{"run_as", "container_access", "env_names"} {
-		if !slices.Contains(reasons, want) {
-			t.Fatalf("expected stale reason %q in %v", want, reasons)
-		}
-	}
+
 }
 
 func TestM7FrozenLegacyAndSwitchV2(t *testing.T) {

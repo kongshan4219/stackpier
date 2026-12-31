@@ -403,7 +403,7 @@
 
 #25：runner 在私有 work/ 下原子发布固定枚举阶段标记（脚本、校验、压缩、摘要）；查询瞬态单元时顺带以非跟随 stat 读取标记及固定临时包大小，不读取用户正文，不新增 SSH 查询。标记缺失或不合规仅使观测不可用，sealed 回执和清理合同不变。
 
-复用 §3.6 root SSH（UID 0）身份核验和一次性执行环境。管理机只主动连接已登记服务器。目标机不安装备份服务、定时器或 Python 备份执行器，也不获取管理机的登录凭据。执行配置、版本审批与升级冻结见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。
+复用 §3.6 root SSH（UID 0）身份核验和一次性执行环境。管理机只主动连接已登记服务器。目标机不安装备份服务、定时器或 Python 备份执行器，也不获取管理机的登录凭据。执行配置、脚本状态与升级冻结见[架构 §9.3](../architecture/architecture-design.md#93-m7-备份管理)。
 
 #### 脚本约定与安全环境变量契约
 
@@ -412,7 +412,7 @@
 - **备份脚本 `backup.sh`**：项目根目录存在普通文件 `backup.sh` 即自动识别为支持备份。拒绝软链接、硬链接、特殊文件，以及组或其他用户可写的脚本。
 - **恢复脚本 `restore.sh`（可选）**：项目根目录存在普通文件 `restore.sh` 即支持脚本恢复，安全检查与 `backup.sh` 相同。无 `restore.sh` 时仅支持管理机下载或在新建恢复向导中由管理员显式指定工作负载项目目录内一个不存在的相对子目录名进行安全解压。
 - **执行配置来源**：`run_as`、`requires_running`、`container_access`、`env_names`、`timeout_sec`（默认 `600` 秒）、`max_bytes`（默认 `1 GiB`）全部在管理机侧按模板集中维护，不随模板文件读取。
-- **审批绑定**：按 `(template_id, template_version, security_config_digest)` 绑定到实例实际部署的模板版本，覆盖 `backup.sh`、`restore.sh` 及全部模板文件摘要。仅模板版本、`run_as`、`container_access`、`env_names` 变更触发重新审批；调整 `timeout_sec`、`max_bytes`、`requires_running` 不触发重审（仍受管理机全局 `backup_limits` 硬上限约束）。
+- **执行绑定**：按 `(template_id, template_version, security_config_digest)` 校验实例实际部署的模板版本，覆盖 `backup.sh`、`restore.sh` 及全部模板文件摘要、执行用户、容器访问、环境变量白名单。模板配置启用即可使用，无人工审批；执行时仍核对固定版本及摘要、超时、体积限制。
 - **容器访问权限**：`container_access` 不隐式修改系统组或动态提权，要求 `run_as` 自身具备 Docker socket 访问权限（或显式设为 `root`）。仅 `docker_compose` 工作负载允许开启 `container_access`。
 
 执行 `backup.sh` 与 `restore.sh` 时使用对称的环境变量注入契约：
@@ -457,7 +457,7 @@
 1. **部署模板文件（不启动服务）**：按 §3.6 同步选定的可用模板快照文件到目标 `<workload_dir>/project/`，记录 `state/restore.json`（恢复 ID、备份 ID、模板版本、恢复模式、摘要与阶段）。Compose 镜像构建或拉取阶段不接触恢复数据，也不提前启动服务。
 2. **上传并校验备份**：管理机经 SFTP 将选定归档上传至 `<workload_dir>/backup/restore-<restore_id>/` 私有暂存区，目标机校验归档 SHA-256 与大小限制，在 `run_as` 上下文安全校验归档条目。
 3. **执行恢复**：
-   - **`restore.sh` 脚本模式**（模板含 `restore.sh` 且对应版本已审批）：将归档安全解包至临时 `$STACKPIER_BACKUP_DIR`，以与 `backup.sh` 对称的环境契约和系统级 `systemd-run` 瞬态单元执行 `restore.sh`。
+   - **`restore.sh` 脚本模式**（模板含安全的 `restore.sh` 且配置启用、完整快照校验通过）：将归档安全解包至临时 `$STACKPIER_BACKUP_DIR`，以与 `backup.sh` 对称的环境契约和系统级 `systemd-run` 瞬态单元执行 `restore.sh`。
      - **Compose 场景约定**：当 `container_access = true` 时，允许 `restore.sh` 在正式启动前自行拉起临时容器或数据库容器完成导入（如 `docker compose run --rm` 或临时 `up -d`），脚本退出前负责清理临时容器；若脚本执行失败或超时，平台仅清理本次新建实例对应 `STACKPIER_COMPOSE_PROJECT` 下的残留容器与网络，**绝不触碰外部卷或已有资源**。
    - **无 `restore.sh` 安全解压模式**：仅在管理员于新建恢复向导中显式指定项目目录内一个**不存在的相对子目录名**时允许执行。禁止 `..`、绝对路径、符号链接、硬链接、设备/FIFO/套接字、超限与覆盖已有目录。解压目标默认属主为工作负载运行用户（未指定时取部署默认用户）、目录权限 `0700`、普通文件去除执行位。
 4. **成功后启动服务**：仅在第 3 步退出码为 `0` 且状态落稳后，平台按部署期望配置启动服务、记录 `release.json` 并将 `state/restore.json` 标记为 `consumed`。
