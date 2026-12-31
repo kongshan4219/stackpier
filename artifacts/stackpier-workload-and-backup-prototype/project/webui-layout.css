@@ -1970,3 +1970,42 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 .workload-menu > a { display:flex;align-items:center;gap:8px;padding:8px 10px;width:100%;text-align:left;color:inherit;text-decoration:none;border-radius:6px; }
 .workload-menu > a:hover{background:var(--surface-hover)}
 .workload-menu > a.workload-remove{color:var(--red)}
+
+/* Server monitoring: detailed mounted storage, shared with current WebUI. */
+.servers-disk-section {
+  margin-top: 1rem;
+}
+
+.servers-disk-section h3 { margin-bottom: 0.625rem; }
+
+.servers-disk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem;
+}
+
+.servers-disk-grid > * {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.servers-disk-metric > span:first-child svg { flex: none; }
+.servers-disk-history-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.servers-disk-history-grid > .chart { overflow-wrap: normal; }
+.servers-disk-history-grid .chart-legend > span { min-width: 0; overflow-wrap: anywhere; }
+.servers-disk-history-grid .chart-legend > span::before { flex: none; }
+.servers-disk-history-grid .chart-legend strong,
+.servers-disk-history-grid .chart-rule span { white-space: nowrap; }
+
+@container (max-width: 64rem) {
+  .servers-disk-history-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 48rem) {
+  .servers-disk-history-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.servers-metric-grid-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (max-width: 48rem) { .servers-metric-grid-pair { grid-template-columns: 1fr; } }

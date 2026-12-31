@@ -26,6 +26,35 @@ export const resources = [
   { key: "disk", label: "根分区磁盘", icon: "hard-drive", read: (sample: Metric) => ratio(sample.disk_used_bytes, sample.disk_total_bytes) },
 ];
 
+export type DiskMount = NonNullable<Metric["disks"]>[number];
+
+// Firmware variables are not storage volumes; keep real mounted partitions.
+export function diskMounts(sample: Metric): DiskMount[] {
+  const unique = new Map<string, DiskMount>();
+  for (const disk of sample.disks ?? []) {
+    if (disk.fs_type === "efivarfs") continue;
+    unique.set(diskMountKey(disk), disk);
+  }
+  return [...unique.values()].sort((a, b) =>
+    Number(b.mount_point === "/") - Number(a.mount_point === "/") ||
+    a.mount_point.localeCompare(b.mount_point) || a.device.localeCompare(b.device));
+}
+
+export function diskMountKey(disk: DiskMount) {
+  return JSON.stringify([disk.device, disk.mount_point, disk.fs_type]);
+}
+
+export function diskResource(disk: DiskMount): typeof resources[number] {
+  const key = diskMountKey(disk);
+  return {
+    key: "disk", icon: "hard-drive", label: `${disk.mount_point} · ${disk.device}`,
+    read: sample => {
+      const match = sample.disks?.find(item => diskMountKey(item) === key);
+      return match ? ratio(match.used_bytes, match.total_bytes) : null;
+    },
+  };
+}
+
 export function percentLabel(value: number | null) {
   return value === null ? "—" : `${Number(value.toFixed(1))}%`;
 }

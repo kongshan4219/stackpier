@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, jsonBody } from "./api";
 import type { Api } from "./api";
-import { useMetricHistory, ranges, resources, percentLabel, type HistoryRange } from "./metrics";
+import { useMetricHistory, ranges, resources, percentLabel, diskMounts, diskMountKey, diskResource, type HistoryRange } from "./metrics";
 import { MetricChart } from "./usage-chart";
 import { useQuery } from "./query";
 import { useResourceOperation } from "./resource-operation";
@@ -545,6 +545,27 @@ function ServerMonitoring({ api, path, server, refresh }: { api: Api; path: stri
           })}
         </div>
       )}
+      {sample && diskMounts(sample).length > 0 && (
+        <section className="servers-disk-section" aria-label="磁盘分区">
+          <h3>磁盘分区</h3>
+          <div className="servers-disk-grid">
+            {diskMounts(sample).map(disk => {
+              const value = diskResource(disk).read(sample);
+              return (
+                <div className="servers-metric servers-disk-metric" data-resource="disk"
+                  role="group" aria-label={`${disk.mount_point} · ${disk.device}`} key={diskMountKey(disk)}>
+                  <span><Icon name="hard-drive" size={16} />{disk.mount_point}</span>
+                  <small className="muted">{disk.device} · {disk.fs_type}</small>
+                  <strong>{percentLabel(value)}</strong>
+                  <div className="metric-track" aria-hidden="true"><span style={{ width: `${value ?? 0}%` }} /></div>
+                  <small>已用 {formatSize(disk.used_bytes)} / 总计 {formatSize(disk.total_bytes)}</small>
+                  <small className="muted">可用 {formatSize(disk.avail_bytes)}</small>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <div className="servers-history">
         <header className="servers-header">
           <h3>监控历史</h3>
@@ -572,6 +593,8 @@ function MetricHistory({ api, path, range, refresh, revision, interval }: {
 }) {
   const history = useMetricHistory(api, path, range, `${refresh}:${revision}`);
   const { data, loading, error, reload } = history;
+  const disks = new Map((data?.samples ?? []).flatMap(({ sample }) =>
+    diskMounts(sample).map(disk => [diskMountKey(disk), disk] as const)));
 
   return (
     <>
@@ -584,10 +607,20 @@ function MetricHistory({ api, path, range, refresh, revision, interval }: {
       {loading && !data && <p className="muted" role="status">正在读取监控历史…</p>}
       {data && (data.samples.length ? (
         <>
-          <div className="servers-metric-grid">
-            {resources.map(resource => <MetricChart key={resource.key + data.to} data={data}
+          <div className={disks.size ? "servers-metric-grid servers-metric-grid-pair" : "servers-metric-grid"}>
+            {(disks.size ? resources.slice(0, 2) : resources).map(resource => <MetricChart key={resource.key + data.to} data={data}
               resource={resource} gap={Math.max(range.step, interval) * 2_500} />)}
           </div>
+          {disks.size > 0 && (
+            <section className="servers-disk-section" aria-label="磁盘分区历史">
+              <h3>磁盘分区历史</h3>
+              <div className="servers-disk-grid servers-disk-history-grid">
+                {[...disks.values()].sort((a, b) => a.mount_point.localeCompare(b.mount_point) || a.device.localeCompare(b.device))
+                  .map(disk => <MetricChart key={diskMountKey(disk) + data.to} data={data}
+                    resource={diskResource(disk)} gap={Math.max(range.step, interval) * 2_500} />)}
+              </div>
+            </section>
+          )}
           <p className="servers-history-dates muted">
             <span>{formatDate(new Date(Math.min(data.from, data.samples[0].time)).toISOString())}</span>
             <span>每 {range.step / 60} 分钟汇总，时间为区间起点</span>

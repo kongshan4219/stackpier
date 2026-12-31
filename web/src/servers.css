@@ -173,6 +173,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
+.servers-metric-grid-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .servers-metric-grid > * { min-width: 0; padding: 16px; }
 .servers-metric-grid > * + * { border-left: 1px solid var(--border); }
 
@@ -220,6 +221,41 @@
   height: 100%;
   border-radius: inherit;
   background: var(--servers-metric-color);
+}
+
+.servers-disk-section {
+  margin-top: 1rem;
+}
+
+.servers-disk-section h3 { margin-bottom: 0.625rem; }
+
+.servers-disk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem;
+}
+
+.servers-disk-grid > * {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.servers-disk-metric > span:first-child svg { flex: none; }
+.servers-disk-history-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.servers-disk-history-grid > .chart { overflow-wrap: normal; }
+.servers-disk-history-grid .chart-legend > span { min-width: 0; overflow-wrap: anywhere; }
+.servers-disk-history-grid .chart-legend > span::before { flex: none; }
+.servers-disk-history-grid .chart-legend strong,
+.servers-disk-history-grid .chart-rule span { white-space: nowrap; }
+
+@container (max-width: 64rem) {
+  .servers-disk-history-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 48rem) {
+  .servers-disk-history-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .servers-history {

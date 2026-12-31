@@ -116,6 +116,37 @@ it("可用键盘查看主机历史采样，区分零值和缺失值", async () =
   expect(memory.getAttribute("aria-valuetext")).toContain("内存 25%");
 });
 
+it("renders real mounts and independent histories without inventing values", async () => {
+  const disk = (device: string, mount_point: string, used_bytes: number, total_bytes = 4096,
+    fs_type = "ext4") => ({ device, mount_point, fs_type, used_bytes, total_bytes,
+    avail_bytes: 512, used_percent: used_bytes / total_bytes * 100 });
+  const root = disk("/dev/sdb2", "/", 1024);
+  const backup = disk("/dev/sda1", "/data-backup", 2048);
+  const data = disk("/dev/sdc1", "/data", 3072, 4096, "xfs");
+  const optane = disk("/dev/nvme0n1", "/var", 1536);
+  const efi = disk("/dev/sdb1", "/boot/efi", 256);
+  const virtual = disk("efivarfs", "/sys/firmware/efi/efivars", 512, 4096, "efivarfs");
+  const current = { ...sample, collected_at: new Date(now).toISOString(),
+    disks: [root, backup, data, optane, efi, virtual] };
+  const panel = await renderMonitoring(async () => current, async () => [
+    { ...sample, disks: [root, disk("/dev/old", "/data", 4096)] },
+    current,
+  ]);
+  const disks = within(await panel.findByRole("region", { name: "磁盘分区" }));
+  expect(disks.getAllByRole("group")).toHaveLength(5);
+  expect(within(disks.getByRole("group", { name: "/data · /dev/sdc1" })).getByText("75%")).toBeTruthy();
+  expect(within(disks.getByRole("group", { name: "/data-backup · /dev/sda1" })).getByText("可用 512 B")).toBeTruthy();
+  expect(disks.getByRole("group", { name: "/var · /dev/nvme0n1" })).toBeTruthy();
+  expect(disks.queryByText(/efivarfs/)).toBeNull();
+  const history = within(await panel.findByRole("region", { name: "磁盘分区历史" }));
+  const dataHistory = history.getByRole("slider", { name: "查看 /data · /dev/sdc1 历史采样" });
+  expect(dataHistory.getAttribute("aria-valuetext")).toContain("75%");
+  fireEvent.keyDown(dataHistory, { key: "Home" });
+  expect(dataHistory.getAttribute("aria-valuetext")).not.toContain("100%");
+  expect(dataHistory.getAttribute("aria-valuetext")).toContain("—");
+  expect(history.getByRole("slider", { name: "查看 /data · /dev/old 历史采样" })).toBeTruthy();
+});
+
 it("switches history duration and aggregation step and ignores the late response for the old range", async () => {
   const previous = deferred<Metric[]>();
   const history = vi.fn<(url: URL, options: RequestInit) => Promise<Metric[]>>()
