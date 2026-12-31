@@ -52,7 +52,7 @@ export function Plans({ api, refresh, readOnly }: BackupProps) {
     <ErrorNotice error={query.error?.cause} />
     {query.pending && !list && <p role="status">正在读取备份计划…</p>}
     {list?.length === 0 && <Empty title={filters ? "没有匹配的计划" : "暂无备份计划"}
-      description={filters ? "请清除筛选条件。" : "在模板中配置并审批包含 backup.sh 的版本后，可集中安排定时备份。"} />}
+      description={filters ? "请清除筛选条件。" : "在模板中配置并部署包含 backup.sh 的版本后，可集中安排定时备份。"} />}
     {!!list?.length && <ResourceTable label="备份计划" columns={["计划", "状态", "成员", "下次执行", "最近批次"]}>
       {list.map(p => <tr key={p.id}>
         <td><a className="resources-link" href={backupRoute("plans", p.id)}>{p.name}</a><small>修订 {p.revision}</small></td>
@@ -104,11 +104,11 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
         <div className="resources-actions">
           <BackupAction api={api} label="立即执行" confirm="确认执行" primary disabled={disabled} path={path + "/run"}
             previewPath={path + "/preview"} previewBody={{ action: "run" }} body={revision} done={r => { location.hash = backupRoute("batches", r.batch_id); }}>
-            <p>只授权本次执行，不会改变定时审批。</p><p className="project-warning">{plainRisk}</p>
+            <p>只授权本次执行，不会改变定时计划。</p><p className="project-warning">{plainRisk}</p>
           </BackupAction>
-          <BackupAction api={api} label={plan.enabled ? "重新批准" : "启用计划"} confirm="确认批准" disabled={disabled}
+          <BackupAction api={api} label={plan.enabled ? "确认计划范围" : "启用计划"} confirm="确认计划" disabled={disabled}
             path={path + "/enable"} previewPath={path + "/preview"} previewBody={{ action: "enable" }} body={revision} done={query.reload}>
-            <p>请逐项核实读取范围、执行用户、容量和副本位置。批准后可按计划自动执行。</p><p className="project-warning">{plainRisk}</p>
+            <p>请逐项核实读取范围、执行用户、容量和副本位置。确认后可按计划自动执行。</p><p className="project-warning">{plainRisk}</p>
           </BackupAction>
           {plan.enabled && <BackupAction api={api} label="停用计划" confirm="确认停用" disabled={disabled}
             path={path + "/disable"} body={revision} done={query.reload}><p>停用后不再自动触发新批次。现有批次保留。</p></BackupAction>}

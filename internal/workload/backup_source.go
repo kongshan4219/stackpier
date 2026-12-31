@@ -57,10 +57,10 @@ func (o *Operations) limits() config.BackupLimits {
 	return o.cfg.BackupLimits
 }
 
-func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs, backup.TemplateBackupConfig, backup.TemplateApprovalStatus, error) {
+func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs, backup.TemplateBackupConfig, backup.TemplateVersionStatus, error) {
 	var p publishedInputs
 	var cfg backup.TemplateBackupConfig
-	var st backup.TemplateApprovalStatus
+	var st backup.TemplateVersionStatus
 	if w.restoreTarget() != 0 || w.Deployed == nil || w.Synced == nil || *w.Deployed != *w.Synced ||
 		w.Runtime.Removed || w.Runtime.Intent != "" || w.Runtime.blockReason() != "" ||
 		w.Runtime.ReleaseTask == "" || w.Runtime.PublishTask != "" ||
@@ -105,21 +105,19 @@ func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs
 	if err != nil {
 		return p, cfg, st, err
 	}
-	st, err = o.library.CheckTemplateApproval(ctx, w.TemplateID, *w.Deployed)
+	st, err = o.library.CheckTemplateVersion(ctx, w.TemplateID, *w.Deployed)
 	if err != nil {
 		return p, cfg, st, err
 	}
 	if !cfg.Enabled {
 		return p, cfg, st, projectConflict("config_disabled")
 	}
-	if !st.HasBackupScript {
-		return p, cfg, st, incompatible("script_missing")
-	}
-	if st.Status == "stale" {
-		return p, cfg, st, projectConflict("approval_stale")
-	}
-	if st.Status != "approved" {
-		return p, cfg, st, projectConflict("approval_required")
+	if st.Status != "available" {
+		reason := "script_missing"
+		if len(st.Reasons) > 0 {
+			reason = st.Reasons[0]
+		}
+		return p, cfg, st, incompatible(reason)
 	}
 	srv, err := o.servers.GetByID(ctx, w.ServerID)
 	if err != nil {
@@ -277,7 +275,7 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 		return nil, err
 	}
 	var plans []deploymentBackupPlan
-	var approvals []string
+	var sources []backup.Source
 	for rows.Next() {
 		var plan deploymentBackupPlan
 		var raw string
@@ -290,7 +288,7 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 			plan.Reason = "source_unverified"
 		}
 		plans = append(plans, plan)
-		approvals = append(approvals, member.Source.ApprovalDigest)
+		sources = append(sources, member.Source)
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil || len(plans) == 0 {
@@ -300,20 +298,18 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 		return nil, nil
 	}
 	cfg, cfgErr := backup.LoadTemplateBackupConfig(ctx, o.workloads.db, w.TemplateID, o.limits())
-	st, stErr := o.library.CheckTemplateApproval(ctx, w.TemplateID, target)
+	st, stErr := o.library.CheckTemplateVersion(ctx, w.TemplateID, target)
 	var impact deploymentBackupImpact
 	for i, plan := range plans {
 		switch {
 		case cfgErr != nil || stErr != nil || !cfg.Enabled || !st.HasBackupScript || ref.Target.HostKeyFingerprint == "":
 			plan.Reason = "source_unverified"
-		case st.Status == "stale":
-			plan.Reason = "approval_stale"
+		case st.Status != "available" || sources[i].ServerID != w.ServerID || sources[i].TemplateID != w.TemplateID:
+			plan.Reason = "source_unverified"
 		case cfg.ContainerAccess && w.Type != TypeDockerCompose:
 			plan.Reason = "method_changed"
 		case slices.ContainsFunc(cfg.EnvNames, func(k string) bool { _, ok := w.Env[k]; return !ok }):
 			plan.Reason = "missing_credentials"
-		case st.Status != "approved" || approvals[i] != backupApproval(w, ref, st.SecurityConfigDigest, cfg):
-			plan.Reason = "approval_required"
 		default:
 			continue
 		}
@@ -352,11 +348,9 @@ func (o *Operations) BackupOptions(ctx context.Context, id string) (map[string]a
 	p, cfg, st, err := o.published(ctx, w)
 	if err != nil {
 		data["config"] = cfg
-		data["approval"] = st
+		data["script_status"] = st
 		data["reason"] = "source_unverified"
-		if st.Status == "stale" {
-			data["reason"] = "approval_stale"
-		} else if len(st.Reasons) > 0 {
+		if len(st.Reasons) > 0 {
 			data["reason"] = st.Reasons[0]
 		}
 		return data, nil
@@ -370,7 +364,7 @@ func (o *Operations) BackupOptions(ctx context.Context, id string) (map[string]a
 	}
 	data["supported"] = true
 	data["config"] = cfg
-	data["approval"] = st
+	data["script_status"] = st
 	data["source"] = p.source
 	return data, nil
 }

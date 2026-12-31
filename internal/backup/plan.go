@@ -271,6 +271,7 @@ func (p *Plan) normalize(old *Plan, now time.Time) error {
 			m.Approved = ""
 			if prior, ok := previous[key]; ok {
 				m.Approved = prior.Approved
+				m.Source = prior.Source
 			} else {
 				m.ID = uuid.NewString()
 			}
@@ -316,10 +317,19 @@ func (p *Plan) normalize(old *Plan, now time.Time) error {
 	return nil
 }
 
-// Only policy inputs that change what a member may read, execute or send
-// invalidate its approval. Version and release revision are frozen per run.
+// Plan authorization covers the selected logical workload, registered server,
+// template and destination policy. Script/config changes are authorized by
+// template configuration and deployment, and bound separately per execution.
 func (c *Controller) approval(p *Plan, m *Member) string {
-	scope := []any{m.WorkloadID, m.Source.ServerID, m.Source.ApprovalDigest, c.cfg.WorkloadBackupDir}
+	return c.planScope(p, m, false)
+}
+
+// Keep compatibility with stored plans and frozen pre-upgrade batches.
+func (c *Controller) planScope(p *Plan, m *Member, legacy bool) string {
+	scope := []any{"plan-scope-v2", m.WorkloadID, m.Source.ServerID, m.Source.TemplateID, c.cfg.WorkloadBackupDir}
+	if legacy {
+		scope = []any{m.WorkloadID, m.Source.ServerID, m.Source.ApprovalDigest, c.cfg.WorkloadBackupDir}
+	}
 	if c.lib != nil {
 		scope = append(scope, c.lib.StoreID())
 	}
@@ -357,12 +367,18 @@ func (c *Controller) inspect(ctx context.Context, p *Plan, approve bool) {
 			}
 			continue
 		}
+		// A legacy authorization is accepted only for its original registered
+		// source and unchanged destination/store policy. New runs freeze the
+		// current full execution digest, never the historical script digest.
+		prior := m.Source
+		legacy := m.Approved != "" && m.Approved == c.planScope(p, m, true) &&
+			prior.WorkloadID == src.WorkloadID && prior.ServerID == src.ServerID && prior.TemplateID == src.TemplateID
 		m.Source = src
 		d := c.approval(p, m)
-		if approve {
+		if approve || legacy {
 			m.Approved = d
 		} else if m.Approved != d {
-			m.Reason = "approval_required"
+			m.Reason = "plan_scope_changed"
 		}
 	}
 }

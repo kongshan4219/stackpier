@@ -146,7 +146,7 @@ func TestSnapshotScriptsAndDigestRejectsUnsafeScripts(t *testing.T) {
 	}
 }
 
-func TestTemplateBackupConfigAndApprovalRules(t *testing.T) {
+func TestTemplateBackupConfigWithoutApproval(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	artifactDir := filepath.Join(root, "artifacts")
@@ -189,7 +189,7 @@ func TestTemplateBackupConfigAndApprovalRules(t *testing.T) {
 		errors.As(err, &appErr)
 		t.Fatalf("Chain(noScriptID, %d, %d) failed: %v details=%+v", noScriptVer, noScriptVer, err, appErr.Details)
 	}
-	st, err := lib.CheckTemplateApproval(t.Context(), noScriptID, noScriptVer)
+	st, err := lib.CheckTemplateVersion(t.Context(), noScriptID, noScriptVer)
 	if err != nil || st.HasBackupScript || st.Status != "unavailable" || !slices.Contains(st.Reasons, "script_missing") {
 		t.Fatalf("expected script_missing, got %+v %v", st, err)
 	}
@@ -239,21 +239,8 @@ func TestTemplateBackupConfigAndApprovalRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev, err := lib.PreviewTemplateApproval(t.Context(), tmplID, v1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok, _ := prev["confirm_token"].(string)
-	if tok == "" {
-		t.Fatalf("missing approval confirm_token: %+v", prev)
-	}
-	approved, err := lib.ApproveTemplateVersion(t.Context(), tmplID, v1, tok)
-	if err != nil || !approved.HasBackupScript || !approved.HasRestoreScript {
-		t.Fatalf("ApproveTemplateVersion failed: %+v %v", approved, err)
-	}
-
-	st, err = lib.CheckTemplateApproval(t.Context(), tmplID, v1)
-	if err != nil || st.Status != "approved" {
+	st, err = lib.CheckTemplateVersion(t.Context(), tmplID, v1)
+	if err != nil || st.Status != "available" {
 		t.Fatalf("expected approved, got %+v %v", st, err)
 	}
 
@@ -271,12 +258,13 @@ func TestTemplateBackupConfigAndApprovalRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err = lib.CheckTemplateApproval(t.Context(), tmplID, v1)
-	if err != nil || st.Status != "approved" {
+	st, err = lib.CheckTemplateVersion(t.Context(), tmplID, v1)
+	if err != nil || st.Status != "available" {
 		t.Fatalf("operational tuning unexpectedly invalidated approval: %+v %v", st, err)
 	}
 
-	// 4. Security-sensitive changes (run_as, container_access, env_names) MUST trigger re-approval.
+	// Security-sensitive config changes change the execution binding but require no approval.
+	beforeDigest := st.SecurityConfigDigest
 	saved, err = lib.SaveTemplateBackupConfig(t.Context(), tmplID, TemplateBackupConfigInput{
 		Revision:        saved.Revision,
 		Enabled:         true,
@@ -290,17 +278,12 @@ func TestTemplateBackupConfigAndApprovalRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err = lib.CheckTemplateApproval(t.Context(), tmplID, v1)
-	if err != nil || st.Status != "stale" {
-		t.Fatalf("security change did not invalidate approval: %+v %v", st, err)
-	}
-	for _, want := range []string{"run_as", "container_access", "env_names"} {
-		if !slices.Contains(st.Reasons, want) {
-			t.Fatalf("missing stale reason %q in %+v", want, st.Reasons)
-		}
+	st, err = lib.CheckTemplateVersion(t.Context(), tmplID, v1)
+	if err != nil || st.Status != "available" || st.SecurityConfigDigest == beforeDigest {
+		t.Fatalf("security change must update binding without approval: %+v %v", st, err)
 	}
 
-	// 5. New template version MUST require approval.
+	// New template version is immediately available.
 	_, v2 := uploadTemplateFiles(t, templates, "with-scripts", map[string]string{
 		"backup.sh":  "#!/bin/sh\necho v2 > \"$STACKPIER_BACKUP_DIR/data.txt\"\n",
 		"restore.sh": "#!/bin/sh\ncp \"$STACKPIER_BACKUP_DIR/data.txt\" \"$STACKPIER_PROJECT_DIR/data.txt\"\n",
@@ -309,9 +292,9 @@ func TestTemplateBackupConfigAndApprovalRules(t *testing.T) {
 	if v2 == v1 {
 		t.Fatalf("expected new template version > %d, got %d", v1, v2)
 	}
-	stV2, err := lib.CheckTemplateApproval(t.Context(), tmplID, v2)
-	if err != nil || stV2.Status != "required" {
-		t.Fatalf("new template version should require approval, got %+v %v", stV2, err)
+	stV2, err := lib.CheckTemplateVersion(t.Context(), tmplID, v2)
+	if err != nil || stV2.Status != "available" {
+		t.Fatalf("new template version should be available without approval, got %+v %v", stV2, err)
 	}
 
 	// 6. In frozen_legacy mode, config save and approval must return 409 backup_legacy_frozen.
@@ -322,6 +305,8 @@ func TestTemplateBackupConfigAndApprovalRules(t *testing.T) {
 		Revision: saved.Revision, Enabled: true, RunAs: "root",
 	})
 	assertFrozenError(t, err, "SaveTemplateBackupConfig")
-	_, err = lib.ApproveTemplateVersion(t.Context(), tmplID, v2, "tok")
-	assertFrozenError(t, err, "ApproveTemplateVersion")
+	var approvals int
+	if err := db.QueryRow("SELECT count(*) FROM backup_template_approvals").Scan(&approvals); err != nil || approvals != 0 {
+		t.Fatalf("must not create approval records: count=%d err=%v", approvals, err)
+	}
 }

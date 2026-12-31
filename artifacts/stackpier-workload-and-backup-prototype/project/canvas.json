@@ -325,7 +325,7 @@
       "y": 2040,
       "w": 1440,
       "h": 900,
-      "title": "备份配置与审批",
+      "title": "备份配置",
       "page": "templates",
       "expand": "fill",
       "is_interactive": true
@@ -335,7 +335,7 @@
       "y": 2040,
       "w": 1440,
       "h": 900,
-      "title": "模板审批预览",
+      "title": "备份未启用",
       "page": "templates",
       "expand": "fill",
       "is_interactive": true

@@ -125,7 +125,7 @@ func TestLibraryRestoreFromReplicaWithDeletedSource(t *testing.T) {
 		t.Fatalf("unexpected restore-options: %v", opts)
 	}
 	// Approve version and confirm candidate reports supports_script_restore=true.
-	b.enableAndApproveTemplate(t, templateID, version, "root", false, nil)
+	b.enableTemplateBackup(t, templateID, version, "root", false, nil)
 	opts = b.call("GET", "workload-backups/"+saved.ID+"/restore-options", "", 200)
 	found := false
 	for _, c := range opts["candidates"].([]any) {

@@ -33,4 +33,4 @@
 
 - [整机删除](stackpier-workload-and-backup-prototype/project/ServerDelete.dc.html)：预检、阻断、确认、进度与核实。
 - [脚本恢复状态](stackpier-workload-and-backup-prototype/project/RestoreScriptStatus.dc.html) 与 [安全解压状态](stackpier-workload-and-backup-prototype/project/RestoreExtractStatus.dc.html)：新实例草稿、四步恢复、失败/核实及业务验证。
-- [整组下载](stackpier-workload-and-backup-prototype/project/BackupGroupDownload.dc.html)、[业务文件下载](stackpier-workload-and-backup-prototype/project/BackupFilesDownload.dc.html)、[历史审批异常](stackpier-workload-and-backup-prototype/project/ProjectBackupUnavailable.dc.html)：流式传输、重试、异常隔离；仅合成示例，不请求真实服务。
+- [整组下载](stackpier-workload-and-backup-prototype/project/BackupGroupDownload.dc.html)、[业务文件下载](stackpier-workload-and-backup-prototype/project/BackupFilesDownload.dc.html)、[历史版本异常](stackpier-workload-and-backup-prototype/project/ProjectBackupUnavailable.dc.html)：流式传输、重试、异常隔离；仅合成示例，不请求真实服务。

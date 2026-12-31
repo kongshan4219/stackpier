@@ -277,7 +277,7 @@
           </header>
           <p class="intro">可单独备份一个已部署实例，或按计划分组执行。业务备份库独立于平台更新快照。</p>
           <dl class="fact-grid">
-            <div class="fact"><dt>方法与审批</dt><dd>从登记版读取备份定义，核对方法依赖、执行权限和数据范围。计划审批绑定实例与方法，依据变化时暂停受影响的成员。</dd></div>
+            <div class="fact"><dt>脚本与执行绑定</dt><dd>从登记版读取备份定义，核对方法依赖、执行权限和数据范围。计划范围绑定实例与目的地；模板更新不需审批，运行时冻结并验证执行摘要。</dd></div>
             <div class="fact"><dt>调度与批次</dt><dd>设置时区、触发规则、串并行顺序和成功依赖。查看尝试、进度和跳过原因。可取消批次，核实未决结果，或单独重试失败成员、副本、通知。</dd></div>
             <div class="fact"><dt>保管与下载</dt><dd>按规则归档、保留和复制，支持导入、文件校验、手动保护和清理。业务数据按明文保存，完整灾备包还含部署配置，下载前请核对范围和保管位置。</dd></div>
             <div class="fact"><dt>恢复与验证</dt><dd>可从完整灾备包恢复项目模板。新建工作负载时绑定备份，在首次部署前核对恢复范围。文件校验与业务验证分开记录，通过验证后可清理指定的 MySQL 初始化 SQL。</dd></div>
@@ -368,12 +368,12 @@
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/project-templates/{template_id}/versions/{version}/backup-definition</code></th><td class="http-status">200</td><td>读取指定模板版本的备份方法和启用状态</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{template_id}/backup-definition/preview</code></th><td class="http-status">200</td><td>核对模板备份定义的声明、权限与依赖</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/project-templates/{template_id}/backup-definition/enable</code></th><td class="http-status">200</td><td>确认启用模板的备份定义</td></tr>
-                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/backup-options</code></th><td class="http-status">200</td><td>查看已部署版可用方法、审批差异和计划</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/workloads/{id}/backup-options</code></th><td class="http-status">200</td><td>查看已部署版可用方法、脚本状态和计划</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/backup-preview</code></th><td class="http-status">200</td><td>预览单次备份的数据范围和明文风险</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/workloads/{id}/backups</code></th><td class="http-status">202</td><td>发起无计划的单项备份批次</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-plans</code></th><td class="http-status">200</td><td>按启用状态、服务器或工作负载筛选备份计划</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans</code></th><td class="http-status">201</td><td>新建停用的备份计划草稿</td></tr>
-                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-plans/{id}</code></th><td class="http-status">200</td><td>查看成员、审批依据与计划触发时间</td></tr>
+                <tr data-domain="业务备份 M7 方法与计划"><td><span class="method get">GET</span></td><th scope="row"><code>/backup-plans/{id}</code></th><td class="http-status">200</td><td>查看成员、计划范围与触发时间</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method put">PUT</span></td><th scope="row"><code>/backup-plans/{id}</code></th><td class="http-status">200</td><td>按修订整体替换计划</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/preview</code></th><td class="http-status">200</td><td>预览启用、立即运行或删除计划的影响</td></tr>
                 <tr data-domain="业务备份 M7 方法与计划"><td><span class="method post">POST</span></td><th scope="row"><code>/backup-plans/{id}/enable</code></th><td class="http-status">200</td><td>启用计划或重新批准暂停的成员</td></tr>

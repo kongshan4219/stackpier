@@ -20,8 +20,8 @@ func (c *Controller) dispatch(ctx context.Context, b Batch, i *Item, m *Member) 
 	if m.Reason != "" {
 		return c.updateItem(ctx, i, "failed", m.Reason, "", "")
 	}
-	if c.approval(&b.Snapshot.Plan, m) != m.Approved {
-		return c.updateItem(ctx, i, "failed", "approval_required", "", "")
+	if c.approval(&b.Snapshot.Plan, m) != m.Approved && c.planScope(&b.Snapshot.Plan, m, true) != m.Approved {
+		return c.updateItem(ctx, i, "failed", "plan_scope_changed", "", "")
 	}
 	run := Run{Source: i.Source, PlanID: b.PlanID, BatchID: b.ID, ItemID: i.ID, AttemptID: uuid.NewString()}
 	stamp := at(c.now())

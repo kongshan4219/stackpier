@@ -140,7 +140,7 @@ func TestDependenciesAndStop(t *testing.T) {
 	}
 }
 
-func TestLaterUnapprovedMemberDoesNotStopEarlierGroup(t *testing.T) {
+func TestLaterChangedMemberScopeDoesNotStopEarlierGroup(t *testing.T) {
 	c, r, p, now := planFixture(t)
 	ctx := t.Context()
 	p.Groups[1].Members[1].OnFailure = "stop"
@@ -148,7 +148,7 @@ func TestLaterUnapprovedMemberDoesNotStopEarlierGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := r.sources["w3"]
-	changed.ApprovalDigest = "replacement"
+	changed.ServerID = "replacement"
 	r.sources["w3"] = changed
 	*now = now.Add(time.Hour)
 	if err := c.due(ctx); err != nil {
@@ -171,7 +171,38 @@ func TestLaterUnapprovedMemberDoesNotStopEarlierGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := c.Batch(ctx, id)
-	if err != nil || b.Items[2].Reason != "approval_required" || len(r.queued) != 1 {
+	if err != nil || b.Items[2].Reason != "plan_scope_changed" || len(r.queued) != 1 {
 		t.Fatal(err, b, r.queued)
+	}
+}
+
+// A scheduled tick (not a Run Now preview) uses the version published after
+// the original plan enablement, without rewriting its revision or approval.
+func TestScheduledPlanPicksUpdatedVersionWithoutApproval(t *testing.T) {
+	c, r, p, now := planFixture(t)
+	ctx := t.Context()
+	before := p.Groups[0].Members[0].Approved
+	updated := r.sources["w1"]
+	updated.Version = 2
+	updated.Revision = 2
+	updated.ApprovalDigest = "v2-execution-binding"
+	r.sources["w1"] = updated
+	*now = now.Add(time.Hour)
+	if err := c.due(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var id, trigger string
+	if err := c.db.QueryRow("SELECT id,trigger FROM backup_batches").Scan(&id, &trigger); err != nil || trigger != "scheduled" {
+		t.Fatal(err, trigger)
+	}
+	if _, err := c.advance(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.queued) != 1 || r.queued[0].Source.Version != 2 || r.queued[0].Source.ApprovalDigest != updated.ApprovalDigest {
+		t.Fatalf("new version not dispatched: %+v", r.queued)
+	}
+	after, err := loadPlan(ctx, c.db, p.ID)
+	if err != nil || !after.Enabled || after.Revision != p.Revision || after.Groups[0].Members[0].Approved != before {
+		t.Fatal(after, err)
 	}
 }

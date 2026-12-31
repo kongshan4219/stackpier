@@ -16,8 +16,8 @@ import { mockApi } from "./component-api";
 
 it("区分空备份、尚未审批和审批失效", () => {
   expect(describeBackup("empty_backup")).toBe("备份输出为空");
-  expect(describeBackup("approval_required")).toBe("需要审批");
-  expect(describeBackup("approval_stale")).toBe("审批已失效，请重新审批");
+  expect(describeBackup("plan_scope_changed")).toBe("计划执行范围已变化，请重新确认计划");
+  expect(describeBackup("disabled")).toBe("已停用");
 });
 
 const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
@@ -28,8 +28,8 @@ const sampleConfig = {
   timeout_sec: 600, max_bytes: 1048576,
 };
 const sampleLimits = { max_item_bytes: 1073741824, max_entries: 100000, export_timeout_sec: 3600, fetch_concurrency: 2 };
-const approvedStatus = {
-  template_id: "template", template_version: 7, status: "approved",
+const availableStatus = {
+  template_id: "template", template_version: 7, status: "available",
   has_backup_script: true, has_restore_script: true,
 };
 const v2Active = { mode: "v2_active", schema_generation: 9 };
@@ -39,7 +39,7 @@ it.each([["default", undefined], ["original", []]])("新建计划使用稳定成
   const api = mockApi((path, options) => {
     if (path === "/backup-system/status") return v2Active;
     if (path === "/workloads") return [{ id: "db", name: "主库", server_id: "server", remote_touched: true, deployed_version: 7 }];
-    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 7, deployed_revision: 1, config: sampleConfig, approval: approvedStatus };
+    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 7, deployed_revision: 1, config: sampleConfig, script_status: availableStatus };
     if (path === "/backup-storage") return { destinations: [], webhook_ids: [] };
     if (options.method) { writes.push(JSON.parse(String(options.body))); return { id: "saved" }; }
     return [];
@@ -151,9 +151,8 @@ it("结果未知仅核实或凭证据按本次修订登记失败", async () => {
   await waitFor(() => expect(writes).toEqual([{ revision: 4, confirm_token: "ticket", confirm_id: "pending-id", reason: "未生成输出" }]));
 });
 
-it("模板备份配置保存、展示 stale_reasons 并显式预览确认审批", async () => {
+it("模板备份配置保存后直接显示可用，不再审批", async () => {
   const saves: unknown[] = [];
-  const approvals: unknown[] = [];
   const api = mockApi((path, options) => {
     if (path.endsWith("/versions")) return [{ version: 7, state: "complete" }];
     if (path.endsWith("/versions/7")) return { entries: [{ type: "file", path: "backup.sh" }, { type: "file", path: "restore.sh" }] };
@@ -161,46 +160,31 @@ it("模板备份配置保存、展示 stale_reasons 并显式预览确认审批"
       saves.push(JSON.parse(String(options.body)));
       return { ...sampleConfig, revision: 2 };
     }
-    if (path.endsWith("/backup-config")) {
-      return {
-        config: { ...sampleConfig, revision: saves.length ? 2 : 1 },
-        limits: sampleLimits,
-        versions: [{
-          template_id: "template",
-          template_version: 7,
-          status: approvals.length ? "approved" : "stale",
-          has_backup_script: true,
-          has_restore_script: true,
-          reasons: approvals.length ? [] : ["run_as", "env_names"],
-        }],
-      };
-    }
-    if (path.endsWith("/backup-approval/preview")) return preview;
-    if (path.endsWith("/backup-approval")) { approvals.push(JSON.parse(String(options.body))); return {}; }
+    if (path.endsWith("/backup-config")) return {
+      config: { ...sampleConfig, revision: saves.length ? 2 : 1 },
+      limits: sampleLimits,
+      versions: [{ template_id: "template", template_version: 7, status: "available",
+        has_backup_script: true, has_restore_script: true }],
+    };
+    if (path.includes("/backup-approval")) throw new Error("approval endpoint must not be called");
     return [{ template_id: "template", template_name: "MySQL" }];
   });
   render(<ProjectsPage api={api} refresh={0} selectedId="template" versions />);
-  await click("备份配置与审批");
-  await screen.findByText(/需要重审：执行用户、透传环境变量/);
+  await click("备份配置");
+  await screen.findByText("可用");
   fireEvent.change(screen.getByLabelText("执行用户（run_as）"), { target: { value: "mysql" } });
   await click("保存配置");
   await waitFor(() => expect(saves).toHaveLength(1));
   expect(saves[0]).toMatchObject({ revision: 1, enabled: true, run_as: "mysql", env_names: ["DB_PASS"] });
   await screen.findByText("备份配置已保存");
-  // The save updates the revision asynchronously. Never click a stale disabled approval button.
   await screen.findByText("修订 2");
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "重新审批此版本" }).disabled).toBe(false));
-  await click("重新审批此版本");
-  expect(approvals).toHaveLength(0);
-  await click("确认审批");
-  await screen.findByText("已审批");
-  expect(approvals).toEqual([{ confirm_token: "ticket" }]);
+  expect(screen.queryByRole("button", { name: /审批/ })).toBeNull();
 });
 
 it("单实例备份直接预览并提交 confirm_token（无 method_id/content_mode）", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
-    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 5, deployed_revision: 3, config: sampleConfig, approval: approvedStatus };
+    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 5, deployed_revision: 3, config: sampleConfig, script_status: availableStatus };
     if (path.startsWith("/workload-backups?")) return [];
     if (path.endsWith("/backup-preview")) return preview;
     if (path.endsWith("/backups")) { writes.push(JSON.parse(String(options.body))); return { batch_id: "test-batch" }; }
@@ -227,7 +211,7 @@ it("从备份新建支持 script 和 extract 模式，并拦截越界/绝对路�
     if (path.endsWith("/restore-options")) {
       return {
         version: 5, snapshot_available: true, recommended_version: 5, template_id: "template",
-        candidates: [{ template_id: "template", target_version: 5, supports_script_restore: false, supports_extract_restore: true, approval_status: "required" }],
+        candidates: [{ template_id: "template", target_version: 5, supports_script_restore: false, supports_extract_restore: true, script_status: "disabled" }],
       };
     }
     if (path.includes("/events")) return [];
@@ -541,7 +525,7 @@ it.each([
     if (path.endsWith("/versions/5")) return { entries: [{ type: "file", path: "app" }, { type: "file", path: "compose.yaml" }] };
     if (path.endsWith("/restore-options")) return {
       version: 5, snapshot_available: true, recommended_version: 5, template_id: "template",
-      candidates: [{ template_id: "template", target_version: 5, supports_script_restore: true, supports_extract_restore: true, approval_status: "approved" }],
+      candidates: [{ template_id: "template", target_version: 5, supports_script_restore: true, supports_extract_restore: true, script_status: "available" }],
     };
     if (path.includes("/events")) return [];
     if (path === "/workloads") { writes.push(JSON.parse(String(options.body))); return { id: "created" }; }
@@ -629,7 +613,7 @@ it("恢复原版不可用时不默认改选，源实例类型仅作推荐，取�
     if (path.endsWith("/versions/7")) return { entries: [{ type: "file", path: "compose.yaml" }] };
     if (path.endsWith("/restore-options")) return {
       version: 5, snapshot_available: false, template_id: "template",
-      candidates: [{ template_id: "template", target_version: 7, supports_script_restore: true, supports_extract_restore: true, approval_status: "approved" }],
+      candidates: [{ template_id: "template", target_version: 7, supports_script_restore: true, supports_extract_restore: true, script_status: "available" }],
     };
     if (path.includes("/events")) return [];
     return { id: "record", source_kind: "workload", workload_id: "source", status: "available", template_id: "template", version: 5, entry_count: 2 };
@@ -778,7 +762,7 @@ it("控制台显示失败项、缺失副本与独立通知告警", async () => {
 
 it("实例加入计划预填当前实例，改选另一台机器时清空实例", async () => {
   const api = mockApi(path => {
-    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 1, config: sampleConfig, approval: approvedStatus };
+    if (path.endsWith("/backup-options")) return { supported: true, deployed_version: 1, config: sampleConfig, script_status: availableStatus };
     if (path === "/backup-plans") return [];
     if (path.startsWith("/workload-backups?")) return [{ id: "old", version: 1, status: "available" }];
     if (path === "/backup-storage") return { destinations: [], webhook_ids: [] };
