@@ -470,6 +470,47 @@ func mapConfigValidationError(err error) *apperr.AppError {
 	return apperr.New(http.StatusBadRequest, apperr.CodeValidationError, err.Error(), map[string]any{"reason": "invalid_config"})
 }
 
+// UpdateProgrammatic atomically applies a controlled mutation to config.json
+// for verified internal workflows such as storage migration and legacy conversion.
+func (s *SystemSettings) UpdateProgrammatic(ctx context.Context, mutate func(*config.EditableSettings) error) error {
+	if s == nil {
+		return apperr.New(http.StatusServiceUnavailable, apperr.CodeUpdateUnavailable, "系统设置服务不可用", nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mode, canWrite, _, reason := s.capabilities(ctx)
+	if !canWrite {
+		return apperr.New(http.StatusConflict, apperr.CodeConflict, reason, map[string]any{"reason": "config_readonly"})
+	}
+	current, err := config.LoadSnapshot(s.configPath)
+	if err != nil {
+		return err
+	}
+	edit := current.Editable()
+	if err := mutate(&edit); err != nil {
+		return err
+	}
+	_, encoded, err := config.BuildUpdatedConfig(current, edit, filepath.Dir(s.configPath), mode == "managed")
+	if err != nil {
+		return mapConfigValidationError(err)
+	}
+	if mode == "managed" {
+		reply, err := s.updates.applyConfig(ctx, configApplyRequest{
+			ExpectedRevision: current.Revision,
+			Restart:          false,
+			ConfigJSON:       string(encoded),
+		})
+		if err != nil {
+			return apperr.New(http.StatusServiceUnavailable, apperr.CodeUpdateUnavailable, "本机更新服务暂时不可用，未修改配置文件。", nil)
+		}
+		if reply.Error != "" || !reply.OK {
+			return mapUpdaterConfigError(reply.Error)
+		}
+		return nil
+	}
+	return config.ReplaceConfigAtomic(s.configPath, encoded)
+}
+
 func mapUpdaterConfigError(code string) *apperr.AppError {
 	switch code {
 	case "revision_changed":

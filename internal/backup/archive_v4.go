@@ -476,6 +476,10 @@ func (l *Library) IngestStreamV4(ctx context.Context, p StreamV4Params, emitter 
 
 	// Finalize record metadata.
 	rec := p.Record
+	if rec.SourceKind == "" {
+		rec.SourceKind = "workload"
+		rec.SourceVerified = true
+	}
 	if rec.SavedAt.IsZero() {
 		rec.SavedAt = time.Now().UTC()
 	}

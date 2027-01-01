@@ -114,7 +114,14 @@ func (c *Controller) RetryBatch(ctx context.Context, id string, preview bool, a 
 		scope["object_id"] = a.ObjectID
 		scope["digest"] = digest
 		scope["destination_id"] = a.DestinationID
-		if target := c.lib.roots[a.DestinationID]; target != nil {
+		isV4PrimaryCopy := a.DestinationID == "" || a.DestinationID == "primary"
+		if isV4PrimaryCopy {
+			scope["store_id"] = c.lib.primary.ID
+			scope["path"] = c.lib.primary.path
+			if e := c.lib.CheckDestination("", size); e != nil {
+				blockers = append(blockers, map[string]any{"reason": libraryReason(e)})
+			}
+		} else if target := c.lib.roots[a.DestinationID]; target != nil {
 			scope["store_id"] = target.ID
 			scope["path"] = target.path
 			if e := c.lib.CheckDestination(a.DestinationID, size); e != nil {
@@ -125,7 +132,13 @@ func (c *Controller) RetryBatch(ctx context.Context, id string, preview bool, a 
 		}
 		warnings = append(warnings, map[string]any{"reason": "plaintext_backup"})
 		operation = func(ctx context.Context) (string, error) {
-			o, err := c.lib.Copy(ctx, a.ObjectID, a.DestinationID)
+			var o *Object
+			var err error
+			if isV4PrimaryCopy {
+				o, err = c.lib.CopyV4ToPrimary(ctx, a.ObjectID)
+			} else {
+				o, err = c.lib.Copy(ctx, a.ObjectID, a.DestinationID)
+			}
 			if err != nil {
 				return "", err
 			}

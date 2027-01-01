@@ -125,6 +125,7 @@ type BackupExportRequest struct {
 	Compression       string
 	LocalStream       bool
 	ArchiveTimeoutSec int
+	StreamV4          bool
 }
 
 // BackupStatusRequest queries step 2 status without ever carrying environment
@@ -139,6 +140,8 @@ type BackupStatusRequest struct {
 	Revision       int
 	RunAs          string
 	MaxBytes       int64
+	CacheRoot      string
+	WorkloadID     string
 }
 
 // BackupFetchRequest streams a sealed archive back to the control plane.
@@ -154,6 +157,8 @@ type BackupFetchRequest struct {
 	ArchiveSHA     string
 	ArchiveSize    int64
 	MaxBytes       int64
+	CacheRoot      string
+	WorkloadID     string
 }
 
 // BackupAckRequest performs idempotent step 3 cleanup of the transient unit,
@@ -167,11 +172,18 @@ type BackupAckRequest struct {
 	Version        int64
 	Revision       int
 	BackupID       string
+	CacheRoot      string
+	WorkloadID     string
 }
 
 // BackupStatusResult reports the converged state of a backup attempt.
 type BackupStatusResult struct {
 	Status           string `json:"status"` // not_started | running | sealed | failed | unknown
+	Protocol         string `json:"protocol,omitempty"`
+	SourceKind       string `json:"source_kind,omitempty"`
+	SourceDir        string `json:"source_dir,omitempty"`
+	ManifestSHA      string `json:"manifest_sha256,omitempty"`
+	ManifestSize     int64  `json:"manifest_size,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 	SystemdUnit      string `json:"systemd_unit,omitempty"`
 	ArchiveSHA       string `json:"archive_sha256,omitempty"`
@@ -198,6 +210,11 @@ type backupIntent struct {
 
 type backupReceipt struct {
 	Status           string `json:"status"`
+	Protocol         string `json:"protocol,omitempty"`
+	SourceKind       string `json:"source_kind,omitempty"`
+	SourceDir        string `json:"source_dir,omitempty"`
+	ManifestSHA256   string `json:"manifest_sha256,omitempty"`
+	ManifestSize     int64  `json:"manifest_size,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 	ArchiveSHA256    string `json:"archive_sha256,omitempty"`
 	ArchiveSize      int64  `json:"archive_size,omitempty"`
@@ -564,6 +581,8 @@ func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, 
 			Revision:       req.Revision,
 			RunAs:          req.RunAs,
 			MaxBytes:       req.MaxBytes,
+			CacheRoot:      req.CacheRoot,
+			WorkloadID:     req.WorkloadID,
 		})
 	}
 
@@ -691,7 +710,12 @@ func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, 
 	if cacheDataDir != "" {
 		cacheLockFile = path.Join(path.Dir(cacheDataDir), ".archive-lock")
 	}
-	runnerScript := buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath, req.MaxBytes, req.MaxEntries, cacheDataDir, cacheLockFile)
+	var runnerScript string
+	if req.StreamV4 {
+		runnerScript = buildBackupRunnerScriptV4(projectDir, workDir, exportDir, receiptPath, req.AttemptID, req.MaxBytes, req.MaxEntries, cacheDataDir, cacheLockFile)
+	} else {
+		runnerScript = buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath, req.MaxBytes, req.MaxEntries, cacheDataDir, cacheLockFile)
+	}
 	if err := r.writeFileAtomic(ctx, runnerPath, []byte(runnerScript), 0o755); err != nil {
 		cleanupOnFail()
 		return BackupStatusResult{}, mapRemoteError(err)
@@ -1053,6 +1077,46 @@ func (d *SystemdDriver) QueryBackupStatus(ctx context.Context, ref WorkloadRef, 
 		}
 		return BackupStatusResult{Status: "failed", Reason: reason, SystemdUnit: unitName}, nil
 	case "sealed":
+		if rec.Protocol == BackupProtocolV4Stream {
+			if !isBackupHexDigest(rec.ManifestSHA256) || rec.ManifestSize <= 0 || rec.EntryCount <= 0 || rec.UncompressedSize < 0 {
+				return BackupStatusResult{Status: "unknown", Reason: "unsafe_entry", SystemdUnit: unitName}, nil
+			}
+			if req.MaxBytes > 0 && rec.UncompressedSize > req.MaxBytes {
+				return BackupStatusResult{Status: "failed", Reason: "size_limit", SystemdUnit: unitName}, nil
+			}
+			_, _, _, _, _, wd, ed, _, _ := backupAttemptPaths(root, req.AttemptID)
+			if !allowedV4SourceDir(ed, req.CacheRoot, req.WorkloadID, rec.SourceDir) {
+				return BackupStatusResult{Status: "unknown", Reason: "unsafe_entry", SystemdUnit: unitName}, nil
+			}
+			mPath := path.Join(wd, BackupManifestFilename)
+			actualSize, ok, err := r.verifyRunAsRegularFile(ctx, mPath, uid)
+			if err != nil {
+				return BackupStatusResult{}, mapRemoteError(err)
+			}
+			if !ok || actualSize != rec.ManifestSize {
+				return BackupStatusResult{Status: "unknown", Reason: "missing_output", SystemdUnit: unitName}, nil
+			}
+			actualSHA, err := r.fileSHA256(ctx, mPath)
+			if err != nil {
+				return BackupStatusResult{}, mapRemoteError(err)
+			}
+			if actualSHA != rec.ManifestSHA256 {
+				return BackupStatusResult{Status: "unknown", Reason: "missing_output", SystemdUnit: unitName}, nil
+			}
+			return BackupStatusResult{
+				Status:           "sealed",
+				Protocol:         BackupProtocolV4Stream,
+				SourceKind:       rec.SourceKind,
+				SourceDir:        rec.SourceDir,
+				ManifestSHA:      rec.ManifestSHA256,
+				ManifestSize:     rec.ManifestSize,
+				SystemdUnit:      unitName,
+				ArchiveSHA:       rec.ManifestSHA256,
+				ArchiveSize:      rec.ManifestSize,
+				UncompressedSize: rec.UncompressedSize,
+				EntryCount:       rec.EntryCount,
+			}, nil
+		}
 		if !isBackupHexDigest(rec.ArchiveSHA256) || rec.ArchiveSize <= 0 || rec.EntryCount <= 0 || rec.UncompressedSize < 0 {
 			return BackupStatusResult{Status: "unknown", Reason: "unsafe_entry", SystemdUnit: unitName}, nil
 		}
@@ -1245,6 +1309,12 @@ func (d *SystemdDriver) AckBackupCleanup(ctx context.Context, ref WorkloadRef, r
 	}
 	if err := r.cleanupBackupAttempt(ctx, backupBase, attemptDir, envPath, unitName); err != nil {
 		return mapRemoteError(err)
+	}
+	if req.CacheRoot != "" && req.WorkloadID != "" && !strings.ContainsAny(req.WorkloadID, "/\\\x00") {
+		lockFile := path.Join(req.CacheRoot, req.WorkloadID, ".archive-lock")
+		releaseCmd := fmt.Sprintf(`if [ -f %[1]s ] && [ ! -L %[1]s ]; then cur=$(cat -- %[1]s 2>/dev/null || echo ""); if [ "$cur" = %[2]s ]; then rm -f -- %[1]s; fi; fi`,
+			ShellQuote(lockFile), ShellQuote(req.AttemptID))
+		_, _ = r.execPrivSh(context.WithoutCancel(ctx), releaseCmd)
 	}
 	return nil
 }

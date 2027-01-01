@@ -137,6 +137,18 @@ func (c *Controller) previewPlan(ctx context.Context, p *Plan, action string) (m
 			blockers = append(blockers, map[string]any{"reason": "webhook_missing", "webhook_id": id})
 		}
 	}
+	if c.lib.DualDisk() {
+		if err := c.lib.IndependentReady(); err != nil {
+			blockers = append(blockers, map[string]any{"destination_id": IndependentDestinationID, "reason": libraryReason(err)})
+		} else {
+			indNeed := dests[""]
+			if err := c.lib.CheckDestination(IndependentDestinationID, indNeed); err != nil {
+				blockers = append(blockers, map[string]any{"destination_id": IndependentDestinationID, "reason": libraryReason(err)})
+			}
+			targets = append(targets, map[string]any{"id": IndependentDestinationID, "kind": "independent", "path": c.cfg.BackupIndependentDir})
+		}
+	}
+	scope["storage_mode"] = map[bool]string{true: "dual", false: "single"}[c.lib.DualDisk()]
 	scope["destinations"] = targets
 	scope["max_bytes"] = dests
 	warnings = append(warnings, map[string]any{"reason": "plaintext_backup"})

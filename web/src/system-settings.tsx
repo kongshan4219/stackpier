@@ -401,6 +401,9 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [keyModal, setKeyModal] = useState(false);
   const [restartingWait, setRestartingWait] = useState<{ listenChanged?: boolean; keyChanged?: boolean }>();
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectResult, setInspectResult] = useState<BackupPathInspection>();
+  const [inspectError, setInspectError] = useState<unknown>();
 
   const normalizedDraft = useMemo(() => (draft ? toPayload(draft) : undefined), [draft]);
   const changedKeys = useMemo(() => base && normalizedDraft ? listChangedKeys(base.settings, normalizedDraft) : [], [base, normalizedDraft]);
@@ -539,6 +542,26 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     } finally {
       setConfirmRestart(false);
       setSubmitting(false);
+    }
+  }
+
+  async function inspectPaths() {
+    if (!draft || inspecting) return;
+    setInspecting(true);
+    setInspectError(undefined);
+    try {
+      const { data } = await api<BackupPathInspection>("/backup-storage/inspect-paths", {
+        method: "POST",
+        ...jsonBody({
+          workload_backup_dir: draft.workload_backup_dir.trim(),
+          backup_independent_dir: (draft.backup_independent_dir ?? "").trim(),
+        }),
+      });
+      setInspectResult(data);
+    } catch (e) {
+      setInspectError(e);
+    } finally {
+      setInspecting(false);
     }
   }
 
@@ -883,13 +906,41 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
             onChange={e => updateDraft("backup_independent_dir", e.target.value)} />
           {!(draft.backup_independent_dir ?? "").trim()
             ? <span className="settings-hint">当前为空：进入单盘模式，直接在主备份目录生成归档，跳过跨盘复制。</span>
-            : server.backup_storage_inspection?.independent && <span className="settings-hint">
-              挂载点：{server.backup_storage_inspection.independent.mount_point || "未知"} · 可用空间：{formatSize(server.backup_storage_inspection.independent.free_bytes)} · 物理盘：{server.backup_storage_inspection.independent.physical_disk || "unknown"}
+            : (inspectResult?.independent ?? server.backup_storage_inspection?.independent) && <span className="settings-hint">
+              挂载点：{(inspectResult?.independent ?? server.backup_storage_inspection?.independent)?.mount_point || "未知"} · 可用空间：{formatSize((inspectResult?.independent ?? server.backup_storage_inspection?.independent)?.free_bytes)} · 物理盘：{(inspectResult?.independent ?? server.backup_storage_inspection?.independent)?.physical_disk || "unknown"}
             </span>}
-          {server.backup_storage_inspection?.same_physical_disk === "yes" && (draft.backup_independent_dir ?? "").trim() && (
-            <span className="settings-warning">主备份目录与独立备份目录位于同一物理盘，可能影响机械硬盘归档性能（不禁止保存）。</span>
-          )}
           {fieldErrorOf(error, "backup_independent_dir") && <span className="settings-field-error">{fieldErrorOf(error, "backup_independent_dir")}</span>}
+        </div>
+
+        <div className="settings-field-row">
+          <div className="settings-field-label">
+            <span>备份路径与物理盘检测</span>
+            <span className="settings-unit">基于当前输入实时探测，不保存配置</span>
+          </div>
+          <div className="settings-key-row">
+            <button type="button" className="button" disabled={inspecting} onClick={() => void inspectPaths()}>
+              <Icon name="hard-drive" size={15} />{inspecting ? "正在检测…" : "检测路径与物理盘"}
+            </button>
+          </div>
+          <ErrorNotice error={inspectError} />
+          {(() => {
+            const activeInspect = inspectResult ?? server.backup_storage_inspection;
+            if (!activeInspect) return null;
+            return <div className="settings-readonly-box" aria-live="polite">
+              <span>模式：{activeInspect.storage_mode === "dual" ? "双盘模式" : "单盘模式"} · 物理盘关系：{activeInspect.same_physical_disk === "yes" ? "同一物理盘" : activeInspect.same_physical_disk === "no" ? "不同物理盘" : activeInspect.same_physical_disk === "unknown" ? "unknown（无法确定）" : "n/a"}</span>
+              <small>主盘：{activeInspect.primary.path} · 挂载 {activeInspect.primary.mount_point || "未知"} · 可用 {formatSize(activeInspect.primary.free_bytes)} · 物理盘 {activeInspect.primary.physical_disk || "unknown"}{activeInspect.primary.error ? ` · 错误：${activeInspect.primary.error}` : ""}</small>
+              {activeInspect.independent && <small>独立盘：{activeInspect.independent.path} · 挂载 {activeInspect.independent.mount_point || "未知"} · 可用 {formatSize(activeInspect.independent.free_bytes)} · 物理盘 {activeInspect.independent.physical_disk || "unknown"}{activeInspect.independent.error ? ` · 错误：${activeInspect.independent.error}` : ""}</small>}
+              {activeInspect.same_physical_disk === "yes" && (
+                <span className="settings-warning">主备份目录与独立备份目录位于同一物理盘，可能影响机械硬盘归档性能（不禁止保存）。</span>
+              )}
+              {activeInspect.same_physical_disk === "unknown" && (
+                <span className="settings-hint">未能识别两目录是否位于同一物理盘，请结合服务器挂载拓扑人工核实。</span>
+              )}
+              {activeInspect.warnings?.filter(w => w !== "same_physical_disk").map(w => (
+                <span key={w} className="settings-warning">{w}</span>
+              ))}
+            </div>;
+          })()}
         </div>
       </div>
     </section>

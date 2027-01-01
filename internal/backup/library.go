@@ -25,10 +25,11 @@ const (
 )
 
 type Library struct {
-	db          *sql.DB
-	cfg         config.Config
-	templates   *artifact.Projects
-	primary     *libraryRoot
+	db            *sql.DB
+	cfg           config.Config
+	templates     *artifact.Projects
+	configUpdater func(context.Context, func(*config.EditableSettings) error) error
+	primary       *libraryRoot
 	independent *libraryRoot
 	roots       map[string]*libraryRoot
 	serial      sync.Mutex // durable journal order and destructive admission
@@ -68,6 +69,9 @@ type libraryRoot struct {
 }
 
 func (l *Library) DB() *sql.DB { return l.db }
+func (l *Library) SetConfigUpdater(fn func(context.Context, func(*config.EditableSettings) error) error) {
+	l.configUpdater = fn
+}
 func (l *Library) SetTemplates(templates *artifact.Projects) { l.templates = templates }
 func (l *Library) StoreID() string {
 	if l == nil || l.primary == nil || l.primary.err != nil || l.closed.Load() {

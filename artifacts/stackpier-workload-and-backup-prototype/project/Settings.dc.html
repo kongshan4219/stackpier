@@ -92,6 +92,7 @@
     <sc-if value="{{ storage }}" hint-placeholder-val="{{ false }}">
       <div class="field"><strong>数据目录 · 只读</strong><code>/opt/stackpier-server/data</code></div>
       <div class="field"><strong>SQLite 数据库 · 只读</strong><code>/opt/stackpier-server/data/stackpier.db</code></div>
+      <div class="field"><div><strong>备份路径与物理盘检测</strong><p>主盘 <code>/dev/vdb1</code> · 可用 120 GiB；独立盘 <code>/dev/vdc1</code> · 可用 272 GiB（不同物理盘 · 双盘模式）</p></div><div class="pair"><button class="button" type="button" onClick="{{ noSubmit }}">检测路径与物理盘</button></div></div>
     </sc-if>
     <sc-if value="{{ hooks }}" hint-placeholder-val="{{ false }}">
   <div class="line field"><div><h2>HTTPS Webhook 通知</h2><p>配置 HTTPS 地址、目标网段及凭据文件。</p></div><button class="button" onClick="{{ addHook }}" disabled="{{ hasHook }}">添加 Webhook</button></div>
@@ -141,10 +142,10 @@ class Component extends DCLogic {
         ['Compose 就绪等待超时',120,'秒','启动后等待服务就绪的时间。'],
         ['最大任务并发数',4,'个'],['任务输出尾部保留上限',512,'KiB']]],
       ['存储路径','存储路径','M2 6V4h8l2 3h10v13H2z',[
-        ['项目模板存储目录','./data/artifacts'],['业务备份主库目录','/opt/stackpier-server/workload-backups']]],
+        ['项目模板存储目录','./data/artifacts'],['主备份目录（必填）','/opt/stackpier-server/workload-backups','','历史归档根目录，必须为绝对路径。'],['独立备份目录（可选）','/data-backup/stackpier','','留空 = 单盘模式；填写后独立盘优先归档并原样复制回主盘。']]],
       ['业务备份','业务备份限制','M3 4h18v5H3z M5 9v11h14V9 M10 13h4',[
         ['并发拉取数',2,'个'],['目的地并发复制数',1,'个'],['主库最低保留空间',1,'GiB'],
-        ['单项归档大小上限',4,'GiB'],['归档最大条目数',100000,'项'],['备份导出超时',3600,'秒'],['无进度超时',120,'秒']]],
+        ['单项归档大小上限',4,'GiB'],['归档最大条目数',100000,'项'],['备份导出超时',3600,'秒'],['归档与复制超时',3600,'秒'],['无进度超时',120,'秒']]],
       ['通知','HTTPS Webhook 通知','M4 18h16l-2-5V9a6 6 0 0 0-12 0v4z M10 21h4',[]]
     ]
     const original=([name,value])=>s.saved[name]??String(value)

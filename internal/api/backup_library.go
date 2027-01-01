@@ -73,6 +73,27 @@ func RegisterBackupLibraryRoutes(mux *http.ServeMux, l *backup.Library) {
 		prev["plan"] = plan
 		WriteData(w, 200, prev)
 	})
+	mux.HandleFunc("POST /api/v1/backup-storage/legacy-convert", func(w http.ResponseWriter, r *http.Request) {
+		var in backup.LegacyConversionInput
+		if !libraryBody(w, r, &in) {
+			return
+		}
+		res, err := l.ExecuteLegacyConversion(r.Context(), in)
+		libraryResponse(w, 200, res, err)
+	})
+	mux.HandleFunc("POST /api/v1/backup-storage/migrate-rollback", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			OperationID string `json:"operation_id"`
+		}
+		if !libraryBody(w, r, &in) {
+			return
+		}
+		if err := l.RollbackStorageMigration(r.Context(), in.OperationID); err != nil {
+			WriteError(w, err)
+			return
+		}
+		WriteData(w, 200, map[string]any{"rolled_back": true})
+	})
 	mux.HandleFunc("POST /api/v1/backup-imports/preview", h.importPreview)
 	mux.HandleFunc("POST /api/v1/backup-imports", h.importCreate)
 	mux.HandleFunc("GET /api/v1/backup-imports/{id}", func(w http.ResponseWriter, r *http.Request) {

@@ -7,6 +7,7 @@ import { RecordDetail, Records } from "./backup-records";
 import { PlanDetail, Plans } from "./backup-plans";
 import { BatchDetail, Batches } from "./backup-batches";
 import { Badge, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import { jsonBody } from "./api";
 
 type Store = { id: string; path: string; kind: string; destination_id?: string; device?: string; mount_point?: string;
   free_bytes?: number; min_free_bytes: number; status: string; reason?: string; applied_sequence?: number; readonly?: boolean };
@@ -146,20 +147,245 @@ function StorageRow({ item, primary, title }: { item: Store; primary?: boolean; 
   </div>;
 }
 
+type LegacyConvertPreview = Preview & {
+  plan?: {
+    mode: "none" | "auto_single" | "manual_select";
+    destinations: { id: string; kind: string; path: string }[];
+    multi_rule_plans: string[];
+    suggested_destination_id?: string;
+    warnings: string[];
+  };
+};
+
+type LegacyConvertResult = {
+  storage_mode: "single" | "dual";
+  backup_independent_dir?: string;
+  readonly_legacy_ids: string[];
+  simplified_plans: number;
+};
+
+function MigrateStorageDialog({ api, hasIndependent, disabled, onStarted }: {
+  api: BackupProps["api"];
+  hasIndependent: boolean;
+  disabled?: boolean;
+  onStarted: (opId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [role, setRole] = useState<"primary" | "independent">("primary");
+  const [newPath, setNewPath] = useState("");
+  const [preview, setPreview] = useState<Preview>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+
+  async function runPreview() {
+    if (!newPath.trim() || busy) return;
+    setBusy(true); setError(undefined); setPreview(undefined);
+    try {
+      const { data } = await api<Preview>("/backup-storage/migrate-preview", {
+        method: "POST",
+        ...jsonBody({ target_role: role, new_path: newPath.trim() }),
+      });
+      setPreview(data);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runMigrate() {
+    if (!preview?.confirm_token || preview.blockers?.length || busy) return;
+    setBusy(true); setError(undefined);
+    try {
+      const r = await mutate<{ operation_id?: string }>(api, "/backup-storage/migrate", {
+        target_role: role,
+        new_path: newPath.trim(),
+        confirm_token: preview.confirm_token,
+      });
+      setOpen(false);
+      if (r.operation_id) onStarted(r.operation_id);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <button type="button" className="button" disabled={disabled} onClick={() => { setOpen(true); setPreview(undefined); setError(undefined); }}>
+      迁移存储目录
+    </button>
+    {open && <Dialog sheet title="迁移存储目录" busy={busy} close={() => setOpen(false)}>
+      <div className="dialog-body backup-stack">
+        <p>将现有备份目录逐文件校验复制到空的绝对路径，校验通过后自动切换配置与索引；<strong>源目录不会被删除</strong>，切换后支持一键回滚。</p>
+        <div className="backup-grid">
+          <label className="field">迁移目标
+            <select value={role} disabled={busy} onChange={e => { setRole(e.target.value as "primary" | "independent"); setPreview(undefined); }}>
+              <option value="primary">主备份目录（primary）</option>
+              {hasIndependent && <option value="independent">独立备份目录（independent）</option>}
+            </select>
+          </label>
+          <label className="field">新目录（空绝对路径）
+            <input className="mono" value={newPath} disabled={busy} placeholder="/mnt/new-backup/stackpier"
+              onChange={e => { setNewPath(e.target.value); setPreview(undefined); }} />
+          </label>
+        </div>
+        <div className="resources-actions">
+          <button type="button" className="button" disabled={busy || !newPath.trim()} onClick={() => void runPreview()}>
+            {busy && !preview ? "正在核对…" : "预览迁移"}
+          </button>
+        </div>
+        {preview && <PreviewSummary preview={preview} />}
+        <ErrorNotice error={error} />
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="button" disabled={busy} onClick={() => setOpen(false)}>取消</button>
+        <button type="button" className="button primary" disabled={busy || !preview?.confirm_token || !!preview.blockers?.length}
+          onClick={() => void runMigrate()}>
+          {busy && preview ? "正在提交…" : "确认迁移"}
+        </button>
+      </footer>
+    </Dialog>}
+  </>;
+}
+
+function LegacyConvertDialog({ api, disabled, onDone }: {
+  api: BackupProps["api"];
+  disabled?: boolean;
+  onDone: (res: LegacyConvertResult) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [preview, setPreview] = useState<LegacyConvertPreview>();
+  const [selected, setSelected] = useState("");
+  const [simplifyPlans, setSimplifyPlans] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+
+  async function openDialog() {
+    if (disabled || busy) return;
+    setOpen(true); setPreview(undefined); setError(undefined); setBusy(true);
+    try {
+      const { data } = await api<LegacyConvertPreview>("/backup-storage/legacy-convert-preview", {
+        method: "POST",
+        ...jsonBody({}),
+      });
+      setPreview(data);
+      setSelected(data.plan?.suggested_destination_id ?? "");
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submit() {
+    if (!preview?.confirm_token || preview.blockers?.length || busy) return;
+    setBusy(true); setError(undefined);
+    try {
+      const res = await mutate<LegacyConvertResult>(api, "/backup-storage/legacy-convert", {
+        confirm_token: preview.confirm_token,
+        ...(selected ? { selected_destination_id: selected } : {}),
+        simplify_plans: simplifyPlans,
+      });
+      setOpen(false);
+      onDone(res);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <button type="button" className="button" disabled={disabled} onClick={() => void openDialog()}>
+      转换旧备份配置
+    </button>
+    {open && <Dialog sheet title="转换旧备份配置" busy={busy} close={() => setOpen(false)}>
+      <div className="dialog-body backup-stack">
+        <p>将旧版多目的地配置收敛为「主备份目录 + 可选单个独立备份目录」。未选中的旧目的地将转为只读历史库，<strong>不会删除任何旧归档文件</strong>。</p>
+        {busy && !preview && <p role="status">正在核对旧配置…</p>}
+        {preview && <>
+          <PreviewSummary preview={preview} />
+          <label className="field">选择提升为独立备份目录的旧目的地
+            <select value={selected} disabled={busy} onChange={e => setSelected(e.target.value)}>
+              <option value="">不提升（保持单盘模式，旧目的地全部只读）</option>
+              {(preview.plan?.destinations ?? []).map(d => (
+                <option key={d.id} value={d.id}>{d.id} · {d.path}</option>
+              ))}
+            </select>
+          </label>
+          <label className="instance-check">
+            <input type="checkbox" checked={simplifyPlans} disabled={busy} onChange={e => setSimplifyPlans(e.target.checked)} />
+            同时简化旧版多规则归档配置（保留原历史记录，不再按旧规则复制）
+          </label>
+        </>}
+        <ErrorNotice error={error} />
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="button" disabled={busy} onClick={() => setOpen(false)}>取消</button>
+        <button type="button" className="button primary" disabled={busy || !preview?.confirm_token || !!preview.blockers?.length}
+          onClick={() => void submit()}>
+          {busy && preview ? "正在转换…" : "确认转换"}
+        </button>
+      </footer>
+    </Dialog>}
+  </>;
+}
+
 export function StorageSettings({ api, refresh, readOnly, operationId }: BackupProps) {
   const query = useResource<Storage>(api, "/backup-storage", refresh);
   const storage = query.result?.data;
   const [operation, track] = useOperation("storage", "", operationId);
+  const [lastMigrateOp, setLastMigrateOp] = useState("");
+  const [rollingBack, setRollingBack] = useState(false);
+  const [rollbackErr, setRollbackErr] = useState<unknown>();
+  const notify = useNotify();
+
+  async function rollbackMigration() {
+    if (!lastMigrateOp || rollingBack) return;
+    setRollingBack(true); setRollbackErr(undefined);
+    try {
+      await mutate(api, "/backup-storage/migrate-rollback", { operation_id: lastMigrateOp });
+      notify({ title: "已回滚存储目录切换", detail: "config.json 与库索引已恢复至原目录。", tone: "amber" });
+      setLastMigrateOp("");
+      query.reload();
+    } catch (e) {
+      setRollbackErr(e);
+    } finally {
+      setRollingBack(false);
+    }
+  }
+
   return <>
     {operation && <Progress api={api} refresh={refresh} id={operation} finished={query.reload} />}
+    {lastMigrateOp && <section className="panel resources-panel">
+      <div className="resources-toolbar">
+        <span>最近一次存储迁移已完成（源目录已保留），如需恢复可回滚切换。</span>
+        <button type="button" className="button danger" disabled={readOnly || rollingBack} onClick={() => void rollbackMigration()}>
+          {rollingBack ? "正在回滚…" : "回滚切换"}
+        </button>
+      </div>
+      <ErrorNotice error={rollbackErr} />
+    </section>}
     <section className="panel resources-panel">
       <header className="resources-toolbar"><div><h2>存储设置</h2>
         <p className="muted">管理机通过 config.json 配置存储。系统更新快照与业务备份分别保管。</p></div>
-        <BackupAction api={api} label="核对索引" primary confirm="确认核对" previewPath="/backup-storage/reconcile-preview"
-          path="/backup-storage/reconcile" disabled={readOnly || query.pending || !storage?.primary || !!query.error}
-          done={r => { track(r.operation_id ?? ""); query.reload(); }}>
-          <p>核对库身份、日志与已发布文件。重建的索引不会恢复执行授权。</p>
-        </BackupAction>
+        <div className="resources-actions">
+          <MigrateStorageDialog api={api} hasIndependent={!!storage?.independent}
+            disabled={readOnly || query.pending || !storage?.primary || !!query.error}
+            onStarted={opId => { setLastMigrateOp(opId); track(opId); query.reload(); }} />
+          {!!storage?.destinations?.length && <LegacyConvertDialog api={api}
+            disabled={readOnly || query.pending || !!query.error}
+            onDone={res => {
+              notify({ title: "已完成旧备份配置转换", detail: `当前模式：${res.storage_mode === "dual" ? "双盘模式" : "单盘模式"} · 只读旧库：${res.readonly_legacy_ids?.length ?? 0} 个`, tone: "green" });
+              query.reload();
+            }} />}
+          <BackupAction api={api} label="核对索引" primary confirm="确认核对" previewPath="/backup-storage/reconcile-preview"
+            path="/backup-storage/reconcile" disabled={readOnly || query.pending || !storage?.primary || !!query.error}
+            done={r => { track(r.operation_id ?? ""); query.reload(); }}>
+            <p>核对库身份、日志与已发布文件。重建的索引不会恢复执行授权。</p>
+          </BackupAction>
+        </div>
       </header>
       <ErrorNotice error={query.error?.cause} />
       {query.pending && <p role="status">正在读取存储设置…</p>}

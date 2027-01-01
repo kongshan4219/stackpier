@@ -388,8 +388,8 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
             : a.object_id && <code>{a.object_id}</code>}
           {a.copies?.map(c => <div className="backup-stack" key={c.destination_id}>
             <div className="resources-actions">
-              <span>副本 · {c.destination_id}</span><Badge value={c.status} />{c.reason && describe(c.reason)}
-              {c.status === "failed" && a.object_id && retry("重试复制", { scope: "copy", object_id: a.object_id, destination_id: c.destination_id }, "将已有归档复制到指定位置，不重新采集。")}
+              <span>副本 · {c.destination_id === "primary" ? "主盘" : c.destination_id}</span><Badge value={c.status} />{c.reason && describe(c.reason)}
+              {c.status === "failed" && a.object_id && retry(c.destination_id === "primary" ? "重试复制到主盘" : "重试复制", { scope: "copy", object_id: a.object_id, destination_id: c.destination_id }, "将已有归档复制到指定位置，不重新采集。")}
             </div>
             {c.object_id && c.status === "succeeded" &&
               <ArchiveObjectPanel api={api} objectId={c.object_id} label={"副本归档组 · " + c.destination_id} refresh={refresh} disabled={!!query.error || query.pending} />}

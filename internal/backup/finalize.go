@@ -26,6 +26,57 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 	b.Archives = []ArchiveResult{}
 	b.Cleanup = "skipped"
 	if !b.Cancelled {
+		// Record v4 member archives directly produced during streaming ingest.
+		for _, item := range b.Items {
+			if item.BackupID == "" {
+				continue
+			}
+			rec, recErr := c.lib.Record(ctx, item.BackupID)
+			if recErr != nil || rec.RecoveryPoint == "" {
+				continue
+			}
+			var indObj, priObj *Object
+			for idx := range rec.Objects {
+				o := &rec.Objects[idx]
+				if o.RecoveryPoint == "" || o.Status != "available" {
+					continue
+				}
+				switch o.StorageTier {
+				case "independent":
+					indObj = o
+				case "primary":
+					priObj = o
+				}
+			}
+			ar := ArchiveResult{
+				RuleID: "v4:" + item.MemberID,
+				Status: "succeeded",
+				Copies: []CopyResult{},
+			}
+			if indObj != nil {
+				ar.ObjectID = indObj.ID
+				cr := CopyResult{ID: "primary", Status: "succeeded"}
+				if priObj != nil && rec.DualSyncStatus == "synced" {
+					cr.ObjectID = priObj.ID
+				} else {
+					cr.Status = "failed"
+					cr.Reason = rec.DualSyncStatus
+					if cr.Reason == "" {
+						cr.Reason = "copy_failed"
+					}
+					all = false
+				}
+				ar.Copies = append(ar.Copies, cr)
+			} else if priObj != nil {
+				ar.ObjectID = priObj.ID
+				if rec.StorageMode == "dual" && rec.DualSyncStatus != "synced" {
+					ar.Status = "failed"
+					ar.Reason = rec.DualSyncStatus
+					all = false
+				}
+			}
+			b.Archives = append(b.Archives, ar)
+		}
 		for _, rule := range b.Snapshot.Rules {
 			result := ArchiveResult{RuleID: rule.ID, Status: "skipped", Copies: []CopyResult{}}
 			ruleCtx := scopeProgress(ctx, rule.ID, "")

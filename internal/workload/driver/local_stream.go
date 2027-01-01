@@ -43,3 +43,19 @@ func VerifyLocalChallengeFile(probePath, expectedChallenge string) error {
 	}
 	return nil
 }
+
+// VerifyLocalChallengeFileWithIdentity additionally verifies that the local
+// probe file matches the exact POSIX device:inode reported over SSH.
+func VerifyLocalChallengeFileWithIdentity(probePath, expectedChallenge, remoteDevInode string) error {
+	if err := VerifyLocalChallengeFile(probePath, expectedChallenge); err != nil {
+		return err
+	}
+	if remoteDevInode == "" {
+		return ErrLocalStreamChallengeFailed
+	}
+	localID, err := localFileDeviceInode(probePath)
+	if err != nil || localID != remoteDevInode {
+		return ErrLocalStreamChallengeFailed
+	}
+	return nil
+}
