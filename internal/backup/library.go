@@ -36,6 +36,7 @@ type Library struct {
 	sequence    int64
 	head        string
 	review      atomic.Bool
+	migrating   atomic.Bool
 	staleReads  bool // guarded by serial until the first complete replay
 	space       sync.Mutex
 	reserved    map[string]int64
@@ -88,6 +89,9 @@ func (l *Library) IndependentReady() error {
 	if !l.DualDisk() {
 		return nil
 	}
+	if l.migrating.Load() {
+		return conflictLibrary("storage_migration_in_progress")
+	}
 	if l.independent == nil || l.independent.err != nil {
 		if l.independent != nil && l.independent.err != nil {
 			return l.independent.err
@@ -101,6 +105,9 @@ func (l *Library) IndependentReady() error {
 func (l *Library) Ready() error {
 	if l.StoreID() == "" {
 		return unavailableLibrary("store_unavailable")
+	}
+	if l.migrating.Load() {
+		return conflictLibrary("storage_migration_in_progress")
 	}
 	if l.review.Load() {
 		return unavailableLibrary("reconciliation_required")

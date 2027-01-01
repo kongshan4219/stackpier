@@ -54,9 +54,15 @@ func TestV4IndependentAndPrimaryRetentionPolicies(t *testing.T) {
 
 	// Primary retains count=2 for wl-a and count=1 for wl-b (via override).
 	overrides := map[string]backup.Retention{
+		"wl-a": {Mode: "count", Count: 2},
 		"wl-b": {Mode: "count", Count: 1},
 	}
-	res, err := lib.CleanupV4(t.Context(), "UTC", backup.Retention{Mode: "count", Count: 2}, overrides, base)
+	res, err := lib.CleanupV4(t.Context(), backup.V4RetentionOptions{
+		WorkloadIDs: []string{"wl-a", "wl-b"},
+		Timezone:    "UTC",
+		ByWorkload:  overrides,
+		Now:         base,
+	})
 	if err != nil {
 		t.Fatalf("CleanupV4 failed: %v", err)
 	}
@@ -94,7 +100,12 @@ func TestV4IndependentAndPrimaryRetentionPolicies(t *testing.T) {
 	_ = rd.Close()
 
 	// Repeating cleanup must be idempotent and delete nothing.
-	res2, err := lib.CleanupV4(t.Context(), "UTC", backup.Retention{Mode: "count", Count: 2}, overrides, base)
+	res2, err := lib.CleanupV4(t.Context(), backup.V4RetentionOptions{
+		WorkloadIDs: []string{"wl-a", "wl-b"},
+		Timezone:    "UTC",
+		ByWorkload:  overrides,
+		Now:         base,
+	})
 	if err != nil || res2.IndependentDeleted != 0 || res2.PrimaryDeleted != 0 {
 		t.Fatalf("expected idempotent second cleanup, got %+v err=%v", res2, err)
 	}
@@ -126,7 +137,12 @@ func TestV4RetentionProtectsUnsyncedProtectedAndReferenced(t *testing.T) {
 	}
 	_ = rp4
 
-	res, err := lib.CleanupV4(t.Context(), "UTC", backup.Retention{Mode: "count", Count: 1}, nil, fourthAt)
+	res, err := lib.CleanupV4(t.Context(), backup.V4RetentionOptions{
+		WorkloadIDs: []string{"wl-p"},
+		Timezone:    "UTC",
+		ByWorkload:  map[string]backup.Retention{"wl-p": {Mode: "count", Count: 1}},
+		Now:         fourthAt,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +174,12 @@ func TestV4CalendarRetentionMultiMonthAndSameDay(t *testing.T) {
 	// Latest.
 	latest := ingestAt(t, lib, "wl-cal", "cal", "gzip", now)
 
-	res, err := lib.CleanupV4(t.Context(), "UTC", backup.Retention{Mode: "calendar"}, nil, now)
+	res, err := lib.CleanupV4(t.Context(), backup.V4RetentionOptions{
+		WorkloadIDs: []string{"wl-cal"},
+		Timezone:    "UTC",
+		ByWorkload:  map[string]backup.Retention{"wl-cal": {Mode: "calendar"}},
+		Now:         now,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,5 +199,105 @@ func TestV4CalendarRetentionMultiMonthAndSameDay(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(primary, gone.RecoveryPoint)); !os.IsNotExist(err) {
 			t.Fatalf("expected empty recovery point dir removed: %s", gone.RecoveryPoint)
 		}
+	}
+}
+
+func ingestAtPlan(t *testing.T, lib *backup.Library, planID, wlID, wlName, comp string, at time.Time) *backup.StreamV4Result {
+	t.Helper()
+	rp, err := lib.AllocateRecoveryPoint(at, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := lib.IngestStreamV4(t.Context(), backup.StreamV4Params{
+		Record: backup.Record{
+			ID:           uuid.NewString(),
+			PlanID:       planID,
+			SourceKind:   "workload",
+			WorkloadID:   wlID,
+			WorkloadName: wlName,
+			TemplateID:   uuid.NewString(),
+			Version:      1,
+			DataAt:       &at,
+			SavedAt:      at,
+		},
+		RecoveryPoint: rp,
+		MemberDir:     backup.SafeMemberDirName(wlName, wlID, uuid.NewString(), nil),
+		Compression:   comp,
+		Timezone:      "UTC",
+	}, sampleEmitter(map[string][]byte{"data.txt": []byte("snapshot-" + planID + "-" + wlName + "-" + at.Format(time.RFC3339))}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestV4RetentionPlanAndWorkloadIsolation(t *testing.T) {
+	lib, _, primary, indep := openV4Fixture(t, true)
+	base := time.Date(2027, 3, 10, 2, 0, 0, 0, time.UTC)
+
+	// Plan A owns wl-a with count=1.
+	a1 := ingestAtPlan(t, lib, "plan-a", "wl-a", "alpha", "gzip", base.AddDate(0, 0, -2))
+	a2 := ingestAtPlan(t, lib, "plan-a", "wl-a", "alpha", "gzip", base.AddDate(0, 0, -1))
+	// Plan B owns wl-a and wl-b with count=5.
+	bA1 := ingestAtPlan(t, lib, "plan-b", "wl-a", "alpha", "gzip", base.AddDate(0, 0, -2).Add(time.Minute))
+	bA2 := ingestAtPlan(t, lib, "plan-b", "wl-a", "alpha", "gzip", base.AddDate(0, 0, -1).Add(time.Minute))
+	bB1 := ingestAtPlan(t, lib, "plan-b", "wl-b", "beta", "none", base.AddDate(0, 0, -2).Add(2*time.Minute))
+	bB2 := ingestAtPlan(t, lib, "plan-b", "wl-b", "beta", "none", base.AddDate(0, 0, -1).Add(2*time.Minute))
+	// Manual backups (plan_id='') for wl-a and wl-b.
+	mA1 := ingestAtPlan(t, lib, "", "wl-a", "alpha", "gzip", base.AddDate(0, 0, -2).Add(3*time.Minute))
+	mB1 := ingestAtPlan(t, lib, "", "wl-b", "beta", "none", base.AddDate(0, 0, -2).Add(4*time.Minute))
+
+	// Cleanup strictly scoped to Plan A (wl-a, count=1).
+	res, err := lib.CleanupV4(t.Context(), backup.V4RetentionOptions{
+		PlanID:      "plan-a",
+		WorkloadIDs: []string{"wl-a"},
+		Timezone:    "UTC",
+		ByWorkload:  map[string]backup.Retention{"wl-a": {Mode: "count", Count: 1}},
+		Now:         base,
+	})
+	if err != nil {
+		t.Fatalf("CleanupV4 plan-a failed: %v", err)
+	}
+	if res.PrimaryDeleted != 1 {
+		t.Fatalf("expected only plan-a a1 deleted on primary, got %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(primary, a1.PrimaryObject.Path)); !os.IsNotExist(err) {
+		t.Fatalf("expected plan-a a1 primary removed")
+	}
+	// Plan A's latest, ALL of Plan B, and ALL manual backups MUST stay on primary.
+	for _, kept := range []*backup.StreamV4Result{a2, bA1, bA2, bB1, bB2, mA1, mB1} {
+		if _, err := os.Stat(filepath.Join(primary, kept.PrimaryObject.Path)); err != nil {
+			t.Fatalf("unrelated backup deleted from primary: %s (%v)", kept.PrimaryObject.Path, err)
+		}
+	}
+	// wl-b's older independent copy MUST stay untouched because Plan A only includes wl-a.
+	if _, err := os.Stat(filepath.Join(indep, bB1.IndependentObject.Path)); err != nil {
+		t.Fatalf("unrelated workload wl-b independent copy deleted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(indep, bB2.IndependentObject.Path)); err != nil {
+		t.Fatalf("unrelated workload wl-b latest independent copy deleted: %v", err)
+	}
+
+	// PrimaryV4RetentionScope with missing workload policy must retain as outside_plan_scope.
+	scope, err := lib.PrimaryV4RetentionScope(t.Context(), backup.V4RetentionOptions{
+		PlanID:     "plan-b",
+		Timezone:   "UTC",
+		ByWorkload: map[string]backup.Retention{"wl-a": {Mode: "count", Count: 1}},
+		Now:        base,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawOutside := false
+	for _, d := range scope.Decisions {
+		if d.Object.ID == bB1.PrimaryObject.ID || d.Object.ID == bB2.PrimaryObject.ID {
+			if d.Candidate || d.Reason != "outside_plan_scope" {
+				t.Fatalf("expected wl-b retained as outside_plan_scope, got %+v", d)
+			}
+			sawOutside = true
+		}
+	}
+	if !sawOutside {
+		t.Fatal("expected wl-b decisions marked outside_plan_scope")
 	}
 }

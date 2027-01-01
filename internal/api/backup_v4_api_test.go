@@ -2,7 +2,10 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -365,9 +368,24 @@ func TestBackupV4StorageMigrationAndLegacyConversion(t *testing.T) {
 		t.Fatalf("config.json not reverted: %q err=%v", snapReverted.Resolved.WorkloadBackupDir, err)
 	}
 
-	// 2. Legacy conversion with 2 destinations: promote dest-a, mark dest-b legacy_readonly, keep all archives.
-	convPrev := doReq("POST", "/api/v1/backup-storage/legacy-convert-preview", map[string]any{})
-	if convPrev.Code != 200 || !strings.Contains(convPrev.Body.String(), `"mode":"manual_select"`) {
+	// 2. Legacy conversion with 2 destinations + active multi-rule plan (P1 #3 deadlock regression).
+	now2 := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.Exec(`INSERT INTO backup_plans(id,revision,name,enabled,plan_json,cursor,created_at) VALUES('plan-multi',1,'multi',0,'{}','',?)`, now2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO backup_rules(plan_id,rule_id,rule_json) VALUES('plan-multi','r1','{}'),('plan-multi','r2','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	prevCtx, prevCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer prevCancel()
+	convPrevReq := httptest.NewRequest("POST", "/api/v1/backup-storage/legacy-convert-preview", bytes.NewReader([]byte("{}")))
+	convPrevReq = convPrevReq.WithContext(prevCtx)
+	convPrevReq.Header.Set("Authorization", "Bearer "+cfg.MasterKey)
+	convPrevReq.Header.Set("Content-Type", "application/json")
+	convPrevReq.Header.Set("Idempotency-Key", uuid.NewString())
+	convPrev := httptest.NewRecorder()
+	router.ServeHTTP(convPrev, convPrevReq)
+	if convPrev.Code != 200 || !strings.Contains(convPrev.Body.String(), `"mode":"manual_select"`) || !strings.Contains(convPrev.Body.String(), `"plan-multi"`) {
 		t.Fatalf("legacy-convert-preview failed: %d %s", convPrev.Code, convPrev.Body.String())
 	}
 	var convPrevOut struct {
@@ -410,5 +428,228 @@ func TestBackupV4StorageMigrationAndLegacyConversion(t *testing.T) {
 	}
 	if _, err := os.Stat(seedDestB); err != nil {
 		t.Fatalf("dest-b archive deleted: %v", err)
+	}
+}
+
+func TestBackupV4MigrationConcurrencyAndRollbackGuard(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	dbPath := filepath.Join(dataDir, "stackpier.db")
+	artifactDir := filepath.Join(dir, "artifacts")
+	primary := filepath.Join(dir, "primary")
+	newPrimary := filepath.Join(dir, "primary-new")
+	for _, p := range []string{dataDir, artifactDir, primary, newPrimary} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := store.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.Config{
+		ListenAddr:                "127.0.0.1:8080",
+		DataDir:                   dataDir,
+		DBPath:                    dbPath,
+		ArtifactDir:               artifactDir,
+		MasterKey:                 "0123456789abcdef0123456789abcdef",
+		MaxArtifactSizeBytes:      config.MinMaxArtifactSizeBytes,
+		MonitorDefaultIntervalSec: config.MinMonitorIntervalSec,
+		MonitorRetentionDays:      config.MinMonitorRetentionDays,
+		DeployTimeoutSec:          60,
+		ComposeWaitTimeoutSec:     30,
+		ProbeTimeoutSec:           config.MinProbeTimeoutSec,
+		TaskMaxConcurrency:        config.MinTaskMaxConcurrency,
+		TaskOutputMaxBytes:        config.MinTaskOutputMaxBytes,
+		WorkloadBackupDir:         primary,
+		BackupDestinations:        []config.BackupDestination{},
+		BackupWebhooks:            []config.BackupWebhook{},
+		BackupLimits:              config.DefaultBackupLimits(),
+	}
+	rawCfg, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := backup.OpenLibrary(t.Context(), db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+	sysSettings := api.NewSystemSettings(cfgPath, cfg, nil, nil)
+	lib.SetConfigUpdater(sysSettings.UpdateProgrammatic)
+
+	router := api.NewManagementRouter(db, cfg.MasterKey, nil, func(mux *http.ServeMux) {
+		api.RegisterBackupLibraryRoutes(mux, lib)
+	})
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Authorization", "Bearer "+cfg.MasterKey)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Active backup batch blocks migration preview and execution.
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.Exec(`INSERT INTO backup_batches(id,plan_revision,trigger,status,snapshot_json,created_at) VALUES('b-active',1,'manual','running','{}',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	prevActive := doReq("POST", "/api/v1/backup-storage/migrate-preview", map[string]any{
+		"target_role": "primary",
+		"new_path":    newPrimary,
+	})
+	if prevActive.Code != 200 || !strings.Contains(prevActive.Body.String(), `"backup_active"`) {
+		t.Fatalf("expected backup_active blocker, got %d %s", prevActive.Code, prevActive.Body.String())
+	}
+	var prevOut struct {
+		Data struct {
+			ConfirmToken string `json:"confirm_token"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(prevActive.Body.Bytes(), &prevOut)
+	migBlocked := doReq("POST", "/api/v1/backup-storage/migrate", map[string]any{
+		"target_role":   "primary",
+		"new_path":      newPrimary,
+		"confirm_token": prevOut.Data.ConfirmToken,
+	})
+	if migBlocked.Code != 409 {
+		t.Fatalf("expected 409 during active backup, got %d %s", migBlocked.Code, migBlocked.Body.String())
+	}
+	_, _ = db.Exec(`UPDATE backup_batches SET status='succeeded' WHERE id='b-active'`)
+
+	// 2. Clean migration succeeds and rebinds in-memory primary root to newPrimary.
+	prevResp := doReq("POST", "/api/v1/backup-storage/migrate-preview", map[string]any{
+		"target_role": "primary",
+		"new_path":    newPrimary,
+	})
+	_ = json.Unmarshal(prevResp.Body.Bytes(), &prevOut)
+	migResp := doReq("POST", "/api/v1/backup-storage/migrate", map[string]any{
+		"target_role":   "primary",
+		"new_path":      newPrimary,
+		"confirm_token": prevOut.Data.ConfirmToken,
+	})
+	if migResp.Code != 202 {
+		t.Fatalf("migrate failed: %d %s", migResp.Code, migResp.Body.String())
+	}
+	var migOut struct {
+		Data struct {
+			OperationID string `json:"operation_id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(migResp.Body.Bytes(), &migOut)
+	opID := migOut.Data.OperationID
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		r := doReq("GET", "/api/v1/backup-operations/"+opID, nil)
+		if strings.Contains(r.Body.String(), `"status":"succeeded"`) {
+			break
+		}
+		if strings.Contains(r.Body.String(), `"status":"failed"`) {
+			t.Fatalf("migration failed: %s", r.Body.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 3. Create a new v4 backup AFTER migration (must land in newPrimary).
+	at := time.Now().UTC()
+	rp, err := lib.AllocateRecoveryPoint(at, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloadBody := []byte("post-migration-payload")
+	ingRes, err := lib.IngestStreamV4(t.Context(), backup.StreamV4Params{
+		Record: backup.Record{
+			ID:           uuid.NewString(),
+			SourceKind:   "workload",
+			WorkloadID:   "wl-post",
+			WorkloadName: "post-mig",
+			TemplateID:   uuid.NewString(),
+			Version:      1,
+			DataAt:       &at,
+			SavedAt:      at,
+		},
+		RecoveryPoint: rp,
+		MemberDir:     backup.SafeMemberDirName("post-mig", "wl-post", uuid.NewString(), nil),
+		Compression:   "none",
+		Timezone:      "UTC",
+	}, func(emit func(backup.Entry, io.Reader) error) error {
+		return emit(backup.Entry{Path: "data.txt", Type: "file", Size: int64(len(payloadBody)), Mode: 0o600}, bytes.NewReader(payloadBody))
+	})
+	if err != nil {
+		t.Fatalf("post-migration IngestStreamV4 failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(newPrimary, filepath.FromSlash(ingRes.PrimaryObject.Path), "payload.tar")); err != nil {
+		t.Fatalf("expected post-migration backup in newPrimary: %v", err)
+	}
+
+	// Rollback MUST refuse with 409 post_migration_backups_unsynced before sync.
+	rbBlocked := doReq("POST", "/api/v1/backup-storage/migrate-rollback", map[string]any{"operation_id": opID})
+	if rbBlocked.Code != 409 || !strings.Contains(rbBlocked.Body.String(), `"post_migration_backups_unsynced"`) {
+		t.Fatalf("expected 409 post_migration_backups_unsynced, got %d %s", rbBlocked.Code, rbBlocked.Body.String())
+	}
+	var rootStillNew string
+	if err := db.QueryRow(`SELECT root FROM backup_stores WHERE role='primary'`).Scan(&rootStillNew); err != nil || rootStillNew != filepath.Clean(newPrimary) {
+		t.Fatalf("rollback refusal must keep backup_stores on newPrimary: got %q err=%v", rootStillNew, err)
+	}
+	snapStillNew, err := config.LoadSnapshot(cfgPath)
+	if err != nil || snapStillNew.Resolved.WorkloadBackupDir != filepath.Clean(newPrimary) {
+		t.Fatalf("rollback refusal must keep config.json on newPrimary: %q err=%v", snapStillNew.Resolved.WorkloadBackupDir, err)
+	}
+
+	// Sync all post-migration files from newPrimary back to primary (except .lock, .staging, store.json).
+	if err := filepath.WalkDir(newPrimary, func(p string, d fs.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		rel, err := filepath.Rel(newPrimary, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		if filepath.Base(rel) == ".lock" || relSlash == ".staging" || strings.HasPrefix(relSlash, ".staging/") || relSlash == "store.json" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		dst := filepath.Join(primary, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o700)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, 0o600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// After syncing back to primary, rollback succeeds cleanly.
+	rbOK := doReq("POST", "/api/v1/backup-storage/migrate-rollback", map[string]any{"operation_id": opID})
+	if rbOK.Code != 200 || !strings.Contains(rbOK.Body.String(), `"rolled_back":true`) {
+		t.Fatalf("expected rollback to succeed after sync, got %d %s", rbOK.Code, rbOK.Body.String())
+	}
+	var rootBack string
+	if err := db.QueryRow(`SELECT root FROM backup_stores WHERE role='primary'`).Scan(&rootBack); err != nil || rootBack != filepath.Clean(primary) {
+		t.Fatalf("expected backup_stores reverted to primary: got %q err=%v", rootBack, err)
+	}
+	snapBack, err := config.LoadSnapshot(cfgPath)
+	if err != nil || snapBack.Resolved.WorkloadBackupDir != filepath.Clean(primary) {
+		t.Fatalf("expected config.json reverted to primary: %q err=%v", snapBack.Resolved.WorkloadBackupDir, err)
 	}
 }

@@ -3,13 +3,18 @@ package backup
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/kongshan4219/stackpier/internal/config"
 )
@@ -33,19 +38,27 @@ func (l *Library) PreviewLegacyConversion(ctx context.Context) (map[string]any, 
 		MultiRulePlans: []string{},
 		Warnings:       []string{},
 	}
-	rows, err := l.db.QueryContext(ctx, "SELECT id FROM backup_plans WHERE deleted_at IS NULL ORDER BY id")
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var pid string
-			if rows.Scan(&pid) == nil {
-				var ruleCount int
-				_ = l.db.QueryRowContext(ctx, "SELECT count(*) FROM backup_rules WHERE plan_id=?", pid).Scan(&ruleCount)
-				if ruleCount > 1 {
-					plan.MultiRulePlans = append(plan.MultiRulePlans, pid)
-				}
-			}
+	rows, err := l.db.QueryContext(ctx, `
+		SELECT p.id
+		FROM backup_plans p
+		JOIN backup_rules r ON r.plan_id = p.id
+		WHERE p.deleted_at IS NULL
+		GROUP BY p.id
+		HAVING count(*) > 1
+		ORDER BY p.id`)
+	if err != nil {
+		return nil, plan, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, plan, err
 		}
+		plan.MultiRulePlans = append(plan.MultiRulePlans, pid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, plan, err
 	}
 	switch {
 	case len(plan.Destinations) == 0:
@@ -250,12 +263,63 @@ func (l *Library) storageMigrationScope(in StorageMigrationInput) (map[string]an
 	return scope, srcRoot, blockers, nil
 }
 
+func (l *Library) hasActiveBackupActivity(ctx context.Context, excludeOpID string) (bool, error) {
+	// In-memory reservations, uploads, and active fetch slots.
+	l.space.Lock()
+	for _, n := range l.reserved {
+		if n > 0 {
+			l.space.Unlock()
+			return true, nil
+		}
+	}
+	l.space.Unlock()
+	hasUpload := false
+	l.uploads.Range(func(_, _ any) bool {
+		hasUpload = true
+		return false
+	})
+	if hasUpload || len(l.fetching) > 0 {
+		return true, nil
+	}
+
+	var count int
+	if err := l.db.QueryRowContext(ctx, `SELECT count(*) FROM backup_batches WHERE status IN ('queued','running','needs_review')`).Scan(&count); err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if err := l.db.QueryRowContext(ctx, `SELECT count(*) FROM backup_claims`).Scan(&count); err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if err := l.db.QueryRowContext(ctx, `SELECT count(*) FROM backup_operations WHERE status IN ('uploading','queued','running') AND id!=?`, excludeOpID).Scan(&count); err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if err := l.db.QueryRowContext(ctx, `SELECT count(*) FROM backup_restores WHERE phase NOT IN ('consumed','abandoned')`).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // PreviewStorageMigration runs non-destructive preflight checks before
 // migrating a backup storage root.
-func (l *Library) PreviewStorageMigration(in StorageMigrationInput) map[string]any {
+func (l *Library) PreviewStorageMigration(ctx context.Context, in StorageMigrationInput) map[string]any {
 	scope, _, blockers, _ := l.storageMigrationScope(in)
 	if scope == nil {
 		scope = map[string]any{"target_role": in.TargetRole, "new_path": in.NewPath}
+	}
+	if l.migrating.Load() {
+		blockers = append(blockers, "storage_migration_in_progress")
+	} else if active, err := l.hasActiveBackupActivity(ctx, ""); err != nil {
+		blockers = append(blockers, "backup_activity_check_failed")
+	} else if active {
+		blockers = append(blockers, "backup_active")
 	}
 	var items []map[string]any
 	for _, b := range blockers {
@@ -264,11 +328,39 @@ func (l *Library) PreviewStorageMigration(in StorageMigrationInput) map[string]a
 	return Preview("migrate_storage", scope, items, nil)
 }
 
+func fileSHA256Verified(ctx context.Context, p string, buf []byte) (int64, string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return 0, "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, &contextReader{ctx: ctx, r: f}, buf)
+	if err != nil {
+		return 0, "", err
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // StartStorageMigration copies all files from the source root into an empty
 // target directory with SHA-256 verification and never deletes or overwrites
-// existing data. Switching config.json to the new path happens only after
-// verification succeeds.
+// existing data. Concurrent backup activity is blocked while migrating, and
+// switching config.json + in-memory roots happens only after verification.
 func (l *Library) StartStorageMigration(ctx context.Context, in StorageMigrationInput) (string, error) {
+	if !l.migrating.CompareAndSwap(false, true) {
+		return "", conflictLibrary("storage_migration_in_progress")
+	}
+	started := false
+	defer func() {
+		if !started {
+			l.migrating.Store(false)
+		}
+	}()
+	if active, err := l.hasActiveBackupActivity(ctx, ""); err != nil {
+		return "", err
+	} else if active {
+		return "", conflictLibrary("backup_active")
+	}
 	scope, srcRoot, blockers, err := l.storageMigrationScope(in)
 	if err != nil {
 		return "", err
@@ -280,7 +372,17 @@ func (l *Library) StartStorageMigration(ctx context.Context, in StorageMigration
 		return "", err
 	}
 	targetPath := scope["new_path"].(string)
-	return l.StartOperation(ctx, "migrate_storage", srcRoot.ID, func(ctx context.Context) (string, error) {
+	opID, err := l.StartOperation(ctx, "migrate_storage", srcRoot.ID, func(ctx context.Context) (string, error) {
+		defer l.migrating.Store(false)
+
+		var selfOpID string
+		_ = l.db.QueryRowContext(ctx, `SELECT id FROM backup_operations WHERE kind='migrate_storage' AND target_id=? AND status='running' ORDER BY created_at DESC LIMIT 1`, srcRoot.ID).Scan(&selfOpID)
+		if active, err := l.hasActiveBackupActivity(ctx, selfOpID); err != nil {
+			return "", err
+		} else if active {
+			return "", conflictLibrary("backup_active")
+		}
+
 		if err := os.MkdirAll(targetPath, 0o700); err != nil {
 			return "", err
 		}
@@ -296,7 +398,8 @@ func (l *Library) StartStorageMigration(ctx context.Context, in StorageMigration
 			if err != nil || rel == "." {
 				return err
 			}
-			if filepath.Base(rel) == ".lock" || strings.HasPrefix(filepath.ToSlash(rel), ".staging/") {
+			relSlash := filepath.ToSlash(rel)
+			if filepath.Base(rel) == ".lock" || relSlash == ".staging" || strings.HasPrefix(relSlash, ".staging/") {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -320,6 +423,37 @@ func (l *Library) StartStorageMigration(ctx context.Context, in StorageMigration
 		if walkErr != nil {
 			return "", walkErr
 		}
+
+		// Re-check right before switching.
+		if active, err := l.hasActiveBackupActivity(ctx, selfOpID); err != nil {
+			return "", err
+		} else if active {
+			return "", conflictLibrary("backup_active")
+		}
+
+		// Ensure runtime dirs exist on destination before locking & switching.
+		if _, err := makePrivateDir(targetPath, ".staging"); err != nil {
+			return "", err
+		}
+		if in.TargetRole == "primary" {
+			if _, err := makePrivateDir(targetPath, "journal"); err != nil {
+				return "", err
+			}
+		}
+
+		// Acquire lock on target before switching.
+		newLock := flock.New(filepath.Join(targetPath, ".lock"), flock.SetPermissions(0600))
+		ok, lockErr := newLock.TryLock()
+		if lockErr != nil || !ok {
+			return "", unavailableLibrary("store_unavailable")
+		}
+		unlockNew := true
+		defer func() {
+			if unlockNew {
+				_ = newLock.Close()
+			}
+		}()
+
 		// Inspect the destination volume and update its store.json identity
 		// (preserving the store UUID) before switching DB & config.json.
 		v, vErr := inspectVolume(targetPath)
@@ -343,6 +477,8 @@ func (l *Library) StartStorageMigration(ctx context.Context, in StorageMigration
 		}
 
 		prevPath, prevDev, prevMnt := srcRoot.path, srcRoot.Device, srcRoot.MountPoint
+		prevIdentity := srcRoot.Identity
+		prevDigest := srcRoot.digest
 		tx, err := l.db.BeginTx(ctx, nil)
 		if err != nil {
 			return "", err
@@ -373,41 +509,226 @@ func (l *Library) StartStorageMigration(ctx context.Context, in StorageMigration
 			}
 		}
 
+		// Rebind in-memory root and config under l.serial.Lock().
+		l.serial.Lock()
+		migratedSeq := l.sequence
+		oldLock := srcRoot.lock
+		srcRoot.lock = newLock
+		srcRoot.path = targetPath
+		srcRoot.rootIdentity = newID
+		srcRoot.digest = libraryDigest(rawID)
+		if in.TargetRole == "primary" {
+			l.cfg.WorkloadBackupDir = targetPath
+		} else {
+			l.cfg.BackupIndependentDir = targetPath
+			l.cfg.BackupIndependentMountPoint = v.Mount
+			l.cfg.BackupIndependentExpectedDevice = v.Device
+		}
+		l.serial.Unlock()
+		unlockNew = false
+		if oldLock != nil {
+			_ = oldLock.Close()
+		}
+
 		// Record rollback metadata on the operation row (source dir is never deleted).
 		meta, _ := json.Marshal(map[string]any{
-			"target_role":    in.TargetRole,
-			"store_id":       srcRoot.ID,
-			"previous_path":  prevPath,
-			"previous_dev":   prevDev,
-			"previous_mount": prevMnt,
-			"new_path":       targetPath,
-			"rollback_ready": true,
+			"target_role":       in.TargetRole,
+			"store_id":          srcRoot.ID,
+			"previous_path":     prevPath,
+			"previous_dev":      prevDev,
+			"previous_mount":    prevMnt,
+			"previous_identity": prevIdentity,
+			"previous_digest":   prevDigest,
+			"new_path":          targetPath,
+			"migrated_at":       time.Now().UTC().Format(time.RFC3339Nano),
+			"migrated_sequence": migratedSeq,
+			"rollback_ready":    true,
 		})
-		_, _ = l.db.ExecContext(context.WithoutCancel(ctx), `UPDATE backup_operations SET metadata_json=? WHERE kind='migrate_storage' AND target_id=? AND status='running'`, string(meta), srcRoot.ID)
+		_, _ = l.db.ExecContext(context.WithoutCancel(ctx), `UPDATE backup_operations SET metadata_json=? WHERE id=?`, string(meta), selfOpID)
 		return targetPath, nil
+	})
+	if err == nil {
+		started = true
+	}
+	return opID, err
+}
+
+// verifyPostMigrationSynced checks that every non-deleted backup object for
+// storeID and every regular file under newPath exists in prevPath with matching
+// size and SHA-256 before allowing rollback.
+func (l *Library) verifyPostMigrationSynced(ctx context.Context, storeID, newPath, prevPath string) error {
+	rows, err := l.db.QueryContext(ctx, `SELECT relative_path, digest FROM backup_objects WHERE store_id=? AND status!='deleted'`, storeID)
+	if err != nil {
+		return err
+	}
+	type objCheck struct {
+		rel    string
+		digest string
+	}
+	var objs []objCheck
+	for rows.Next() {
+		var c objCheck
+		if err := rows.Scan(&c.rel, &c.digest); err != nil {
+			rows.Close()
+			return err
+		}
+		objs = append(objs, c)
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if rowsErr != nil {
+		return rowsErr
+	}
+	for _, o := range objs {
+		manifestPath := filepath.Join(prevPath, filepath.FromSlash(o.rel), "manifest.json")
+		raw, err := os.ReadFile(manifestPath)
+		if err != nil || libraryDigest(raw) != o.digest {
+			return conflictLibrary("post_migration_backups_unsynced")
+		}
+	}
+
+	buf := make([]byte, streamBufSize)
+	return filepath.WalkDir(newPath, func(p string, d fs.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(newPath, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		if filepath.Base(rel) == ".lock" || relSlash == ".staging" || strings.HasPrefix(relSlash, ".staging/") || relSlash == "store.json" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return conflictLibrary("post_migration_backups_unsynced")
+		}
+		oldFile := filepath.Join(prevPath, rel)
+		oldInfo, err := os.Lstat(oldFile)
+		if err != nil || !oldInfo.Mode().IsRegular() {
+			return conflictLibrary("post_migration_backups_unsynced")
+		}
+		newInfo, err := d.Info()
+		if err != nil || oldInfo.Size() != newInfo.Size() {
+			return conflictLibrary("post_migration_backups_unsynced")
+		}
+		_, newSHA, err := fileSHA256Verified(ctx, p, buf)
+		if err != nil {
+			return err
+		}
+		_, oldSHA, err := fileSHA256Verified(ctx, oldFile, buf)
+		if err != nil {
+			return err
+		}
+		if newSHA != oldSHA {
+			return conflictLibrary("post_migration_backups_unsynced")
+		}
+		return nil
 	})
 }
 
-// RollbackStorageMigration reverts backup_stores and config.json back to the
-// untouched source directory recorded by StartStorageMigration.
+// RollbackStorageMigration reverts backup_stores, config.json, and the
+// in-memory root back to the source directory only after confirming there is
+// no active backup activity and all post-migration data is synced to the old
+// directory.
 func (l *Library) RollbackStorageMigration(ctx context.Context, operationID string) error {
-	var raw, kind string
-	if err := l.db.QueryRowContext(ctx, `SELECT kind,metadata_json FROM backup_operations WHERE id=?`, operationID).Scan(&kind, &raw); err != nil {
-		return missingLibrary()
+	if !l.migrating.CompareAndSwap(false, true) {
+		return conflictLibrary("storage_migration_in_progress")
+	}
+	defer l.migrating.Store(false)
+
+	if active, err := l.hasActiveBackupActivity(ctx, ""); err != nil {
+		return err
+	} else if active {
+		return conflictLibrary("backup_active")
+	}
+
+	var raw, kind, status string
+	if err := l.db.QueryRowContext(ctx, `SELECT kind,status,metadata_json FROM backup_operations WHERE id=?`, operationID).Scan(&kind, &status, &raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return missingLibrary()
+		}
+		return err
 	}
 	if kind != "migrate_storage" {
 		return invalidLibrary("operation_id")
 	}
-	var meta struct {
-		TargetRole    string `json:"target_role"`
-		StoreID       string `json:"store_id"`
-		PreviousPath  string `json:"previous_path"`
-		PreviousDev   string `json:"previous_dev"`
-		PreviousMount string `json:"previous_mount"`
-		RollbackReady bool   `json:"rollback_ready"`
-	}
-	if json.Unmarshal([]byte(raw), &meta) != nil || !meta.RollbackReady || meta.PreviousPath == "" {
+	if status != "succeeded" {
 		return conflictLibrary("rollback_unavailable")
+	}
+	var meta struct {
+		TargetRole       string `json:"target_role"`
+		StoreID          string `json:"store_id"`
+		PreviousPath     string `json:"previous_path"`
+		PreviousDev      string `json:"previous_dev"`
+		PreviousMount    string `json:"previous_mount"`
+		PreviousIdentity string `json:"previous_identity"`
+		PreviousDigest   string `json:"previous_digest"`
+		NewPath          string `json:"new_path"`
+		RollbackReady    bool   `json:"rollback_ready"`
+	}
+	if json.Unmarshal([]byte(raw), &meta) != nil || !meta.RollbackReady || meta.PreviousPath == "" || meta.NewPath == "" {
+		return conflictLibrary("rollback_unavailable")
+	}
+
+	// Verify previous directory identity matches meta.StoreID.
+	rawOldID, err := readPrivate(meta.PreviousPath, "store.json", 4096)
+	if err != nil {
+		return conflictLibrary("rollback_unavailable")
+	}
+	var oldID rootIdentity
+	if json.Unmarshal(rawOldID, &oldID) != nil || oldID.ID != meta.StoreID {
+		return conflictLibrary("rollback_unavailable")
+	}
+	prevDigest := meta.PreviousDigest
+	if prevDigest == "" {
+		prevDigest = libraryDigest(rawOldID)
+	}
+
+	// Verify all post-migration objects and files exist and match in old dir.
+	if err := l.verifyPostMigrationSynced(ctx, meta.StoreID, meta.NewPath, meta.PreviousPath); err != nil {
+		return err
+	}
+
+	// Inspect previous volume & acquire lock before switching back.
+	v, err := inspectVolume(meta.PreviousPath)
+	if err != nil {
+		return unavailableLibrary("store_unavailable")
+	}
+	prevLock := flock.New(filepath.Join(meta.PreviousPath, ".lock"), flock.SetPermissions(0600))
+	ok, lockErr := prevLock.TryLock()
+	if lockErr != nil || !ok {
+		return unavailableLibrary("store_unavailable")
+	}
+	unlockPrev := true
+	defer func() {
+		if unlockPrev {
+			_ = prevLock.Close()
+		}
+	}()
+
+	var srcRoot *libraryRoot
+	switch meta.TargetRole {
+	case "primary":
+		srcRoot = l.primary
+	case "independent":
+		srcRoot = l.independent
+	default:
+		return conflictLibrary("rollback_unavailable")
+	}
+
+	curPath, curDev, curMnt := "", "", ""
+	if srcRoot != nil {
+		curPath, curDev, curMnt = srcRoot.path, srcRoot.Device, srcRoot.MountPoint
 	}
 	if _, err := l.db.ExecContext(ctx, `UPDATE backup_stores SET root=?,device=?,mount_point=? WHERE id=?`, meta.PreviousPath, meta.PreviousDev, meta.PreviousMount, meta.StoreID); err != nil {
 		return err
@@ -423,9 +744,41 @@ func (l *Library) RollbackStorageMigration(ctx context.Context, operationID stri
 			}
 			return nil
 		}); err != nil {
+			if curPath != "" {
+				_, _ = l.db.ExecContext(context.WithoutCancel(ctx), `UPDATE backup_stores SET root=?,device=?,mount_point=? WHERE id=?`, curPath, curDev, curMnt, meta.StoreID)
+			}
 			return err
 		}
 	}
+
+	if srcRoot != nil {
+		l.serial.Lock()
+		oldLock := srcRoot.lock
+		srcRoot.lock = prevLock
+		srcRoot.path = meta.PreviousPath
+		srcRoot.rootIdentity = oldID
+		srcRoot.Device = meta.PreviousDev
+		srcRoot.MountPoint = meta.PreviousMount
+		if meta.PreviousIdentity != "" {
+			srcRoot.Identity = meta.PreviousIdentity
+		} else {
+			srcRoot.Identity = v.Identity
+		}
+		srcRoot.digest = prevDigest
+		if meta.TargetRole == "primary" {
+			l.cfg.WorkloadBackupDir = meta.PreviousPath
+		} else {
+			l.cfg.BackupIndependentDir = meta.PreviousPath
+			l.cfg.BackupIndependentMountPoint = meta.PreviousMount
+			l.cfg.BackupIndependentExpectedDevice = meta.PreviousDev
+		}
+		l.serial.Unlock()
+		unlockPrev = false
+		if oldLock != nil {
+			_ = oldLock.Close()
+		}
+	}
+
 	updated, _ := json.Marshal(map[string]any{
 		"target_role":    meta.TargetRole,
 		"store_id":       meta.StoreID,

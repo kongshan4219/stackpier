@@ -35,7 +35,14 @@ func (l *Library) StartOperation(ctx context.Context, kind, targetID string, run
 func (l *Library) startJob(ctx context.Context, id, kind string, prepare func(*sql.Tx) error, run func(context.Context) (string, error)) error {
 	l.stop.Lock()
 	defer l.stop.Unlock()
-	if kind != "reconcile" {
+	if kind == "migrate_storage" {
+		if l.StoreID() == "" {
+			return unavailableLibrary("store_unavailable")
+		}
+		if l.review.Load() {
+			return unavailableLibrary("reconciliation_required")
+		}
+	} else if kind != "reconcile" {
 		if err := l.Ready(); err != nil {
 			return err
 		}

@@ -83,6 +83,9 @@ func (c *Controller) previewPlan(ctx context.Context, p *Plan, action string) (m
 		dests[""] = addBound(dests[""], size)
 	}
 	for _, rule := range p.Rules {
+		if len(rule.DestinationIDs) == 0 {
+			continue
+		}
 		var bound int64
 		for _, id := range rule.MemberIDs {
 			bound = addBound(bound, sizes[id])

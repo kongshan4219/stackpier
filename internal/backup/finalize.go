@@ -25,6 +25,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 	all := len(ids) == len(b.Items)
 	b.Archives = []ArchiveResult{}
 	b.Cleanup = "skipped"
+	v4Members := map[string]bool{}
 	if !b.Cancelled {
 		// Record v4 member archives directly produced during streaming ingest.
 		for _, item := range b.Items {
@@ -35,6 +36,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 			if recErr != nil || rec.RecoveryPoint == "" {
 				continue
 			}
+			v4Members[item.MemberID] = true
 			var indObj, priObj *Object
 			for idx := range rec.Objects {
 				o := &rec.Objects[idx]
@@ -78,6 +80,25 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 			b.Archives = append(b.Archives, ar)
 		}
 		for _, rule := range b.Snapshot.Rules {
+			allV4 := len(rule.MemberIDs) > 0
+			for _, key := range rule.MemberIDs {
+				if !v4Members[key] {
+					allV4 = false
+					break
+				}
+			}
+			if allV4 {
+				if len(rule.DestinationIDs) == 0 {
+					continue
+				}
+				b.Archives = append(b.Archives, ArchiveResult{
+					RuleID: rule.ID,
+					Status: "skipped",
+					Reason: "superseded_by_v4",
+					Copies: []CopyResult{},
+				})
+				continue
+			}
 			result := ArchiveResult{RuleID: rule.ID, Status: "skipped", Copies: []CopyResult{}}
 			ruleCtx := scopeProgress(ctx, rule.ID, "")
 			ReportProgress(ruleCtx, ProgressObservation{Phase: "archive_precheck", Status: "running"})
@@ -148,7 +169,17 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 				cleanupStart := time.Now()
 				err = c.lib.CleanupBatch(ctx, b, zone, retention, rules)
 				if err == nil {
-					_, err = c.lib.CleanupV4(ctx, zone, latest.Retention, retention, c.now())
+					planWorkloads := make([]string, 0, len(retention))
+					for wid := range retention {
+						planWorkloads = append(planWorkloads, wid)
+					}
+					_, err = c.lib.CleanupV4(ctx, V4RetentionOptions{
+						PlanID:      b.PlanID,
+						WorkloadIDs: planWorkloads,
+						Timezone:    zone,
+						ByWorkload:  retention,
+						Now:         c.now(),
+					})
 				}
 				if b.StageMetrics == nil {
 					b.StageMetrics = map[string]any{}
@@ -165,7 +196,15 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 		// copies for the succeeded workload without deleting primary history.
 		ReportProgress(ctx, ProgressObservation{Phase: "retention", Status: "running"})
 		cleanupStart := time.Now()
-		if indScope, err := c.lib.IndependentRetentionScope(ctx); err == nil {
+		var succeededWorkloads []string
+		for _, item := range b.Items {
+			if item.Status == "succeeded" && item.WorkloadID != "" {
+				succeededWorkloads = append(succeededWorkloads, item.WorkloadID)
+			}
+		}
+		if len(succeededWorkloads) == 0 {
+			b.Cleanup = "succeeded"
+		} else if indScope, err := c.lib.IndependentRetentionScope(ctx, succeededWorkloads...); err == nil {
 			for _, d := range indScope.Decisions {
 				if d.Candidate {
 					_ = c.lib.deleteObject(ctx, d.Object)

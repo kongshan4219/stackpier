@@ -309,11 +309,22 @@ func (a *exportAttempt) hasLegacyPlanRules(ctx context.Context) bool {
 	if a.Run.PlanID == "" {
 		return false
 	}
-	var count int
-	if err := a.o.workloads.db.QueryRowContext(ctx, "SELECT count(*) FROM backup_rules WHERE plan_id=?", a.Run.PlanID).Scan(&count); err != nil {
+	rows, err := a.o.workloads.db.QueryContext(ctx, "SELECT rule_json FROM backup_rules WHERE plan_id=?", a.Run.PlanID)
+	if err != nil {
 		return false
 	}
-	return count > 0
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			continue
+		}
+		var r backup.Rule
+		if json.Unmarshal([]byte(raw), &r) == nil && len(r.DestinationIDs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *exportAttempt) useV4Stream(ctx context.Context) bool {

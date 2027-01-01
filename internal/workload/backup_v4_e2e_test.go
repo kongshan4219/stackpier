@@ -780,7 +780,12 @@ func TestBackupV4CopyFailureRetryRetentionAndPrimaryOnlyRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup 3 failed: %v", err)
 	}
-	if _, err := env.lib.CleanupV4(t.Context(), "UTC", backup.Retention{Mode: "count", Count: 10}, nil, time.Now().UTC()); err != nil {
+	if _, err := env.lib.CleanupV4(t.Context(), backup.V4RetentionOptions{
+		WorkloadIDs: []string{wlID},
+		Timezone:    "UTC",
+		ByWorkload:  map[string]backup.Retention{wlID: {Mode: "count", Count: 10}},
+		Now:         time.Now().UTC(),
+	}); err != nil {
 		t.Fatalf("CleanupV4 failed: %v", err)
 	}
 	// Delete independent copy files for Backup 1 (if still present) and verify primary-only download integrity.
@@ -798,5 +803,120 @@ func TestBackupV4CopyFailureRetryRetentionAndPrimaryOnlyRestore(t *testing.T) {
 	}
 	if dlBuf.Len() == 0 {
 		t.Fatal("expected non-empty primary-only download for backup 1")
+	}
+}
+
+func TestBackupV4DefaultPlanSkipsLegacyRepackage(t *testing.T) {
+	env := setupV4E2EEnv(t, false)
+	wlID, _, _, f := env.addWorkload(t, "defplan", "gzip", false, 1<<20)
+	f.setPayload("export", "", map[string]string{"data.txt": "default-plan-v4"})
+
+	// Create a default plan (Rules: nil -> auto-generated rule with DestinationIDs: []).
+	plan, err := env.controller.SavePlan(t.Context(), "", backup.Plan{
+		Name:      "default-v4-plan",
+		Schedule:  backup.Timing{Cron: "0 2 * * *", Timezone: "UTC"},
+		Retention: backup.Retention{Mode: "count", Count: 7},
+		Groups: []backup.Group{{
+			Mode:    "serial",
+			Members: []backup.Member{{ID: "m1", WorkloadID: wlID}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("SavePlan failed: %v", err)
+	}
+	if len(plan.Rules) != 1 || len(plan.Rules[0].DestinationIDs) != 0 {
+		t.Fatalf("expected auto-generated default rule without destinations, got %+v", plan.Rules)
+	}
+
+	// Execute a manual batch for this plan.
+	memberID := plan.Groups[0].Members[0].ID
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	src, err := env.ops.PlannedSource(t.Context(), wlID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchID := uuid.NewString()
+	snapRaw, _ := json.Marshal(plan)
+	if _, err := env.db.Exec(`INSERT INTO backup_batches(id,plan_id,plan_revision,trigger,status,snapshot_json,created_at,recovery_point,storage_mode)
+		VALUES(?,?,?,'manual','running',?,?,'20270101_060000','dual')`, batchID, plan.ID, plan.Revision, string(snapRaw), now); err != nil {
+		t.Fatal(err)
+	}
+	itemID, attemptID := uuid.NewString(), uuid.NewString()
+	srcRaw, _ := json.Marshal(src)
+	if _, err := env.db.Exec(`INSERT INTO backup_items(id,batch_id,member_id,workload_id,server_id,status,source_json)
+		VALUES(?,?,?,?,?,'running',?)`, itemID, batchID, memberID, wlID, env.srvID, string(srcRaw)); err != nil {
+		t.Fatal(err)
+	}
+	run := backup.Run{Source: src, PlanID: plan.ID, BatchID: batchID, ItemID: itemID, AttemptID: attemptID}
+	runRaw, _ := json.Marshal(run)
+	if _, err := env.db.Exec(`INSERT INTO backup_attempts(id,item_id,seq,created_at,updated_at,run_json)
+		VALUES(?,?,1,?,?,?)`, attemptID, itemID, now, now, string(runRaw)); err != nil {
+		t.Fatal(err)
+	}
+	f.attemptID = attemptID
+	f.approvalDig = src.ApprovalDigest
+	e := env.ops
+	e.systemd = driver.NewSystemdDriver(f, nil)
+	taskID, err := e.EnqueueBackup(t.Context(), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawEv string
+	if err := env.db.QueryRow(`SELECT evidence FROM backup_claims WHERE operation_id=?`, attemptID).Scan(&rawEv); err != nil {
+		t.Fatal(err)
+	}
+	var ev attemptEvidence
+	_ = json.Unmarshal([]byte(rawEv), &ev)
+	f.requestID = ev.RequestID
+
+	inputRaw, _ := json.Marshal(backupJob{Run: run, Resume: false})
+	_, _ = env.db.Exec(`UPDATE tasks SET status='running' WHERE id=?`, taskID)
+	tk := &task.Execution{Task: task.Task{ID: taskID, ServerID: env.srvID, WorkloadID: &wlID, Action: task.ActionBackup}, WorkloadID: wlID, InputJSON: inputRaw}
+	res, runErr := e.runBackup(t.Context(), tk)
+	if res.OnCompleteTx != nil {
+		tx, _ := env.db.BeginTx(t.Context(), nil)
+		_ = res.OnCompleteTx(t.Context(), tx)
+		_ = tx.Commit()
+	}
+	_, _ = env.db.Exec(`UPDATE tasks SET status='succeeded' WHERE id=?`, taskID)
+	if runErr != nil {
+		t.Fatalf("default plan v4 backup failed: %v", runErr)
+	}
+	var backupID string
+	if err := env.db.QueryRow(`SELECT id FROM workload_backups WHERE attempt_id=?`, attemptID).Scan(&backupID); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = env.db.Exec(`UPDATE backup_items SET status='succeeded',backup_id=? WHERE id=?`, backupID, itemID)
+
+	// Run Controller.Run to trigger finish(); legacy Archive() MUST NOT execute.
+	ctrlCtx, ctrlCancel := context.WithCancel(t.Context())
+	ctrlDone := make(chan struct{})
+	go func() {
+		defer close(ctrlDone)
+		env.controller.Run(ctrlCtx)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	var batch backup.Batch
+	for time.Now().Before(deadline) {
+		batch, err = env.controller.Batch(t.Context(), batchID)
+		if err == nil && batch.Status != "running" && batch.Status != "queued" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	ctrlCancel()
+	<-ctrlDone
+	if batch.Status != "succeeded" {
+		t.Fatalf("expected batch succeeded, got %s archives=%+v", batch.Status, batch.Archives)
+	}
+	var legacyObjects int
+	if err := env.db.QueryRow(`SELECT count(*) FROM backup_objects WHERE coalesce(recovery_point,'')=''`).Scan(&legacyObjects); err != nil {
+		t.Fatal(err)
+	}
+	if legacyObjects != 0 {
+		t.Fatalf("default plan must NOT create legacy repackaged archive objects, got %d", legacyObjects)
+	}
+	if len(batch.Archives) != 1 || !strings.HasPrefix(batch.Archives[0].RuleID, "v4:") {
+		t.Fatalf("expected only v4 archive entry, got %+v", batch.Archives)
 	}
 }

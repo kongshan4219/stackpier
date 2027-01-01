@@ -51,7 +51,7 @@ func RegisterBackupLibraryRoutes(mux *http.ServeMux, l *backup.Library) {
 		if !libraryBody(w, r, &in) {
 			return
 		}
-		WriteData(w, 200, l.PreviewStorageMigration(in))
+		WriteData(w, 200, l.PreviewStorageMigration(r.Context(), in))
 	})
 	mux.HandleFunc("POST /api/v1/backup-storage/migrate", func(w http.ResponseWriter, r *http.Request) {
 		var in backup.StorageMigrationInput
