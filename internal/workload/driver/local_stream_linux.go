@@ -6,6 +6,10 @@ import (
 	"syscall"
 )
 
+func defaultLocalProcessIDs() (uid, gid int) {
+	return os.Geteuid(), os.Getegid()
+}
+
 func localFileDeviceInode(path string) (string, error) {
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() {

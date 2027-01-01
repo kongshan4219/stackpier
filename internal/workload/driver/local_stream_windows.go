@@ -4,6 +4,10 @@ import (
 	"os"
 )
 
+func defaultLocalProcessIDs() (uid, gid int) {
+	return -1, -1
+}
+
 func localFileDeviceInode(path string) (string, error) {
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() {

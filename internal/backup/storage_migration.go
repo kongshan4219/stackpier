@@ -790,6 +790,14 @@ func (l *Library) RollbackStorageMigration(ctx context.Context, operationID stri
 	return nil
 }
 
+func finalizeVerifiedWrite(dst string, copyErr, syncErr, closeErr error) error {
+	if err := errors.Join(copyErr, syncErr, closeErr); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return nil
+}
+
 func copyFileVerified(ctx context.Context, src, dst string, buf []byte) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -807,9 +815,8 @@ func copyFileVerified(ctx context.Context, src, dst string, buf []byte) error {
 	_, copyErr := io.CopyBuffer(io.MultiWriter(out, srcHash), &contextReader{ctx: ctx, r: in}, buf)
 	syncErr := out.Sync()
 	closeErr := out.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil {
-		_ = os.Remove(dst)
-		return copyErr
+	if err := finalizeVerifiedWrite(dst, copyErr, syncErr, closeErr); err != nil {
+		return err
 	}
 	want := hex.EncodeToString(srcHash.Sum(nil))
 	check, err := os.Open(dst)
@@ -825,6 +832,10 @@ func copyFileVerified(ctx context.Context, src, dst string, buf []byte) error {
 	if hex.EncodeToString(dstHash.Sum(nil)) != want {
 		_ = os.Remove(dst)
 		return incompatibleLibrary("copy_checksum_mismatch")
+	}
+	if err := syncPrivateDir(filepath.Dir(dst)); err != nil {
+		_ = os.Remove(dst)
+		return err
 	}
 	return nil
 }

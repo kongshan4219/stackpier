@@ -14,6 +14,8 @@ import (
 // reads immediately.
 var ErrLocalStreamChallengeFailed = errors.New("local stream challenge verification failed")
 
+var localProcessIDs = defaultLocalProcessIDs
+
 // GenerateLocalStreamChallenge returns a cryptographically random 32-byte hex
 // challenge token written over SSH before checking local filesystem identity.
 func GenerateLocalStreamChallenge() (string, error) {

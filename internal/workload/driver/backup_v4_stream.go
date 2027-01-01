@@ -28,10 +28,28 @@ const BackupProtocolV4Stream = "v4_stream"
 // target host in v4_stream mode instead of creating a full archive.tar.gz.
 const BackupManifestFilename = "export-manifest.tsv"
 
+const manifestEntryScriptV4 = `for p in "$@"; do
+  rel=${p#./}
+  if [ -d "$p" ]; then
+    mode=$(stat -c '%a' -- "$p") || exit 255
+    printf 'directory\t%s\t0\t-\t%s\n' "$mode" "$rel"
+  elif [ -f "$p" ]; then
+    mode=$(stat -c '%a' -- "$p") || exit 255
+    sz=$(stat -c '%s' -- "$p") || exit 255
+    sha_out=$(sha256sum -- "$p") || exit 255
+    sha=${sha_out%% *}
+    [ "${#sha}" -eq 64 ] || exit 255
+    printf 'file\t%s\t%s\t%s\t%s\n' "$mode" "$sz" "$sha" "$rel"
+  else
+    exit 255
+  fi
+done`
+
 // buildBackupRunnerScriptV4 runs backup.sh, selects either the non-empty
 // per-run EXPORT_DIR or the persistent CACHE_DATA_DIR (holding .archive-lock
 // until AckBackupCleanup), validates every entry, and emits export-manifest.tsv
 // + receipt.json without creating an archive.tar.gz on the target host.
+// All shell constructs are strictly POSIX /bin/sh (Debian dash) compatible.
 func buildBackupRunnerScriptV4(projectDir, workDir, exportDir, receiptPath, attemptID string, maxBytes int64, maxEntries int, cacheDirs ...string) string {
 	cacheDataDir := ""
 	cacheLockFile := ""
@@ -144,6 +162,15 @@ if [ "$entry_count" -gt "$MAX_ENTRIES" ]; then
   write_fail "entry_limit"
 fi
 
+# Reject filenames containing tab, CR, LF, or backslash (pure POSIX /bin/sh).
+TAB=$(printf '\t')
+CR=$(printf '\r')
+NL='
+'
+if find "$SRC_DIR" -mindepth 1 \( -name "*$TAB*" -o -name "*$CR*" -o -name "*$NL*" -o -name '*\\*' \) -print -quit 2>/dev/null | grep -q .; then
+  write_fail "unsafe_entry"
+fi
+
 uncompressed_size=$(find "$SRC_DIR" -mindepth 1 -type f -exec stat -c '%%s' {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
 if [ -z "$uncompressed_size" ] || [ "$uncompressed_size" -gt "$MAX_BYTES" ]; then
   write_fail "size_limit"
@@ -151,34 +178,23 @@ fi
 
 mark_phase digest
 tmp_manifest="$MANIFEST_PATH.tmp.$$"
+tmp_list="$MANIFEST_PATH.list.$$"
 umask 077
 : > "$tmp_manifest" || write_fail "export_failed"
-(
-  cd -- "$SRC_DIR" || exit 1
-  find . -mindepth 1 -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
-    rel="${p#./}"
-    case "$rel" in
-      *$'\t'*|*$'\n'*|*$'\r'*) exit 41 ;;
-    esac
-    if [ -d "$p" ]; then
-      mode=$(stat -c '%%a' -- "$p") || exit 1
-      printf 'directory\t%%s\t0\t-\t%%s\n' "$mode" "$rel"
-    elif [ -f "$p" ]; then
-      mode=$(stat -c '%%a' -- "$p") || exit 1
-      sz=$(stat -c '%%s' -- "$p") || exit 1
-      sha=$(sha256sum -- "$p" | awk '{print $1}') || exit 1
-      printf 'file\t%%s\t%%s\t%%s\t%%s\n' "$mode" "$sz" "$sha" "$rel"
-    else
-      exit 41
-    fi
-  done
-) > "$tmp_manifest"
+if ! (cd -- "$SRC_DIR" && find . -mindepth 1 -print0) > "$tmp_list.raw"; then
+  rm -f -- "$tmp_list.raw" "$tmp_manifest"
+  write_fail "export_failed"
+fi
+if ! LC_ALL=C sort -z < "$tmp_list.raw" > "$tmp_list"; then
+  rm -f -- "$tmp_list.raw" "$tmp_list" "$tmp_manifest"
+  write_fail "export_failed"
+fi
+rm -f -- "$tmp_list.raw"
+(cd -- "$SRC_DIR" && xargs -0 -r /bin/sh -c %s _ < "$tmp_list") > "$tmp_manifest"
 mrc=$?
+rm -f -- "$tmp_list"
 if [ "$mrc" -ne 0 ]; then
   rm -f -- "$tmp_manifest"
-  if [ "$mrc" -eq 41 ]; then
-    write_fail "unsafe_entry"
-  fi
   write_fail "export_failed"
 fi
 
@@ -204,7 +220,7 @@ printf '{"status":"sealed","protocol":"v4_stream","source_kind":"%%s","source_di
   release_cache_lock
   exit 1
 }
-`, ShellQuote(projectDir), ShellQuote(workDir), ShellQuote(exportDir), ShellQuote(cacheDataDir), ShellQuote(cacheLockFile), ShellQuote(manifestPath), ShellQuote(receiptPath), ShellQuote(attemptID), backupScriptFilename, maxBytes, maxEntries)
+`, ShellQuote(projectDir), ShellQuote(workDir), ShellQuote(exportDir), ShellQuote(cacheDataDir), ShellQuote(cacheLockFile), ShellQuote(manifestPath), ShellQuote(receiptPath), ShellQuote(attemptID), backupScriptFilename, maxBytes, maxEntries, ShellQuote(manifestEntryScriptV4))
 }
 
 func parseExportManifestV4(raw []byte, maxBytes int64, maxEntries int) ([]backup.Entry, int64, error) {
@@ -468,9 +484,46 @@ func consumeTarStreamV4(ctx context.Context, r io.Reader, expected map[string]ba
 	}
 }
 
+func buildLocalProbeStatCmd(probeRemote string, cpUID, cpGID int) string {
+	qp := ShellQuote(probeRemote)
+	if cpUID > 0 && cpGID >= 0 {
+		return fmt.Sprintf("chown %d:%d -- %s && chmod 0600 -- %s && stat -c '%%d:%%i' -- %s", cpUID, cpGID, qp, qp, qp)
+	}
+	return "stat -c '%d:%i' -- " + qp
+}
+
+func buildLocalReadGrantCmd(parentDir, sourceDir string, cpUID, cpGID int) string {
+	if cpUID <= 0 || cpGID < 0 {
+		return ""
+	}
+	qp := ShellQuote(parentDir)
+	qs := ShellQuote(sourceDir)
+	return fmt.Sprintf(
+		"set -e; "+
+			"if command -v setfacl >/dev/null 2>&1 && setfacl -m u:%d:x -- %s && setfacl -R -m u:%d:rX -- %s; then "+
+			"exit 0; "+
+			"fi; "+
+			"chgrp -- %d %s; "+
+			"chmod g+x -- %s; "+
+			"find -P %s -type d -exec chgrp -- %d {} +; "+
+			"find -P %s -type d -exec chmod g+rx -- {} +; "+
+			"find -P %s -type f -exec chgrp -- %d {} +; "+
+			"find -P %s -type f -exec chmod g+r -- {} +",
+		cpUID, qp, cpUID, qs,
+		cpGID, qp,
+		qp,
+		qs, cpGID,
+		qs,
+		qs, cpGID,
+		qs,
+	)
+}
+
 // StreamLocalV4 verifies via a random SSH challenge and exact device:inode
 // identity that sourceDir is mounted on the same host as the control plane,
-// then streams files directly from sourceDir without SSH transfer or staging.
+// then grants minimal read-only access (when running as a non-root service
+// account such as stackpier) and streams files directly from sourceDir without
+// SSH transfer or staging.
 func (d *SystemdDriver) StreamLocalV4(ctx context.Context, ref WorkloadRef, req BackupFetchRequest, entries []backup.Entry, sourceDir string, emit func(backup.Entry, io.Reader) error) error {
 	root, err := req.validate(ref)
 	if err != nil {
@@ -480,7 +533,7 @@ func (d *SystemdDriver) StreamLocalV4(ctx context.Context, ref WorkloadRef, req 
 	if err != nil {
 		return err
 	}
-	_, _, _, _, _, workDir, exportDir, _, _ := backupAttemptPaths(root, req.AttemptID)
+	_, attemptDir, _, _, _, workDir, exportDir, _, _ := backupAttemptPaths(root, req.AttemptID)
 	if !allowedV4SourceDir(exportDir, req.CacheRoot, req.WorkloadID, sourceDir) {
 		return errInvalidBackupArchive
 	}
@@ -488,20 +541,35 @@ func (d *SystemdDriver) StreamLocalV4(ctx context.Context, ref WorkloadRef, req 
 	if err != nil {
 		return err
 	}
-	probeRemote := path.Join(workDir, ".local-probe")
+	// Place probe inside attemptDir (0711 root:root), NOT workDir (0700 run_as),
+	// so a non-root control-plane user can traverse to and read its 0600 probe.
+	probeRemote := path.Join(attemptDir, ".local-probe")
 	if err := r.writeFileAtomic(ctx, probeRemote, []byte(ch+"\n"), 0o600); err != nil {
 		return mapRemoteError(err)
 	}
 	defer func() {
 		_, _ = r.execPrivSh(context.WithoutCancel(ctx), "rm -f -- "+ShellQuote(probeRemote))
 	}()
-	statRes, err := r.execPrivSh(ctx, "stat -c '%d:%i' -- "+ShellQuote(probeRemote))
+	cpUID, cpGID := localProcessIDs()
+	statRes, err := r.execPrivSh(ctx, buildLocalProbeStatCmd(probeRemote, cpUID, cpGID))
 	if err != nil || statRes.ExitCode != 0 {
 		return ErrLocalStreamChallengeFailed
 	}
 	remoteID := strings.TrimSpace(statRes.Stdout)
 	if err := VerifyLocalChallengeFileWithIdentity(filepath.FromSlash(probeRemote), ch, remoteID); err != nil {
 		return err
+	}
+	if cpUID > 0 && cpGID >= 0 {
+		parentDir := path.Dir(sourceDir)
+		if sourceDir == exportDir {
+			parentDir = workDir
+		}
+		if grantCmd := buildLocalReadGrantCmd(parentDir, sourceDir, cpUID, cpGID); grantCmd != "" {
+			grantRes, err := r.execPrivSh(ctx, grantCmd)
+			if err != nil || grantRes.ExitCode != 0 {
+				return ErrLocalStreamChallengeFailed
+			}
+		}
 	}
 	return streamLocalEntries(ctx, filepath.FromSlash(sourceDir), entries, emit)
 }
