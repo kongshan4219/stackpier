@@ -920,3 +920,73 @@ func TestBackupV4DefaultPlanSkipsLegacyRepackage(t *testing.T) {
 		t.Fatalf("expected only v4 archive entry, got %+v", batch.Archives)
 	}
 }
+
+func TestBackupV4ConsecutiveCacheBackupsPreserveModes(t *testing.T) {
+	env := setupV4E2EEnv(t, false)
+	const overrideMaxBytes int64 = 10 << 30
+	wlID, _, _, f := env.addWorkload(t, "siyuan-cache", "none", true, overrideMaxBytes)
+	cacheDataDir := path.Join(env.cacheRoot, wlID, "data")
+	f.setPayload("cache", cacheDataDir, map[string]string{
+		"note.sy": strings.Repeat("N", 512),
+	})
+
+	readTarFileMode := func(backupID, target string) int64 {
+		t.Helper()
+		rec, err := env.lib.Record(t.Context(), backupID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range rec.Objects {
+			if o.StorageTier != "independent" {
+				continue
+			}
+			var relPath string
+			if err := env.db.QueryRow(`SELECT relative_path FROM backup_objects WHERE id=?`, o.ID).Scan(&relPath); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(env.indep, filepath.FromSlash(relPath), "payload.tar"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := tar.NewReader(bytes.NewReader(raw))
+			for {
+				hdr, err := tr.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.TrimPrefix(hdr.Name, "./") == target {
+					return hdr.Mode & 0o777
+				}
+			}
+		}
+		t.Fatalf("entry %s not found in payload.tar for backup %s", target, backupID)
+		return 0
+	}
+
+	_, id1, err := env.executeAttempt(t, wlID, "", "20270101_070000", f)
+	if err != nil {
+		t.Fatalf("cache backup 1 failed: %v", err)
+	}
+	_, id2, err := env.executeAttempt(t, wlID, "", "20270101_080000", f)
+	if err != nil {
+		t.Fatalf("cache backup 2 failed: %v", err)
+	}
+	if mode1 := readTarFileMode(id1, "note.sy"); mode1 != 0o600 {
+		t.Fatalf("backup 1 mode mismatch: got %o want 600", mode1)
+	}
+	if mode2 := readTarFileMode(id2, "note.sy"); mode2 != 0o600 {
+		t.Fatalf("backup 2 mode mismatch: got %o want 600", mode2)
+	}
+	for _, cmd := range f.cmds {
+		if strings.Contains(cmd, cacheDataDir) || strings.Contains(cmd, env.cacheRoot) {
+			for _, mutator := range []string{"chmod", "chgrp", "setfacl"} {
+				if strings.Contains(cmd, mutator) {
+					t.Fatalf("unexpected %s command targeting cache dir: %s", mutator, cmd)
+				}
+			}
+		}
+	}
+}

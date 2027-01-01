@@ -492,38 +492,143 @@ func buildLocalProbeStatCmd(probeRemote string, cpUID, cpGID int) string {
 	return "stat -c '%d:%i' -- " + qp
 }
 
-func buildLocalReadGrantCmd(parentDir, sourceDir string, cpUID, cpGID int) string {
-	if cpUID <= 0 || cpGID < 0 {
-		return ""
+func buildLocalFIFOCreateCmd(fifoRemote string, cpUID, cpGID int) string {
+	qf := ShellQuote(fifoRemote)
+	return fmt.Sprintf("rm -f -- %s && mkfifo -m 0600 -- %s && chown %d:%d -- %s && stat -c '%%d:%%i' -- %s", qf, qf, cpUID, cpGID, qf, qf)
+}
+
+func buildLocalFIFOWriteCmd(sourceDir, fifoRemote string) string {
+	return cLocaleCmd("tar -cf - -C " + ShellQuote(sourceDir) + " -- . > " + ShellQuote(fifoRemote))
+}
+
+type fifoOpenResult struct {
+	file *os.File
+	err  error
+}
+
+func waitUnblockFIFOOpen(fifoLocal string, openCh <-chan fifoOpenResult) {
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		unblockLocalFIFO(fifoLocal)
+		select {
+		case res := <-openCh:
+			if res.file != nil {
+				_ = res.file.Close()
+			}
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+		}
 	}
-	qp := ShellQuote(parentDir)
-	qs := ShellQuote(sourceDir)
-	return fmt.Sprintf(
-		"set -e; "+
-			"if command -v setfacl >/dev/null 2>&1 && setfacl -m u:%d:x -- %s && setfacl -R -m u:%d:rX -- %s; then "+
-			"exit 0; "+
-			"fi; "+
-			"chgrp -- %d %s; "+
-			"chmod g+x -- %s; "+
-			"find -P %s -type d -exec chgrp -- %d {} +; "+
-			"find -P %s -type d -exec chmod g+rx -- {} +; "+
-			"find -P %s -type f -exec chgrp -- %d {} +; "+
-			"find -P %s -type f -exec chmod g+r -- {} +",
-		cpUID, qp, cpUID, qs,
-		cpGID, qp,
-		qp,
-		qs, cpGID,
-		qs,
-		qs, cpGID,
-		qs,
-	)
+}
+
+func streamLocalViaFIFO(ctx context.Context, r *systemdProjectRunner, attemptDir, sourceDir string, cpUID, cpGID int, entries []backup.Entry, emit func(backup.Entry, io.Reader) error) error {
+	fifoRemote := path.Join(attemptDir, ".local-stream.fifo")
+	fifoLocal := filepath.FromSlash(fifoRemote)
+	createRes, err := r.execPrivSh(ctx, buildLocalFIFOCreateCmd(fifoRemote, cpUID, cpGID))
+	defer func() {
+		_, _ = r.execPrivSh(context.WithoutCancel(ctx), "rm -f -- "+ShellQuote(fifoRemote))
+	}()
+	if err != nil || createRes.ExitCode != 0 {
+		return ErrLocalStreamChallengeFailed
+	}
+	remoteFifoID := strings.TrimSpace(createRes.Stdout)
+	localFifoID, err := localPathDeviceInode(fifoLocal, true)
+	if err != nil || remoteFifoID == "" || localFifoID != remoteFifoID {
+		return ErrLocalStreamChallengeFailed
+	}
+
+	expected := make(map[string]backup.Entry, len(entries))
+	for _, e := range entries {
+		expected[e.Path] = e
+	}
+	seen := make(map[string]bool, len(entries))
+
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sshErrCh := make(chan error, 1)
+	go func() {
+		res, execErr := r.execPrivSh(streamCtx, buildLocalFIFOWriteCmd(sourceDir, fifoRemote))
+		if execErr != nil {
+			sshErrCh <- mapRemoteError(execErr)
+			return
+		}
+		if res.ExitCode != 0 {
+			sshErrCh <- errInvalidBackupArchive
+			return
+		}
+		sshErrCh <- nil
+	}()
+
+	openCh := make(chan fifoOpenResult, 1)
+	go func() {
+		f, openErr := openLocalFIFORead(fifoLocal)
+		openCh <- fifoOpenResult{file: f, err: openErr}
+	}()
+
+	select {
+	case res := <-openCh:
+		if res.err != nil {
+			cancel()
+			<-sshErrCh
+			return res.err
+		}
+		fifoFile := res.file
+		stopWatch := make(chan struct{})
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			select {
+			case <-streamCtx.Done():
+				_ = fifoFile.Close()
+			case <-stopWatch:
+			}
+		}()
+		consumeErr := consumeTarStreamV4(streamCtx, fifoFile, expected, seen, emit)
+		if consumeErr != nil {
+			cancel()
+		}
+		_ = fifoFile.Close()
+		close(stopWatch)
+		<-watchDone
+		sshErr := <-sshErrCh
+		if consumeErr != nil {
+			return consumeErr
+		}
+		if sshErr != nil {
+			return sshErr
+		}
+		if len(seen) != len(expected) {
+			return errInvalidBackupArchive
+		}
+		return nil
+
+	case sshErr := <-sshErrCh:
+		cancel()
+		waitUnblockFIFOOpen(fifoLocal, openCh)
+		if sshErr != nil {
+			return sshErr
+		}
+		return errInvalidBackupArchive
+
+	case <-streamCtx.Done():
+		cancel()
+		waitUnblockFIFOOpen(fifoLocal, openCh)
+		<-sshErrCh
+		return streamCtx.Err()
+	}
 }
 
 // StreamLocalV4 verifies via a random SSH challenge and exact device:inode
-// identity that sourceDir is mounted on the same host as the control plane,
-// then grants minimal read-only access (when running as a non-root service
-// account such as stackpier) and streams files directly from sourceDir without
-// SSH transfer or staging.
+// identity that sourceDir is mounted on the same host as the control plane.
+// For non-root control-plane accounts (such as stackpier), it streams through
+// a verified 0600 named pipe inside attemptDir fed by a read-only root tar
+// writer over SSH, never modifying sourceDir/cacheDir permissions or ownership.
 func (d *SystemdDriver) StreamLocalV4(ctx context.Context, ref WorkloadRef, req BackupFetchRequest, entries []backup.Entry, sourceDir string, emit func(backup.Entry, io.Reader) error) error {
 	root, err := req.validate(ref)
 	if err != nil {
@@ -533,7 +638,7 @@ func (d *SystemdDriver) StreamLocalV4(ctx context.Context, ref WorkloadRef, req 
 	if err != nil {
 		return err
 	}
-	_, attemptDir, _, _, _, workDir, exportDir, _, _ := backupAttemptPaths(root, req.AttemptID)
+	_, attemptDir, _, _, _, _, exportDir, _, _ := backupAttemptPaths(root, req.AttemptID)
 	if !allowedV4SourceDir(exportDir, req.CacheRoot, req.WorkloadID, sourceDir) {
 		return errInvalidBackupArchive
 	}
@@ -560,16 +665,7 @@ func (d *SystemdDriver) StreamLocalV4(ctx context.Context, ref WorkloadRef, req 
 		return err
 	}
 	if cpUID > 0 && cpGID >= 0 {
-		parentDir := path.Dir(sourceDir)
-		if sourceDir == exportDir {
-			parentDir = workDir
-		}
-		if grantCmd := buildLocalReadGrantCmd(parentDir, sourceDir, cpUID, cpGID); grantCmd != "" {
-			grantRes, err := r.execPrivSh(ctx, grantCmd)
-			if err != nil || grantRes.ExitCode != 0 {
-				return ErrLocalStreamChallengeFailed
-			}
-		}
+		return streamLocalViaFIFO(ctx, r, attemptDir, sourceDir, cpUID, cpGID, entries, emit)
 	}
 	return streamLocalEntries(ctx, filepath.FromSlash(sourceDir), entries, emit)
 }

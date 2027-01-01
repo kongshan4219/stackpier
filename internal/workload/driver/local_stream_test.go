@@ -132,8 +132,8 @@ func (f *fakeLocalProbeExec) FetchHostKey(_ context.Context, _ remote.Target) (s
 	return "fp-1", nil
 }
 
-func TestLocalStreamNonRootProbeAndReadGrant(t *testing.T) {
-	// 1. Command builders must enforce 0600 chown for non-root and never grant o+r.
+func TestLocalStreamNonRootProbeAndReadOnlyFIFO(t *testing.T) {
+	// 1. Command builders must enforce 0600 chown for non-root and never mutate sourceDir/cacheDir.
 	probeNonRoot := buildLocalProbeStatCmd("/opt/stackpier/workloads/app/backup/a1/.local-probe", 999, 998)
 	if !strings.Contains(probeNonRoot, "chown 999:998") || !strings.Contains(probeNonRoot, "chmod 0600") {
 		t.Fatalf("unexpected non-root probe cmd: %s", probeNonRoot)
@@ -145,18 +145,29 @@ func TestLocalStreamNonRootProbeAndReadGrant(t *testing.T) {
 	if strings.Contains(probeRoot, "chown") {
 		t.Fatalf("root probe cmd should not chown: %s", probeRoot)
 	}
-	grantCmd := buildLocalReadGrantCmd("/data/cache/wl-1", "/data/cache/wl-1/data", 999, 998)
-	for _, want := range []string{"setfacl -m u:999:x", "setfacl -R -m u:999:rX", "chgrp -- 998", "chmod g+x", "chmod g+rx", "chmod g+r", "find -P"} {
-		if !strings.Contains(grantCmd, want) {
-			t.Fatalf("read grant cmd missing %q: %s", want, grantCmd)
+
+	fifoCreate := buildLocalFIFOCreateCmd("/opt/stackpier/workloads/app/backup/a1/.local-stream.fifo", 999, 998)
+	for _, want := range []string{"mkfifo -m 0600", "chown 999:998", "stat -c '%d:%i'"} {
+		if !strings.Contains(fifoCreate, want) {
+			t.Fatalf("fifo create cmd missing %q: %s", want, fifoCreate)
 		}
 	}
-	if strings.Contains(grantCmd, "o+r") || strings.Contains(grantCmd, "chmod 755") || strings.Contains(grantCmd, "chmod 644") {
-		t.Fatalf("read grant cmd must never grant world read: %s", grantCmd)
+	if strings.Contains(fifoCreate, "0644") || strings.Contains(fifoCreate, "0666") || strings.Contains(fifoCreate, "0755") {
+		t.Fatalf("fifo create cmd must not be world-accessible: %s", fifoCreate)
+	}
+
+	fifoWrite := buildLocalFIFOWriteCmd("/data/cache/wl-1/data", "/opt/stackpier/workloads/app/backup/a1/.local-stream.fifo")
+	for _, forbidden := range []string{"chmod", "chgrp", "chown", "setfacl"} {
+		if strings.Contains(fifoWrite, forbidden) {
+			t.Fatalf("fifo write cmd must be strictly read-only, found %q: %s", forbidden, fifoWrite)
+		}
+	}
+	if !strings.Contains(fifoWrite, "tar -cf - -C ") || !strings.Contains(fifoWrite, ".local-stream.fifo") {
+		t.Fatalf("unexpected fifo write cmd: %s", fifoWrite)
 	}
 
 	// 2. StreamLocalV4 must write .local-probe into attemptDir (not workDir), chown to
-	//    non-root control-plane UID:GID, and NOT grant sourceDir access if challenge fails.
+	//    non-root control-plane UID:GID, and NOT create FIFO or touch sourceDir if challenge fails.
 	prevIDs := localProcessIDs
 	localProcessIDs = func() (int, int) { return 999, 998 }
 	t.Cleanup(func() { localProcessIDs = prevIDs })
@@ -199,7 +210,9 @@ func TestLocalStreamNonRootProbeAndReadGrant(t *testing.T) {
 	if !strings.Contains(joined, "chown 999:998") {
 		t.Fatalf("expected chown 999:998 on probe file, got cmds:\n%s", joined)
 	}
-	if strings.Contains(joined, "setfacl") || strings.Contains(joined, "chgrp") {
-		t.Fatalf("must NOT grant read access on sourceDir when challenge verification fails:\n%s", joined)
+	for _, forbidden := range []string{"mkfifo", ".local-stream.fifo", "setfacl", "chgrp"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("must NOT run %q when challenge verification fails:\n%s", forbidden, joined)
+		}
 	}
 }
