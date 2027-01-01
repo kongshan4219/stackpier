@@ -85,11 +85,14 @@ type Batch struct {
 	Results
 	PostprocessProgress []ProgressObservation `json:"postprocess_progress,omitempty"`
 	Notifications       []Notification        `json:"notifications"`
+	RecoveryPoint       string                `json:"recovery_point,omitempty"`
+	StorageMode         string                `json:"storage_mode,omitempty"`
+	StageMetrics        map[string]any        `json:"stage_metrics,omitempty"`
 }
 
 func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) {
-	var raw, summary, progress string
-	err = c.db.QueryRowContext(ctx, `SELECT id,coalesce(plan_id,''),plan_revision,trigger,coalesce(scheduled_at,''),coalesce(origin_id,''),status,cancelled,snapshot_json,created_at,coalesce(started_at,''),coalesce(finished_at,''),summary_json,progress_json FROM backup_batches WHERE id=?`, id).Scan(&b.ID, &b.PlanID, &b.Revision, &b.Trigger, &b.Scheduled, &b.Origin, &b.Status, &b.Cancelled, &raw, &b.Created, &b.Started, &b.Finished, &summary, &progress)
+	var raw, summary, progress, stageMetrics string
+	err = c.db.QueryRowContext(ctx, `SELECT id,coalesce(plan_id,''),plan_revision,trigger,coalesce(scheduled_at,''),coalesce(origin_id,''),status,cancelled,snapshot_json,created_at,coalesce(started_at,''),coalesce(finished_at,''),summary_json,progress_json,coalesce(recovery_point,''),coalesce(storage_mode,'single'),coalesce(stage_metrics_json,'{}') FROM backup_batches WHERE id=?`, id).Scan(&b.ID, &b.PlanID, &b.Revision, &b.Trigger, &b.Scheduled, &b.Origin, &b.Status, &b.Cancelled, &raw, &b.Created, &b.Started, &b.Finished, &summary, &progress, &b.RecoveryPoint, &b.StorageMode, &stageMetrics)
 	if err != nil {
 		return b, planRead(err)
 	}
@@ -110,6 +113,9 @@ func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) 
 		return
 	}
 	_ = json.Unmarshal([]byte(progress), &b.PostprocessProgress)
+	if stageMetrics != "" {
+		_ = json.Unmarshal([]byte(stageMetrics), &b.StageMetrics)
+	}
 	rows, err := c.db.QueryContext(ctx, `SELECT i.id,i.member_id,i.workload_id,i.server_id,i.status,i.reason,i.blocked_by,coalesce(i.backup_id,''),i.source_json,
  coalesce(a.id,''),coalesce(a.task_id,''),coalesce(a.systemd_unit,''),coalesce(a.stage,''),coalesce(a.reason,''),coalesce(a.bytes_done,0),a.bytes_total,coalesce(a.retry_at,''),coalesce(a.reconcile_count,0),coalesce(t.status,''),coalesce(a.updated_at,''),coalesce(w.id,''),coalesce(a.progress_json,'null')
  FROM backup_items i LEFT JOIN backup_attempts a ON a.item_id=i.id LEFT JOIN tasks t ON a.task_id=t.id LEFT JOIN workload_backups w ON a.id=w.attempt_id AND w.status='available'

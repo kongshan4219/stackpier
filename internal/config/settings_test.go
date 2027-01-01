@@ -40,6 +40,9 @@ func TestLoadSnapshotAndBuildUpdatedConfig(t *testing.T) {
 	edit.TaskOutputMaxBytes = 1024 * 1024
 	edit.MaxArtifactSizeBytes = 2 << 30
 	edit.BackupLimits.FetchConcurrency = 3
+	edit.BackupLimits.ArchiveTimeoutSec = 5400
+	edit.BackupIndependentDir = filepath.Join(t.TempDir(), "indep")
+	edit.BackupIndependentMinFreeBytes = 256 << 20
 	destPath := filepath.Join(t.TempDir(), "mirror")
 	edit.BackupDestinations = []config.BackupDestination{{
 		ID:           "local-mirror",
@@ -83,7 +86,7 @@ func TestLoadSnapshotAndBuildUpdatedConfig(t *testing.T) {
 		"listen_addr", "monitor_default_interval_sec", "monitor_retention_days",
 		"probe_timeout_sec", "deploy_timeout_sec", "compose_wait_timeout_sec",
 		"task_max_concurrency", "task_output_max_bytes", "max_artifact_size_bytes",
-		"backup_limits", "backup_destinations", "backup_webhooks",
+		"backup_limits", "backup_independent_dir", "backup_independent_min_free_bytes", "backup_destinations", "backup_webhooks",
 	} {
 		if !slices.Contains(pending, field) {
 			t.Fatalf("pending fields %v missing %q", pending, field)

@@ -240,6 +240,32 @@ func (l *Library) objectDownloadScope(ctx context.Context, objectID string) (map
 	if o.Kind != "archive" && o.Kind != "copy" {
 		return nil, nil, archiveManifest{}, DownloadTarget{}, invalidLibrary("object_id")
 	}
+	if o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != "" {
+		vm, _, vmErr := l.loadV4Manifest(*o)
+		if vmErr != nil {
+			return nil, o, archiveManifest{}, DownloadTarget{}, vmErr
+		}
+		scope := map[string]any{
+			"object_id":       o.ID,
+			"object_digest":   o.Digest,
+			"destination_id":  o.DestinationID,
+			"store_id":        o.StoreID,
+			"backup_ids":      o.BackupIDs,
+			"size_bytes":      o.SizeBytes,
+			"archive_layout":  ArchiveLayoutRecoveryV4,
+			"recovery_point":  vm.RecoveryPoint,
+			"compression":     vm.Compression,
+			"member_count":    1,
+		}
+		name, e := safeDownloadFilename(vm.RecoveryPoint + "-" + vm.MemberDir + ".tar")
+		if e != nil {
+			return scope, o, archiveManifest{}, DownloadTarget{}, e
+		}
+		target := DownloadTarget{Filename: name, Format: DownloadFormatTar, ContentType: "application/x-tar", SizeBytes: -1}
+		scope["download_filename"] = target.Filename
+		scope["download_format"] = target.Format
+		return scope, o, archiveManifest{FormatVersion: archiveFormatVersionV4, Layout: ArchiveLayoutRecoveryV4, Compression: vm.Compression}, target, nil
+	}
 	scope := map[string]any{
 		"object_id":      o.ID,
 		"object_digest":  o.Digest,
@@ -352,6 +378,45 @@ func (l *Library) DownloadObject(ctx context.Context, objectID string, in Object
 	}
 	defer func() { err = errors.Join(err, l.release("download", holder)) }()
 
+	if o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != "" {
+		vm, dir, vmErr := l.loadV4Manifest(*o)
+		if vmErr != nil {
+			return vmErr
+		}
+		rawManifest, err := readPrivate(dir, "manifest.json", maxLibraryManifest)
+		if err != nil {
+			return err
+		}
+		rawSums, err := readPrivate(dir, "SHA256SUMS", 4096)
+		if err != nil {
+			return err
+		}
+		dst := begin(target)
+		if dst == nil {
+			return invalidLibrary("download")
+		}
+		tw := tar.NewWriter(&contextWriter{ctx: ctx, w: dst})
+		prefix := vm.MemberDir + "/"
+		for _, pair := range []struct {
+			name string
+			data []byte
+		}{
+			{prefix + "manifest.json", rawManifest},
+			{prefix + "SHA256SUMS", rawSums},
+		} {
+			if err = tw.WriteHeader(&tar.Header{Name: pair.name, Mode: 0o600, Size: int64(len(pair.data)), Typeflag: tar.TypeReg}); err != nil {
+				return err
+			}
+			if _, err = tw.Write(pair.data); err != nil {
+				return err
+			}
+		}
+		buf := make([]byte, streamBufSize)
+		if err = streamVerifiedTarFile(ctx, tw, dir, vm.PayloadName, vm.PayloadSize, vm.PayloadSHA256, buf); err != nil {
+			return err
+		}
+		return tw.Close()
+	}
 	dir, err := l.objectDirectory(*o)
 	if err != nil {
 		return err

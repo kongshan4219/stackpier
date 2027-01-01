@@ -36,6 +36,43 @@ func RegisterBackupLibraryRoutes(mux *http.ServeMux, l *backup.Library) {
 		id, err := l.Reconcile(r.Context(), in.Token)
 		libraryAccepted(w, id, err)
 	})
+	mux.HandleFunc("POST /api/v1/backup-storage/inspect-paths", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Primary     string `json:"workload_backup_dir"`
+			Independent string `json:"backup_independent_dir"`
+		}
+		if !libraryBody(w, r, &in) {
+			return
+		}
+		WriteData(w, 200, backup.InspectBackupPaths(in.Primary, in.Independent))
+	})
+	mux.HandleFunc("POST /api/v1/backup-storage/migrate-preview", func(w http.ResponseWriter, r *http.Request) {
+		var in backup.StorageMigrationInput
+		if !libraryBody(w, r, &in) {
+			return
+		}
+		WriteData(w, 200, l.PreviewStorageMigration(in))
+	})
+	mux.HandleFunc("POST /api/v1/backup-storage/migrate", func(w http.ResponseWriter, r *http.Request) {
+		var in backup.StorageMigrationInput
+		if !libraryBody(w, r, &in) {
+			return
+		}
+		id, err := l.StartStorageMigration(r.Context(), in)
+		libraryAccepted(w, id, err)
+	})
+	mux.HandleFunc("POST /api/v1/backup-storage/legacy-convert-preview", func(w http.ResponseWriter, r *http.Request) {
+		if !libraryBody(w, r, &struct{}{}) {
+			return
+		}
+		prev, plan, err := l.PreviewLegacyConversion(r.Context())
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		prev["plan"] = plan
+		WriteData(w, 200, prev)
+	})
 	mux.HandleFunc("POST /api/v1/backup-imports/preview", h.importPreview)
 	mux.HandleFunc("POST /api/v1/backup-imports", h.importCreate)
 	mux.HandleFunc("GET /api/v1/backup-imports/{id}", func(w http.ResponseWriter, r *http.Request) {

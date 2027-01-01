@@ -46,10 +46,14 @@
 | `compose_wait_timeout_sec` | `int` | 否 | M6 为 `120` | `>= 1`。仅用于期望运行的 Compose 部署，单位为秒。管理机全局配置，不提供工作负载级覆盖。详见[远端运行时 §3.6](remote-runtime-spec.md#36-m6-目录成品运行时) |
 | `task_max_concurrency` | `int` | 否 | `4` | `>= 1` |
 | `task_output_max_bytes` | `int` | 否 | `524288`（512 KiB） | `>= 4096` |
-| `workload_backup_dir` | `string` | 否 | `"/opt/stackpier-server/workload-backups"` | 独立的绝对路径，目录约束见 [§5.4](#54-m7-业务备份) |
-| `backup_destinations` | `array` | 否 | `[]` | 预配置副本目的地，见 §5.4 |
+| `workload_backup_dir` | `string` | 否 | `"/opt/stackpier-server/workload-backups"` | 必填主备份目录，独立的绝对路径，目录约束见 [§5.4](#54-m7-业务备份) |
+| `backup_independent_dir` | `string` | 否 | `""` | 可选独立备份目录；留空进入单盘模式，非空须为非重叠绝对路径，优先写入归档并仅保留每工作负载最新有效恢复点 |
+| `backup_independent_mount_point` | `string` | 否 | `""` | 独立备份目录可选挂载点校验 |
+| `backup_independent_expected_device` | `string` | 否 | `""` | 独立备份目录可选设备校验（配置挂载点时必填） |
+| `backup_independent_min_free_bytes` | `int64` | 否 | `0`（沿用 `backup_limits.min_free_bytes`） | 独立备份目录最低保留空间，`>= 0` |
+| `backup_destinations` | `array` | 否 | `[]` | 兼容保留的旧版外部副本目的地（升级后按只读历史库处理），见 §5.4 |
 | `backup_webhooks` | `array` | 否 | `[]` | 预配置 HTTPS 通知目的地，见 §5.4，M8 按 ID 复用，见 §5.5 |
-| `backup_limits` | `object` | 否 | 见 §5.4 | 只覆盖显式指定的上限，省略项使用默认值 |
+| `backup_limits` | `object` | 否 | 见 §5.4 | 只覆盖显式指定的上限（含 `archive_timeout_sec` 默认 `3600`），省略项使用默认值 |
 
 - 用户显式将数值字段写为 `0` 或负数时，必须按非法值报错拒绝启动，不得静默回退为默认值。
 - 配置文件摘要打日志时，`master_key` 必须替换为 `[REDACTED]`。

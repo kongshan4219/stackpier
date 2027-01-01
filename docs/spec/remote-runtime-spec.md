@@ -421,6 +421,7 @@
 | --- | --- |
 | `STACKPIER_PROJECT_DIR` | 固定注入，指向目标机 `<workload_dir>/project` 绝对路径。 |
 | `STACKPIER_BACKUP_DIR` | 固定注入，指向本次尝试私有导出目录（备份）或本次已安全解包的临时数据目录（恢复）。 |
+| `STACKPIER_BACKUP_CACHE_DIR` | 仅当工作负载开启 `cache_enabled = true` 且目标机配置 `backup_cache_root` 时注入，指向 `<backup_cache_root>/<workload_id>/data`（按稳定 UUID 隔离）；未开启不创建缓存目录，未配置返回 `cache_root_unconfigured`。清理单次临时目录绝不删除持久缓存；使用缓存打包期间持有 `.archive-lock` 防并发覆盖与污染。 |
 | `STACKPIER_COMPOSE_PROJECT` | 仅 `docker_compose` 且 `container_access = true` 时注入受管项目名 `stackpier-<slug>`；未开启时不注入。 |
 | 白名单 `env_names` | 仅从 `backup_publications` 已发布运行环境（备份）或新实例部署配置（恢复）中按白名单键名注入。 |
 

@@ -30,10 +30,13 @@ var (
 
 // Repository manages SQLite persistence for the servers table.
 type Repository struct {
-	deletions      *Deletions
-	legacyMappings bool
-	db             *sql.DB
-	operations     operationGates
+	deletions          *Deletions
+	legacyMappings     bool
+	backupCacheMu      sync.Mutex
+	backupCacheChecked bool
+	hasBackupCache     bool
+	db                 *sql.DB
+	operations         operationGates
 }
 
 var (
@@ -73,10 +76,53 @@ func NewRepository(db *sql.DB) *Repository {
 
 const serverSelectColumns = `
 	id, name, host, port, username, auth_type, ssh_secret, ssh_passphrase,
-	host_key_fingerprint, use_sudo, managed_root, monitor_enabled, monitor_interval_sec,
+	host_key_fingerprint, use_sudo, managed_root, backup_cache_root, backup_local_stream,
+	monitor_enabled, monitor_interval_sec,
 	status, last_error, os_info, arch, cpu_cores, memory_total_bytes,
 	capabilities_json, last_seen_at, created_at, updated_at, observation_generation
 `
+
+const serverSelectColumnsLegacy = `
+	id, name, host, port, username, auth_type, ssh_secret, ssh_passphrase,
+	host_key_fingerprint, use_sudo, managed_root, '', 0,
+	monitor_enabled, monitor_interval_sec,
+	status, last_error, os_info, arch, cpu_cores, memory_total_bytes,
+	capabilities_json, last_seen_at, created_at, updated_at, observation_generation
+`
+
+type rowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (r *Repository) hasBackupCacheColumns(ctx context.Context, q rowQueryer) bool {
+	r.backupCacheMu.Lock()
+	if r.backupCacheChecked {
+		has := r.hasBackupCache
+		r.backupCacheMu.Unlock()
+		return has
+	}
+	r.backupCacheMu.Unlock()
+	if q == nil {
+		q = r.db
+	}
+	var count int
+	has := false
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('servers') WHERE name IN ('backup_cache_root','backup_local_stream')`).Scan(&count); err == nil {
+		has = count == 2
+		r.backupCacheMu.Lock()
+		r.backupCacheChecked = true
+		r.hasBackupCache = has
+		r.backupCacheMu.Unlock()
+	}
+	return has
+}
+
+func (r *Repository) selectColumns(ctx context.Context, q rowQueryer) string {
+	if r.hasBackupCacheColumns(ctx, q) {
+		return serverSelectColumns
+	}
+	return serverSelectColumnsLegacy
+}
 
 // Create inserts a new server record into SQLite.
 func (r *Repository) Create(ctx context.Context, srv Server) error {
@@ -90,7 +136,28 @@ func (r *Repository) Create(ctx context.Context, srv Server) error {
 		lastSeen = *srv.LastSeenAt
 	}
 
-	_, err = r.db.ExecContext(ctx, `
+	if r.hasBackupCacheColumns(ctx, r.db) {
+		_, err = r.db.ExecContext(ctx, `
+		INSERT INTO servers (
+			id, name, host, port, username, auth_type, ssh_secret, ssh_passphrase,
+			host_key_fingerprint, use_sudo, managed_root, backup_cache_root, backup_local_stream,
+			monitor_enabled, monitor_interval_sec,
+			status, last_error, os_info, arch, cpu_cores, memory_total_bytes,
+			capabilities_json, last_seen_at, created_at, updated_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?
+		)`,
+			srv.ID, srv.Name, srv.Host, srv.Port, srv.Username, srv.AuthType, srv.SSHSecret, srv.SSHPassphrase,
+			srv.HostKeyFingerprint, boolToInt(srv.UseSudo), srv.ManagedRoot, srv.BackupCacheRoot, boolToInt(srv.BackupLocalStream),
+			boolToInt(srv.MonitorEnabled), srv.MonitorIntervalSec, srv.Status, srv.LastError, srv.OSInfo, srv.Arch, srv.CPUCores, srv.MemoryTotalBytes,
+			string(capBytes), lastSeen, srv.CreatedAt, srv.UpdatedAt,
+		)
+	} else {
+		_, err = r.db.ExecContext(ctx, `
 		INSERT INTO servers (
 			id, name, host, port, username, auth_type, ssh_secret, ssh_passphrase,
 			host_key_fingerprint, use_sudo, managed_root, monitor_enabled, monitor_interval_sec,
@@ -102,30 +169,12 @@ func (r *Repository) Create(ctx context.Context, srv Server) error {
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?
 		)`,
-		srv.ID,
-		srv.Name,
-		srv.Host,
-		srv.Port,
-		srv.Username,
-		srv.AuthType,
-		srv.SSHSecret,
-		srv.SSHPassphrase,
-		srv.HostKeyFingerprint,
-		boolToInt(srv.UseSudo),
-		srv.ManagedRoot,
-		boolToInt(srv.MonitorEnabled),
-		srv.MonitorIntervalSec,
-		srv.Status,
-		srv.LastError,
-		srv.OSInfo,
-		srv.Arch,
-		srv.CPUCores,
-		srv.MemoryTotalBytes,
-		string(capBytes),
-		lastSeen,
-		srv.CreatedAt,
-		srv.UpdatedAt,
-	)
+			srv.ID, srv.Name, srv.Host, srv.Port, srv.Username, srv.AuthType, srv.SSHSecret, srv.SSHPassphrase,
+			srv.HostKeyFingerprint, boolToInt(srv.UseSudo), srv.ManagedRoot,
+			boolToInt(srv.MonitorEnabled), srv.MonitorIntervalSec, srv.Status, srv.LastError, srv.OSInfo, srv.Arch, srv.CPUCores, srv.MemoryTotalBytes,
+			string(capBytes), lastSeen, srv.CreatedAt, srv.UpdatedAt,
+		)
+	}
 	if err != nil {
 		return fmt.Errorf("insert server: %w", err)
 	}
@@ -134,7 +183,7 @@ func (r *Repository) Create(ctx context.Context, srv Server) error {
 
 // GetByID retrieves a single server record by ID. Missing rows return ErrNotFound.
 func (r *Repository) GetByID(ctx context.Context, id string) (Server, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT `+serverSelectColumns+` FROM servers WHERE id = ?`, id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+r.selectColumns(ctx, r.db)+` FROM servers WHERE id = ?`, id)
 	srv, err := scanServer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNotFound
@@ -147,7 +196,7 @@ func (r *Repository) GetByID(ctx context.Context, id string) (Server, error) {
 
 // List returns all server records ordered by created_at ascending, then id ascending.
 func (r *Repository) List(ctx context.Context) ([]Server, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+serverSelectColumns+` FROM servers ORDER BY created_at ASC, id ASC`)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+r.selectColumns(ctx, r.db)+` FROM servers ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list servers: %w", err)
 	}
@@ -194,41 +243,30 @@ func (r *Repository) Update(ctx context.Context, srv Server) error {
 	if err := checkDeploymentDestination(ctx, tx, srv.ID, existing, srv); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `
+	var res sql.Result
+	if r.hasBackupCacheColumns(ctx, tx) {
+		res, err = tx.ExecContext(ctx, `
 		UPDATE servers
-		SET name = ?,
-			host = ?,
-			port = ?,
-			username = ?,
-			auth_type = ?,
-			ssh_secret = ?,
-			ssh_passphrase = ?,
-			host_key_fingerprint = ?,
-			use_sudo = ?,
-			managed_root = ?,
-			monitor_enabled = ?,
-			monitor_interval_sec = ?,
-			status = ?,
-			last_error = ?,
-			updated_at = ?
+		SET name = ?, host = ?, port = ?, username = ?, auth_type = ?, ssh_secret = ?, ssh_passphrase = ?,
+			host_key_fingerprint = ?, use_sudo = ?, managed_root = ?, backup_cache_root = ?, backup_local_stream = ?,
+			monitor_enabled = ?, monitor_interval_sec = ?, status = ?, last_error = ?, updated_at = ?
 		WHERE id = ?`,
-		srv.Name,
-		srv.Host,
-		srv.Port,
-		srv.Username,
-		srv.AuthType,
-		srv.SSHSecret,
-		srv.SSHPassphrase,
-		srv.HostKeyFingerprint,
-		boolToInt(srv.UseSudo),
-		srv.ManagedRoot,
-		boolToInt(srv.MonitorEnabled),
-		srv.MonitorIntervalSec,
-		srv.Status,
-		srv.LastError,
-		srv.UpdatedAt,
-		srv.ID,
-	)
+			srv.Name, srv.Host, srv.Port, srv.Username, srv.AuthType, srv.SSHSecret, srv.SSHPassphrase,
+			srv.HostKeyFingerprint, boolToInt(srv.UseSudo), srv.ManagedRoot, srv.BackupCacheRoot, boolToInt(srv.BackupLocalStream),
+			boolToInt(srv.MonitorEnabled), srv.MonitorIntervalSec, srv.Status, srv.LastError, srv.UpdatedAt, srv.ID,
+		)
+	} else {
+		res, err = tx.ExecContext(ctx, `
+		UPDATE servers
+		SET name = ?, host = ?, port = ?, username = ?, auth_type = ?, ssh_secret = ?, ssh_passphrase = ?,
+			host_key_fingerprint = ?, use_sudo = ?, managed_root = ?,
+			monitor_enabled = ?, monitor_interval_sec = ?, status = ?, last_error = ?, updated_at = ?
+		WHERE id = ?`,
+			srv.Name, srv.Host, srv.Port, srv.Username, srv.AuthType, srv.SSHSecret, srv.SSHPassphrase,
+			srv.HostKeyFingerprint, boolToInt(srv.UseSudo), srv.ManagedRoot,
+			boolToInt(srv.MonitorEnabled), srv.MonitorIntervalSec, srv.Status, srv.LastError, srv.UpdatedAt, srv.ID,
+		)
+	}
 	if err != nil {
 		return fmt.Errorf("update server: %w", err)
 	}
@@ -597,7 +635,7 @@ func (r *Repository) updateInTxLocked(
 		_ = tx.Rollback()
 	}()
 
-	row := tx.QueryRowContext(ctx, `SELECT `+serverSelectColumns+` FROM servers WHERE id = ?`, id)
+	row := tx.QueryRowContext(ctx, `SELECT `+r.selectColumns(ctx, tx)+` FROM servers WHERE id = ?`, id)
 	existing, err := scanServer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNotFound
@@ -615,39 +653,30 @@ func (r *Repository) updateInTxLocked(
 		return Server{}, err
 	}
 	if endpointChanged {
-		res, err := tx.ExecContext(ctx, `
+		var res sql.Result
+		if r.hasBackupCacheColumns(ctx, tx) {
+			res, err = tx.ExecContext(ctx, `
 			UPDATE servers
-			SET name = ?,
-				host = ?,
-				port = ?,
-				username = ?,
-				auth_type = ?,
-				ssh_secret = ?,
-				ssh_passphrase = ?,
-				host_key_fingerprint = '',
-				use_sudo = ?,
-				managed_root = ?,
-				monitor_enabled = ?,
-				monitor_interval_sec = ?,
-				status = ?,
-				last_error = '',
-				updated_at = ?
+			SET name = ?, host = ?, port = ?, username = ?, auth_type = ?, ssh_secret = ?, ssh_passphrase = ?,
+				host_key_fingerprint = '', use_sudo = ?, managed_root = ?, backup_cache_root = ?, backup_local_stream = ?,
+				monitor_enabled = ?, monitor_interval_sec = ?, status = ?, last_error = '', updated_at = ?
 			WHERE id = ?`,
-			next.Name,
-			next.Host,
-			next.Port,
-			next.Username,
-			next.AuthType,
-			next.SSHSecret,
-			next.SSHPassphrase,
-			boolToInt(next.UseSudo),
-			next.ManagedRoot,
-			boolToInt(next.MonitorEnabled),
-			next.MonitorIntervalSec,
-			StatusUnknown,
-			next.UpdatedAt,
-			id,
-		)
+				next.Name, next.Host, next.Port, next.Username, next.AuthType, next.SSHSecret, next.SSHPassphrase,
+				boolToInt(next.UseSudo), next.ManagedRoot, next.BackupCacheRoot, boolToInt(next.BackupLocalStream),
+				boolToInt(next.MonitorEnabled), next.MonitorIntervalSec, StatusUnknown, next.UpdatedAt, id,
+			)
+		} else {
+			res, err = tx.ExecContext(ctx, `
+			UPDATE servers
+			SET name = ?, host = ?, port = ?, username = ?, auth_type = ?, ssh_secret = ?, ssh_passphrase = ?,
+				host_key_fingerprint = '', use_sudo = ?, managed_root = ?,
+				monitor_enabled = ?, monitor_interval_sec = ?, status = ?, last_error = '', updated_at = ?
+			WHERE id = ?`,
+				next.Name, next.Host, next.Port, next.Username, next.AuthType, next.SSHSecret, next.SSHPassphrase,
+				boolToInt(next.UseSudo), next.ManagedRoot,
+				boolToInt(next.MonitorEnabled), next.MonitorIntervalSec, StatusUnknown, next.UpdatedAt, id,
+			)
+		}
 		if err != nil {
 			return Server{}, fmt.Errorf("update server with endpoint reset: %w", err)
 		}
@@ -655,35 +684,30 @@ func (r *Repository) updateInTxLocked(
 			return Server{}, err
 		}
 	} else {
-		res, err := tx.ExecContext(ctx, `
+		var res sql.Result
+		if r.hasBackupCacheColumns(ctx, tx) {
+			res, err = tx.ExecContext(ctx, `
 			UPDATE servers
-			SET name = ?,
-				host = ?,
-				port = ?,
-				username = ?,
-				auth_type = ?,
-				ssh_secret = ?,
-				ssh_passphrase = ?,
-				use_sudo = ?,
-				managed_root = ?,
-				monitor_enabled = ?,
-				monitor_interval_sec = ?,
-				updated_at = ?
+			SET name = ?, host = ?, port = ?, username = ?, auth_type = ?, ssh_secret = ?, ssh_passphrase = ?,
+				use_sudo = ?, managed_root = ?, backup_cache_root = ?, backup_local_stream = ?,
+				monitor_enabled = ?, monitor_interval_sec = ?, updated_at = ?
 			WHERE id = ?`,
-			next.Name,
-			next.Host,
-			next.Port,
-			next.Username,
-			next.AuthType,
-			next.SSHSecret,
-			next.SSHPassphrase,
-			boolToInt(next.UseSudo),
-			next.ManagedRoot,
-			boolToInt(next.MonitorEnabled),
-			next.MonitorIntervalSec,
-			next.UpdatedAt,
-			id,
-		)
+				next.Name, next.Host, next.Port, next.Username, next.AuthType, next.SSHSecret, next.SSHPassphrase,
+				boolToInt(next.UseSudo), next.ManagedRoot, next.BackupCacheRoot, boolToInt(next.BackupLocalStream),
+				boolToInt(next.MonitorEnabled), next.MonitorIntervalSec, next.UpdatedAt, id,
+			)
+		} else {
+			res, err = tx.ExecContext(ctx, `
+			UPDATE servers
+			SET name = ?, host = ?, port = ?, username = ?, auth_type = ?, ssh_secret = ?, ssh_passphrase = ?,
+				use_sudo = ?, managed_root = ?,
+				monitor_enabled = ?, monitor_interval_sec = ?, updated_at = ?
+			WHERE id = ?`,
+				next.Name, next.Host, next.Port, next.Username, next.AuthType, next.SSHSecret, next.SSHPassphrase,
+				boolToInt(next.UseSudo), next.ManagedRoot,
+				boolToInt(next.MonitorEnabled), next.MonitorIntervalSec, next.UpdatedAt, id,
+			)
+		}
 		if err != nil {
 			return Server{}, fmt.Errorf("update server config: %w", err)
 		}
@@ -722,7 +746,7 @@ func (r *Repository) updateInTxLocked(
 		return Server{}, err
 	}
 
-	updatedRow := tx.QueryRowContext(ctx, `SELECT `+serverSelectColumns+` FROM servers WHERE id = ?`, id)
+	updatedRow := tx.QueryRowContext(ctx, `SELECT `+r.selectColumns(ctx, tx)+` FROM servers WHERE id = ?`, id)
 	committed, err := scanServer(updatedRow)
 	if err != nil {
 		return Server{}, fmt.Errorf("reload server in tx: %w", err)
@@ -1030,6 +1054,7 @@ func scanServer(scanner rowScanner) (Server, error) {
 	var (
 		srv            Server
 		useSudo        int
+		localStream    int
 		monitorEnabled int
 		capJSON        string
 		lastSeenAt     sql.NullString
@@ -1047,6 +1072,8 @@ func scanServer(scanner rowScanner) (Server, error) {
 		&srv.HostKeyFingerprint,
 		&useSudo,
 		&srv.ManagedRoot,
+		&srv.BackupCacheRoot,
+		&localStream,
 		&monitorEnabled,
 		&srv.MonitorIntervalSec,
 		&srv.Status,
@@ -1066,6 +1093,7 @@ func scanServer(scanner rowScanner) (Server, error) {
 	}
 
 	srv.UseSudo = useSudo != 0
+	srv.BackupLocalStream = localStream != 0
 	srv.MonitorEnabled = monitorEnabled != 0
 	if lastSeenAt.Valid {
 		ts := lastSeenAt.String

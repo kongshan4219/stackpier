@@ -49,6 +49,8 @@ type Server struct {
 	HostKeyFingerprint    string       `json:"host_key_fingerprint"`
 	UseSudo               bool         `json:"-"`
 	ManagedRoot           string       `json:"managed_root"`
+	BackupCacheRoot       string       `json:"backup_cache_root"`
+	BackupLocalStream     bool         `json:"backup_local_stream"`
 	MonitorEnabled        bool         `json:"monitor_enabled"`
 	MonitorIntervalSec    int          `json:"monitor_interval_sec"`
 	Status                string       `json:"status"`
@@ -76,6 +78,8 @@ type CreateInput struct {
 	SSHPassphrase      string  `json:"ssh_passphrase"`
 	UseSudo            *bool   `json:"use_sudo"`
 	ManagedRoot        *string `json:"managed_root"`
+	BackupCacheRoot    *string `json:"backup_cache_root"`
+	BackupLocalStream  *bool   `json:"backup_local_stream"`
 	MonitorEnabled     *bool   `json:"monitor_enabled"`
 	MonitorIntervalSec *int    `json:"monitor_interval_sec"`
 }
@@ -92,6 +96,8 @@ type PatchInput struct {
 	SSHPassphrase      *string `json:"ssh_passphrase"`
 	UseSudo            *bool   `json:"use_sudo"`
 	ManagedRoot        *string `json:"managed_root"`
+	BackupCacheRoot    *string `json:"backup_cache_root"`
+	BackupLocalStream  *bool   `json:"backup_local_stream"`
 	MonitorEnabled     *bool   `json:"monitor_enabled"`
 	MonitorIntervalSec *int    `json:"monitor_interval_sec"`
 }

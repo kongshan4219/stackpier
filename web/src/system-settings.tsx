@@ -32,7 +32,28 @@ type BackupLimits = {
   max_item_bytes: number;
   max_entries: number;
   export_timeout_sec: number;
+  archive_timeout_sec?: number;
   no_progress_timeout_sec: number;
+};
+
+type DiskInspectInfo = {
+  path: string;
+  exists: boolean;
+  mount_point: string;
+  device: string;
+  filesystem: string;
+  free_bytes: number;
+  total_bytes: number;
+  physical_disk: string;
+  error?: string;
+};
+
+type BackupPathInspection = {
+  storage_mode: "single" | "dual";
+  primary: DiskInspectInfo;
+  independent?: DiskInspectInfo;
+  same_physical_disk: "yes" | "no" | "unknown" | "n/a";
+  warnings: string[];
 };
 
 type EditableSettings = {
@@ -47,6 +68,10 @@ type EditableSettings = {
   task_max_concurrency: number;
   task_output_max_bytes: number;
   workload_backup_dir: string;
+  backup_independent_dir: string;
+  backup_independent_mount_point: string;
+  backup_independent_expected_device: string;
+  backup_independent_min_free_bytes: number;
   backup_destinations: BackupDestination[];
   backup_webhooks: BackupWebhook[];
   backup_limits: BackupLimits;
@@ -78,6 +103,7 @@ type SettingsPayload = {
     artifact_dir_resolved: string;
   };
   settings: EditableSettings;
+  backup_storage_inspection?: BackupPathInspection;
   defaults: {
     min_max_artifact_size_bytes: number;
     min_monitor_interval_sec: number;
@@ -118,7 +144,11 @@ const fieldNames: Record<string, string> = {
   probe_timeout_sec: "SSH 探测超时",
   task_max_concurrency: "任务最大并发数",
   task_output_max_bytes: "任务输出保留上限",
-  workload_backup_dir: "业务备份目录",
+  workload_backup_dir: "主备份目录",
+  backup_independent_dir: "独立备份目录",
+  backup_independent_mount_point: "独立盘挂载点",
+  backup_independent_expected_device: "独立盘预期设备",
+  backup_independent_min_free_bytes: "独立盘最低保留空间",
   backup_limits: "备份限制",
   backup_destinations: "副本目的地",
   backup_webhooks: "Webhook 通知",
@@ -134,6 +164,10 @@ const opStatusLabels: Record<ConfigOperation["status"], [string, string]> = {
 function toDraft(src: EditableSettings): SettingsDraft {
   return {
     ...src,
+    backup_independent_dir: src.backup_independent_dir ?? "",
+    backup_independent_mount_point: src.backup_independent_mount_point ?? "",
+    backup_independent_expected_device: src.backup_independent_expected_device ?? "",
+    backup_independent_min_free_bytes: src.backup_independent_min_free_bytes ?? 0,
     backup_limits: { ...src.backup_limits },
     backup_destinations: (src.backup_destinations ?? []).map(d => ({
       id: d.id,
@@ -165,6 +199,10 @@ function toPayload(draft: SettingsDraft): EditableSettings {
     task_max_concurrency: draft.task_max_concurrency,
     task_output_max_bytes: draft.task_output_max_bytes,
     workload_backup_dir: draft.workload_backup_dir.trim(),
+    backup_independent_dir: (draft.backup_independent_dir ?? "").trim(),
+    backup_independent_mount_point: (draft.backup_independent_mount_point ?? "").trim(),
+    backup_independent_expected_device: (draft.backup_independent_expected_device ?? "").trim(),
+    backup_independent_min_free_bytes: draft.backup_independent_min_free_bytes ?? 0,
     backup_limits: { ...draft.backup_limits },
     backup_destinations: draft.backup_destinations.map(d => {
       const base: BackupDestination = {
@@ -211,15 +249,20 @@ const categoryOf: Record<keyof EditableSettings, Category> = {
   task_output_max_bytes: "部署任务",
   artifact_dir: "存储路径",
   workload_backup_dir: "存储路径",
+  backup_independent_dir: "存储路径",
+  backup_independent_mount_point: "存储路径",
+  backup_independent_expected_device: "存储路径",
+  backup_independent_min_free_bytes: "存储路径",
   backup_limits: "业务备份",
   backup_destinations: "业务备份",
   backup_webhooks: "通知",
 };
 
 function listChangedKeys(base: EditableSettings, next: EditableSettings) {
+  const normBase = toPayload(toDraft(base));
   const changed: (keyof EditableSettings)[] = [];
   for (const key of Object.keys(categoryOf) as (keyof EditableSettings)[]) {
-    if (JSON.stringify(base[key]) !== JSON.stringify(next[key])) {
+    if (JSON.stringify(normBase[key]) !== JSON.stringify(next[key])) {
       changed.push(key);
     }
   }
@@ -374,7 +417,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
   }, [server, base, draft, dirty, submitting]);
   useDraftGuard(dirty, "系统设置", submitting);
   const changedCategories = new Set(changedKeys.map(key => categoryOf[key]));
-  const highRiskChanges = changedKeys.filter(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir");
+  const highRiskChanges = changedKeys.filter(k => k === "listen_addr" || k === "artifact_dir" || k === "workload_backup_dir" || k === "backup_independent_dir");
 
   const op = server?.last_operation;
   const record = op && (opStatusLabels[op.status] ?? [op.status, "unknown"]);
@@ -819,13 +862,34 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "workload_backup_dir"))}>
           <label className="settings-field-label" htmlFor="setting-backup-dir">
-            <span>业务备份主库目录 <span className="settings-risk">高风险</span></span>
+            <span>主备份目录（必填，历史归档） <span className="settings-risk">高风险</span></span>
             <span className="settings-unit">必须为绝对路径</span>
           </label>
           <input id="setting-backup-dir" className="mono" type="text" value={draft.workload_backup_dir} disabled={!editable}
             onChange={e => updateDraft("workload_backup_dir", e.target.value)} />
+          {server.backup_storage_inspection?.primary && <span className="settings-hint">
+            挂载点：{server.backup_storage_inspection.primary.mount_point || "未知"} · 可用空间：{formatSize(server.backup_storage_inspection.primary.free_bytes)} · 物理盘：{server.backup_storage_inspection.primary.physical_disk || "unknown"}
+          </span>}
           {changedKeys.includes("workload_backup_dir") && <span className="settings-warning">修改路径不会自动迁移历史业务备份，需确保目标目录存在、归属正确，重启后请在「备份管理 → 存储设置」核对索引。</span>}
           {fieldErrorOf(error, "workload_backup_dir") && <span className="settings-field-error">{fieldErrorOf(error, "workload_backup_dir")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_independent_dir"))}>
+          <label className="settings-field-label" htmlFor="setting-indep-backup-dir">
+            <span>独立备份目录（可选，仅留最新有效恢复点）</span>
+            <span className="settings-unit">留空 = 单盘模式</span>
+          </label>
+          <input id="setting-indep-backup-dir" className="mono" type="text" value={draft.backup_independent_dir ?? ""} placeholder="留空表示单盘模式，如 /data-backup/stackpier" disabled={!editable}
+            onChange={e => updateDraft("backup_independent_dir", e.target.value)} />
+          {!(draft.backup_independent_dir ?? "").trim()
+            ? <span className="settings-hint">当前为空：进入单盘模式，直接在主备份目录生成归档，跳过跨盘复制。</span>
+            : server.backup_storage_inspection?.independent && <span className="settings-hint">
+              挂载点：{server.backup_storage_inspection.independent.mount_point || "未知"} · 可用空间：{formatSize(server.backup_storage_inspection.independent.free_bytes)} · 物理盘：{server.backup_storage_inspection.independent.physical_disk || "unknown"}
+            </span>}
+          {server.backup_storage_inspection?.same_physical_disk === "yes" && (draft.backup_independent_dir ?? "").trim() && (
+            <span className="settings-warning">主备份目录与独立备份目录位于同一物理盘，可能影响机械硬盘归档性能（不禁止保存）。</span>
+          )}
+          {fieldErrorOf(error, "backup_independent_dir") && <span className="settings-field-error">{fieldErrorOf(error, "backup_independent_dir")}</span>}
         </div>
       </div>
     </section>
@@ -894,6 +958,16 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
             <span className="settings-unit" id="setting-bl-export-unit">秒（≥ 1）</span>
           </div>
           {fieldErrorOf(error, "backup_limits.export_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.export_timeout_sec")}</span>}
+        </div>
+
+        <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.archive_timeout_sec"))}>
+          <label className="settings-field-label" htmlFor="setting-bl-archive">归档与复制超时</label>
+          <div className="settings-number">
+            <input id="setting-bl-archive" type="number" aria-describedby="setting-bl-archive-unit" min={1} step={60} value={draft.backup_limits.archive_timeout_sec ?? 3600} disabled={!editable}
+              onChange={e => updateLimit("archive_timeout_sec", parseIntInput(e.target.value, draft.backup_limits.archive_timeout_sec ?? 3600))} />
+            <span className="settings-unit" id="setting-bl-archive-unit">秒（≥ 1）</span>
+          </div>
+          {fieldErrorOf(error, "backup_limits.archive_timeout_sec") && <span className="settings-field-error">{fieldErrorOf(error, "backup_limits.archive_timeout_sec")}</span>}
         </div>
 
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "backup_limits.no_progress_timeout_sec"))}>

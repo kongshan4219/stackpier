@@ -38,6 +38,7 @@ type Notification = Result & { event_id: string; destination_id: string; tries: 
 type Batch = {
   id: string; plan_id?: string; plan_revision: number; trigger: string; status: string; snapshot?: { name: string }; counts?: Record<string, number>;
   created_at: string; started_at?: string; finished_at?: string; scheduled_at?: string; missed_from?: string; origin_id?: string; cancel_requested: boolean;
+  recovery_point?: string; storage_mode?: string; stage_metrics?: Record<string, number>;
   items: Item[]; postprocess_progress?: BackupObservation[]; cleanup?: string; archives: Archive[]; notifications: Notification[];
 };
 const path = "/backup-batches";
@@ -340,6 +341,9 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
           <div><dt>创建时间</dt><dd>{formatDate(batch.created_at)}</dd></div>
           <div><dt>开始时间</dt><dd>{formatDate(batch.started_at)}</dd></div>
           <div><dt>结束时间</dt><dd>{formatDate(batch.finished_at)}</dd></div>
+          {batch.recovery_point && <div><dt>恢复点</dt><dd className="mono">{batch.recovery_point}</dd></div>}
+          {batch.storage_mode && <div><dt>存储模式</dt><dd>{describe(batch.storage_mode)}</dd></div>}
+          {batch.stage_metrics?.cleanup_ms != null && <div><dt>清理耗时</dt><dd>{batch.stage_metrics.cleanup_ms} ms</dd></div>}
         </dl>
         {batch.missed_from && batch.scheduled_at && batch.missed_from !== batch.scheduled_at &&
           <p className="project-warning">错过区间　{utcTime(batch.missed_from)} 至 {utcTime(batch.scheduled_at)}</p>}

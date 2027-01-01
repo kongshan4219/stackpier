@@ -282,9 +282,15 @@ func (a *exportAttempt) exportRequest() driver.BackupExportRequest {
 		ContainerAccess: a.pub.source.ContainerAccess,
 		ComposeProject:  composeProject,
 		Env:             env,
-		TimeoutSec:      a.pub.source.TimeoutSec,
-		MaxBytes:        a.pub.source.MaxBytes,
-		MaxEntries:      a.pub.maxEntries,
+		TimeoutSec:        a.pub.source.TimeoutSec,
+		MaxBytes:          a.pub.source.MaxBytes,
+		MaxEntries:        a.pub.maxEntries,
+		CacheEnabled:      a.pub.source.CacheEnabled,
+		CacheRoot:         a.pub.source.CacheRoot,
+		WorkloadID:        a.pub.source.WorkloadID,
+		Compression:       a.pub.source.Compression,
+		LocalStream:       a.pub.source.LocalStream,
+		ArchiveTimeoutSec: a.pub.source.ArchiveTimeoutSec,
 	}
 }
 

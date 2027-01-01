@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/config"
 )
 
@@ -159,9 +160,10 @@ type systemSettingsResponse struct {
 	MasterKeyConfigured     bool                    `json:"master_key_configured"`
 	MasterKeyChangedPending bool                    `json:"master_key_changed_pending"`
 	ReadOnly                readOnlySettings        `json:"readonly"`
-	Settings                config.EditableSettings `json:"settings"`
-	Defaults                settingsDefaults        `json:"defaults"`
-	LastOperation           *ConfigOperation        `json:"last_operation"`
+	Settings                config.EditableSettings     `json:"settings"`
+	Defaults                settingsDefaults            `json:"defaults"`
+	BackupStorageInspection backup.PathInspectionReport `json:"backup_storage_inspection"`
+	LastOperation           *ConfigOperation            `json:"last_operation"`
 }
 
 func (s *SystemSettings) capabilities(ctx context.Context) (mode string, canWrite, canRestart bool, reason string) {
@@ -223,7 +225,8 @@ func (s *SystemSettings) buildResponse(ctx context.Context, snap config.FileSnap
 			MinMasterKeyLength:      config.MinMasterKeyLength,
 			BackupLimits:            config.DefaultBackupLimits(),
 		},
-		LastOperation: lastOp,
+		BackupStorageInspection: backup.InspectBackupPaths(snap.Resolved.WorkloadBackupDir, snap.Resolved.BackupIndependentDir),
+		LastOperation:           lastOp,
 	}
 }
 

@@ -94,13 +94,40 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 			zone, retention, rules, err := LoadRetention(ctx, c.db, b.PlanID)
 			if err == nil && planHash(rules) == planHash(b.Snapshot.Rules) {
 				ReportProgress(ctx, ProgressObservation{Phase: "retention", Status: "running"})
+				cleanupStart := time.Now()
 				err = c.lib.CleanupBatch(ctx, b, zone, retention, rules)
+				if err == nil {
+					_, err = c.lib.CleanupV4(ctx, zone, latest.Retention, retention, c.now())
+				}
+				if b.StageMetrics == nil {
+					b.StageMetrics = map[string]any{}
+				}
+				b.StageMetrics["cleanup_ms"] = time.Since(cleanupStart).Milliseconds()
 				b.Cleanup = "succeeded"
 			}
 			if err != nil {
 				b.Cleanup = "failed"
 			}
 		}
+	} else if b.Status == "succeeded" && b.PlanID == "" && c.lib.DualDisk() {
+		// Manual backups in dual-disk mode prune only superseded independent
+		// copies for the succeeded workload without deleting primary history.
+		ReportProgress(ctx, ProgressObservation{Phase: "retention", Status: "running"})
+		cleanupStart := time.Now()
+		if indScope, err := c.lib.IndependentRetentionScope(ctx); err == nil {
+			for _, d := range indScope.Decisions {
+				if d.Candidate {
+					_ = c.lib.deleteObject(ctx, d.Object)
+				}
+			}
+			b.Cleanup = "succeeded"
+		} else {
+			b.Cleanup = "failed"
+		}
+		if b.StageMetrics == nil {
+			b.StageMetrics = map[string]any{}
+		}
+		b.StageMetrics["cleanup_ms"] = time.Since(cleanupStart).Milliseconds()
 	}
 	ReportProgress(ctx, ProgressObservation{Phase: "finalizing"})
 	stamp := at(c.now())
@@ -109,7 +136,15 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE backup_batches SET status=?,summary_json=?,finished_at=? WHERE id=? AND cancelled=? AND status='running'`, b.Status, jsonText(b.Results), stamp, id, b.Cancelled)
+	metricsJSON := "{}"
+	if len(b.StageMetrics) > 0 {
+		metricsJSON = jsonText(b.StageMetrics)
+	}
+	storageMode := "single"
+	if c.lib.DualDisk() {
+		storageMode = "dual"
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE backup_batches SET status=?,summary_json=?,finished_at=?,stage_metrics_json=?,storage_mode=? WHERE id=? AND cancelled=? AND status='running'`, b.Status, jsonText(b.Results), stamp, metricsJSON, storageMode, id, b.Cancelled)
 	if err != nil {
 		return err
 	}

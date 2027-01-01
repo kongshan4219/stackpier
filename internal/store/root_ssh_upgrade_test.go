@@ -36,7 +36,7 @@ func TestRootSSHUpgradePreservesRegistration(t *testing.T) {
 	}
 	defer db.Close()
 	var ok bool
-	if err = db.QueryRow(`SELECT schema_version=11 AND
+	if err = db.QueryRow(`SELECT schema_version=12 AND
  (SELECT username='deploy' AND ssh_secret='test' AND host_key_fingerprint='SHA256:fixture' AND status='root_required' AND monitor_enabled=0 FROM servers WHERE id='legacy') AND
  (SELECT username='root' AND use_sudo=0 AND status='online' FROM servers WHERE id='root') AND
  (SELECT enabled=0 AND json_extract(plan_json,'$.enabled')=0 AND revision=2 AND next_at='' FROM backup_plans WHERE id='legacy-plan') AND

@@ -61,22 +61,35 @@ func TestBackupConfiguration(t *testing.T) {
 		}
 		return cfg
 	}
-	cfg := load(`"workload_backup_dir":"$root","backup_limits":{"max_item_bytes":5368709120},
+	cfg := load(`"workload_backup_dir":"$root","backup_independent_dir":"$root-indep","backup_independent_mount_point":"$root-indep","backup_independent_expected_device":"dev-indep","backup_independent_min_free_bytes":2048,"backup_limits":{"max_item_bytes":5368709120,"archive_timeout_sec":7200},
  "backup_destinations":[{"id":"remote","kind":"mount","path":"$root-disk/a","expected_device":"dev","mount_point":"$root-disk","min_free_bytes":1024}],
  "backup_webhooks":[{"id":"ops","url":"https://host.example/TOKEN","credential_file":"$root-keys/token","allowed_cidrs":["192.0.2.0/24"]}]`, true)
 	b, err := json.Marshal(cfg)
 	if err != nil || !strings.Contains(string(b), `"max_item_bytes":5368709120`) || !strings.Contains(string(b), `"max_entries":100000`) ||
+		!strings.Contains(string(b), `"archive_timeout_sec":7200`) || !strings.Contains(string(b), `"backup_independent_dir"`) ||
 		strings.Contains(fmt.Sprint(cfg), "TOKEN") {
 		t.Fatalf("missing limits or credential not redacted: %v", err)
+	}
+	singleCfg := load(`"workload_backup_dir":"$root","backup_independent_dir":""`, true)
+	if singleCfg.BackupIndependentDir != "" || singleCfg.BackupLimits.ArchiveTimeoutSec != 3600 {
+		t.Fatalf("unexpected single disk defaults: %+v", singleCfg)
 	}
 	for _, invalid := range []string{
 		`"workload_backup_dir":"relative"`, `"workload_backup_dir":"$root/../data/backups"`, `"workload_backup_dir":"$root/../backups/nested"`,
 		`"workload_backup_dir":"$root","db_path":"$root/app.db"`, `"workload_backup_dir":"$root","artifact_dir":"$root/templates"`,
+		`"workload_backup_dir":"$root","backup_independent_dir":"relative"`,
+		`"workload_backup_dir":"$root","backup_independent_dir":"$root"`,
+		`"workload_backup_dir":"$root","backup_independent_dir":"$root/nested"`,
+		`"workload_backup_dir":"$root/nested","backup_independent_dir":"$root"`,
+		`"workload_backup_dir":"$root","backup_independent_dir":"$root-indep","backup_independent_mount_point":"$root-indep"`,
+		`"workload_backup_dir":"$root","backup_independent_dir":"$root-indep","backup_independent_expected_device":"dev","backup_independent_mount_point":"$root-other"`,
+		`"workload_backup_dir":"$root","backup_independent_dir":"$root-indep","backup_independent_min_free_bytes":-1`,
 		`"workload_backup_dir":"$root","backup_destinations":[{"id":"d","kind":"sync","path":"$root/nested","min_free_bytes":1}]`,
 		`"backup_destinations":[{"id":"d","kind":"mount","path":"$root","min_free_bytes":1}]`,
 		`"backup_destinations":[{"id":"d","kind":"bad","path":"$root","min_free_bytes":1}]`,
 		`"backup_destinations":[{"id":"d","kind":"sync","path":"$root","min_free_bytes":1},{"id":"d","kind":"sync","path":"$root2","min_free_bytes":1}]`,
 		`"backup_limits":{"bad":1}`, `"backup_limits":{"min_free_bytes":null}`, `"backup_limits":{"export_timeout_sec":9223372037}`,
+		`"backup_limits":{"archive_timeout_sec":0}`, `"backup_limits":{"archive_timeout_sec":9223372037}`,
 		`"backup_limits":{"fetch_concurrency":0}`, `"backup_limits":{"max_entries":-1}`, `"backup_destinations":null`,
 		`"backup_webhooks":[{"id":"ops","url":"http://host.example/TOKEN","allowed_cidrs":["192.0.2.0/24"]}]`,
 		`"backup_webhooks":[{"id":"ops","url":"https://host.example/TOKEN","allowed_cidrs":["bad"]}]`,

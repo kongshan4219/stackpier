@@ -21,9 +21,9 @@ func indexPublication(ctx context.Context, tx *sql.Tx, j journalEntry) error {
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO workload_backups(id,attempt_id,source_kind,workload_id,server_id,template_id,version,deployed_revision,plan_id,batch_id,data_at,source_verified,saved_at,manifest_digest,archive_digest,size_bytes,entry_count,status,verified_at,metadata_json)
-  VALUES(?,nullif(?,''),?,nullif(?,''),nullif(?,''),?,?,?,nullif(?,''),nullif(?,''),?,?,?,?,?,?,?,'available',?,?) ON CONFLICT(id) DO NOTHING`,
-			r.ID, r.AttemptID, r.SourceKind, r.WorkloadID, r.ServerID, r.TemplateID, r.Version, r.DeployedRevision, r.PlanID, r.BatchID, libraryTimestamp(r.DataAt), r.SourceVerified, libraryTimestamp(&r.SavedAt), r.ManifestDigest, r.ArchiveDigest, r.SizeBytes, r.EntryCount, j.CreatedAt, string(raw))
+		_, err = tx.ExecContext(ctx, `INSERT INTO workload_backups(id,attempt_id,source_kind,workload_id,server_id,template_id,version,deployed_revision,plan_id,batch_id,data_at,source_verified,saved_at,manifest_digest,archive_digest,size_bytes,entry_count,status,verified_at,metadata_json,compression,recovery_point,storage_mode,dual_sync_status,cleanup_state)
+  VALUES(?,nullif(?,''),?,nullif(?,''),nullif(?,''),?,?,?,nullif(?,''),nullif(?,''),?,?,?,?,?,?,?,'available',?,?,coalesce(nullif(?,''),'gzip'),?,coalesce(nullif(?,''),'single'),?,coalesce(nullif(?,''),'clean')) ON CONFLICT(id) DO NOTHING`,
+			r.ID, r.AttemptID, r.SourceKind, r.WorkloadID, r.ServerID, r.TemplateID, r.Version, r.DeployedRevision, r.PlanID, r.BatchID, libraryTimestamp(r.DataAt), r.SourceVerified, libraryTimestamp(&r.SavedAt), r.ManifestDigest, r.ArchiveDigest, r.SizeBytes, r.EntryCount, j.CreatedAt, string(raw), r.Compression, r.RecoveryPoint, r.StorageMode, r.DualSyncStatus, r.CleanupState)
 		if err != nil {
 			return err
 		}
@@ -40,8 +40,19 @@ func indexPublication(ctx context.Context, tx *sql.Tx, j journalEntry) error {
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO backup_objects(id,kind,rule_id,store_id,parent_id,relative_path,digest,size_bytes,status,verified_at,created_at)
- VALUES(?,?,nullif(?,''),?,nullif(?,''),?,?,?,'available',?,?) ON CONFLICT(id) DO NOTHING`, o.ID, o.Kind, o.RuleID, o.StoreID, o.ParentID, j.Path, o.Digest, o.SizeBytes, j.CreatedAt, j.CreatedAt)
+	tier := o.StorageTier
+	if tier == "" {
+		switch o.DestinationID {
+		case "":
+			tier = "primary"
+		case IndependentDestinationID:
+			tier = "independent"
+		default:
+			tier = "legacy"
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO backup_objects(id,kind,rule_id,store_id,parent_id,relative_path,digest,size_bytes,status,verified_at,created_at,storage_tier,recovery_point,compression)
+ VALUES(?,?,nullif(?,''),?,nullif(?,''),?,?,?,'available',?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, o.ID, o.Kind, o.RuleID, o.StoreID, o.ParentID, j.Path, o.Digest, o.SizeBytes, j.CreatedAt, j.CreatedAt, tier, o.RecoveryPoint, o.Compression)
 	if err != nil {
 		return err
 	}
@@ -73,12 +84,15 @@ func libraryTimestamp(t *time.Time) any {
 
 func (l *Library) Object(ctx context.Context, id string) (*Object, error) {
 	var o Object
-	err := l.db.QueryRowContext(ctx, `SELECT o.id,o.kind,o.store_id,s.destination_id,coalesce(o.parent_id,''),coalesce(o.rule_id,''),o.relative_path,o.digest,o.size_bytes,o.status FROM backup_objects o JOIN backup_stores s ON o.store_id=s.id WHERE o.id=?`, id).Scan(&o.ID, &o.Kind, &o.StoreID, &o.DestinationID, &o.ParentID, &o.RuleID, &o.Path, &o.Digest, &o.SizeBytes, &o.Status)
+	err := l.db.QueryRowContext(ctx, `SELECT o.id,o.kind,o.store_id,s.destination_id,coalesce(o.parent_id,''),coalesce(o.rule_id,''),o.relative_path,o.digest,o.size_bytes,o.status,o.storage_tier,o.recovery_point,o.compression FROM backup_objects o JOIN backup_stores s ON o.store_id=s.id WHERE o.id=?`, id).Scan(&o.ID, &o.Kind, &o.StoreID, &o.DestinationID, &o.ParentID, &o.RuleID, &o.Path, &o.Digest, &o.SizeBytes, &o.Status, &o.StorageTier, &o.RecoveryPoint, &o.Compression)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, missingLibrary()
 	}
 	if err != nil {
 		return nil, err
+	}
+	if o.RecoveryPoint != "" {
+		o.Layout = ArchiveLayoutRecoveryV4
 	}
 	o.BackupIDs, err = l.libraryIDs(ctx, "SELECT backup_id FROM backup_object_members WHERE object_id=? ORDER BY backup_id", id)
 	return &o, err
@@ -104,9 +118,10 @@ func (l *Library) libraryIDs(ctx context.Context, query string, args ...any) ([]
 func (l *Library) Record(ctx context.Context, id string) (*Record, error) {
 	var r Record
 	var raw, status, digest, verified, business string
+	var compression, recoveryPoint, storageMode, dualSync, cleanupState string
 	var revision int
 	var protected bool
-	err := l.db.QueryRowContext(ctx, `SELECT metadata_json,status,revision,protected,manifest_digest,coalesce(verified_at,'') FROM workload_backups WHERE id=?`, id).Scan(&raw, &status, &revision, &protected, &digest, &verified)
+	err := l.db.QueryRowContext(ctx, `SELECT metadata_json,status,revision,protected,manifest_digest,coalesce(verified_at,''),compression,recovery_point,storage_mode,dual_sync_status,cleanup_state FROM workload_backups WHERE id=?`, id).Scan(&raw, &status, &revision, &protected, &digest, &verified, &compression, &recoveryPoint, &storageMode, &dualSync, &cleanupState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, missingLibrary()
 	}
@@ -117,6 +132,7 @@ func (l *Library) Record(ctx context.Context, id string) (*Record, error) {
 		return nil, unavailableLibrary("reconciliation_required")
 	}
 	r.Status, r.Revision, r.Protected = status, revision, protected
+	r.Compression, r.RecoveryPoint, r.StorageMode, r.DualSyncStatus, r.CleanupState = compression, recoveryPoint, storageMode, dualSync, cleanupState
 	r.Verification = "unverified"
 	if verified != "" {
 		stamp, _ := time.Parse(time.RFC3339Nano, verified)

@@ -30,7 +30,7 @@ func TestBackupProgressMigrationPreservesV9Data(t *testing.T) {
 	}
 	defer db.Close()
 	var ok bool
-	if err = db.QueryRow(`SELECT schema_version=11 AND (SELECT progress_json='[]' AND status='succeeded' FROM backup_batches WHERE id='b') AND (SELECT progress_json='null' AND stage='acknowledged' AND bytes_done=11 AND bytes_total=11 FROM backup_attempts WHERE id='a') FROM stackpier_metadata`).Scan(&ok); err != nil || !ok {
+	if err = db.QueryRow(`SELECT schema_version=12 AND (SELECT progress_json='[]' AND status='succeeded' FROM backup_batches WHERE id='b') AND (SELECT progress_json='null' AND stage='acknowledged' AND bytes_done=11 AND bytes_total=11 FROM backup_attempts WHERE id='a') FROM stackpier_metadata`).Scan(&ok); err != nil || !ok {
 		t.Fatalf("migration: %t %v", ok, err)
 	}
 }

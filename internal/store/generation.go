@@ -78,6 +78,9 @@ var backupV2Schema string
 //go:embed backup_progress.sql
 var backupProgressSchema string
 
+//go:embed backup_v3.sql
+var backupV3Schema string
+
 const rootSSHSchema = `
 CREATE TABLE server_root_migrations (
  server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
@@ -98,7 +101,7 @@ UPDATE stackpier_metadata SET schema_version=11 WHERE id=1;
 `
 
 var m6Schemas = [...]string{baseline, projectRuntimeSchema, lifecycleSchema, templateIdentitySchema, templateUUIDSchema,
-	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n"), certificateSchema, certificateSyncSchema, backupV2Schema, backupProgressSchema, rootSSHSchema}
+	strings.Join([]string{backupTaskSchema, backupLibrarySchema, backupWorkloadSchema, backupPlanSchema}, "\n"), certificateSchema, certificateSyncSchema, backupV2Schema, backupProgressSchema, rootSSHSchema, backupV3Schema}
 
 // A pre-v0.6 rename may have stopped while changing a legacy remote
 // identity. Only the original version can finish that operation safely.

@@ -198,9 +198,101 @@ export function BackupOptionsSummary({ api, id }: { api: Api; id: string }) {
   </>;
 }
 
+type WorkloadBackupCfg = {
+  workload_id: string;
+  revision: number;
+  compression: "gzip" | "none";
+  cache_enabled: boolean;
+  max_bytes: number;
+  export_timeout_sec: number;
+  archive_timeout_sec: number;
+  updated_at?: string;
+};
+
+export function WorkloadBackupConfigPanel({ api, id, readOnly }: { api: Api; id: string; readOnly?: boolean }) {
+  const path = "/workloads/" + encodeURIComponent(id) + "/backup-config";
+  const query = useResource<WorkloadBackupCfg>(api, path, 0);
+  const cfg = query.result?.data;
+  const [compression, setCompression] = useState<"gzip" | "none">("gzip");
+  const [cacheEnabled, setCacheEnabled] = useState(false);
+  const [maxBytes, setMaxBytes] = useState(0);
+  const [exportTimeout, setExportTimeout] = useState(0);
+  const [archiveTimeout, setArchiveTimeout] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<unknown>();
+  const notify = useNotify();
+
+  useEffect(() => {
+    if (!cfg) return;
+    setCompression(cfg.compression === "none" ? "none" : "gzip");
+    setCacheEnabled(!!cfg.cache_enabled);
+    setMaxBytes(cfg.max_bytes || 0);
+    setExportTimeout(cfg.export_timeout_sec || 0);
+    setArchiveTimeout(cfg.archive_timeout_sec || 0);
+  }, [cfg?.revision, cfg?.updated_at]);
+
+  async function save() {
+    if (!cfg || saving || readOnly) return;
+    setSaving(true); setErr(undefined);
+    try {
+      await mutate(api, path, {
+        revision: cfg.revision,
+        compression,
+        cache_enabled: cacheEnabled,
+        max_bytes: Number(maxBytes) || 0,
+        export_timeout_sec: Number(exportTimeout) || 0,
+        archive_timeout_sec: Number(archiveTimeout) || 0,
+      }, "PUT");
+      notify({ title: "工作负载备份设置已保存", tone: "green" });
+      query.reload();
+    } catch (e) {
+      setErr(e);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <div className="project-progress backup-stack">
+    <strong>备份格式、缓存与大体积限制</strong>
+    <ErrorNotice error={query.error?.cause ?? err} />
+    {query.pending && <p role="status">正在读取工作负载备份设置…</p>}
+    {cfg && <>
+      <div className="resources-actions">
+        <label className="field">归档压缩
+          <select value={compression} disabled={readOnly || saving} onChange={e => setCompression(e.target.value as "gzip" | "none")}>
+            <option value="gzip">开启压缩（tar.gz，默认）</option>
+            <option value="none">关闭压缩（tar，适合已压缩/大体积数据）</option>
+          </select>
+        </label>
+        <label className="instance-check">
+          <input type="checkbox" checked={cacheEnabled} disabled={readOnly || saving} onChange={e => setCacheEnabled(e.target.checked)} />
+          启用持久增量缓存（STACKPIER_BACKUP_CACHE_DIR）
+        </label>
+      </div>
+      <div className="resources-actions">
+        <label className="field">大小上限覆写（字节，0=继承）
+          <input type="number" min={0} value={maxBytes} disabled={readOnly || saving} onChange={e => setMaxBytes(Number(e.target.value) || 0)} />
+        </label>
+        <label className="field">导出超时覆写（秒，0=继承）
+          <input type="number" min={0} value={exportTimeout} disabled={readOnly || saving} onChange={e => setExportTimeout(Number(e.target.value) || 0)} />
+        </label>
+        <label className="field">归档/复制超时覆写（秒，0=继承）
+          <input type="number" min={0} value={archiveTimeout} disabled={readOnly || saving} onChange={e => setArchiveTimeout(Number(e.target.value) || 0)} />
+        </label>
+      </div>
+      <div className="resources-actions">
+        <button type="button" className="button primary" disabled={readOnly || saving} onClick={() => void save()}>
+          {saving ? "正在保存…" : "保存备份设置"}
+        </button>
+      </div>
+    </>}
+  </div>;
+}
+
 export function WorkloadRecords({ api, id }: { api: Api; id: string }) {
   const list = useResource<BackupRecord[]>(api, "/workload-backups?workload_id=" + encodeURIComponent(id) + "&limit=10&offset=0", 0);
   return <div className="backup-stack backup-section">
+    <WorkloadBackupConfigPanel api={api} id={id} />
     <strong>本实例最近十份备份</strong>
     <ErrorNotice error={list.error?.cause} />
     {list.pending && <p role="status">正在读取备份记录…</p>}

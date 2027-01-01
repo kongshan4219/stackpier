@@ -18,26 +18,33 @@ import (
 	"github.com/kongshan4219/stackpier/internal/config"
 )
 
+const (
+	IndependentDestinationID = "__independent__"
+	ArchiveLayoutRecoveryV4  = "recovery_point_v4"
+	archiveFormatVersionV4   = 4
+)
+
 type Library struct {
-	db         *sql.DB
-	cfg        config.Config
-	templates  *artifact.Projects
-	primary    *libraryRoot
-	roots      map[string]*libraryRoot
-	serial     sync.Mutex // durable journal order and destructive admission
-	sequence   int64
-	head       string
-	review     atomic.Bool
-	staleReads bool // guarded by serial until the first complete replay
-	space      sync.Mutex
-	reserved   map[string]int64
-	fetching   chan struct{}
-	uploads    sync.Map
-	ctx        context.Context
-	cancel     context.CancelFunc
-	stop       sync.Mutex
-	jobs       sync.WaitGroup
-	closed     atomic.Bool
+	db          *sql.DB
+	cfg         config.Config
+	templates   *artifact.Projects
+	primary     *libraryRoot
+	independent *libraryRoot
+	roots       map[string]*libraryRoot
+	serial      sync.Mutex // durable journal order and destructive admission
+	sequence    int64
+	head        string
+	review      atomic.Bool
+	staleReads  bool // guarded by serial until the first complete replay
+	space       sync.Mutex
+	reserved    map[string]int64
+	fetching    chan struct{}
+	uploads     sync.Map
+	ctx         context.Context
+	cancel      context.CancelFunc
+	stop        sync.Mutex
+	jobs        sync.WaitGroup
+	closed      atomic.Bool
 }
 
 type rootIdentity struct {
@@ -60,12 +67,31 @@ type libraryRoot struct {
 	writing chan struct{}
 }
 
+func (l *Library) DB() *sql.DB { return l.db }
 func (l *Library) SetTemplates(templates *artifact.Projects) { l.templates = templates }
 func (l *Library) StoreID() string {
 	if l == nil || l.primary == nil || l.primary.err != nil || l.closed.Load() {
 		return ""
 	}
 	return l.primary.ID
+}
+
+func (l *Library) DualDisk() bool {
+	return l != nil && l.cfg.BackupIndependentDir != ""
+}
+
+func (l *Library) IndependentReady() error {
+	if !l.DualDisk() {
+		return nil
+	}
+	if l.independent == nil || l.independent.err != nil {
+		if l.independent != nil && l.independent.err != nil {
+			return l.independent.err
+		}
+		return unavailableLibrary("independent_store_unavailable")
+	}
+	_, err := l.independent.check()
+	return err
 }
 
 func (l *Library) Ready() error {
@@ -90,6 +116,20 @@ func OpenLibrary(ctx context.Context, db *sql.DB, cfg config.Config) (*Library, 
 	l.primary = l.bind(ctx, config.BackupDestination{Kind: "primary", Path: cfg.WorkloadBackupDir, MinFreeBytes: cfg.BackupLimits.MinFreeBytes})
 	if l.primary.err != nil {
 		return l, l.primary.err
+	}
+	if cfg.BackupIndependentDir != "" {
+		minFree := cfg.BackupIndependentMinFreeBytes
+		if minFree <= 0 {
+			minFree = cfg.BackupLimits.MinFreeBytes
+		}
+		l.independent = l.bind(ctx, config.BackupDestination{
+			ID:             IndependentDestinationID,
+			Kind:           "independent",
+			Path:           cfg.BackupIndependentDir,
+			MountPoint:     cfg.BackupIndependentMountPoint,
+			ExpectedDevice: cfg.BackupIndependentExpectedDevice,
+			MinFreeBytes:   minFree,
+		})
 	}
 	for _, d := range cfg.BackupDestinations {
 		l.bind(ctx, d)
@@ -164,7 +204,8 @@ func (l *Library) bindRoot(ctx context.Context, r *libraryRoot, d config.BackupD
 	}
 	st, stErr := ReadSystemStatus(ctx, l.db)
 	frozen := stErr == nil && st.Mode == BackupModeFrozenLegacy
-	if id != "" && (dir != r.path || device != v.Device || mount != v.Mount || (format != backupFormatVersionV2 && !(frozen && format == backupFormatVersionV1))) {
+	compatibleFormat := format == backupFormatVersionV2 || format == archiveFormatVersionV4 || (frozen && format == backupFormatVersionV1)
+	if id != "" && (dir != r.path || device != v.Device || mount != v.Mount || !compatibleFormat) {
 		if id != "" && !frozen && format == backupFormatVersionV1 && dir == r.path && device == v.Device && mount == v.Mount {
 			if _, uerr := l.db.ExecContext(ctx, `UPDATE backup_system_state SET mode=?, legacy_detected_at=? WHERE id=1`, BackupModeFrozenLegacy, libraryNow()); uerr == nil {
 				frozen = true

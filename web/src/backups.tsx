@@ -9,9 +9,19 @@ import { BatchDetail, Batches } from "./backup-batches";
 import { Badge, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 
 type Store = { id: string; path: string; kind: string; destination_id?: string; device?: string; mount_point?: string;
-  free_bytes?: number; min_free_bytes: number; status: string; reason?: string; applied_sequence?: number };
-export type Storage = { primary: Store; destinations: Store[]; limits: { max_item_bytes: number; max_entries: number; fetch_concurrency: number };
-  webhook_ids?: string[] };
+  free_bytes?: number; min_free_bytes: number; status: string; reason?: string; applied_sequence?: number; readonly?: boolean };
+type DiskInspectInfo = { path: string; exists: boolean; mount_point: string; device: string; filesystem: string; free_bytes: number; total_bytes: number; physical_disk: string; error?: string };
+type PathInspection = { storage_mode: "single" | "dual"; primary: DiskInspectInfo; independent?: DiskInspectInfo; same_physical_disk: "yes" | "no" | "unknown" | "n/a"; warnings: string[] };
+export type Storage = {
+  storage_mode?: "single" | "dual";
+  primary: Store;
+  independent?: Store | null;
+  path_inspection?: PathInspection;
+  destinations: Store[];
+  legacy_readonly?: boolean;
+  limits: { max_item_bytes: number; max_entries: number; fetch_concurrency: number; archive_timeout_sec?: number };
+  webhook_ids?: string[];
+};
 
 type SystemStatus = {
   mode: string;
@@ -115,12 +125,13 @@ function FrozenLegacyBanner({ api, status, readOnly, onSwitched }: {
   </section>;
 }
 
-function StorageRow({ item, primary }: { item: Store; primary?: boolean }) {
+function StorageRow({ item, primary, title }: { item: Store; primary?: boolean; title?: string }) {
   return <div className="backup-store">
     <div className="resources-actions">
       <Icon name={primary ? "database" : "hard-drive"} />
-      <h3>{primary ? "业务备份库" : item.destination_id || item.id}</h3>
+      <h3>{title || (primary ? "主备份目录" : item.destination_id || item.id)}</h3>
       <Badge value={item.status} />
+      {item.readonly && <Badge value="legacy_readonly" label="只读历史" />}
       {!primary && <span className="muted">{describe(item.kind)}</span>}
     </div>
     <code>{item.path}</code>
@@ -153,10 +164,17 @@ export function StorageSettings({ api, refresh, readOnly, operationId }: BackupP
       <ErrorNotice error={query.error?.cause} />
       {query.pending && <p role="status">正在读取存储设置…</p>}
       {storage?.primary && <>
-        <StorageRow item={storage.primary} primary />
+        <p className="muted">
+          当前模式：<strong>{storage.storage_mode === "dual" ? "双盘模式（独立盘优先归档，原样复制回主盘）" : "单盘模式（直接写入主备份目录）"}</strong>
+          {storage.path_inspection?.same_physical_disk === "yes" && " · 提示：主目录与独立目录位于同一物理盘，可能影响机械硬盘性能"}
+          {storage.path_inspection?.same_physical_disk === "unknown" && " · 物理盘关系：未知"}
+        </p>
+        <StorageRow item={storage.primary} primary title="主备份目录（历史归档）" />
+        {storage.independent && <StorageRow item={storage.independent} title="独立备份目录（最新有效恢复点）" />}
+        {!storage.independent && <p className="muted">未配置独立备份目录，当前使用单盘模式。</p>}
         {storage.destinations?.map(d => <StorageRow key={d.destination_id || d.id} item={d} />)}
-        {!storage.destinations?.length && <p className="muted">尚未配置副本目的地。可在管理机登记目录、挂载盘或同步目录。</p>}
-        {storage.limits && <p>单项上限 {formatSize(storage.limits.max_item_bytes)} · 最多 {storage.limits.max_entries?.toLocaleString("zh-CN")} 条 · 并发取回 {storage.limits.fetch_concurrency}</p>}
+        {storage.legacy_readonly && <p className="project-warning">检测到旧版外部目的地配置，已保留为只读历史库以便恢复旧恢复点。</p>}
+        {storage.limits && <p>单项上限 {formatSize(storage.limits.max_item_bytes)} · 最多 {storage.limits.max_entries?.toLocaleString("zh-CN")} 条 · 并发取回 {storage.limits.fetch_concurrency}{storage.limits.archive_timeout_sec ? ` · 归档超时 ${storage.limits.archive_timeout_sec}s` : ""}</p>}
         <p>Webhook 通知目的地　{storage.webhook_ids?.join("、") || "无"}</p>
       </>}
     </section>

@@ -116,9 +116,15 @@ type BackupExportRequest struct {
 	ContainerAccess bool
 	ComposeProject  string
 	Env             map[string]string
-	TimeoutSec      int
-	MaxBytes        int64
-	MaxEntries      int
+	TimeoutSec        int
+	MaxBytes          int64
+	MaxEntries        int
+	CacheEnabled      bool
+	CacheRoot         string
+	WorkloadID        string
+	Compression       string
+	LocalStream       bool
+	ArchiveTimeoutSec int
 }
 
 // BackupStatusRequest queries step 2 status without ever carrying environment
@@ -307,7 +313,7 @@ func backupAttemptPaths(root, attemptID string) (backupBase, attemptDir, intentP
 	return
 }
 
-func renderSystemdEnvFile(projectDir, exportDir, composeProject string, extra map[string]string) ([]byte, error) {
+func renderSystemdEnvFile(projectDir, exportDir, composeProject string, extra map[string]string, cacheDirs ...string) ([]byte, error) {
 	var buf bytes.Buffer
 	writeKV := func(k, v string) error {
 		if !reBackupEnvName.MatchString(k) || strings.ContainsAny(v, "\x00\r\n") {
@@ -323,6 +329,11 @@ func renderSystemdEnvFile(projectDir, exportDir, composeProject string, extra ma
 	}
 	if err := writeKV("STACKPIER_BACKUP_DIR", exportDir); err != nil {
 		return nil, err
+	}
+	if len(cacheDirs) > 0 && cacheDirs[0] != "" {
+		if err := writeKV("STACKPIER_BACKUP_CACHE_DIR", cacheDirs[0]); err != nil {
+			return nil, err
+		}
 	}
 	if composeProject != "" {
 		if err := writeKV("STACKPIER_COMPOSE_PROJECT", composeProject); err != nil {
@@ -345,7 +356,15 @@ func renderSystemdEnvFile(projectDir, exportDir, composeProject string, extra ma
 	return buf.Bytes(), nil
 }
 
-func buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath string, maxBytes int64, maxEntries int) string {
+func buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath string, maxBytes int64, maxEntries int, cacheDirs ...string) string {
+	cacheDataDir := ""
+	cacheLockFile := ""
+	if len(cacheDirs) > 0 {
+		cacheDataDir = cacheDirs[0]
+	}
+	if len(cacheDirs) > 1 {
+		cacheLockFile = cacheDirs[1]
+	}
 	return fmt.Sprintf(`#!/bin/sh
 set -u
 export LC_ALL=C
@@ -353,11 +372,21 @@ export LC_ALL=C
 PROJECT_DIR=%s
 WORK_DIR=%s
 EXPORT_DIR=%s
+CACHE_DATA_DIR=%s
+CACHE_LOCK_FILE=%s
 ARCHIVE_PATH=%s
 RECEIPT_PATH=%s
 SCRIPT_PATH="$PROJECT_DIR/%s"
 MAX_BYTES=%d
 MAX_ENTRIES=%d
+SRC_DIR="$EXPORT_DIR"
+USING_CACHE=0
+
+release_cache_lock() {
+  if [ -n "$CACHE_LOCK_FILE" ] && [ "$USING_CACHE" -eq 1 ]; then
+    rm -f -- "$CACHE_LOCK_FILE"
+  fi
+}
 
 # Observation is optional, never used to authorize sealing or cleanup.
 mark_phase() {
@@ -366,6 +395,7 @@ mark_phase() {
 }
 write_fail() {
   reason="$1"
+  release_cache_lock
   tmp="$RECEIPT_PATH.tmp.$$"
   umask 077
   printf '{"status":"failed","reason":"%%s"}\n' "$reason" > "$tmp" && mv -Tf -- "$tmp" "$RECEIPT_PATH"
@@ -390,27 +420,45 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 mark_phase validate
-# Verify export directory itself is a real directory owned by run_as.
+# Choose export directory when non-empty; otherwise fall back to sealed persistent cache when enabled.
 if [ ! -d "$EXPORT_DIR" ] || [ -L "$EXPORT_DIR" ]; then
   write_fail "unsafe_entry"
 fi
+export_count=$(find "$EXPORT_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+if [ -z "$export_count" ] || [ "$export_count" -eq 0 ]; then
+  if [ -n "$CACHE_DATA_DIR" ]; then
+    if [ ! -d "$CACHE_DATA_DIR" ] || [ -L "$CACHE_DATA_DIR" ]; then
+      write_fail "unsafe_entry"
+    fi
+    SRC_DIR="$CACHE_DATA_DIR"
+    USING_CACHE=1
+    if [ -n "$CACHE_LOCK_FILE" ]; then
+      umask 077
+      if ! (set -C; printf '%%s\n' "$$" > "$CACHE_LOCK_FILE") 2>/dev/null; then
+        write_fail "cache_busy"
+      fi
+    fi
+  else
+    write_fail "empty_backup"
+  fi
+fi
 
-# Reject any symlink, device node, FIFO, or socket inside STACKPIER_BACKUP_DIR.
-if find "$EXPORT_DIR" -mindepth 1 \( -type l -o -type b -o -type c -o -type p -o -type s \) -print -quit 2>/dev/null | grep -q .; then
+# Reject any symlink, device node, FIFO, or socket inside source directory.
+if find "$SRC_DIR" -mindepth 1 \( -type l -o -type b -o -type c -o -type p -o -type s \) -print -quit 2>/dev/null | grep -q .; then
   write_fail "unsafe_entry"
 fi
 
-# Reject any hard-linked regular file inside STACKPIER_BACKUP_DIR.
-if find "$EXPORT_DIR" -mindepth 1 -type f -links +1 -print -quit 2>/dev/null | grep -q .; then
+# Reject any hard-linked regular file inside source directory.
+if find "$SRC_DIR" -mindepth 1 -type f -links +1 -print -quit 2>/dev/null | grep -q .; then
   write_fail "unsafe_entry"
 fi
 
 # Reject any entry that is neither a regular file nor a directory.
-if find "$EXPORT_DIR" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null | grep -q .; then
+if find "$SRC_DIR" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null | grep -q .; then
   write_fail "unsafe_entry"
 fi
 
-entry_count=$(find "$EXPORT_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+entry_count=$(find "$SRC_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 if [ -z "$entry_count" ] || [ "$entry_count" -eq 0 ]; then
   write_fail "empty_backup"
 fi
@@ -418,7 +466,7 @@ if [ "$entry_count" -gt "$MAX_ENTRIES" ]; then
   write_fail "entry_limit"
 fi
 
-uncompressed_size=$(find "$EXPORT_DIR" -mindepth 1 -type f -exec stat -c '%%s' {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
+uncompressed_size=$(find "$SRC_DIR" -mindepth 1 -type f -exec stat -c '%%s' {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
 if [ -z "$uncompressed_size" ] || [ "$uncompressed_size" -gt "$MAX_BYTES" ]; then
   write_fail "size_limit"
 fi
@@ -427,7 +475,7 @@ tmp_archive="$ARCHIVE_PATH.part"
 mark_phase compress
 umask 077
 if ! (set -C; : > "$tmp_archive") 2>/dev/null; then write_fail "unsafe_entry"; fi
-if ! tar -czf "$tmp_archive" -C "$EXPORT_DIR" -- . >/dev/null 2>&1; then
+if ! tar -czf "$tmp_archive" -C "$SRC_DIR" -- . >/dev/null 2>&1; then
   rm -f -- "$tmp_archive"
   write_fail "export_failed"
 fi
@@ -455,6 +503,7 @@ if ! mv -Tf -- "$tmp_archive" "$ARCHIVE_PATH"; then
 fi
 
 rm -rf -- "$EXPORT_DIR"
+release_cache_lock
 
 tmp_receipt="$RECEIPT_PATH.tmp.$$"
 printf '{"status":"sealed","archive_sha256":"%%s","archive_size":%%s,"uncompressed_size":%%s,"entry_count":%%s}\n' \
@@ -462,7 +511,7 @@ printf '{"status":"sealed","archive_sha256":"%%s","archive_size":%%s,"uncompress
   rm -f -- "$tmp_receipt"
   exit 1
 }
-`, ShellQuote(projectDir), ShellQuote(workDir), ShellQuote(exportDir), ShellQuote(archivePath), ShellQuote(receiptPath), backupScriptFilename, maxBytes, maxEntries)
+`, ShellQuote(projectDir), ShellQuote(workDir), ShellQuote(exportDir), ShellQuote(cacheDataDir), ShellQuote(cacheLockFile), ShellQuote(archivePath), ShellQuote(receiptPath), backupScriptFilename, maxBytes, maxEntries)
 }
 
 // StartBackupExport executes step 1 (Export & Seal) via system-level systemd-run
@@ -584,8 +633,51 @@ func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, 
 		return BackupStatusResult{}, mapRemoteError(err)
 	}
 
+	cacheDataDir := ""
+	if req.CacheEnabled {
+		if strings.TrimSpace(req.CacheRoot) == "" {
+			cleanupOnFail()
+			return BackupStatusResult{Status: "not_started", Reason: "cache_root_unconfigured", SystemdUnit: unitName}, nil
+		}
+		if req.WorkloadID == "" || strings.ContainsAny(req.WorkloadID, "/\\\x00") || req.WorkloadID == "." || req.WorkloadID == ".." {
+			cleanupOnFail()
+			return BackupStatusResult{}, errInvalidBackupRequest
+		}
+		cacheDir := path.Join(req.CacheRoot, req.WorkloadID)
+		cacheDataDir = path.Join(cacheDir, "data")
+		cachePrep := fmt.Sprintf(
+			"set -e; "+
+				"if [ -L %s ]; then exit 41; fi; "+
+				"if [ ! -e %s ]; then mkdir -m 0711 -- %s; chown 0:0 -- %s; fi; "+
+				"if [ ! -d %s ] || [ -L %s ]; then exit 41; fi; "+
+				"if [ -e %s ]; then exit 42; fi; "+
+				"if [ ! -e %s ]; then mkdir -m 0700 -- %s; chown %d:%d -- %s; fi; "+
+				"if [ -L %s ] || [ ! -d %s ]; then exit 41; fi; "+
+				"if [ ! -e %s ]; then mkdir -m 0700 -- %s; chown %d:%d -- %s; fi; "+
+				"if [ -L %s ] || [ ! -d %s ]; then exit 41; fi",
+			ShellQuote(req.CacheRoot),
+			ShellQuote(req.CacheRoot), ShellQuote(req.CacheRoot), ShellQuote(req.CacheRoot),
+			ShellQuote(req.CacheRoot), ShellQuote(req.CacheRoot),
+			ShellQuote(path.Join(cacheDir, ".archive-lock")),
+			ShellQuote(cacheDir), ShellQuote(cacheDir), uid, gid, ShellQuote(cacheDir),
+			ShellQuote(cacheDir), ShellQuote(cacheDir),
+			ShellQuote(cacheDataDir), ShellQuote(cacheDataDir), uid, gid, ShellQuote(cacheDataDir),
+			ShellQuote(cacheDataDir), ShellQuote(cacheDataDir),
+		)
+		if res, err := r.execPrivSh(ctx, cachePrep); err != nil {
+			cleanupOnFail()
+			return BackupStatusResult{}, mapRemoteError(err)
+		} else if res.ExitCode == 42 {
+			cleanupOnFail()
+			return BackupStatusResult{Status: "not_started", Reason: "cache_busy", SystemdUnit: unitName}, nil
+		} else if res.ExitCode != 0 {
+			cleanupOnFail()
+			return BackupStatusResult{}, &projectRefused{reason: "permission_denied"}
+		}
+	}
+
 	projectDir := path.Join(root, "project")
-	envBytes, err := renderSystemdEnvFile(projectDir, exportDir, req.ComposeProject, req.Env)
+	envBytes, err := renderSystemdEnvFile(projectDir, exportDir, req.ComposeProject, req.Env, cacheDataDir)
 	if err != nil {
 		cleanupOnFail()
 		return BackupStatusResult{}, err
@@ -595,7 +687,11 @@ func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, 
 		return BackupStatusResult{}, mapRemoteError(err)
 	}
 
-	runnerScript := buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath, req.MaxBytes, req.MaxEntries)
+	cacheLockFile := ""
+	if cacheDataDir != "" {
+		cacheLockFile = path.Join(path.Dir(cacheDataDir), ".archive-lock")
+	}
+	runnerScript := buildBackupRunnerScript(projectDir, workDir, exportDir, archivePath, receiptPath, req.MaxBytes, req.MaxEntries, cacheDataDir, cacheLockFile)
 	if err := r.writeFileAtomic(ctx, runnerPath, []byte(runnerScript), 0o755); err != nil {
 		cleanupOnFail()
 		return BackupStatusResult{}, mapRemoteError(err)
