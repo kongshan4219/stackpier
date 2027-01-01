@@ -112,8 +112,8 @@ func TestDNSHTTPRoutesAuthAndLifecycle(t *testing.T) {
 	if err := db.QueryRowContext(t.Context(), `SELECT schema_version FROM stackpier_metadata WHERE id=1`).Scan(&schemaVersion); err != nil {
 		t.Fatal(err)
 	}
-	if schemaVersion != 11 {
-		t.Fatalf("expected schema_version 11, got %d", schemaVersion)
+	if schemaVersion != 12 {
+		t.Fatalf("expected schema_version 12, got %d", schemaVersion)
 	}
 
 	fake := newAPIFakeCF()

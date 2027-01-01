@@ -330,6 +330,8 @@ function ServerFacts({ server }: { server: Server }) {
         <div><dt>最近连通</dt><dd>{displayDate(server.last_seen_at)}</dd></div>
         <div><dt>SSH 认证</dt><dd>{server.auth_type === "private_key" ? "私钥" : "密码"}</dd></div>
         <div><dt>受管目录</dt><dd className="mono">{server.managed_root}</dd></div>
+        <div><dt>持久缓存根目录</dt><dd className="mono">{server.backup_cache_root || "未配置"}</dd></div>
+        <div><dt>本机流式直读</dt><dd>{server.backup_local_stream ? "已开启" : "关闭"}</dd></div>
         <div><dt>已探测能力</dt><dd>{probed ? capable || "未检测到" : "待探测"}</dd></div>
         <div><dt>监控采集</dt><dd>{server.monitor_enabled ? `每 ${server.monitor_interval_sec} 秒采集` : "已停用"}</dd></div>
         <div className="servers-fingerprint"><dt>SSH 主机指纹（SHA-256）</dt><dd className="mono">{server.host_key_fingerprint || "首次连通后记录"}</dd></div>
@@ -428,6 +430,8 @@ function ServerForm({ api, server, onClose, onSaved }: {
       username: "root",
       auth_type: auth,
       managed_root: text("managed_root") || "/opt/stackpier",
+      backup_cache_root: text("backup_cache_root").trim(),
+      backup_local_stream: form.has("backup_local_stream"),
       monitor_enabled: form.has("monitor_enabled"),
       monitor_interval_sec: text("monitor_interval_sec") ? Number(text("monitor_interval_sec")) : undefined,
     };
@@ -521,6 +525,14 @@ function ServerForm({ api, server, onClose, onSaved }: {
             )}
             <h3 className="servers-form-wide">管理与监控</h3>
             <label className="field">受管目录<input name="managed_root" defaultValue={server?.managed_root ?? "/opt/stackpier"} required /></label>
+            <label className="field">
+              持久缓存根目录（可选）
+              <input name="backup_cache_root" defaultValue={server?.backup_cache_root ?? ""} placeholder="/data/stackpier-cache" />
+            </label>
+            <label className="servers-checkbox">
+              <input name="backup_local_stream" type="checkbox" defaultChecked={server?.backup_local_stream ?? false} />
+              允许本机安全流式直读（须经同机身份核验）
+            </label>
             <label className="field">
               采集间隔（秒）
               <input name="monitor_interval_sec" type="number" min="5" step="1" defaultValue={server?.monitor_interval_sec} placeholder="沿用后端默认值" required={Boolean(server)} />

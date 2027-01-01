@@ -57,10 +57,14 @@ type Config struct {
 	ProbeTimeoutSec           int                 `json:"probe_timeout_sec"`
 	TaskMaxConcurrency        int                 `json:"task_max_concurrency"`
 	TaskOutputMaxBytes        int                 `json:"task_output_max_bytes"`
-	WorkloadBackupDir         string              `json:"workload_backup_dir"`
-	BackupDestinations        []BackupDestination `json:"backup_destinations"`
-	BackupWebhooks            []BackupWebhook     `json:"backup_webhooks"`
-	BackupLimits              BackupLimits        `json:"backup_limits"`
+	WorkloadBackupDir               string              `json:"workload_backup_dir"`
+	BackupIndependentDir            string              `json:"backup_independent_dir,omitempty"`
+	BackupIndependentMountPoint     string              `json:"backup_independent_mount_point,omitempty"`
+	BackupIndependentExpectedDevice string              `json:"backup_independent_expected_device,omitempty"`
+	BackupIndependentMinFreeBytes   int64               `json:"backup_independent_min_free_bytes,omitempty"`
+	BackupDestinations              []BackupDestination `json:"backup_destinations"`
+	BackupWebhooks                  []BackupWebhook     `json:"backup_webhooks"`
+	BackupLimits                    BackupLimits        `json:"backup_limits"`
 }
 
 type optionalField[T any] struct {
@@ -92,10 +96,14 @@ type rawConfig struct {
 	ProbeTimeoutSec           optionalField[int]                 `json:"probe_timeout_sec"`
 	TaskMaxConcurrency        optionalField[int]                 `json:"task_max_concurrency"`
 	TaskOutputMaxBytes        optionalField[int]                 `json:"task_output_max_bytes"`
-	WorkloadBackupDir         optionalField[string]              `json:"workload_backup_dir"`
-	BackupDestinations        optionalField[[]BackupDestination] `json:"backup_destinations"`
-	BackupWebhooks            optionalField[[]BackupWebhook]     `json:"backup_webhooks"`
-	BackupLimits              optionalField[BackupLimits]        `json:"backup_limits"`
+	WorkloadBackupDir               optionalField[string]              `json:"workload_backup_dir"`
+	BackupIndependentDir            optionalField[string]              `json:"backup_independent_dir,omitempty"`
+	BackupIndependentMountPoint     optionalField[string]              `json:"backup_independent_mount_point,omitempty"`
+	BackupIndependentExpectedDevice optionalField[string]              `json:"backup_independent_expected_device,omitempty"`
+	BackupIndependentMinFreeBytes   optionalField[int64]               `json:"backup_independent_min_free_bytes,omitempty"`
+	BackupDestinations              optionalField[[]BackupDestination] `json:"backup_destinations"`
+	BackupWebhooks                  optionalField[[]BackupWebhook]     `json:"backup_webhooks"`
+	BackupLimits                    optionalField[BackupLimits]        `json:"backup_limits"`
 }
 
 // DefaultPath returns the fixed config.json path alongside the running executable.

@@ -48,10 +48,14 @@ type EditableSettings struct {
 	ProbeTimeoutSec           int                 `json:"probe_timeout_sec"`
 	TaskMaxConcurrency        int                 `json:"task_max_concurrency"`
 	TaskOutputMaxBytes        int                 `json:"task_output_max_bytes"`
-	WorkloadBackupDir         string              `json:"workload_backup_dir"`
-	BackupDestinations        []BackupDestination `json:"backup_destinations"`
-	BackupWebhooks            []BackupWebhook     `json:"backup_webhooks"`
-	BackupLimits              BackupLimits        `json:"backup_limits"`
+	WorkloadBackupDir               string              `json:"workload_backup_dir"`
+	BackupIndependentDir            string              `json:"backup_independent_dir"`
+	BackupIndependentMountPoint     string              `json:"backup_independent_mount_point"`
+	BackupIndependentExpectedDevice string              `json:"backup_independent_expected_device"`
+	BackupIndependentMinFreeBytes   int64               `json:"backup_independent_min_free_bytes"`
+	BackupDestinations              []BackupDestination `json:"backup_destinations"`
+	BackupWebhooks                  []BackupWebhook     `json:"backup_webhooks"`
+	BackupLimits                    BackupLimits        `json:"backup_limits"`
 }
 
 // FileSnapshot represents a validated config.json snapshot from disk or memory.
@@ -83,10 +87,14 @@ func (s FileSnapshot) Editable() EditableSettings {
 		ProbeTimeoutSec:           s.Raw.ProbeTimeoutSec,
 		TaskMaxConcurrency:        s.Raw.TaskMaxConcurrency,
 		TaskOutputMaxBytes:        s.Raw.TaskOutputMaxBytes,
-		WorkloadBackupDir:         s.Raw.WorkloadBackupDir,
-		BackupDestinations:        dests,
-		BackupWebhooks:            hooks,
-		BackupLimits:              s.Raw.BackupLimits,
+		WorkloadBackupDir:               s.Raw.WorkloadBackupDir,
+		BackupIndependentDir:            s.Raw.BackupIndependentDir,
+		BackupIndependentMountPoint:     s.Raw.BackupIndependentMountPoint,
+		BackupIndependentExpectedDevice: s.Raw.BackupIndependentExpectedDevice,
+		BackupIndependentMinFreeBytes:   s.Raw.BackupIndependentMinFreeBytes,
+		BackupDestinations:              dests,
+		BackupWebhooks:                  hooks,
+		BackupLimits:                    s.Raw.BackupLimits,
 	}
 }
 
@@ -178,6 +186,9 @@ func ParseAndValidateBytes(data []byte, configDir string, managedMode bool) (Fil
 // templates, databases, backups, and webhook credential files.
 func ValidateCertificateLayout(cfg Config) error {
 	paths := []string{cfg.ArtifactDir, cfg.DBPath, cfg.WorkloadBackupDir}
+	if cfg.BackupIndependentDir != "" {
+		paths = append(paths, cfg.BackupIndependentDir)
+	}
 	for _, dest := range cfg.BackupDestinations {
 		paths = append(paths, dest.Path)
 	}
@@ -239,6 +250,10 @@ func BuildUpdatedConfig(current FileSnapshot, edit EditableSettings, configDir s
 	next.TaskMaxConcurrency = edit.TaskMaxConcurrency
 	next.TaskOutputMaxBytes = edit.TaskOutputMaxBytes
 	next.WorkloadBackupDir = edit.WorkloadBackupDir
+	next.BackupIndependentDir = edit.BackupIndependentDir
+	next.BackupIndependentMountPoint = edit.BackupIndependentMountPoint
+	next.BackupIndependentExpectedDevice = edit.BackupIndependentExpectedDevice
+	next.BackupIndependentMinFreeBytes = edit.BackupIndependentMinFreeBytes
 	next.BackupDestinations = edit.BackupDestinations
 	next.BackupWebhooks = edit.BackupWebhooks
 	next.BackupLimits = edit.BackupLimits
@@ -346,8 +361,33 @@ func validateEditableFields(edit *EditableSettings, managedMode bool) error {
 	if !absoluteBackupPath(edit.WorkloadBackupDir) || filepath.Dir(filepath.Clean(edit.WorkloadBackupDir)) == filepath.Clean(edit.WorkloadBackupDir) {
 		return &ValidationError{Field: "workload_backup_dir", Reason: "invalid_path", Message: "业务备份目录必须为非根目录的绝对路径。"}
 	}
+	edit.BackupIndependentDir = strings.TrimSpace(edit.BackupIndependentDir)
+	edit.BackupIndependentMountPoint = strings.TrimSpace(edit.BackupIndependentMountPoint)
+	edit.BackupIndependentExpectedDevice = strings.TrimSpace(edit.BackupIndependentExpectedDevice)
+	if edit.BackupIndependentMinFreeBytes < 0 {
+		return &ValidationError{Field: "backup_independent_min_free_bytes", Reason: "below_minimum", Message: "独立备份目录最低保留空间不能为负数。"}
+	}
+	if edit.BackupIndependentDir != "" {
+		if !absoluteBackupPath(edit.BackupIndependentDir) || filepath.Dir(filepath.Clean(edit.BackupIndependentDir)) == filepath.Clean(edit.BackupIndependentDir) {
+			return &ValidationError{Field: "backup_independent_dir", Reason: "invalid_path", Message: "独立备份目录必须为非根目录的绝对路径。"}
+		}
+		if edit.BackupIndependentMountPoint != "" || edit.BackupIndependentExpectedDevice != "" {
+			if edit.BackupIndependentExpectedDevice == "" {
+				return &ValidationError{Field: "backup_independent_expected_device", Reason: "required", Message: "配置独立备份挂载点时必须填写预期设备标识。"}
+			}
+			if !absoluteBackupPath(edit.BackupIndependentMountPoint) || !containsPath(edit.BackupIndependentMountPoint, edit.BackupIndependentDir) {
+				return &ValidationError{Field: "backup_independent_mount_point", Reason: "invalid_mount_point", Message: "独立备份挂载点必须为包含目标路径的绝对路径。"}
+			}
+		}
+	} else if edit.BackupIndependentMountPoint != "" || edit.BackupIndependentExpectedDevice != "" {
+		return &ValidationError{Field: "backup_independent_dir", Reason: "required", Message: "配置挂载点或预期设备前必须填写独立备份目录。"}
+	}
 
 	lim := edit.BackupLimits
+	if lim.ArchiveTimeoutSec == 0 {
+		edit.BackupLimits.ArchiveTimeoutSec = DefaultBackupLimits().ArchiveTimeoutSec
+		lim.ArchiveTimeoutSec = edit.BackupLimits.ArchiveTimeoutSec
+	}
 	if lim.FetchConcurrency < 1 {
 		return &ValidationError{Field: "backup_limits.fetch_concurrency", Reason: "below_minimum", Message: "备份并发拉取数不能小于 1。"}
 	}
@@ -365,6 +405,9 @@ func validateEditableFields(edit *EditableSettings, managedMode bool) error {
 	}
 	if lim.ExportTimeoutSec < 1 || int64(lim.ExportTimeoutSec) > 9223372036 {
 		return &ValidationError{Field: "backup_limits.export_timeout_sec", Reason: "out_of_range", Message: "备份导出超时必须为大于等于 1 的有效秒数。"}
+	}
+	if lim.ArchiveTimeoutSec < 1 || int64(lim.ArchiveTimeoutSec) > 9223372036 {
+		return &ValidationError{Field: "backup_limits.archive_timeout_sec", Reason: "out_of_range", Message: "备份归档与复制超时必须为大于等于 1 的有效秒数。"}
 	}
 	if lim.NoProgressTimeoutSec < 1 || int64(lim.NoProgressTimeoutSec) > 9223372036 {
 		return &ValidationError{Field: "backup_limits.no_progress_timeout_sec", Reason: "out_of_range", Message: "备份无进度超时必须为大于等于 1 的有效秒数。"}
@@ -454,6 +497,8 @@ func classifyValidationError(err error) error {
 		return &ValidationError{Field: "artifact_dir", Reason: "path_overlap", Message: "项目模板存储目录不能包含配置、数据库或数据目录。"}
 	case strings.Contains(msg, "workload_backup_dir"):
 		return &ValidationError{Field: "workload_backup_dir", Reason: "path_overlap", Message: "业务备份目录必须为独立绝对路径，且不能与数据、模板、配置或证书目录重叠。"}
+	case strings.Contains(msg, "backup_independent"):
+		return &ValidationError{Field: "backup_independent_dir", Reason: "path_overlap", Message: "独立备份目录必须为非重叠的绝对路径，挂载点与设备信息须完整匹配。"}
 	case strings.Contains(msg, "backup_destinations"):
 		return &ValidationError{Field: "backup_destinations", Reason: "path_overlap", Message: "副本目的地路径重叠或配置无效，请确保与数据、模板、主库及其他目的地隔离。"}
 	case strings.Contains(msg, "backup_webhooks"):
@@ -511,6 +556,18 @@ func PendingFields(running, disk Config) ([]string, bool) {
 	}
 	if running.WorkloadBackupDir != disk.WorkloadBackupDir {
 		fields = append(fields, "workload_backup_dir")
+	}
+	if running.BackupIndependentDir != disk.BackupIndependentDir {
+		fields = append(fields, "backup_independent_dir")
+	}
+	if running.BackupIndependentMountPoint != disk.BackupIndependentMountPoint {
+		fields = append(fields, "backup_independent_mount_point")
+	}
+	if running.BackupIndependentExpectedDevice != disk.BackupIndependentExpectedDevice {
+		fields = append(fields, "backup_independent_expected_device")
+	}
+	if running.BackupIndependentMinFreeBytes != disk.BackupIndependentMinFreeBytes {
+		fields = append(fields, "backup_independent_min_free_bytes")
 	}
 	if !reflect.DeepEqual(running.BackupLimits, disk.BackupLimits) {
 		fields = append(fields, "backup_limits")

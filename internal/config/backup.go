@@ -40,13 +40,14 @@ type BackupLimits struct {
 	MaxItemBytes           int64 `json:"max_item_bytes"`
 	MaxEntries             int   `json:"max_entries"`
 	ExportTimeoutSec       int   `json:"export_timeout_sec"`
+	ArchiveTimeoutSec      int   `json:"archive_timeout_sec"`
 	NoProgressTimeoutSec   int   `json:"no_progress_timeout_sec"`
 }
 
 func DefaultBackupLimits() BackupLimits {
 	return BackupLimits{
 		FetchConcurrency: 2, DestinationConcurrency: 1, MinFreeBytes: 1 << 30, MaxItemBytes: 4 << 30,
-		MaxEntries: 100000, ExportTimeoutSec: 3600, NoProgressTimeoutSec: 120,
+		MaxEntries: 100000, ExportTimeoutSec: 3600, ArchiveTimeoutSec: 3600, NoProgressTimeoutSec: 120,
 	}
 }
 
@@ -64,6 +65,7 @@ func (limits *BackupLimits) UnmarshalJSON(data []byte) error {
 	}
 	if v.FetchConcurrency < 1 || v.DestinationConcurrency < 1 || v.MinFreeBytes < 1 || v.MaxItemBytes < 1 ||
 		v.MaxEntries < 1 || v.ExportTimeoutSec < 1 || int64(v.ExportTimeoutSec) > 9223372036 ||
+		v.ArchiveTimeoutSec < 1 || int64(v.ArchiveTimeoutSec) > 9223372036 ||
 		v.NoProgressTimeoutSec < 1 || int64(v.NoProgressTimeoutSec) > 9223372036 {
 		return errors.New("invalid backup_limits")
 	}
@@ -113,6 +115,18 @@ func (cfg *Config) validateBackups(raw *rawConfig, configDir string) error {
 	if raw.WorkloadBackupDir.Set {
 		cfg.WorkloadBackupDir = raw.WorkloadBackupDir.Value
 	}
+	if raw.BackupIndependentDir.Set {
+		cfg.BackupIndependentDir = raw.BackupIndependentDir.Value
+	}
+	if raw.BackupIndependentMountPoint.Set {
+		cfg.BackupIndependentMountPoint = raw.BackupIndependentMountPoint.Value
+	}
+	if raw.BackupIndependentExpectedDevice.Set {
+		cfg.BackupIndependentExpectedDevice = raw.BackupIndependentExpectedDevice.Value
+	}
+	if raw.BackupIndependentMinFreeBytes.Set {
+		cfg.BackupIndependentMinFreeBytes = raw.BackupIndependentMinFreeBytes.Value
+	}
 	if raw.BackupLimits.Set {
 		cfg.BackupLimits = raw.BackupLimits.Value
 	}
@@ -157,6 +171,25 @@ func (cfg *Config) validateBackups(raw *rawConfig, configDir string) error {
 		return errors.New("invalid or overlapping workload_backup_dir")
 	}
 	cfg.WorkloadBackupDir = filepath.Clean(cfg.WorkloadBackupDir)
+	if cfg.BackupIndependentMinFreeBytes < 0 {
+		return errors.New("invalid backup_independent_min_free_bytes")
+	}
+	if cfg.BackupIndependentDir != "" {
+		if !checkRoot(cfg.BackupIndependentDir) {
+			return errors.New("invalid or overlapping backup_independent_dir")
+		}
+		cfg.BackupIndependentDir = filepath.Clean(cfg.BackupIndependentDir)
+		if cfg.BackupIndependentMountPoint != "" || cfg.BackupIndependentExpectedDevice != "" {
+			if strings.TrimSpace(cfg.BackupIndependentExpectedDevice) == "" ||
+				!absoluteBackupPath(cfg.BackupIndependentMountPoint) ||
+				!containsPath(cfg.BackupIndependentMountPoint, cfg.BackupIndependentDir) {
+				return errors.New("invalid backup_independent_dir mount identity")
+			}
+			cfg.BackupIndependentMountPoint = filepath.Clean(cfg.BackupIndependentMountPoint)
+		}
+	} else if cfg.BackupIndependentMountPoint != "" || cfg.BackupIndependentExpectedDevice != "" {
+		return errors.New("backup_independent_mount_point/expected_device requires backup_independent_dir")
+	}
 	clear(seen)
 	for j := range cfg.BackupDestinations {
 		d := &cfg.BackupDestinations[j]

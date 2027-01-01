@@ -42,8 +42,14 @@ type Source struct {
 	ApprovalDigest  string   `json:"approval_digest"`
 	Version         int64    `json:"version"`
 	Revision        int      `json:"revision"`
-	TimeoutSec      int      `json:"timeout_sec"`
-	MaxBytes        int64    `json:"max_bytes"`
+	TimeoutSec        int      `json:"timeout_sec"`
+	MaxBytes          int64    `json:"max_bytes"`
+	Compression       string   `json:"compression,omitempty"`
+	CacheEnabled      bool     `json:"cache_enabled,omitempty"`
+	CacheRoot         string   `json:"cache_root,omitempty"`
+	LocalStream       bool     `json:"local_stream,omitempty"`
+	ExportTimeoutSec  int      `json:"export_timeout_sec,omitempty"`
+	ArchiveTimeoutSec int      `json:"archive_timeout_sec,omitempty"`
 }
 
 type Run struct {

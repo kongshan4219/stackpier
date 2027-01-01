@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/kongshan4219/stackpier/internal/apperr"
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/config"
 )
 
@@ -159,9 +160,10 @@ type systemSettingsResponse struct {
 	MasterKeyConfigured     bool                    `json:"master_key_configured"`
 	MasterKeyChangedPending bool                    `json:"master_key_changed_pending"`
 	ReadOnly                readOnlySettings        `json:"readonly"`
-	Settings                config.EditableSettings `json:"settings"`
-	Defaults                settingsDefaults        `json:"defaults"`
-	LastOperation           *ConfigOperation        `json:"last_operation"`
+	Settings                config.EditableSettings     `json:"settings"`
+	Defaults                settingsDefaults            `json:"defaults"`
+	BackupStorageInspection backup.PathInspectionReport `json:"backup_storage_inspection"`
+	LastOperation           *ConfigOperation            `json:"last_operation"`
 }
 
 func (s *SystemSettings) capabilities(ctx context.Context) (mode string, canWrite, canRestart bool, reason string) {
@@ -223,7 +225,8 @@ func (s *SystemSettings) buildResponse(ctx context.Context, snap config.FileSnap
 			MinMasterKeyLength:      config.MinMasterKeyLength,
 			BackupLimits:            config.DefaultBackupLimits(),
 		},
-		LastOperation: lastOp,
+		BackupStorageInspection: backup.InspectBackupPaths(snap.Resolved.WorkloadBackupDir, snap.Resolved.BackupIndependentDir),
+		LastOperation:           lastOp,
 	}
 }
 
@@ -465,6 +468,47 @@ func mapConfigValidationError(err error) *apperr.AppError {
 		return apperr.New(http.StatusBadRequest, apperr.CodeValidationError, vErr.Message, details)
 	}
 	return apperr.New(http.StatusBadRequest, apperr.CodeValidationError, err.Error(), map[string]any{"reason": "invalid_config"})
+}
+
+// UpdateProgrammatic atomically applies a controlled mutation to config.json
+// for verified internal workflows such as storage migration and legacy conversion.
+func (s *SystemSettings) UpdateProgrammatic(ctx context.Context, mutate func(*config.EditableSettings) error) error {
+	if s == nil {
+		return apperr.New(http.StatusServiceUnavailable, apperr.CodeUpdateUnavailable, "系统设置服务不可用", nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mode, canWrite, _, reason := s.capabilities(ctx)
+	if !canWrite {
+		return apperr.New(http.StatusConflict, apperr.CodeConflict, reason, map[string]any{"reason": "config_readonly"})
+	}
+	current, err := config.LoadSnapshot(s.configPath)
+	if err != nil {
+		return err
+	}
+	edit := current.Editable()
+	if err := mutate(&edit); err != nil {
+		return err
+	}
+	_, encoded, err := config.BuildUpdatedConfig(current, edit, filepath.Dir(s.configPath), mode == "managed")
+	if err != nil {
+		return mapConfigValidationError(err)
+	}
+	if mode == "managed" {
+		reply, err := s.updates.applyConfig(ctx, configApplyRequest{
+			ExpectedRevision: current.Revision,
+			Restart:          false,
+			ConfigJSON:       string(encoded),
+		})
+		if err != nil {
+			return apperr.New(http.StatusServiceUnavailable, apperr.CodeUpdateUnavailable, "本机更新服务暂时不可用，未修改配置文件。", nil)
+		}
+		if reply.Error != "" || !reply.OK {
+			return mapUpdaterConfigError(reply.Error)
+		}
+		return nil
+	}
+	return config.ReplaceConfigAtomic(s.configPath, encoded)
 }
 
 func mapUpdaterConfigError(code string) *apperr.AppError {

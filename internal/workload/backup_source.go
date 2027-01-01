@@ -144,6 +144,8 @@ func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs
 		RequiresRunning: cfg.RequiresRunning,
 		ContainerAccess: cfg.ContainerAccess,
 		EnvNames:        slices.Clone(cfg.EnvNames),
+		CacheRoot:       srv.BackupCacheRoot,
+		LocalStream:     srv.BackupLocalStream,
 	}
 	return p, cfg, st, nil
 }
@@ -170,14 +172,16 @@ func (o *Operations) resolveBackup(ctx context.Context, workloadID string, check
 		}
 	}
 	limits := o.limits()
-	timeoutSec := cfg.TimeoutSec
-	if limits.ExportTimeoutSec > 0 && timeoutSec > limits.ExportTimeoutSec {
-		timeoutSec = limits.ExportTimeoutSec
+	wlCfg, err := backup.LoadWorkloadBackupConfig(ctx, o.workloads.db, w.ID)
+	if err != nil {
+		return empty, err
 	}
-	maxBytes := cfg.MaxBytes
-	if limits.MaxItemBytes > 0 && maxBytes > limits.MaxItemBytes {
-		maxBytes = limits.MaxItemBytes
+	eff := backup.ResolveEffectiveWorkloadBackupConfig(wlCfg, cfg, limits)
+	if eff.CacheEnabled && p.source.CacheRoot == "" {
+		return empty, incompatible("cache_root_unconfigured")
 	}
+	timeoutSec := eff.ExportTimeoutSec
+	maxBytes := eff.MaxBytes
 	chain, err := o.workloads.templates.Chain(ctx, w.TemplateID, *w.Deployed, *w.Deployed)
 	if err != nil || len(chain) == 0 {
 		return empty, incompatible("snapshot_missing")
@@ -196,6 +200,10 @@ func (o *Operations) resolveBackup(ctx context.Context, workloadID string, check
 	p.maxEntries = limits.MaxEntries
 	p.source.TimeoutSec = timeoutSec
 	p.source.MaxBytes = maxBytes
+	p.source.Compression = eff.Compression
+	p.source.CacheEnabled = eff.CacheEnabled
+	p.source.ExportTimeoutSec = eff.ExportTimeoutSec
+	p.source.ArchiveTimeoutSec = eff.ArchiveTimeoutSec
 	p.source.ApprovalDigest = backupApproval(w, p.ref, st.SecurityConfigDigest, cfg)
 	// An existing sealed attempt may use the old approval scope. Derive it
 	// only from the recorded, verified root migration on the identical host

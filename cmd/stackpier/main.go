@@ -246,6 +246,9 @@ func run(ctx context.Context, opts runOptions, logger *slog.Logger) (runErr erro
 	backups := backup.NewController(db, library, cfg, workloads.Operations)
 	updates := api.NewSystemUpdates(db, filepath.Dir(opts.configPath))
 	systemSettings := api.NewSystemSettings(opts.configPath, cfg, updates, logger)
+	if library != nil {
+		library.SetConfigUpdater(systemSettings.UpdateProgrammatic)
+	}
 	backups.EnterBackup = updates.EnterBackup
 	certOpts := certificateOptions(cfg, opts.certificateOptions)
 	certOpts.Enter = updates.EnterBackup

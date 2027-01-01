@@ -253,7 +253,8 @@ func (l *Library) objectDirectory(o Object) (string, error) {
 	if _, err := root.check(); err != nil {
 		return "", err
 	}
-	if root.ID != o.StoreID || !validObjectPath(o) || o.Kind == "copy" && !strings.HasPrefix(o.Path, l.primary.ID+"/") {
+	isV4 := o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != ""
+	if root.ID != o.StoreID || !validObjectPath(o) || (!isV4 && o.Kind == "copy" && !strings.HasPrefix(o.Path, l.primary.ID+"/")) {
 		return "", unavailableLibrary("mount_changed")
 	}
 	dir, err := privatePath(root.path, o.Path)
@@ -282,6 +283,9 @@ func (l *Library) checkObjectManifest(o Object) error {
 }
 
 func (l *Library) verifyObject(ctx context.Context, o Object, selected, extract string) (*manifest, error) {
+	if o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != "" {
+		return l.verifyV4Object(ctx, o, selected, extract)
+	}
 	dir, err := l.objectDirectory(o)
 	if err != nil {
 		return nil, err

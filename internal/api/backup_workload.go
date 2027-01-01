@@ -114,6 +114,29 @@ func RegisterBackupWorkloadRoutes(mux *http.ServeMux, r *systemd.Runtime, l *bac
 		}
 		WriteData(w, 200, options)
 	})
+	if l != nil {
+		mux.HandleFunc("GET "+instance+"/backup-config", func(w http.ResponseWriter, req *http.Request) {
+			cfg, err := backup.LoadWorkloadBackupConfig(req.Context(), l.DB(), req.PathValue("id"))
+			if err != nil {
+				WriteError(w, err)
+				return
+			}
+			WriteData(w, 200, cfg)
+		})
+		mux.HandleFunc("PUT "+instance+"/backup-config", func(w http.ResponseWriter, req *http.Request) {
+			var in backup.WorkloadBackupConfigInput
+			if err := DecodeJSON(w, req, &in); err != nil {
+				WriteError(w, err)
+				return
+			}
+			cfg, err := backup.SaveWorkloadBackupConfig(req.Context(), l.DB(), req.PathValue("id"), in)
+			if err != nil {
+				WriteError(w, err)
+				return
+			}
+			WriteData(w, 200, cfg)
+		})
+	}
 	mux.HandleFunc("GET "+record+"/restore-options", func(w http.ResponseWriter, req *http.Request) {
 		options, err := ops.RestoreOptions(req.Context(), req.PathValue("id"))
 		if err != nil {

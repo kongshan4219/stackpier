@@ -132,6 +132,17 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Server, error) {
 	if err != nil {
 		return Server{}, err
 	}
+	backupCacheRoot := ""
+	if in.BackupCacheRoot != nil {
+		backupCacheRoot, err = ValidateBackupCacheRoot(*in.BackupCacheRoot, managedRoot)
+		if err != nil {
+			return Server{}, err
+		}
+	}
+	backupLocalStream := false
+	if in.BackupLocalStream != nil {
+		backupLocalStream = *in.BackupLocalStream
+	}
 
 	if in.UseSudo != nil && *in.UseSudo {
 		return Server{}, validationError("use_sudo", "root_required", "sudo escalation is no longer supported")
@@ -162,6 +173,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Server, error) {
 		SSHPassphrase:      in.SSHPassphrase,
 		HostKeyFingerprint: "",
 		ManagedRoot:        managedRoot,
+		BackupCacheRoot:    backupCacheRoot,
+		BackupLocalStream:  backupLocalStream,
 		MonitorEnabled:     monitorEnabled,
 		MonitorIntervalSec: monitorIntervalSec,
 		Status:             StatusUnknown,
@@ -310,6 +323,20 @@ func (s *Service) Patch(ctx context.Context, id string, in PatchInput) (Server, 
 				return Server{}, false, err
 			}
 			next.ManagedRoot = managedRoot
+		}
+		if in.BackupCacheRoot != nil {
+			cacheRoot, err := ValidateBackupCacheRoot(*in.BackupCacheRoot, next.ManagedRoot)
+			if err != nil {
+				return Server{}, false, err
+			}
+			next.BackupCacheRoot = cacheRoot
+		} else if in.ManagedRoot != nil && next.BackupCacheRoot != "" {
+			if _, err := ValidateBackupCacheRoot(next.BackupCacheRoot, next.ManagedRoot); err != nil {
+				return Server{}, false, err
+			}
+		}
+		if in.BackupLocalStream != nil {
+			next.BackupLocalStream = *in.BackupLocalStream
 		}
 		if in.MonitorEnabled != nil {
 			next.MonitorEnabled = *in.MonitorEnabled

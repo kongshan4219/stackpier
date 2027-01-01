@@ -46,6 +46,11 @@ type Record struct {
 	Verification         string     `json:"verification,omitempty"`
 	BusinessVerifiedAt   *time.Time `json:"business_verified_at,omitempty"`
 	ExternalDependencies []string   `json:"external_dependencies,omitempty"`
+	Compression          string     `json:"compression,omitempty"`
+	RecoveryPoint        string     `json:"recovery_point,omitempty"`
+	StorageMode          string     `json:"storage_mode,omitempty"`
+	DualSyncStatus       string     `json:"dual_sync_status,omitempty"`
+	CleanupState         string     `json:"cleanup_state,omitempty"`
 	Objects              []Object   `json:"objects,omitempty"`
 }
 
@@ -62,6 +67,8 @@ type Object struct {
 	BackupIDs       []string `json:"backup_ids"`
 	Layout          string   `json:"layout,omitempty"`
 	Compression     string   `json:"compression,omitempty"`
+	StorageTier     string   `json:"storage_tier,omitempty"`
+	RecoveryPoint   string   `json:"recovery_point,omitempty"`
 	MemberSizeBytes int64    `json:"member_size_bytes,omitempty"`
 	MemberSHA256    string   `json:"member_sha256,omitempty"`
 	Path            string   `json:"-"`

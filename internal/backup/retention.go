@@ -128,6 +128,9 @@ func (l *Library) retentionScope(ctx context.Context, plan, zone string, byWorkl
 			bad[r.WorkloadID] = true
 		}
 		for _, o := range r.Objects {
+			if o.RecoveryPoint != "" {
+				continue
+			}
 			objects[o.ID] = o
 			if o.Status != "available" {
 				bad[r.WorkloadID] = true
@@ -342,6 +345,20 @@ func (l *Library) CleanupPlan(ctx context.Context, id string, revision int, toke
 		return "", err
 	}
 	return l.StartOperation(ctx, "cleanup", id, func(ctx context.Context) (string, error) {
-		return id, l.executeCleanup(ctx, scope, policy, rules)
+		if err := l.executeCleanup(ctx, scope, policy, rules); err != nil {
+			return id, err
+		}
+		planWorkloads := make([]string, 0, len(policy))
+		for wid := range policy {
+			planWorkloads = append(planWorkloads, wid)
+		}
+		_, err := l.CleanupV4(ctx, V4RetentionOptions{
+			PlanID:      id,
+			WorkloadIDs: planWorkloads,
+			Timezone:    scope.Timezone,
+			ByWorkload:  policy,
+			Now:         time.Now(),
+		})
+		return id, err
 	})
 }

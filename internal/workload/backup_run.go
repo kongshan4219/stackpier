@@ -1,11 +1,16 @@
 package workload
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +30,11 @@ type attemptEvidence struct {
 	RequestID        string    `json:"request_id"`
 	Scope            string    `json:"scope"`
 	SystemdUnit      string    `json:"systemd_unit,omitempty"`
+	Protocol         string    `json:"protocol,omitempty"`
+	SourceKind       string    `json:"source_kind,omitempty"`
+	SourceDir        string    `json:"source_dir,omitempty"`
+	ManifestSHA      string    `json:"manifest_sha256,omitempty"`
+	ManifestSize     int64     `json:"manifest_size,omitempty"`
 	ArchiveSHA       string    `json:"archive_sha256,omitempty"`
 	ArchiveSize      int64     `json:"archive_size,omitempty"`
 	UncompressedSize int64     `json:"uncompressed_size,omitempty"`
@@ -282,10 +292,49 @@ func (a *exportAttempt) exportRequest() driver.BackupExportRequest {
 		ContainerAccess: a.pub.source.ContainerAccess,
 		ComposeProject:  composeProject,
 		Env:             env,
-		TimeoutSec:      a.pub.source.TimeoutSec,
-		MaxBytes:        a.pub.source.MaxBytes,
-		MaxEntries:      a.pub.maxEntries,
+		TimeoutSec:        a.pub.source.TimeoutSec,
+		MaxBytes:          a.pub.source.MaxBytes,
+		MaxEntries:        a.pub.maxEntries,
+		CacheEnabled:      a.pub.source.CacheEnabled,
+		CacheRoot:         a.pub.source.CacheRoot,
+		WorkloadID:        a.pub.source.WorkloadID,
+		Compression:       a.pub.source.Compression,
+		LocalStream:       a.pub.source.LocalStream,
+		ArchiveTimeoutSec: a.pub.source.ArchiveTimeoutSec,
+		StreamV4:          a.useV4Stream(context.Background()),
 	}
+}
+
+func (a *exportAttempt) hasLegacyPlanRules(ctx context.Context) bool {
+	if a.Run.PlanID == "" {
+		return false
+	}
+	rows, err := a.o.workloads.db.QueryContext(ctx, "SELECT rule_json FROM backup_rules WHERE plan_id=?", a.Run.PlanID)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			continue
+		}
+		var r backup.Rule
+		if json.Unmarshal([]byte(raw), &r) == nil && len(r.DestinationIDs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *exportAttempt) useV4Stream(ctx context.Context) bool {
+	if a.o.library != nil && a.o.library.DualDisk() {
+		return true
+	}
+	if a.pub.source.Compression == "none" || a.pub.source.CacheEnabled {
+		return true
+	}
+	return !a.hasLegacyPlanRules(ctx)
 }
 
 func (a *exportAttempt) statusRequest() driver.BackupStatusRequest {
@@ -300,6 +349,8 @@ func (a *exportAttempt) statusRequest() driver.BackupStatusRequest {
 		Revision:       s.Revision,
 		RunAs:          a.pub.source.RunAs,
 		MaxBytes:       a.pub.source.MaxBytes,
+		CacheRoot:      a.pub.source.CacheRoot,
+		WorkloadID:     a.pub.source.WorkloadID,
 	}
 }
 
@@ -317,6 +368,8 @@ func (a *exportAttempt) fetchRequest() driver.BackupFetchRequest {
 		ArchiveSHA:     a.evidence.ArchiveSHA,
 		ArchiveSize:    a.evidence.ArchiveSize,
 		MaxBytes:       a.pub.source.MaxBytes,
+		CacheRoot:      a.pub.source.CacheRoot,
+		WorkloadID:     a.pub.source.WorkloadID,
 	}
 }
 
@@ -331,6 +384,8 @@ func (a *exportAttempt) ackRequest(backupID string) driver.BackupAckRequest {
 		Version:        s.Version,
 		Revision:       s.Revision,
 		BackupID:       backupID,
+		CacheRoot:      a.pub.source.CacheRoot,
+		WorkloadID:     a.pub.source.WorkloadID,
 	}
 }
 
@@ -396,6 +451,14 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		expReq := a.exportRequest()
 		if err = expReq.Validate(p.ref); err != nil {
 			return err
+		}
+		if a.o.library.DualDisk() {
+			if err = a.o.library.IndependentReady(); err != nil {
+				return err
+			}
+			if err = a.o.library.CheckDestination(backup.IndependentDestinationID, p.source.MaxBytes); err != nil {
+				return err
+			}
 		}
 		if err = a.o.library.CheckDestination("", p.source.MaxBytes); err != nil {
 			return err
@@ -484,6 +547,11 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		if a.evidence.ArchiveSHA != "" && a.evidence.ArchiveSHA != result.ArchiveSHA {
 			return projectConflict("result_unknown")
 		}
+		a.evidence.Protocol = result.Protocol
+		a.evidence.SourceKind = result.SourceKind
+		a.evidence.SourceDir = result.SourceDir
+		a.evidence.ManifestSHA = result.ManifestSHA
+		a.evidence.ManifestSize = result.ManifestSize
 		a.evidence.ArchiveSHA = result.ArchiveSHA
 		a.evidence.ArchiveSize = result.ArchiveSize
 		a.evidence.UncompressedSize = result.UncompressedSize
@@ -527,6 +595,39 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		StartedAt:        &a.evidence.StartedAt,
 	}
 	ctx = backup.WithExpectedProgressEntries(ctx, int64(a.evidence.EntryCount))
+	if a.evidence.Protocol == driver.BackupProtocolV4Stream || a.o.library.DualDisk() || a.pub.source.Compression == "none" {
+		saved, copyErr, v4Err := a.ingestV4(ctx, record, idle)
+		if reason := backup.ArchiveRejectionReason(v4Err); reason != "" {
+			a.evidence.FailureReason = reason
+			if err := a.advance(ctx, "fetching"); err != nil {
+				return err
+			}
+			return a.ackFailure(ctx)
+		}
+		if v4Err != nil {
+			if errors.Is(v4Err, driver.ErrLocalStreamChallengeFailed) {
+				a.reason = "local_stream_unverified"
+			}
+			var app *apperr.AppError
+			if errors.As(v4Err, &app) {
+				if details, ok := app.Details.(map[string]any); ok && details["reason"] == "insufficient_space" {
+					a.reason = "insufficient_space"
+				}
+			}
+			return v4Err
+		}
+		if ackErr := a.ack(ctx, saved.ID); ackErr != nil {
+			return ackErr
+		}
+		if copyErr != nil {
+			// Independent copy is safely published and remote lock released,
+			// but primary copy failed: fail the attempt so batch will not run
+			// destructive retention and admin can retry copy directly.
+			a.reason = "copy_failed"
+			return copyErr
+		}
+		return nil
+	}
 	saved, err := a.o.library.SaveFromArchive(ctx, record, a.evidence.ArchiveSHA, a.evidence.ArchiveSize, a.evidence.UncompressedSize, p.source.MaxBytes, func(w io.Writer) error {
 		return a.o.systemd.FetchBackupArchive(ctx, p.ref, a.fetchRequest(), w, idle, nil)
 	})
@@ -550,6 +651,204 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 		return err
 	}
 	return a.ack(ctx, saved.ID)
+}
+
+func (a *exportAttempt) batchRecoveryPointAndTimezone(ctx context.Context) (string, string, error) {
+	var rp, snapRaw string
+	hasBatch := false
+	if a.Run.BatchID != "" {
+		err := a.o.workloads.db.QueryRowContext(ctx, "SELECT coalesce(recovery_point,''),snapshot_json FROM backup_batches WHERE id=?", a.Run.BatchID).Scan(&rp, &snapRaw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", "", err
+		}
+		if err == nil {
+			hasBatch = true
+		}
+	}
+	tz := "UTC"
+	var snap struct {
+		Schedule struct {
+			Timezone string `json:"timezone"`
+		} `json:"schedule"`
+	}
+	if snapRaw != "" && json.Unmarshal([]byte(snapRaw), &snap) == nil && snap.Schedule.Timezone != "" {
+		tz = snap.Schedule.Timezone
+	}
+	if rp != "" {
+		return rp, tz, nil
+	}
+	allocated, err := a.o.library.AllocateRecoveryPoint(a.evidence.SealedAt, tz)
+	if err != nil {
+		return "", tz, err
+	}
+	if !hasBatch {
+		return allocated, tz, nil
+	}
+	mode := "single"
+	if a.o.library.DualDisk() {
+		mode = "dual"
+	}
+	_, _ = a.o.workloads.db.ExecContext(ctx, "UPDATE backup_batches SET recovery_point=?,storage_mode=? WHERE id=? AND (recovery_point IS NULL OR recovery_point='')", allocated, mode, a.Run.BatchID)
+	_ = a.o.workloads.db.QueryRowContext(ctx, "SELECT coalesce(recovery_point,'') FROM backup_batches WHERE id=?", a.Run.BatchID).Scan(&rp)
+	if rp == "" {
+		rp = allocated
+	}
+	return rp, tz, nil
+}
+
+func (a *exportAttempt) recordStageMetrics(ctx context.Context, res *backup.StreamV4Result) {
+	if res == nil || a.Run.BatchID == "" {
+		return
+	}
+	var raw string
+	_ = a.o.workloads.db.QueryRowContext(ctx, "SELECT coalesce(stage_metrics_json,'{}') FROM backup_batches WHERE id=?", a.Run.BatchID).Scan(&raw)
+	metrics := map[string]any{}
+	_ = json.Unmarshal([]byte(raw), &metrics)
+	add := func(k string, v int64) {
+		prev, _ := metrics[k].(float64)
+		metrics[k] = int64(prev) + v
+	}
+	add("read_bytes", res.ReadBytes)
+	add("read_ms", res.ReadDurationMs)
+	add("archive_ms", res.ArchiveDurationMs)
+	add("verify_ms", res.VerifyDurationMs)
+	add("copy_ms", res.CopyDurationMs)
+	add("payload_bytes", res.PayloadSize)
+	if encoded, err := json.Marshal(metrics); err == nil {
+		_, _ = a.o.workloads.db.ExecContext(context.WithoutCancel(ctx), "UPDATE backup_batches SET stage_metrics_json=? WHERE id=?", string(encoded), a.Run.BatchID)
+	}
+}
+
+type backupByteCounter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *backupByteCounter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func (a *exportAttempt) ingestV4(ctx context.Context, record backup.Record, idle time.Duration) (backup.Record, error, error) {
+	archiveTimeout := a.pub.source.ArchiveTimeoutSec
+	if archiveTimeout <= 0 {
+		archiveTimeout = a.o.limits().ArchiveTimeoutSec
+	}
+	archiveCtx := ctx
+	if archiveTimeout > 0 {
+		var cancel context.CancelFunc
+		archiveCtx, cancel = context.WithTimeout(ctx, time.Duration(archiveTimeout)*time.Second)
+		defer cancel()
+	}
+	rp, tz, err := a.batchRecoveryPointAndTimezone(archiveCtx)
+	if err != nil {
+		return backup.Record{}, nil, err
+	}
+	comp := a.pub.source.Compression
+	if comp == "" {
+		comp = "gzip"
+	}
+	params := backup.StreamV4Params{
+		OperationID:   a.Run.AttemptID,
+		Record:        record,
+		RecoveryPoint: rp,
+		MemberDir:     backup.SafeMemberDirName(record.WorkloadName, record.WorkloadID, a.Run.AttemptID, nil),
+		Compression:   comp,
+		Timezone:      tz,
+		MaxBytes:      a.pub.source.MaxBytes,
+		MaxEntries:    a.pub.maxEntries,
+		EstimatedSize: a.evidence.UncompressedSize,
+	}
+	var emitter backup.V4EntryEmitter
+	if a.evidence.Protocol == driver.BackupProtocolV4Stream {
+		entries, err := a.o.systemd.FetchBackupManifestV4(archiveCtx, a.pub.ref, a.fetchRequest(), a.pub.maxEntries)
+		if err != nil {
+			return backup.Record{}, nil, err
+		}
+		if a.pub.source.LocalStream {
+			emitter = func(emit func(backup.Entry, io.Reader) error) error {
+				return a.o.systemd.StreamLocalV4(archiveCtx, a.pub.ref, a.fetchRequest(), entries, a.evidence.SourceDir, emit)
+			}
+		} else {
+			emitter = func(emit func(backup.Entry, io.Reader) error) error {
+				return a.o.systemd.StreamRemoteV4(archiveCtx, a.pub.ref, a.fetchRequest(), entries, a.evidence.SourceDir, idle, emit)
+			}
+		}
+	} else {
+		// Stream-transcode legacy archive.tar.gz directly into IngestStreamV4
+		// via io.Pipe without staging an uncompressed copy on disk.
+		emitter = func(emit func(backup.Entry, io.Reader) error) error {
+			pr, pw := io.Pipe()
+			fetchErrCh := make(chan error, 1)
+			hasher := sha256.New()
+			counter := &backupByteCounter{w: io.MultiWriter(pw, hasher)}
+			go func() {
+				fe := a.o.systemd.FetchBackupArchive(archiveCtx, a.pub.ref, a.fetchRequest(), counter, idle, nil)
+				fetchErrCh <- fe
+				_ = pw.CloseWithError(fe)
+			}()
+			gz, gzErr := gzip.NewReader(pr)
+			if gzErr != nil {
+				_ = pr.Close()
+				<-fetchErrCh
+				return gzErr
+			}
+			tr := tar.NewReader(gz)
+			var consumeErr error
+			for {
+				hdr, err := tr.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					consumeErr = err
+					break
+				}
+				name := strings.TrimPrefix(hdr.Name, "./")
+				name = strings.TrimSuffix(name, "/")
+				if name == "" || name == "." {
+					continue
+				}
+				switch hdr.Typeflag {
+				case tar.TypeDir:
+					consumeErr = emit(backup.Entry{Path: name, Type: "directory", Mode: uint32(hdr.Mode & 0o777)}, io.LimitReader(tr, 0))
+				case tar.TypeReg:
+					consumeErr = emit(backup.Entry{Path: name, Type: "file", Size: hdr.Size, Mode: uint32(hdr.Mode & 0o777)}, io.LimitReader(tr, hdr.Size+1))
+				default:
+					consumeErr = incompatible("unsafe_entry")
+				}
+				if consumeErr != nil {
+					break
+				}
+			}
+			_ = gz.Close()
+			if consumeErr == nil {
+				_, _ = io.Copy(io.Discard, pr)
+			}
+			_ = pr.Close()
+			fe := <-fetchErrCh
+			if consumeErr != nil {
+				return consumeErr
+			}
+			if fe != nil {
+				return fe
+			}
+			if a.evidence.ArchiveSize > 0 && counter.n != a.evidence.ArchiveSize {
+				return incompatible("unsafe_entry")
+			}
+			if a.evidence.ArchiveSHA != "" && hex.EncodeToString(hasher.Sum(nil)) != a.evidence.ArchiveSHA {
+				return incompatible("unsafe_entry")
+			}
+			return nil
+		}
+	}
+	res, err := a.o.library.IngestStreamV4(archiveCtx, params, emitter)
+	if err != nil {
+		return backup.Record{}, nil, err
+	}
+	a.recordStageMetrics(archiveCtx, res)
+	return res.Record, res.CopyErr, nil
 }
 
 func (a *exportAttempt) ackFailure(ctx context.Context) error {

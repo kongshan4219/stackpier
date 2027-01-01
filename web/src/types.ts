@@ -17,6 +17,8 @@ export interface Server {
   username: string;
   auth_type: "password" | "private_key";
   managed_root: string;
+  backup_cache_root?: string;
+  backup_local_stream?: boolean;
   monitor_enabled: boolean;
   monitor_interval_sec: number;
   status: string;

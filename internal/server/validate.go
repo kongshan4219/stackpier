@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"path"
 	"regexp"
@@ -74,6 +75,30 @@ func ValidateManagedRoot(raw string) (string, error) {
 		}
 	}
 
+	return cleaned, nil
+}
+
+// ValidateBackupCacheRoot validates an optional target-host persistent backup
+// cache root directory. Empty string disables persistent cache on this host.
+func ValidateBackupCacheRoot(raw, managedRoot string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	cleaned, err := ValidateManagedRoot(trimmed)
+	if err != nil {
+		var app *apperr.AppError
+		if errors.As(err, &app) {
+			details, _ := app.Details.(map[string]any)
+			reason, _ := details["reason"].(string)
+			return "", validationError("backup_cache_root", reason, strings.ReplaceAll(app.Message, "managed_root", "backup_cache_root"))
+		}
+		return "", validationError("backup_cache_root", "invalid_path", "backup_cache_root is invalid")
+	}
+	mr := path.Clean(strings.TrimRight(managedRoot, "/"))
+	if cleaned == mr || strings.HasPrefix(cleaned, mr+"/") || strings.HasPrefix(mr, cleaned+"/") {
+		return "", validationError("backup_cache_root", "path_overlap", "backup_cache_root must not overlap with managed_root")
+	}
 	return cleaned, nil
 }
 

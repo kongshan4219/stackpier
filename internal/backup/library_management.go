@@ -37,15 +37,35 @@ func (l *Library) Storage() map[string]any {
 		}
 		return s
 	}
+	var independent map[string]any
+	if l.independent != nil {
+		independent = view(l.independent)
+	}
 	destinations := []map[string]any{}
 	for _, d := range l.cfg.BackupDestinations {
-		destinations = append(destinations, view(l.roots[d.ID]))
+		s := view(l.roots[d.ID])
+		s["readonly"] = true
+		destinations = append(destinations, s)
 	}
 	webhooks := []string{}
 	for _, d := range l.cfg.BackupWebhooks {
 		webhooks = append(webhooks, d.ID)
 	}
-	return map[string]any{"primary": view(l.primary), "destinations": destinations, "limits": l.cfg.BackupLimits, "webhook_ids": webhooks}
+	mode := "single"
+	if l.DualDisk() {
+		mode = "dual"
+	}
+	inspection := InspectBackupPaths(l.cfg.WorkloadBackupDir, l.cfg.BackupIndependentDir)
+	return map[string]any{
+		"storage_mode":       mode,
+		"primary":            view(l.primary),
+		"independent":        independent,
+		"path_inspection":    inspection,
+		"destinations":       destinations,
+		"limits":             l.cfg.BackupLimits,
+		"webhook_ids":        webhooks,
+		"legacy_readonly":    len(l.cfg.BackupDestinations) > 0,
+	}
 }
 
 func (l *Library) reconcileScope(ctx context.Context) (map[string]any, error) {
@@ -324,6 +344,16 @@ func (l *Library) loadVerifiedObjectManifest(ctx context.Context, r *Record, o O
 	if o.Status != "available" {
 		return nil, incompatibleLibrary("source_unverified")
 	}
+	if o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != "" {
+		m, _, err := l.loadV4Manifest(o)
+		if err != nil {
+			return nil, err
+		}
+		if m.Record.ID != r.ID {
+			return nil, incompatibleLibrary("source_unverified")
+		}
+		return &manifest{FormatVersion: archiveFormatVersionV4, StoreID: m.StoreID, Record: m.Record, Entries: m.Entries}, nil
+	}
 	dir, err := l.objectDirectory(o)
 	if err != nil {
 		return nil, err
@@ -431,6 +461,28 @@ func (l *Library) downloadScope(ctx context.Context, id string, in DownloadInput
 			if o.Kind == "original" {
 				continue
 			}
+			if o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != "" {
+				vm, _, vmErr := l.loadV4Manifest(o)
+				if vmErr != nil || vm.Record.ID != r.ID {
+					continue
+				}
+				name, nErr := sanitizeMemberFilename(r.WorkloadName, r.ID, vm.Compression)
+				if nErr != nil {
+					return scope, r, DownloadTarget{}, nErr
+				}
+				format, ctype := DownloadFormatTar, "application/x-tar"
+				if vm.Compression == "gzip" {
+					format, ctype = DownloadFormatTarGz, "application/gzip"
+				}
+				target := DownloadTarget{Filename: name, Format: format, ContentType: ctype, SizeBytes: vm.PayloadSize}
+				scope["object_id"], scope["object_digest"], scope["destination_id"] = o.ID, o.Digest, o.DestinationID
+				scope["archive_layout"] = ArchiveLayoutRecoveryV4
+				scope["member_archive_sha256"] = vm.PayloadSHA256
+				scope["download_filename"] = target.Filename
+				scope["download_format"] = target.Format
+				scope["download_size_bytes"] = target.SizeBytes
+				return scope, r, target, nil
+			}
 			dir, dirErr := l.objectDirectory(o)
 			if dirErr != nil {
 				continue
@@ -507,6 +559,12 @@ func (l *Library) Download(ctx context.Context, id string, in DownloadInput, beg
 	}()
 	for _, o := range r.Objects {
 		if o.ID == objectID && o.Kind != "original" {
+			if o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != "" {
+				if in.Mode == DownloadModeArchiveMember {
+					return l.downloadV4Member(ctx, r, o, target, begin)
+				}
+				return l.downloadV4Files(ctx, r, o, target, begin)
+			}
 			if in.Mode == DownloadModeArchiveMember {
 				return l.downloadArchiveMember(ctx, r, o, target, begin)
 			}
@@ -695,6 +753,12 @@ func (l *Library) deleteChecked(ctx context.Context, o Object, scope *CleanupSco
 
 func validObjectPath(o Object) bool {
 	parts := strings.Split(o.Path, "/")
+	if o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != "" {
+		if len(parts) != 2 || !isRecoveryPointDir(parts[0]) || !isMemberDirName(parts[1]) {
+			return false
+		}
+		return (o.Kind == "archive" || o.Kind == "copy") && libraryUUID(o.ID)
+	}
 	prefix := parts[0]
 	switch o.Kind {
 	case "original":
@@ -718,7 +782,8 @@ func validObjectPath(o Object) bool {
 
 func (l *Library) resumeDeletion(ctx context.Context, j journalEntry, root *libraryRoot) error {
 	o := j.Object
-	if !validObjectPath(*o) || o.Kind == "copy" && !strings.HasPrefix(o.Path, l.primary.ID+"/") {
+	isV4 := o.Layout == ArchiveLayoutRecoveryV4 || o.RecoveryPoint != ""
+	if !validObjectPath(*o) || (!isV4 && o.Kind == "copy" && !strings.HasPrefix(o.Path, l.primary.ID+"/")) {
 		return incompatibleLibrary("unsafe_target")
 	}
 	trash := ".staging/deleting-" + j.OperationID
@@ -739,6 +804,9 @@ func (l *Library) resumeDeletion(ctx context.Context, j journalEntry, root *libr
 	}
 	if err = syncPrivateDir(filepath.Join(root.path, ".staging")); err != nil {
 		return err
+	}
+	if isV4 {
+		_ = l.pruneRecoveryPointDirLocked(ctx, root, o.RecoveryPoint, o.ID)
 	}
 	j.Stage = "deleted"
 	return l.appendEntry(ctx, j)

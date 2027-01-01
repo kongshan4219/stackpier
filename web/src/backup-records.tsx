@@ -8,12 +8,13 @@ import { Badge, Empty, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 
 type StoredObject = {
   id: string; kind: string; store_id: string; destination_id?: string; status: string; size_bytes: number;
-  digest: string; backup_ids: string[]; layout?: string; compression?: string; member_size_bytes?: number; member_sha256?: string;
+  digest: string; backup_ids: string[]; layout?: string; compression?: string; storage_tier?: string; recovery_point?: string; member_size_bytes?: number; member_sha256?: string;
 };
 export type BackupRecord = {
   id: string; source_kind: string; workload_id?: string; workload_name?: string; server_id?: string; server_name?: string;
   template_id: string; template_name?: string; plan_id?: string; batch_id?: string;
   manifest_digest: string; archive_digest?: string; entry_count?: number;
+  compression?: string; recovery_point?: string; storage_mode?: string; dual_sync_status?: string; cleanup_state?: string;
   status: string; version: number; deployed_revision?: number;
   revision: number; size_bytes: number; protected: boolean; source_verified: boolean; data_at?: string; saved_at: string;
   verified_at?: string; verification?: string; business_verified_at?: string; external_dependencies?: string[]; objects?: StoredObject[];
@@ -278,14 +279,16 @@ function Objects({ record, api, disabled, done }: { record: BackupRecord; api: A
   };
   return <section className="panel resources-panel"><header className="resources-toolbar"><h2>文件与副本</h2></header>
     {record.objects?.map(o => {
-      const independent = o.kind !== "original" && o.layout === "independent_members";
+      const independent = o.kind !== "original" && (o.layout === "independent_members" || o.layout === "recovery_point_v4");
+      const tierLabel = o.storage_tier ? describe(o.storage_tier) : (o.destination_id || "主库");
       return <div className="backup-section backup-stack" key={o.id}>
         <div className="resources-toolbar">
           <div>
-            <strong>{describe(o.kind)} · {o.destination_id || "主库"}</strong>
+            <strong>{describe(o.kind)} · {tierLabel}</strong>
             　{formatSize(independent && o.member_size_bytes ? o.member_size_bytes : o.size_bytes)}
             　<Badge value={o.status} />
             {o.layout && <>　<small className="muted">{describe(o.layout)}</small></>}
+            {o.compression && <>　<small className="muted">{o.compression === "none" ? "tar" : "tar.gz"}</small></>}
           </div>
           <div className="resources-actions">
             {independent && renderDownloadAction(o, "archive_member", "下载归档成员", true)}
@@ -328,6 +331,9 @@ export function RecordDetail({ api, refresh, readOnly, downloadReadOnly, selecte
           <div><dt>大小</dt><dd>{formatSize(r.size_bytes)}</dd></div>
           <div><dt>采集时间</dt><dd>{formatDate(r.data_at)}</dd></div>
           <div><dt>保存时间</dt><dd>{formatDate(r.saved_at)}</dd></div>
+          {r.recovery_point && <div><dt>恢复点</dt><dd className="mono">{r.recovery_point}</dd></div>}
+          {r.storage_mode && <div><dt>存储模式</dt><dd>{describe(r.storage_mode)}{r.dual_sync_status ? " · " + describe(r.dual_sync_status) : ""}</dd></div>}
+          {r.compression && <div><dt>压缩格式</dt><dd>{r.compression === "none" ? "tar（无压缩）" : "tar.gz"}</dd></div>}
           <div><dt>文件校验</dt><dd>{r.verified_at ? formatDate(r.verified_at) : "未校验"}</dd></div>
           <div><dt>业务验证</dt><dd><Badge value={r.verification || "unverified"} /> {formatDate(r.business_verified_at)}</dd></div>
         </dl>

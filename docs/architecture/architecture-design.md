@@ -410,6 +410,10 @@ v0.6.0 是单向迁移边界。安装器验证期间只核验旧模板目录，�
 
 **模板级执行配置**　每个模板在管理机侧维护一份统一配置：`enabled`、`run_as`、`requires_running`、`container_access`、`env_names`（须通过高危黑名单校验）、`timeout_sec`（默认 `600` 秒）、`max_bytes`（默认 `1 GiB`）。同模板多实例共享同一份模板级配置；`timeout_sec` 与 `max_bytes` 受管理机全局 `backup_limits` 硬上限约束。
 
+**工作负载级备份配置**　每个工作负载在 `workload_backup_configs` 维护独立覆盖（压缩 `gzip`/`none` 默认 `gzip`、持久缓存开关 `cache_enabled` 默认 `false`、`max_bytes` / `export_timeout_sec` / `archive_timeout_sec` `0`=继承模板/全局默认，显式正数最高支持 64 TiB）。生效配置在执行时冻结进 `backup.Source`。
+
+**双盘优先归档与保留分离**　系统配置支持主备份目录（必填 `workload_backup_dir`）与可选独立备份目录（`backup_independent_dir`，留空为单盘模式）。双盘模式下采用 `recovery_point_v4`（`YYYYMMDD_HHMMSS/<member_dir>/`）布局，使用有界 256 KiB 流式 I/O 单次写入独立盘（零二次压缩、零中间 `.tar`），再原字节流式复制回主盘并校验 SHA-256 完全一致；独立盘不可用时严格报错禁止回退。清理时仅在最新恢复点双盘均就绪后触发：独立盘仅保留每工作负载最新有效份，主库按计划与工作负载覆盖策略独立保留历史；旧 `backup_destinations` 保留只读历史兼容。
+
 **执行级绑定**　模板配置启用、对应已部署模板版本完整校验通过即可执行，不再需要模板脚本人工批准。安全配置摘要绑定模板版本全部文件、`run_as`、`container_access`、`env_names`；每次备份/恢复单独冻结执行输入和摘要。已启用计划按登记的工作负载、服务器、模板和目的地策略自动执行当前已部署版本；计划范围变化须重新确认。目的地、主机指纹和实际远端脚本仍在执行前校验，已绑定的恢复不得静默改用新输入。旧审批记录只为历史兼容保留。
 
 #### 旧 M7 升级只读冻结与显式切换
