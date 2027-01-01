@@ -239,3 +239,75 @@ func TestBackupPreflightRealSystemd(t *testing.T) {
 		}
 	})
 }
+
+// Test against the real df/du results of two explicitly selected test
+// filesystems. No workload, existing cache or service is touched.
+func TestBackupPreflightRealSplitCacheDisks(t *testing.T) {
+	cacheParent := os.Getenv("STACKPIER_TEST_CACHE_DISK")
+	if cacheParent == "" {
+		t.Skip("set STACKPIER_TEST_CACHE_DISK to an isolated writable test directory on the cache filesystem")
+	}
+	cacheDir, err := os.MkdirTemp(cacheParent, "cache-space-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(cacheDir) })
+	root := t.TempDir()
+	ctx := t.Context()
+	drv := NewSystemdDriver(realSystemdExec{}, nil)
+	r := &systemdProjectRunner{d: &drv.remoteDriver}
+	rootFree, err := r.diskFreeBytes(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheFree, err := r.diskFreeBytes(ctx, cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootFree < backupCacheControlReserve || cacheFree-rootFree <= backupCacheControlReserve {
+		t.Skipf("test needs enough staging space and a larger cache disk: staging=%d cache=%d", rootFree, cacheFree)
+	}
+	_, req := sampleBackupFixture()
+	req.CacheEnabled, req.StreamV4 = true, true
+	req.MaxBytes = rootFree + backupCacheControlReserve
+	// Reproduce the production 300 GiB limit if the test disks permit it.
+	const seaweedLimit int64 = 300 << 30
+	if rootFree < seaweedLimit && cacheFree >= seaweedLimit {
+		req.MaxBytes = seaweedLimit
+	}
+	req.RunAs = "root"
+	for _, dir := range []string{"state", "project"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := []byte("#!/bin/sh\nexit 0\n")
+	sum := sha256.Sum256(script)
+	req.BackupScriptSHA = hex.EncodeToString(sum[:])
+	if err := os.WriteFile(filepath.Join(root, "project", backupScriptFilename), script, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]any{"release.json": req.Release, "version.json": RemoteVersion{ID: req.Identity.ID, Version: req.Version}} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "state", name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reason, err := r.backupPreflight(ctx, root, req); err != nil || reason != "" {
+		t.Fatalf("cache staging: reason=%q err=%v", reason, err)
+	}
+	if reason, err := r.backupCacheSpacePreflight(ctx, cacheDir, req.MaxBytes); err != nil || reason != "" {
+		t.Fatalf("cache disk: reason=%q err=%v", reason, err)
+	}
+	req.CacheEnabled = false
+	if reason, err := r.backupPreflight(ctx, root, req); err != nil || reason != "insufficient_space" {
+		t.Fatalf("ordinary export: reason=%q err=%v", reason, err)
+	}
+	if reason, err := r.backupCacheSpacePreflight(ctx, cacheDir, cacheFree+backupCacheControlReserve); err != nil || reason != "insufficient_space" {
+		t.Fatalf("cache too small: reason=%q err=%v", reason, err)
+	}
+	t.Logf("real filesystem validation: staging free=%d, cache free=%d, payload limit=%d", rootFree, cacheFree, req.MaxBytes)
+}

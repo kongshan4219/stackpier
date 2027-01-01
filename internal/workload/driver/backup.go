@@ -693,6 +693,17 @@ func (d *SystemdDriver) StartBackupExport(ctx context.Context, ref WorkloadRef, 
 			cleanupOnFail()
 			return BackupStatusResult{}, &projectRefused{reason: "permission_denied"}
 		}
+		if req.StreamV4 {
+			reason, err := r.backupCacheSpacePreflight(ctx, cacheDataDir, req.MaxBytes)
+			if err != nil {
+				cleanupOnFail()
+				return BackupStatusResult{}, mapRemoteError(err)
+			}
+			if reason != "" {
+				cleanupOnFail()
+				return BackupStatusResult{Status: "not_started", Reason: reason, SystemdUnit: unitName}, nil
+			}
+		}
 	}
 
 	projectDir := path.Join(root, "project")
@@ -859,11 +870,61 @@ func (r *systemdProjectRunner) backupPreflight(ctx context.Context, root string,
 		}
 	}
 
+	// A v4 persistent-cache export writes only control files and a manifest
+	// to the workload's staging disk; its payload is stored on the cache disk.
+	// Keep the full payload guard for ordinary exports and legacy archives.
+	required := req.MaxBytes
+	if req.StreamV4 && req.CacheEnabled {
+		required = min(required, backupCacheControlReserve)
+	}
 	free, err := r.diskFreeBytes(ctx, root)
 	if err != nil {
 		return "", err
 	}
-	if free < req.MaxBytes {
+	if free < required {
+		return "insufficient_space", nil
+	}
+	return "", nil
+}
+
+// Reserve up to 1 GiB for v4 control files and the manifest on the staging
+// disk, independent of the payload limit. The remote script still enforces
+// the exact payload and entry limits, and the library checks actual archive
+// destination capacity.
+const backupCacheControlReserve int64 = 1 << 30
+
+// backupCacheSpacePreflight runs after the managed cache data directory has
+// been safely created but before launching backup.sh. Existing allocated
+// cache bytes can be reused by an incremental export, so only the remaining
+// payload budget must be available. Keep headroom for writes even when the
+// existing cache already exceeds the configured limit. This is conservative
+// capacity admission, not a guarantee against concurrent disk consumption.
+func (r *systemdProjectRunner) backupCacheSpacePreflight(ctx context.Context, cacheDataDir string, maxBytes int64) (string, error) {
+	free, err := r.diskFreeBytes(ctx, cacheDataDir)
+	if err != nil {
+		return "", err
+	}
+	if free < min(maxBytes, backupCacheControlReserve) {
+		return "insufficient_space", nil
+	}
+	if free >= maxBytes {
+		return "", nil
+	}
+	// Use allocated bytes, not apparent file sizes (sparse files do not
+	// provide reusable physical capacity); do not traverse other filesystems.
+	res, err := r.execPrivSh(ctx, "du -sx -B1 -- "+ShellQuote(cacheDataDir))
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(res.Stdout)
+	if res.ExitCode != 0 || len(fields) == 0 {
+		return "", &projectRefused{reason: "result_unknown"}
+	}
+	used, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil || used < 0 {
+		return "", &projectRefused{reason: "result_unknown"}
+	}
+	if used < maxBytes-free {
 		return "insufficient_space", nil
 	}
 	return "", nil

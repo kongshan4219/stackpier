@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -307,6 +308,63 @@ func TestStartBackupExportUsesSystemdRunNoPythonAndDualIdentity(t *testing.T) {
 			}
 			if !sawLaunch || !sawRunner {
 				t.Fatalf("sawLaunch=%v sawRunner=%v", sawLaunch, sawRunner)
+			}
+		})
+	}
+}
+
+// This exercises StartBackupExport, not just an isolated calculation: no
+// systemd unit may start when either required filesystem is short on space.
+func TestStartBackupExportChecksPersistentCacheDiskSpace(t *testing.T) {
+	const gib int64 = 1 << 30
+	for _, tc := range []struct {
+		name                          string
+		cache, v4                     bool
+		rootFree, cacheFree, existing int64
+		wantStart                     bool
+		wantCacheProbe                bool
+	}{
+		{"production_split_disks", true, true, 19 * gib, 1000 * gib, 0, true, true},
+		{"reuse_existing_cache", true, true, 19 * gib, 90 * gib, 217 * gib, true, true},
+		{"insufficient_cache_capacity", true, true, 19 * gib, 80 * gib, 217 * gib, false, true},
+		{"no_cache_headroom", true, true, 19 * gib, 0, 300 * gib, false, true},
+		{"insufficient_staging_metadata", true, true, 64 << 20, 1000 * gib, 0, false, false},
+		{"ordinary_v4_still_checks_payload", false, true, 19 * gib, 1000 * gib, 0, false, false},
+		{"legacy_cache_still_checks_archive_disk", true, false, 19 * gib, 1000 * gib, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref, req := sampleBackupFixture()
+			req.CacheEnabled, req.StreamV4 = tc.cache, tc.v4
+			req.CacheRoot, req.WorkloadID = "/data/stackpier-cache", "wl-1"
+			req.MaxBytes = 300 * gib
+			handle := makeBackupFakeHandler(req, "", "", nil, 0)
+			var cacheProbe, launch bool
+			ex := &fakeBackupExecutor{handle: func(cmd string) (remote.CommandResult, error) {
+				switch {
+				case strings.Contains(cmd, "df -Pk"):
+					free := tc.rootFree
+					if strings.Contains(cmd, "/data/stackpier-cache/wl-1/data") {
+						cacheProbe = true
+						free = tc.cacheFree
+					}
+					return remote.CommandResult{Stdout: strconv.FormatInt(free, 10) + "\n"}, nil
+				case strings.Contains(cmd, "du -sx -B1"):
+					return remote.CommandResult{Stdout: strconv.FormatInt(tc.existing, 10) + "\t/data/stackpier-cache/wl-1/data\n"}, nil
+				case strings.Contains(cmd, "systemd-run --unit="):
+					launch = true
+				}
+				return handle(cmd)
+			}}
+			drv := NewSystemdDriver(ex, nil)
+			res, err := drv.StartBackupExport(t.Context(), ref, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if launch != tc.wantStart || cacheProbe != tc.wantCacheProbe {
+				t.Fatalf("launch=%v cacheProbe=%v result=%+v", launch, cacheProbe, res)
+			}
+			if !tc.wantStart && (res.Status != "not_started" || res.Reason != "insufficient_space") {
+				t.Fatalf("unexpected refusal: %+v", res)
 			}
 		})
 	}
