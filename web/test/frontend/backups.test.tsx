@@ -151,34 +151,24 @@ it("结果未知仅核实或凭证据按本次修订登记失败", async () => {
   await waitFor(() => expect(writes).toEqual([{ revision: 4, confirm_token: "ticket", confirm_id: "pending-id", reason: "未生成输出" }]));
 });
 
-it("模板备份配置保存后直接显示可用，不再审批", async () => {
+it("模板版本直接显示脚本状态，不再需要配置或审批", async () => {
   const saves: unknown[] = [];
   const api = mockApi((path, options) => {
     if (path.endsWith("/versions")) return [{ version: 7, state: "complete" }];
     if (path.endsWith("/versions/7")) return { entries: [{ type: "file", path: "backup.sh" }, { type: "file", path: "restore.sh" }] };
     if (path.endsWith("/backup-config") && options.method === "PUT") {
-      saves.push(JSON.parse(String(options.body)));
-      return { ...sampleConfig, revision: 2 };
+      saves.push(JSON.parse(String(options.body))); return {};
     }
-    if (path.endsWith("/backup-config")) return {
-      config: { ...sampleConfig, revision: saves.length ? 2 : 1 },
-      limits: sampleLimits,
-      versions: [{ template_id: "template", template_version: 7, status: "available",
-        has_backup_script: true, has_restore_script: true }],
-    };
-    if (path.includes("/backup-approval")) throw new Error("approval endpoint must not be called");
-    return [{ template_id: "template", template_name: "MySQL" }];
+    if (path.endsWith("/backup-config")) return { config: {...sampleConfig, enabled:false,run_as:"mysql"}, limits:sampleLimits,
+      versions:[{template_id:"template",template_version:7,status:"available",has_backup_script:true,has_restore_script:true}] };
+    if(path.includes("/backup-approval")) throw new Error("approval endpoint must not be called");
+    return [{template_id:"template",template_name:"MySQL"}];
   });
   render(<ProjectsPage api={api} refresh={0} selectedId="template" versions />);
-  await click("备份配置");
-  await screen.findByText("可用");
-  fireEvent.change(screen.getByLabelText("执行用户（run_as）"), { target: { value: "mysql" } });
-  await click("保存配置");
-  await waitFor(() => expect(saves).toHaveLength(1));
-  expect(saves[0]).toMatchObject({ revision: 1, enabled: true, run_as: "mysql", env_names: ["DB_PASS"] });
-  await screen.findByText("备份配置已保存");
-  await screen.findByText("修订 2");
-  expect(screen.queryByRole("button", { name: /审批/ })).toBeNull();
+  expect(await screen.findByText("支持备份")).toBeTruthy();
+  expect(screen.getByText("支持脚本恢复")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /审批|备份配置|保存配置/ })).toBeNull();
+  expect(saves).toHaveLength(0);
 });
 
 it("单实例备份直接预览并提交 confirm_token（无 method_id/content_mode）", async () => {
@@ -223,7 +213,7 @@ it("从备份新建支持 script 和 extract 模式，并拦截越界/绝对路�
   fireEvent.change(await screen.findByLabelText("目标工作负载类型"), { target: { value: "binary" } });
   const select = await screen.findByLabelText<HTMLSelectElement>("目标模板版本");
   fireEvent.change(select, { target: { value: "0" } });
-  const subdir = await screen.findByLabelText("目标相对子目录（extract_subdir）");
+  const subdir = await screen.findByLabelText("目标相对子目录");
   fireEvent.change(subdir, { target: { value: "../escape" } });
   await screen.findByText(/禁止绝对路径/);
   expect(screen.getByRole("button", { name: "填写新实例" }).hasAttribute("disabled")).toBe(true);
@@ -538,7 +528,7 @@ it.each([
   fireEvent.change(target, { target: { value: kind === "binary" ? "docker_compose" : "binary" } });
   set("目标模板版本", "0");
   fireEvent.click(screen.getByRole("radio", { name: mode === "script" ? /执行 restore.sh/ : /安全解压/ }));
-  if (mode === "extract") set("目标相对子目录（extract_subdir）", "restored-data");
+  if (mode === "extract") set("目标相对子目录", "restored-data");
   await click("填写新实例");
   await screen.findByText("目标机");
   set("工作负载类型", kind);
@@ -780,7 +770,7 @@ it("实例加入计划预填当前实例，改选另一台机器时清空实例"
   expect(screen.getByLabelText<HTMLSelectElement>("工作负载").value).toBe("");
 });
 
-it("模板备份配置面板展示不可用原因，并在读取失败时结束加载状态", async () => {
+it("模板备份脚本状态只读展示不可用原因，并在读取失败时结束加载状态", async () => {
   const unavailableApi = mockApi(path => {
     if (path === "/project-templates/tpl-1/backup-config") {
       return {
@@ -795,6 +785,8 @@ it("模板备份配置面板展示不可用原因，并在读取失败时结束�
   });
   const { unmount } = render(<TemplateBackupDialog api={unavailableApi} refresh={0} selectedId="tpl-1" version={2} close={() => {}} />);
   await screen.findByText(/不可用原因：版本清单摘要与索引不一致/);
+  expect(screen.queryByRole("button", { name: "保存配置" })).toBeNull();
+  expect(screen.queryByLabelText(/执行用户/)).toBeNull();
   expect(screen.queryByText("正在读取备份配置…")).toBeNull();
   unmount();
 

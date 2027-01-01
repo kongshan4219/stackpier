@@ -250,6 +250,59 @@ func TestBackupObjectDetailAndMemberGroupHTTPDownloads(t *testing.T) {
 		t.Fatalf("expected 5 entries in group tar, got %v", names)
 	}
 
+	// The browser ticket uses the same member or group scope and streams
+	// exactly the existing attachment response without a Bearer secret.
+	native := func(path, body string) *http.Response {
+		t.Helper()
+		grant := doReq(http.MethodPost, path+"/download-ticket", body)
+		var issued struct {
+			Data struct {
+				Ticket string `json:"ticket"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(grant.Body).Decode(&issued); err != nil || grant.StatusCode != 200 {
+			t.Fatalf("ticket issue status=%d err=%v", grant.StatusCode, err)
+		}
+		grant.Body.Close()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+nativeDownloadPath, strings.NewReader("ticket="+issued.Data.Ticket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	member := native("workload-backups/"+r1.ID, `{"object_id":"`+replica.ID+`","mode":"archive_member","confirm_token":"`+previewEnv.Data.Token+`"}`)
+	mb, err := io.ReadAll(member.Body)
+	member.Body.Close()
+	if err != nil || member.StatusCode != 200 || !bytes.Equal(mb, memberBytes) || member.Header.Get("Content-Disposition") != dResp.Header.Get("Content-Disposition") {
+		t.Fatalf("native member mismatch: status=%d err=%v", member.StatusCode, err)
+	}
+	group := native("backup-objects/"+arch.ID, `{"confirm_token":"`+gPreview.Data.Token+`"}`)
+	defer group.Body.Close()
+	if group.StatusCode != 200 || group.Header.Get("Content-Type") != "application/x-tar" {
+		t.Fatalf("native group status=%d", group.StatusCode)
+	}
+	tarNative := tar.NewReader(group.Body)
+	var nativeNames []string
+	for {
+		h, e := tarNative.Next()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+		nativeNames = append(nativeNames, h.Name)
+	}
+	if strings.Join(nativeNames, ",") != strings.Join(names, ",") {
+		t.Fatalf("native group entries %v", nativeNames)
+	}
+
 	// 4. Invalid download mode rejected with 400
 	badResp := doReq(http.MethodPost, "workload-backups/"+r1.ID+"/download-preview", `{"mode":"invalid"}`)
 	defer badResp.Body.Close()

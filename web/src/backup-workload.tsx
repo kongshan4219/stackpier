@@ -5,7 +5,7 @@ import { BackupAction, backupRoute, describe, mutate, plainRisk, type BackupProp
 import { Dialog } from "./projects";
 import type { Assignment } from "./backup-plan-editor";
 import type { BackupRecord } from "./backup-records";
-import { useResource } from "./resources";
+import { ResourceTable, useResource } from "./resources";
 import { Badge, ErrorNotice, formatDate, formatSize } from "./ui";
 
 type TemplateBackupConfig = {
@@ -46,6 +46,7 @@ type Options = {
   deployed_revision?: number;
   supported: boolean;
   config?: TemplateBackupConfig;
+  effective_config?: { compression: string; cache_enabled: boolean; max_bytes: number; export_timeout_sec: number; archive_timeout_sec: number };
   script_status?: TemplateVersionStatus;
   last_saved_at?: string;
   last_verified_at?: string;
@@ -53,7 +54,7 @@ type Options = {
   plans?: string[];
 };
 
-function ConfigSummary({ cfg, scriptStatus }: { cfg?: TemplateBackupConfig; scriptStatus?: TemplateVersionStatus }) {
+function ConfigSummary({ cfg, scriptStatus, effective }: { cfg?: TemplateBackupConfig; scriptStatus?: TemplateVersionStatus; effective?: Options["effective_config"] }) {
   if (!cfg && !scriptStatus) return null;
   return <div className="project-progress backup-stack">
     {scriptStatus && <div className="resources-actions">
@@ -65,122 +66,36 @@ function ConfigSummary({ cfg, scriptStatus }: { cfg?: TemplateBackupConfig; scri
       不可用原因：{scriptStatus.reasons.map(describe).join("、")}
     </p>}
     {cfg && <>
-      <p>执行用户 {cfg.run_as || "root"} · {cfg.container_access ? "允许访问容器" : "不访问容器"} · {cfg.requires_running ? "要求运行中" : "无需运行"}</p>
+      <p>执行身份 root · 复用服务器 SSH 连接</p>
       {!!cfg.env_names?.length && <p>透传环境变量　{cfg.env_names.join("、")}</p>}
-      <small>单项上限 {formatSize(cfg.max_bytes)} · 导出超时 {cfg.timeout_sec} 秒</small>
+      {effective ? <>
+        <div className="resources-actions"><span>{effective.compression === "none" ? "不压缩 tar" : "tar.gz"}</span><span>{effective.cache_enabled ? "持久增量缓存" : "临时输出"}</span></div>
+        <small>单项上限 {formatSize(effective.max_bytes)} · 导出 / 归档超时 {effective.export_timeout_sec} / {effective.archive_timeout_sec} 秒</small>
+      </> : <small>模板兼容上限 {formatSize(cfg.max_bytes)} · 导出超时 {cfg.timeout_sec} 秒（工作负载可覆写）</small>}
     </>}
   </div>;
 }
 
-export function TemplateBackupDialog({ api, refresh, selectedId, version, readOnly, close }: BackupProps & { version: number; close: () => void }) {
-  const base = "/project-templates/" + encodeURIComponent(selectedId!);
-  const query = useResource<TemplateBackupConfigView>(api, base + "/backup-config", refresh);
-  const view = query.result?.data;
-  const [enabled, setEnabled] = useState(false);
-  const [runAs, setRunAs] = useState("root");
-  const [requiresRunning, setRequiresRunning] = useState(false);
-  const [containerAccess, setContainerAccess] = useState(false);
-  const [envText, setEnvText] = useState("");
-  const [timeoutSec, setTimeoutSec] = useState(600);
-  const [maxBytes, setMaxBytes] = useState(1073741824);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<unknown>();
-  const notify = useNotify();
+// Template versions may advertise backup capability from registered script
+// metadata. The actual execution path still verifies the complete snapshot.
+export function TemplateBackupStatus({ api, refresh, selectedId, version }: BackupProps & { version: number }) {
+  const query = useResource<TemplateBackupConfigView>(api, "/project-templates/" + encodeURIComponent(selectedId!) + "/backup-config", refresh);
+  const status = query.result?.data?.versions?.find(v => v.template_version === version);
+  if (query.error) return <span className="resources-actions"><ErrorNotice error={query.error.cause} /><button className="button" onClick={query.reload}>重新读取</button></span>;
+  if (!status) return <span className="muted">{query.pending ? "正在检查备份脚本…" : "未登记备份脚本"}</span>;
+  return <span className="resources-actions" aria-label="备份脚本状态">
+    <Badge value={status.status === "available" ? "available" : "unavailable"} label={status.status === "available" ? "支持备份" : "备份不可用"} />
+    {status.status !== "available" && !!status.reasons?.length && <small className="project-warning">不可用原因：{status.reasons.map(describe).join("、")}</small>}
+    {status.has_restore_script && <small className="muted">支持脚本恢复</small>}
+  </span>;
+}
 
-  useEffect(() => {
-    if (!view?.config) return;
-    setEnabled(view.config.enabled);
-    setRunAs(view.config.run_as || "root");
-    setRequiresRunning(view.config.requires_running);
-    setContainerAccess(view.config.container_access);
-    setEnvText((view.config.env_names ?? []).join(", "));
-    setTimeoutSec(view.config.timeout_sec);
-    setMaxBytes(view.config.max_bytes);
-  }, [view?.config.revision, view?.config.updated_at]);
-
-  const currentVersion = view?.versions?.find(v => v.template_version === version);
-
-  async function saveConfig() {
-    if (!view || saving || readOnly) return;
-    setSaving(true); setSaveError(undefined);
-    const env_names = envText.split(/[,\n，]+/).map(s => s.trim()).filter(Boolean);
-    try {
-      await mutate(api, base + "/backup-config", {
-        revision: view.config.revision,
-        enabled,
-        run_as: runAs.trim() || "root",
-        requires_running: requiresRunning,
-        container_access: containerAccess,
-        env_names,
-        timeout_sec: Number(timeoutSec),
-        max_bytes: Number(maxBytes),
-      }, "PUT");
-      notify({ title: "备份配置已保存", tone: "green" });
-      query.reload();
-    } catch (e) {
-      setSaveError(e);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return <Dialog sheet title="备份配置" busy={saving} close={close}>
-    <div className="dialog-body backup-stack">
-      <p>当前查看版本 <strong>{version}</strong> · 模板根目录存在 <code>backup.sh</code> 即支持备份，可选 <code>restore.sh</code> 支持脚本恢复。</p>
-      <ErrorNotice error={query.error?.cause ?? saveError} />
-      {query.pending && !view && <p role="status">正在读取备份配置…</p>}
-      {!query.pending && !view && !!query.error && <div className="resources-actions">
-        <button type="button" className="button" onClick={query.reload}>重新读取</button>
-      </div>}
-      {view && <>
-        <section className="project-progress backup-stack">
-          <div className="resources-toolbar">
-            <strong>模板级执行配置</strong>
-            <span className="muted">修订 {view.config.revision}</span>
-          </div>
-          <label className="instance-check">
-            <input type="checkbox" checked={enabled} disabled={readOnly || saving} onChange={e => setEnabled(e.target.checked)} />
-            启用此模板备份
-          </label>
-          <div className="backup-grid">
-            <label className="field">执行用户（run_as）
-              <input value={runAs} disabled={readOnly || saving} onChange={e => setRunAs(e.target.value)} placeholder="root" />
-            </label>
-            <label className="field">导出超时（秒）
-              <input type="number" min={1} max={view.limits.export_timeout_sec} value={timeoutSec} disabled={readOnly || saving} onChange={e => setTimeoutSec(Number(e.target.value))} />
-            </label>
-            <label className="field">归档上限（字节）
-              <input type="number" min={1} max={view.limits.max_item_bytes} value={maxBytes} disabled={readOnly || saving} onChange={e => setMaxBytes(Number(e.target.value))} />
-            </label>
-          </div>
-          <div className="resources-actions">
-            <label className="instance-check">
-              <input type="checkbox" checked={requiresRunning} disabled={readOnly || saving} onChange={e => setRequiresRunning(e.target.checked)} />
-              要求服务运行中（requires_running）
-            </label>
-            <label className="instance-check">
-              <input type="checkbox" checked={containerAccess} disabled={readOnly || saving} onChange={e => setContainerAccess(e.target.checked)} />
-              允许访问 Compose 容器（container_access）
-            </label>
-          </div>
-          <label className="field">透传环境变量名（env_names，逗号分隔）
-            <input className="mono" value={envText} disabled={readOnly || saving} onChange={e => setEnvText(e.target.value)} placeholder="APP_TOKEN, DB_PASS" />
-          </label>
-          <small className="muted">禁止透传高危环境变量（STACKPIER_*、LD_*、DOCKER_*、COMPOSE_*、PYTHON*、PATH、HOME 等）。启用配置且部署对应版本后可直接备份；执行前仍校验脚本内容和权限。</small>
-          <div className="resources-actions">
-            <button type="button" className="button primary" disabled={readOnly || saving} onClick={() => void saveConfig()}>
-              {saving ? "保存中…" : "保存配置"}
-            </button>
-          </div>
-        </section>
-
-        <section className="project-progress backup-stack">
-          <strong>版本 {version} 脚本状态</strong>
-          {currentVersion ? <ConfigSummary scriptStatus={currentVersion} /> : <p className="muted">未查到版本 {version} 的脚本状态。</p>}
-        </section>
-      </>}
-    </div>
-  </Dialog>;
+// Read-only compatibility view for callers that still use the prior dialog.
+export function TemplateBackupDialog({ close, ...props }: BackupProps & { version: number; close: () => void }) {
+  return <Dialog sheet title="备份脚本" busy={false} close={close}><div className="dialog-body backup-stack">
+    <p>模板根目录存在 <code>backup.sh</code> 即支持备份；执行时复用服务器 root SSH 连接。<code>restore.sh</code> 可选。</p>
+    <TemplateBackupStatus {...props} />
+  </div></Dialog>;
 }
 
 export function BackupOptionsSummary({ api, id }: { api: Api; id: string }) {
@@ -192,8 +107,8 @@ export function BackupOptionsSummary({ api, id }: { api: Api; id: string }) {
     {data && <>
       <p>已部署版本 {data.deployed_version ?? "—"} · 发布修订 {data.deployed_revision ?? "—"}</p>
       {data.reason && !data.supported && <p className="project-warning">{describe(data.reason)}</p>}
-      <ConfigSummary cfg={data.config} scriptStatus={data.script_status} />
-      {!data.supported && <p className="muted">请在项目模板的「备份配置」中启用备份并部署对应版本。</p>}
+      <ConfigSummary cfg={data.config} scriptStatus={data.script_status} effective={data.effective_config} />
+      {!data.supported && <p className="muted">请核对项目模板中的 backup.sh，并部署对应版本。</p>}
     </>}
   </>;
 }
@@ -289,18 +204,26 @@ export function WorkloadBackupConfigPanel({ api, id, readOnly }: { api: Api; id:
   </div>;
 }
 
-export function WorkloadRecords({ api, id }: { api: Api; id: string }) {
+export function WorkloadRecords({ api, id, readOnly }: { api: Api; id: string; readOnly?: boolean }) {
+  const [settings, showSettings] = useState(false);
   const list = useResource<BackupRecord[]>(api, "/workload-backups?workload_id=" + encodeURIComponent(id) + "&limit=10&offset=0", 0);
   return <div className="backup-stack backup-section">
-    <WorkloadBackupConfigPanel api={api} id={id} />
-    <strong>本实例最近十份备份</strong>
+    <div className="resources-toolbar">
+      <strong>本实例最近十份备份</strong>
+      <button className="button" onClick={() => showSettings(true)}>备份设置</button>
+    </div>
+    {settings && <Dialog sheet title="工作负载备份设置" busy={false} close={() => showSettings(false)}>
+      <div className="dialog-body"><WorkloadBackupConfigPanel api={api} id={id} readOnly={readOnly} /></div>
+    </Dialog>}
     <ErrorNotice error={list.error?.cause} />
     {list.pending && <p role="status">正在读取备份记录…</p>}
     {list.error && <button className="button" disabled={list.pending} onClick={list.reload}>重新读取</button>}
     {!list.error && !list.pending && list.result?.data?.length === 0 && <p className="muted">暂无已保存备份。</p>}
-    {!list.pending && !list.error && list.result?.data?.map(r => <div key={r.id} className="resources-actions">
-      <a href={backupRoute("records", r.id)}>{formatDate(r.saved_at)} · v{r.version}</a><Badge value={r.status} />
-    </div>)}
+    {!list.error && !!list.result?.data?.length && <ResourceTable label="本实例备份" columns={["恢复点", "状态", "数据大小", "存储", "操作"]}>
+      {list.result.data.map(r => <tr key={r.id}><td>{formatDate(r.saved_at)}<small>{r.recovery_point || "v" + r.version}</small></td><td><Badge value={r.status} /></td>
+        <td>{formatSize(r.size_bytes)}</td><td>{r.dual_sync_status ? describe(r.dual_sync_status) : describe(r.storage_mode || "—")}</td>
+        <td><a className="resources-link" aria-label={"查看备份 v"+r.version+" · "+formatDate(r.saved_at)} href={backupRoute("records", r.id)}>查看详情</a></td></tr>)}
+    </ResourceTable>}
   </div>;
 }
 
@@ -317,8 +240,8 @@ export function BackupDialog({ api, id, close, join }: { api: Api; id: string; c
         <p>已部署版本 {data.deployed_version ?? "—"} · 发布修订 {data.deployed_revision ?? "—"}</p>
         <p className="muted">最近保存 {formatDate(data.last_saved_at)} · 最近演练 {formatDate(data.last_verified_at)}</p>
         {!!data.plans?.length && <div className="resources-actions">{data.plans.map(pid => <a key={pid} href={backupRoute("plans", pid)}>计划 {pid}</a>)}</div>}
-        <ConfigSummary cfg={data.config} scriptStatus={data.script_status} />
-        {!data.supported ? <p className="project-warning">{describe(data.reason)}。请前往项目模板配置并部署对应版本。</p> : <>
+        <ConfigSummary cfg={data.config} scriptStatus={data.script_status} effective={data.effective_config} />
+        {!data.supported ? <p className="project-warning">{describe(data.reason)}。请核对 backup.sh 并部署对应版本。</p> : <>
           <BackupAction api={api} primary label="立即备份" confirm="确认备份" path={base + "/backups"}
             previewPath={base + "/backup-preview"} previewBody={{}} body={{}} done={r => { location.hash = backupRoute("batches", r.batch_id || r.id); }}>
             <p className="project-warning">{plainRisk}</p>

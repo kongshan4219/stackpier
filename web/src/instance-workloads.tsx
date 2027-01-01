@@ -489,7 +489,7 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
         {currentTab === "deployments" && <DeploymentHistory api={api} id={id} refresh={refresh + revision} />}
         {currentTab === "logs" && <DetailCard title="运行日志"><LogsPanel api={api} path={path} item={w} /></DetailCard>}
         {currentTab === "backups" && <DetailCard title="备份记录" action={live && <button className="button" disabled={disabled} onClick={() => open("backup")}>管理备份</button>}>
-          <WorkloadRecords api={api} id={id} />
+          <WorkloadRecords api={api} id={id} readOnly={readOnly} />
         </DetailCard>}
       </div>
       {dialog === "backup" && <BackupDialog api={api} id={id} close={close} join={value => { assign(value); open("assign"); }} />}

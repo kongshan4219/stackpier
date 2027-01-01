@@ -109,6 +109,8 @@ func (r *projectRun) restoreData(ctx context.Context, site driver.Site, v *resto
 		if err != nil {
 			return site, err
 		}
+		cfg = backup.EffectiveTemplateExecution(cfg)
+		cfg.ContainerAccess = r.w.Type == TypeDockerCompose
 		if _, err := r.o.workloads.restoreScriptBinding(ctx, r.w.TemplateID, in.Target, &v.ApprovalDigest); err != nil {
 			return site, err
 		}

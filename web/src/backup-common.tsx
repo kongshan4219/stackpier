@@ -180,9 +180,9 @@ export function PreviewSummary({ preview }: { preview: Preview }) {
   </>;
 }
 
-export function BackupAction({ api, path, label, confirm, busyLabel, previewPath, previewBody, body, method, repeat, disabled, danger, primary,
+export function BackupAction({ api, path, label, confirm, busyLabel, switchChecked, previewPath, previewBody, body, method, repeat, disabled, danger, primary,
   children, done, submit }: {
-  api: Api; path: string; label: string; confirm: string; busyLabel?: string; previewPath?: string; previewBody?: object;
+  api: Api; path: string; label: string; confirm: string; busyLabel?: string; switchChecked?: boolean; previewPath?: string; previewBody?: object;
   body?: object; method?: string; repeat?: string; disabled?: boolean; danger?: boolean; primary?: boolean;
   children?: ReactNode; done?: (receipt: Receipt) => void; submit?: (token: string, review?: Preview) => Promise<Receipt>;
 }) {
@@ -215,8 +215,9 @@ export function BackupAction({ api, path, label, confirm, busyLabel, previewPath
     } finally { wait(false); }
   }
   return <>
-    <button ref={trigger} type="button" className={"button" + (danger ? " danger" : primary ? " primary" : "")}
-      disabled={disabled || busy} onClick={preview}>{label}</button>
+    <button ref={trigger} type="button" className={switchChecked !== undefined ? "backup-plan-switch" : "button" + (danger ? " danger" : primary ? " primary" : "")}
+      role={switchChecked !== undefined ? "switch" : undefined} aria-checked={switchChecked} aria-label={switchChecked !== undefined ? label : undefined}
+      disabled={disabled || busy} onClick={preview}>{switchChecked !== undefined ? <span aria-hidden="true" /> : label}</button>
     {open && <Dialog sheet={!!previewPath} title={label} trigger={trigger} busy={busy} close={() => show(false)}>
       <div className="dialog-body backup-stack">
         {children}

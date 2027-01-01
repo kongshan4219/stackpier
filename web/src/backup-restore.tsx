@@ -75,9 +75,9 @@ function RestoreChooser({ api, id, template, kind, sourceWorkloadId, previous, c
 
   return <Dialog title="选择初始数据" busy={false} close={close}>
     <div className="dialog-body backup-stack">
-      <p>备份 <code>{id}</code> · 严格按四步执行：① 部署模板文件（不启动）→ ② 上传并校验备份 → ③ 执行恢复脚本或安全解压 → ④ 成功后启动服务。</p>
+      <div className="backup-restore-flow" aria-label="四步恢复流程">{["部署模板（不启动）","上传并校验备份","执行脚本或安全解压","恢复成功后启动"].map((step,i)=><div key={step}><strong>{i+1}</strong>{step}</div>)}</div><details><summary>来源备份标识</summary><code>{id}</code></details>
       <ErrorNotice error={resource.error?.cause} />
-      {resource.pending && <p role="status">正在核对可用版本…</p>}
+      {resource.pending && <p role="status">正在核对可用版本…</p>}{resource.error && <button className="button" onClick={resource.reload}>重新读取</button>}
       {options && <>
         <p>原版本 {options.version} · {options.snapshot_available ? "原版快照完整" : "缺少完整快照，请评估兼容性后选择"}</p>
         {!!options.missing_dependencies?.length && <p className="project-warning">待补依赖　{options.missing_dependencies.join("、")}</p>}
@@ -107,19 +107,19 @@ function RestoreChooser({ api, id, template, kind, sourceWorkloadId, previous, c
               <label className="instance-check">
                 <input type="radio" name="restore_mode" value="script" checked={effectiveMode === "script"}
                   disabled={!scriptAllowed} onChange={() => setMode("script")} />
-                执行 restore.sh（script）
+                执行 restore.sh 脚本
               </label>
               <label className="instance-check">
                 <input type="radio" name="restore_mode" value="extract" checked={effectiveMode === "extract"}
                   disabled={!extractAllowed} onChange={() => setMode("extract")} />
-                安全解压到相对子目录（extract）
+                安全解压到新子目录
               </label>
             </div>
             {!scriptAllowed && <p className="project-warning">
-              该版本的 restore.sh 不可用（当前状态：{describe(selected.script_status)}）。可调整模板备份配置或改用安全解压到新子目录，也可回到记录详情下载归档手工恢复。
+              该版本的 restore.sh 不可用（当前状态：{describe(selected.script_status)}）。可更新模板的 restore.sh 或改用安全解压到新子目录，也可回到记录详情下载归档手工恢复。
             </p>}
             {effectiveMode === "extract" && <>
-              <label className="field">目标相对子目录（extract_subdir）
+              <label className="field">目标相对子目录
                 <input className="mono" value={subdir} onChange={e => setSubdir(e.target.value)} placeholder="例如 restore-data" />
               </label>
               {subdirTrimmed && !subdirValid && <p className="project-warning" role="alert">
@@ -211,10 +211,10 @@ export function RestoreStatus({ api, selectedId, refresh, readOnly }: BackupProp
     <ErrorNotice error={resource.error?.cause} />
     {data && <>
       <div className="resources-actions">
-        <a href={backupRoute("records", data.backup_id)}>来源备份 {data.backup_id}</a>
+        <a href={backupRoute("records", data.backup_id)}>查看来源备份</a>
         <span>目标版本 {data.target_version} · {describe(data.restore_mode)}{data.extract_subdir ? "（" + data.extract_subdir + "）" : ""} · {describe(data.phase)}</span>
       </div>
-      {data.systemd_unit && <small className="muted">执行单元：{data.systemd_unit}</small>}
+      <details><summary>恢复技术信息</summary><small className="muted">备份 ID：{data.backup_id}{data.systemd_unit && " · 执行单元："+data.systemd_unit}</small></details>
       <dl className="backup-stats">
         <div><dt>当前阶段</dt><dd>{describe(data.phase)}</dd></div>
         <div><dt>实例发布</dt><dd>{data.published ? "发布完成" : "待发布"}</dd></div>

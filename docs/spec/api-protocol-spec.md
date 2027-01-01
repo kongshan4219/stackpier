@@ -747,12 +747,14 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 **实时进度（#25）**：批次详情的 attempt 可选 `progress` 对象，批次可选 `postprocess_progress` 数组（按规则及目的地最新观测）。对象字段：`phase`、`started_at`、`observed_at`（管理机 UTC）、`generation`、可选 `bytes_done/bytes_total`、`entries_done/entries_total`、`rate_bytes_per_sec/eta_sec`、`rule_id/destination_id/member_id`、`members_done/members_total`、`status/reason`。缺失字段表示未知，不以零填补；历史记录允许缺失。观测不是成功凭据，stage、status、正式结果及回执仍是依据。attempt 原 bytes 字段仍仅表示本轮压缩归档实际接收量，重新从零接收时重置。手动重试副本仍通过现有操作记录展示 `copy_precheck/copying/copy_verify/copy_publish` 与本次实际复制字节，不改原批次历史观测。批次列表省略最新观测详情。批次详情活动时约 1 秒短轮询，隐藏页降频、失败退避、离开取消。
 
+**v4 双盘实时进度**：`v4_archive_primary` / `v4_archive_independent` 统计实际写入归档的未压缩业务输入字节（仅封存总量已知时提供总量）；`v4_verify_{primary,independent}_hash` 为归档 SHA-256 校验读取字节，`v4_verify_{primary,independent}_structure` 为独立 TAR 结构检查的实际读取字节（不假定必然读到归档尾部，总量省略）；`v4_copy_primary` 为独立盘到主盘的实际复制字节。`v4_publish_{primary,independent}` 表示发布，只有正式结果为成功才认定归档可用。旧 attempt 的顶层 `bytes_done/total` 不能充当 v4 业务归档百分比。保留全部原有 SHA、结构校验和原子发布边界。
+
 #### 模板备份配置与脚本状态
 
 | 请求 | 结果及限制 |
 | --- | --- |
-| `GET /project-templates/{template_id}/backup-config` | 返回模板级执行配置（`revision`、`enabled`、`run_as`、`requires_running`、`container_access`、`env_names`、`timeout_sec` 默认 `600`、`max_bytes` 默认 `1073741824`）、管理机全局硬上限 `limits`、各版本 `backup.sh`/`restore.sh` 存在与可用状态（`available`/`disabled`/`unavailable`）及原因；列表仅读登记清单。 |
-| `PUT /project-templates/{template_id}/backup-config` | 按 `revision` 更新上述模板级执行配置。拦截高危环境变量黑名单（`STACKPIER_*`、`LD_*`、`DOCKER_*`、`COMPOSE_*`、`PYTHON*`、`PATH`、`HOME` 等），`timeout_sec`、`max_bytes` 不得突破全局上限。仅 `run_as`、`container_access`、`env_names` 变化导致安全配置摘要变更并触发待重审；调整 `timeout_sec`、`max_bytes`、`requires_running` 不触发重审。 |
+| `GET /project-templates/{template_id}/backup-config` | 返回兼容配置记录、管理机全局上限 `limits`，以及各版本 `backup.sh`/`restore.sh` 的存在、可用状态（`available`/`unavailable`）及原因。备份能力取决于已登记且安全的 `backup.sh`，无需模板单独配置；列表只读登记清单，执行前仍检查完整快照并验证远端脚本。 |
+| `PUT /project-templates/{template_id}/backup-config` | 保留旧客户端兼容入口（按 `revision`）；新 WebUI 不提供此表单。历史环境变量白名单和容量/超时继续生效，仍拒绝高危环境变量和越过全局上限的模板限制；新模板默认使用系统上限，工作负载可覆写。新备份及脚本恢复固定使用服务器 root SSH 连接、自动提供 Compose 项目上下文；旧 `enabled`、`run_as`、`requires_running`、`container_access` 不再控制执行。实际脚本自行判断服务状态和执行 Docker 操作。旧绑定的已封存备份仅可依据原安全摘要核实/取回，不重新导出。变更后的旧恢复预览需重新绑定。 |
 
 （旧版 `backup-definition` 三个端点及 `stackpier-backup.json` 解析接口已移除。）
 
@@ -760,7 +762,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 
 | 请求 | 结果及限制 |
 | --- | --- |
-| `GET /workloads/{id}/backup-options` | 已部署版、发布修订、`has_backup_script`、`has_restore_script`、`script_status` 脚本状态与原因、关联计划、最近保存与演练时间、禁用原因。草稿及不可核实实例不提供执行凭据。 |
+| `GET /workloads/{id}/backup-options` | 已部署版、发布修订、`has_backup_script`、`has_restore_script`、`script_status` 脚本状态与原因、关联计划、最近保存与演练时间、不可用原因，并返回工作负载实际生效的 `effective_config`（压缩、缓存、容量、导出/归档超时）。草稿及不可核实实例不提供执行凭据。 |
 | `GET /backup-plans`、`GET /backup-plans/{id}` | 按启用状态、来源服务器或工作负载过滤。显示实际部署版本、执行条件与计划范围变化、上次批次、未来三次触发时间 `next_runs` 及最近五条 `last_triggers`。每条记录含 `from_at/scheduled_at/status`（`accepted/missed/skipped_overlap`）。 |
 | `POST /backup-plans`、`PUT /backup-plans/{id}` | 新建返回 `201` 停用草稿。完整替换按修订返回 `200`。复制计划使用新建。 |
 | `POST /backup-plans/{id}/preview` | 请求 `action=enable/run/delete`，返回调度时区、成员顺序、计划范围变化、空间上界、归档范围、副本去向、明文风险、执行身份和影响。删除展示保留的记录及停止轮换的范围。 |
@@ -802,6 +804,8 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 - `POST /backup-storage/legacy-convert-preview`：分析既有 `backup_destinations` 与多规则计划并给出 `none` / `auto_single` / `manual_select` 转换建议。
 - `GET /workloads/{id}/backup-config`、`PUT /workloads/{id}/backup-config`（带 `Idempotency-Key` 与乐观锁 `revision`）：管理工作负载级 `compression`（`gzip` | `none`）、`cache_enabled`、`max_bytes`（`0`=继承，支持超普通默认上限至 64 TiB）、`export_timeout_sec` 与 `archive_timeout_sec`。
 - 服务器接口（`POST /servers`、`PATCH /servers/{id}`、`GET /servers`）支持可选 `backup_cache_root`（安全绝对路径且不与 `managed_root` 重叠）与 `backup_local_stream`（默认 `false`）。
+
+控制台原生下载：持 Bearer 凭据调用 `POST /workload-backups/{id}/download-ticket` 或 `POST /backup-objects/{id}/download-ticket`，JSON 输入与对应正式下载接口完全相同（含 `confirm_token` 和适用的对象/模式）。受理后返回 `ticket`、`expires_in=60`，不向 JS 返回文件正文。浏览器将 `ticket` 作为唯一表单字段，以 `application/x-www-form-urlencoded` 同源 POST 到 `/api/v1/backup-native-download`；不传主密钥、不使用 URL 查询。票据仅保存在进程内、60 秒过期、只能消费一次，绑定原下载路径和请求正文；服务重启后失效。执行时仍复核原确认范围、幂等请求及内容摘要，向浏览器直接输出附件；错误或截断不标记为成功。旧 Bearer + JSON 下载 API 保留供机器调用。下载进度、取消和中断由浏览器负责。
 
 `download-preview` 的 `scope` 返回 `download_filename`、`download_format`（`raw` / `tar_gz` / `tar`）、`download_mode`（单备份接口为 `files` / `archive_member`）及可选 `download_size_bytes`（仅已知精确字节长度的单文件或独立归档成员）。这些字段与已选对象、备份及清单摘要共同绑定确认凭据，正式下载复核。 独立布局的预览和执行均核对组目录声明的精确文件集合及类型，以及所选成员原始清单的大小、摘要与身份；单成员操作只枚举目录元数据，不读取其他成员的清单或压缩正文。整组下载和复制则核对全部成员原始清单，复制同时在源目录验证布局，拒绝缺失、混合或额外未声明文件。预览发现异常时返回 `source_unverified` 阻塞项且不签发凭据，执行复核失败返回 `BACKUP_INCOMPATIBLE`。
 
