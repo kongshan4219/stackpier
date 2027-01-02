@@ -4,6 +4,8 @@ import type { Plan } from "./backup-plan-editor";
 import type { BackupRecord } from "./backup-records";
 import type { WorkloadBackupCfg } from "./backup-workload";
 import { demoApi } from "./demo";
+import { createCertificates, type PrototypeCertificates } from "./prototype-certificates";
+import { createCloudflare } from "./prototype-cloudflare";
 import { createOperations } from "./prototype-operations";
 import { createProjects } from "./prototype-projects";
 import { createServers } from "./prototype-servers";
@@ -118,8 +120,27 @@ export function createBackupApi(scene: string): Api {
     }
     return projectSim;
   });
-  const serverRuntime = runtime.then((app) =>
-    createServers({ servers: app.servers, workloads: app.workloads, tasks: app.tasks, records, plans, batches, scene }),
+  const certRuntime = runtime.then((app) => {
+    let certSim: PrototypeCertificates | undefined;
+    const cloudflare = createCloudflare({
+      scene,
+      getReferences: (credentialId) => certSim?.getReferencesForCredential(credentialId) ?? [],
+      hasActiveRun: (credentialId) => certSim?.hasActiveRunForCredential(credentialId) ?? false,
+    });
+    certSim = createCertificates({ servers: app.servers, tasks: app.tasks, scene, cloudflare });
+    return { cloudflare, certSim };
+  });
+  const serverRuntime = Promise.all([runtime, certRuntime]).then(([app, { certSim }]) =>
+    createServers({
+      servers: app.servers,
+      workloads: app.workloads,
+      tasks: app.tasks,
+      records,
+      plans,
+      batches,
+      scene,
+      getCertificateSyncTargets: (serverId) => certSim.syncTargetsForServer(serverId),
+    }),
   );
   const standalone = new Map<string, Plan>();
   const partialFailed = new Set<string>();
@@ -204,19 +225,28 @@ export function createBackupApi(scene: string): Api {
     if (scene === "slow") await new Promise(resolve => setTimeout(resolve, 1500));
     options.signal?.throwIfAborted();
     if (scene === "error" && (pathname === "/system/settings" ||
-        ["servers", "server-deletions", "workloads", "tasks", "project-templates", "template-operations", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
+        ["servers", "server-deletions", "workloads", "tasks", "project-templates", "template-operations",
+          "certificates", "certificate-accounts", "certificate-runs", "certificate-settings",
+          "certificate-requests", "certificate-sync-requests", "cloudflare",
+          "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
       throw new ApiError(503, "UNAVAILABLE", "模拟读取失败，请切换原型场景。");
     const app = await runtime;
     const projectSim = await projectRuntime;
+    const { cloudflare, certSim } = await certRuntime;
     const serverSim = await serverRuntime;
     options.signal?.throwIfAborted();
     projectSim.advance();
+    certSim.advance();
     app.advance();
     serverSim.advance();
     ops.advance();
     for (const batch of batches) advance(batch);
     const body = typeof options.body === "string" ? JSON.parse(options.body) : {};
     const unsupported = new ApiError(501, "NOT_SIMULATED", "原型未模拟此操作，未连接真实服务。");
+    if (group === "cloudflare") return cloudflare.handle(pathname, method, body, searchParams, options);
+    if (["certificates", "certificate-accounts", "certificate-runs", "certificate-settings",
+      "certificate-requests", "certificate-sync-requests"].includes(group))
+      return certSim.handle(pathname, method, body, searchParams, options);
     if (read && pathname === "/backup-system/status") return { data: { mode: "v2_active", schema_generation: 2 } };
     if (read && pathname === "/backup-storage") return { data: stores.snapshot() };
     if (group === "backup-storage" && method === "POST") return { data: stores.maintain(id, body) };
