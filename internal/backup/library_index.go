@@ -167,6 +167,14 @@ func (l *Library) Records(ctx context.Context, filters map[string]string, limit,
 		switch key {
 		case "workload_id", "server_id", "template_id", "plan_id", "batch_id", "status", "source_kind":
 			args = append(args, v)
+		case "from":
+			from, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				return nil, 0, invalidLibrary(key)
+			}
+			clauses = append(clauses, "julianday(saved_at)>=julianday(?)")
+			args = append(args, libraryTimestamp(&from))
+			continue
 		case "protected":
 			b, e := strconv.ParseBool(v)
 			if e != nil {

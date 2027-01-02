@@ -290,6 +290,7 @@ function ServerDetail({ api, id, refresh, readOnly }: PageContext & { id: string
           <section className="panel servers-host-config" aria-label="基本信息与连接配置">
             <header className="servers-header">
               <h3>基本信息与连接配置</h3>
+              <a href={"#/backups/storage:cache:" + encodeURIComponent(server.id)}>备份缓存设置</a>
               {!readOnly && <button type="button" className="button" disabled={busy} onClick={() => setEditing(server)}>编辑配置</button>}
             </header>
             <ServerFacts server={server} />

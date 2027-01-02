@@ -787,7 +787,7 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 | --- | --- |
 | `GET /backup-storage`、`GET /backup-operations/{id}` | 库、目的地、挂载身份、剩余和保留空间、挂载状态。操作返回 `kind/status/stage`、进度、阻止原因和结果引用。 |
 | `POST /backup-storage/reconcile-preview`、`POST /backup-storage/reconcile` | 预览指定已配置库的身份、日志进度与孤立对象。确认后异步核对索引，不能按外部清单直接启用计划或复用旧计划授权。 |
-| `GET /workload-backups`、`GET /workload-backups/{id}` | 支持实例、服务器、模板、计划、批次、保护和状态过滤。返回来源、采集与保存时间、实际版本、大小、条目数、摘要、对象及副本、恢复依赖、文件校验和业务验证（**无 `method_id`/`format`/`content_mode`**）。 |
+| `GET /workload-backups`、`GET /workload-backups/{id}` | 支持实例、服务器、模板、计划、批次、保护和状态过滤。列表可传入 `from`（RFC 3339）按保存时间下限过滤，包含该时间，分页前生效。返回来源、采集与保存时间、实际版本、大小、条目数、摘要、对象及副本、恢复依赖、文件校验和业务验证（**无 `method_id`/`format`/`content_mode`**）。 |
 | `GET /workload-backups/{id}/events`、`POST /workload-backups/{id}/verify` | 分页查看脱敏审计。异步重读归档、核对摘要和可提取性，不启动应用，不改变业务验证结果。 |
 | `PUT /workload-backups/{id}/protection` | `protected` 布尔值与修订。解除须显示影响并提交 `confirm=true`，不能解除任务引用。 |
 | `POST /workload-backups/{id}/download-preview`、`POST /workload-backups/{id}/download` | 可指定 `object_id` 选择原件、归档或副本，并通过可选 `mode`（默认 `files`；新独立成员归档/副本支持 `archive_member`）区分业务文件下载与单成员归档直出。预览列出内容范围、明文风险及下述下载目标，经 `confirm_token` 确认后流式导出。无 `scope=package` 灾备包分支。 |

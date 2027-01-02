@@ -4,7 +4,7 @@ import type { Api } from "./api";
 import { BackupAction, backupRoute, describe, mutate, plainRisk, type BackupProps } from "./backup-common";
 import { Dialog } from "./projects";
 import type { Assignment } from "./backup-plan-editor";
-import type { BackupRecord } from "./backup-records";
+import { archiveSize, tierStatus, type BackupRecord } from "./backup-records";
 import { ResourceTable, useResource } from "./resources";
 import { Badge, ErrorNotice, formatDate, formatSize } from "./ui";
 
@@ -98,10 +98,13 @@ export function TemplateBackupDialog({ close, ...props }: BackupProps & { versio
   </div></Dialog>;
 }
 
-export function BackupOptionsSummary({ api, id }: { api: Api; id: string }) {
+export function BackupMemberOptions({ api, id, children }: {
+  api: Api; id: string; children: (format: string, summary: React.ReactNode) => React.ReactNode;
+}) {
   const query = useResource<Options>(api, "/workloads/" + encodeURIComponent(id) + "/backup-options", 0);
   const data = query.result?.data;
-  return <>
+  const compression = data?.effective_config?.compression;
+  return children(compression === "none" ? "tar" : compression === "gzip" ? "tar.gz" : "—", <>
     <ErrorNotice error={query.error?.cause} />
     {query.pending && <p role="status">正在核对已部署版本…</p>}
     {data && <>
@@ -110,7 +113,7 @@ export function BackupOptionsSummary({ api, id }: { api: Api; id: string }) {
       <ConfigSummary cfg={data.config} scriptStatus={data.script_status} effective={data.effective_config} />
       {!data.supported && <p className="muted">请核对项目模板中的 backup.sh，并部署对应版本。</p>}
     </>}
-  </>;
+  </>);
 }
 
 type WorkloadBackupCfg = {
@@ -124,7 +127,7 @@ type WorkloadBackupCfg = {
   updated_at?: string;
 };
 
-export function WorkloadBackupConfigPanel({ api, id, readOnly }: { api: Api; id: string; readOnly?: boolean }) {
+export function WorkloadBackupConfigPanel({ api, id, readOnly, onSaved }: { onSaved?: () => void; api: Api; id: string; readOnly?: boolean }) {
   const path = "/workloads/" + encodeURIComponent(id) + "/backup-config";
   const query = useResource<WorkloadBackupCfg>(api, path, 0);
   const cfg = query.result?.data;
@@ -160,6 +163,7 @@ export function WorkloadBackupConfigPanel({ api, id, readOnly }: { api: Api; id:
       }, "PUT");
       notify({ title: "工作负载备份设置已保存", tone: "green" });
       query.reload();
+      onSaved?.();
     } catch (e) {
       setErr(e);
     } finally {
@@ -167,8 +171,8 @@ export function WorkloadBackupConfigPanel({ api, id, readOnly }: { api: Api; id:
     }
   }
 
-  return <div className="project-progress backup-stack">
-    <strong>备份格式、缓存与大体积限制</strong>
+  return <div className="workload-backup-policy backup-stack">
+    <strong>备份策略</strong>
     <ErrorNotice error={query.error?.cause ?? err} />
     {query.pending && <p role="status">正在读取工作负载备份设置…</p>}
     {cfg && <>
@@ -184,14 +188,14 @@ export function WorkloadBackupConfigPanel({ api, id, readOnly }: { api: Api; id:
           启用持久增量缓存（STACKPIER_BACKUP_CACHE_DIR）
         </label>
       </div>
-      <div className="resources-actions">
-        <label className="field">大小上限覆写（字节，0=继承）
+      <div className="backup-stack">
+        <label className="field">大小上限覆写（字节） · {maxBytes ? "自定义" : "继承系统默认"}
           <input type="number" min={0} value={maxBytes} disabled={readOnly || saving} onChange={e => setMaxBytes(Number(e.target.value) || 0)} />
         </label>
-        <label className="field">导出超时覆写（秒，0=继承）
+        <label className="field">导出超时覆写（秒） · {exportTimeout ? "自定义" : "继承系统默认"}
           <input type="number" min={0} value={exportTimeout} disabled={readOnly || saving} onChange={e => setExportTimeout(Number(e.target.value) || 0)} />
         </label>
-        <label className="field">归档/复制超时覆写（秒，0=继承）
+        <label className="field">归档/复制超时覆写（秒） · {archiveTimeout ? "自定义" : "继承系统默认"}
           <input type="number" min={0} value={archiveTimeout} disabled={readOnly || saving} onChange={e => setArchiveTimeout(Number(e.target.value) || 0)} />
         </label>
       </div>
@@ -204,24 +208,79 @@ export function WorkloadBackupConfigPanel({ api, id, readOnly }: { api: Api; id:
   </div>;
 }
 
-export function WorkloadRecords({ api, id, readOnly }: { api: Api; id: string; readOnly?: boolean }) {
+function RunBackup({api, base, disabled, options}: {api: Api; base: string; disabled?: boolean; options?: Options}) {
+  const effective = options?.effective_config;
+  return <BackupAction api={api} primary disabled={disabled} label="立即备份" confirm="确认备份" path={base + "/backups"}
+    previewPath={base + "/backup-preview"} previewBody={{}} body={{}} done={r => { location.hash = backupRoute("batches", r.batch_id || r.id); }}>
+    <dl className="backup-scope">
+      <div><dt>备份脚本</dt><dd>backup.sh · 已部署版本 {options?.deployed_version ?? "—"}</dd></div>
+      <div><dt>执行身份</dt><dd>root · 复用服务器 SSH 连接</dd></div>
+      {effective && <div><dt>归档方式</dt><dd>{effective.compression === "none" ? "tar" : "tar.gz"}</dd></div>}
+    </dl>
+    <p className="project-warning">不会自动启用定时计划。{plainRisk}</p>
+  </BackupAction>;
+}
+
+export function WorkloadRecords({ api, id, readOnly, join, disabled, refresh = 0 }: { api: Api; id: string; readOnly?: boolean; disabled?: boolean; refresh?: number; join?: (value: Assignment) => void }) {
   const [settings, showSettings] = useState(false);
-  const list = useResource<BackupRecord[]>(api, "/workload-backups?workload_id=" + encodeURIComponent(id) + "&limit=10&offset=0", 0);
-  return <div className="backup-stack backup-section">
+  const base = "/workloads/" + encodeURIComponent(id);
+  const options = useResource<Options>(api, base + "/backup-options", refresh);
+  const data = options.result?.data;
+  const effective = data?.effective_config;
+  const cannotRun = readOnly || disabled || !data?.supported || !!options.error || options.pending;
+  const list = useResource<BackupRecord[]>(api, "/workload-backups?workload_id=" + encodeURIComponent(id) + "&limit=10&offset=0", refresh);
+  const latest = list.result?.data?.[0];
+  if (settings) return <section className="backup-stack">
+    <div className="resources-toolbar"><h3>工作负载备份设置</h3>
+      <button className="button" onClick={() => showSettings(false)}>← 返回工作负载备份</button></div>
+    <p className="muted">容量和超时填 0 时继承系统默认值。</p>
+    <dl className="backup-scope">
+      <div><dt>备份方式</dt><dd>backup.sh · root SSH</dd></div>
+      {effective && <>
+        <div><dt>归档格式</dt><dd>{effective.compression === "none" ? "tar" : "tar.gz"}</dd></div>
+        <div><dt>缓存策略</dt><dd>{effective.cache_enabled ? "持久增量缓存" : "临时目录"}</dd></div>
+      </>}
+    </dl>
+    {effective && <p>当前生效　{formatSize(effective.max_bytes)} · 导出 {effective.export_timeout_sec} 秒 · 归档 / 复制 {effective.archive_timeout_sec} 秒</p>}
+    <WorkloadBackupConfigPanel api={api} id={id} readOnly={readOnly} onSaved={() => {options.reload(); showSettings(false);}} />
+  </section>;
+  return <div className="backup-stack">
+    {join && <>
+      <div className="resources-toolbar">
+        <p className="muted">查看恢复点与本实例备份设置。</p>
+        <div className="resources-actions">
+          <button className="button" disabled={cannotRun} onClick={() => join({ workload_id: id })}>加入计划</button>
+          <button className="button" onClick={() => showSettings(true)}>备份设置</button>
+          <RunBackup api={api} base={base} options={data} disabled={cannotRun} />
+        </div>
+      </div>
+      <ErrorNotice error={options.error?.cause} />
+      {data && !data.supported && <p className="project-warning">{describe(data.reason)}。请核对 backup.sh 并部署对应版本。</p>}
+      <div className="resources-toolbar backup-section">
+        <span>最近一次备份　<strong>{formatDate(latest?.saved_at || data?.last_saved_at)}</strong>　{describe(latest?.dual_sync_status || latest?.storage_mode)}</span>
+        {latest?.batch_id && <a href={backupRoute("batches",latest.batch_id)}>查看所属批次 →</a>}
+      </div>
+      <dl className="backup-stats">
+        {effective && <>
+          <div><dt>归档格式</dt><dd>{effective.compression === "none" ? "tar" : "tar.gz"}</dd></div>
+          <div><dt>持久缓存</dt><dd>{effective.cache_enabled ? "已启用" : "未启用"}</dd></div>
+          <div><dt>数据上限</dt><dd>{formatSize(effective.max_bytes)}</dd></div>
+          <div><dt>导出 / 归档超时</dt><dd>{effective.export_timeout_sec} / {effective.archive_timeout_sec} 秒</dd></div>
+        </>}
+      </dl>
+    </>}
     <div className="resources-toolbar">
       <strong>本实例最近十份备份</strong>
-      <button className="button" onClick={() => showSettings(true)}>备份设置</button>
+      {!join && <button className="button" onClick={() => showSettings(true)}>备份设置</button>}
+      <a className="resources-link" href={backupRoute("records", "")}>查看全部记录 →</a>
     </div>
-    {settings && <Dialog sheet title="工作负载备份设置" busy={false} close={() => showSettings(false)}>
-      <div className="dialog-body"><WorkloadBackupConfigPanel api={api} id={id} readOnly={readOnly} /></div>
-    </Dialog>}
     <ErrorNotice error={list.error?.cause} />
     {list.pending && <p role="status">正在读取备份记录…</p>}
     {list.error && <button className="button" disabled={list.pending} onClick={list.reload}>重新读取</button>}
     {!list.error && !list.pending && list.result?.data?.length === 0 && <p className="muted">暂无已保存备份。</p>}
-    {!list.error && !!list.result?.data?.length && <ResourceTable label="本实例备份" columns={["恢复点", "状态", "数据大小", "存储", "操作"]}>
+    {!list.error && !!list.result?.data?.length && <ResourceTable label="本实例备份" columns={["恢复点", "状态", "归档大小", "独立盘", "主盘", "操作"]}>
       {list.result.data.map(r => <tr key={r.id}><td>{formatDate(r.saved_at)}<small>{r.recovery_point || "v" + r.version}</small></td><td><Badge value={r.status} /></td>
-        <td>{formatSize(r.size_bytes)}</td><td>{r.dual_sync_status ? describe(r.dual_sync_status) : describe(r.storage_mode || "—")}</td>
+        <td>{archiveSize(r)}<small>原始 {formatSize(r.size_bytes)}</small></td><td>{tierStatus(r,"independent")}</td><td>{tierStatus(r,"primary")}<small>{describe(r.dual_sync_status || r.storage_mode || "—")}</small></td>
         <td><a className="resources-link" aria-label={"查看备份 v"+r.version+" · "+formatDate(r.saved_at)} href={backupRoute("records", r.id)}>查看详情</a></td></tr>)}
     </ResourceTable>}
   </div>;
@@ -242,10 +301,7 @@ export function BackupDialog({ api, id, close, join }: { api: Api; id: string; c
         {!!data.plans?.length && <div className="resources-actions">{data.plans.map(pid => <a key={pid} href={backupRoute("plans", pid)}>计划 {pid}</a>)}</div>}
         <ConfigSummary cfg={data.config} scriptStatus={data.script_status} effective={data.effective_config} />
         {!data.supported ? <p className="project-warning">{describe(data.reason)}。请核对 backup.sh 并部署对应版本。</p> : <>
-          <BackupAction api={api} primary label="立即备份" confirm="确认备份" path={base + "/backups"}
-            previewPath={base + "/backup-preview"} previewBody={{}} body={{}} done={r => { location.hash = backupRoute("batches", r.batch_id || r.id); }}>
-            <p className="project-warning">{plainRisk}</p>
-          </BackupAction>
+          <RunBackup api={api} base={base} options={data} />
           <button className="button" onClick={() => join({ workload_id: id })}>加入计划</button>
         </>}
         <WorkloadRecords api={api} id={id} />

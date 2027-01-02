@@ -31,7 +31,7 @@ function archiveObject(r: BackupRecord): StoredObject | undefined {
     (o.member_size_bytes != null || o.layout === "recovery_point_v4" && o.backup_ids?.length === 1));
   return archives.find(o => o.storage_tier === "primary") ?? archives[0];
 }
-function archiveSize(r: BackupRecord): string {
+export function archiveSize(r: BackupRecord): string {
   const o = archiveObject(r);
   return o ? formatSize(o.member_size_bytes ?? o.size_bytes) : "—";
 }
@@ -39,7 +39,7 @@ function archiveFormat(r: BackupRecord): string {
   const mode = archiveObject(r)?.compression ?? r.compression;
   return mode === "none" ? "tar" : mode === "gzip" ? "tar.gz" : "—";
 }
-function tierStatus(r: BackupRecord, tier: "primary" | "independent"): string {
+export function tierStatus(r: BackupRecord, tier: "primary" | "independent"): string {
   const objects = (r.objects ?? []).filter(o => o.storage_tier === tier);
   if (objects.some(o => o.status === "available")) return "可用";
   if (objects.length) return objects.map(o => describe(o.status)).join("、");
@@ -57,6 +57,7 @@ function recoveryGroups(records: BackupRecord[]) {
 
 export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
   const [page, select] = useState(0);
+  const [search, setSearch] = useState("");
   const [params, filter] = useState("");
   const workloads = useResource<{id:string;name:string}[]>(api,"/workloads",refresh);
   const servers = useResource<{id:string;name:string}[]>(api,"/servers",refresh);
@@ -65,49 +66,53 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
   const [importing, show] = useState(false);
   const [operation, track] = useOperation("records", "", operationId);
   const list = useResource<BackupRecord[]>(api, path + "?limit=20&offset=" + page * 20 + params, refresh);
-  const records = list.result?.data;
+  const term = search.trim().toLocaleLowerCase();
+  const records = list.result?.data?.filter(r => !term || [r.workload_name,r.template_name,r.recovery_point].some(value=>value?.toLocaleLowerCase().includes(term)));
   return <>
     <div className="resources-toolbar">
-      <h2>备份记录</h2>
+      <div><h2>备份记录</h2><p className="muted">按恢复点或工作负载查看已保存数据，业务恢复和文件校验分别记录。</p></div>
       <button className="button primary" disabled={readOnly} onClick={() => show(true)}><Icon name="upload" size={15} />导入备份</button>
     </div>
+    <input type="search" value={search} onChange={e=>setSearch(e.target.value)} aria-label="搜索本页备份" placeholder="搜索本页工作负载、模板或恢复点" />
     <form className="resources-actions backup-filter" onSubmit={e => {
       e.preventDefault();
       const data = new FormData(e.currentTarget);
       const search = new URLSearchParams();
+      const days = Number(data.get("days"));
+      if (days) search.set("from", new Date(Date.now() - days * 86400000).toISOString());
       for (const key of ["workload_id","server_id","plan_id","template_id","batch_id"]) if (data.get(key)) search.set(key,String(data.get(key)).trim());
       for (const key of ["protected", "status"]) if (data.get(key)) search.set(key, String(data.get(key)));
       select(0); filter(search.size ? "&" + search : "");
-    }} onReset={() => { select(0); filter(""); }}>
+    }} onReset={() => { select(0); filter(""); setSearch(""); }}>
       <select name="workload_id" aria-label="筛选工作负载"><option value="">所有工作负载</option>{Array.isArray(workloads.result?.data) && workloads.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
-      <select name="server_id" aria-label="筛选服务器"><option value="">所有服务器</option>{Array.isArray(servers.result?.data) && servers.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
-      <select name="plan_id" aria-label="筛选计划"><option value="">所有计划</option>{Array.isArray(plans.result?.data) && plans.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
-      <details><summary>更多筛选</summary><div className="resources-actions">
-        <select name="template_id" aria-label="筛选项目模板"><option value="">所有模板</option>{Array.isArray(templates.result?.data) && templates.result.data.filter(t=>t.template_id).map(t=><option key={t.template_id} value={t.template_id}>{t.template_name}</option>)}</select>
-        <input name="batch_id" type="search" aria-label="批次 ID" placeholder="按历史批次 ID查找"/>
-      </div></details>
-      <select name="protected" aria-label="保护状态"><option value="">全部保护状态</option><option value="true">已保护</option><option value="false">未保护</option></select>
       <select name="status" aria-label="备份状态"><option value="">全部状态</option><option value="available">可用</option>
         <option value="quarantined">已隔离</option><option value="deleting">删除中</option><option value="deleted">已删除</option></select>
+      <select name="days" aria-label="保存时间范围"><option value="">全部时间</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="90">最近 90 天</option></select>
+      <details><summary>更多筛选</summary><div className="resources-actions">
+      <select name="server_id" aria-label="筛选服务器"><option value="">所有服务器</option>{Array.isArray(servers.result?.data) && servers.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+      <select name="plan_id" aria-label="筛选计划"><option value="">所有计划</option>{Array.isArray(plans.result?.data) && plans.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+        <select name="template_id" aria-label="筛选项目模板"><option value="">所有模板</option>{Array.isArray(templates.result?.data) && templates.result.data.filter(t=>t.template_id).map(t=><option key={t.template_id} value={t.template_id}>{t.template_name}</option>)}</select>
+        <input name="batch_id" type="search" aria-label="批次 ID" placeholder="按历史批次 ID查找"/>
+      <select name="protected" aria-label="保护状态"><option value="">全部保护状态</option><option value="true">已保护</option><option value="false">未保护</option></select>
+      </div></details>
       <button className="button" type="submit">筛选</button><button className="button ghost" type="reset">清除</button>
     </form>
     {operation && <Progress api={api} id={operation} refresh={refresh} finished={list.reload} />}
     <ErrorNotice error={list.error?.cause} />
     {list.pending && !records && <p role="status">正在读取备份…</p>}
-    {!list.error && !list.pending && !records?.length && <Empty title={params ? "没有匹配的备份" : "暂无业务备份"}
-      description={params ? "清除筛选条件后重试。" : "导入已有文件，或在工作负载详情中立即备份。"} />}
+    {!list.error && !list.pending && !records?.length && <Empty title={params || term ? "没有匹配的备份" : "暂无业务备份"}
+      description={params || term ? "清除筛选条件后重试。" : "导入已有文件，或在工作负载详情中立即备份。"} />}
     {!!records?.length && recoveryGroups(records).map(([key, group]) => <section className="panel resources-panel backup-record-group" key={key}>
       <header className="resources-toolbar"><div><h3>恢复点 · {group.title}</h3><small className="muted">本页 {group.records.length} 份备份</small></div>
         {group.records[0].batch_id && <a href={backupRoute("batches", group.records[0].batch_id)}>查看执行批次</a>}</header>
-      <ResourceTable label={"恢复点 "+group.title} columns={["工作负载", "项目模板 · 版本", "归档", "主盘", "独立盘", "保存时间", "状态"]}>
+      <ResourceTable label={"恢复点 "+group.title} columns={["工作负载", "文件状态", "实际归档大小", "归档格式", "独立盘", "主盘", "操作"]}>
         {group.records.map(r => <tr key={r.id}>
           <td><a className="resources-link" href={backupRoute("records", r.id)}>{r.workload_name || (r.source_kind === "import" ? "手动导入" : r.template_name || "未命名工作负载")}</a>
-            <small>{r.server_name || "—"}</small></td>
-          <td>{r.template_name || "—"}<small>{r.version}</small></td>
-          <td>{archiveSize(r)}<small>{archiveFormat(r)}</small></td>
-          <td>{tierStatus(r,"primary")}</td><td>{tierStatus(r,"independent")}</td>
-          <td>{formatDate(r.saved_at)}</td>
-          <td><Badge value={r.status} />{r.protected && <small>已保护</small>}</td>
+            <small>{r.server_name || "—"} · {r.template_name || "—"} · {r.version}</small></td>
+          <td><Badge value={r.status} />{r.protected && <small>已保护</small>}<small>{formatDate(r.saved_at)}</small></td>
+          <td>{archiveSize(r)}</td><td>{archiveFormat(r)}</td>
+          <td>{tierStatus(r,"independent")}</td><td>{tierStatus(r,"primary")}</td>
+          <td><a className="resources-link" href={backupRoute("records", r.id)}>查看详情</a></td>
         </tr>)}
       </ResourceTable>
     </section>)}

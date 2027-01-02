@@ -94,6 +94,7 @@ it("计划按偏移和 UTC 区分夏令时切换前后，保留错过、重叠�
 
 it("批次显示错过的完整时间区间和 systemd_unit", async () => {
   const api = mockApi(path => {
+    if (path.startsWith("/workload-backups?")) return [];
     if (path === "/backup-system/status") return v2Active;
     return {
       id: "batch", status: "succeeded", trigger: "catch_up",
@@ -110,6 +111,7 @@ it("批次仅重试选中的失败项，不重跑已有备份", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
     if (path === "/backup-system/status") return v2Active;
+    if (path.startsWith("/workload-backups?")) return [];
     if (path.endsWith("/retry-preview")) return preview;
     if (path.endsWith("/retry")) { writes.push(JSON.parse(String(options.body))); return { batch_id: "next" }; }
     return {
@@ -132,6 +134,7 @@ it("批次仅重试选中的失败项，不重跑已有备份", async () => {
 it("结果未知仅核实或凭证据按本次修订登记失败", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
+    if (path.startsWith("/workload-backups?")) return [];
     if (path === "/backup-system/status") return v2Active;
     if (path.endsWith("/resolve-preview")) return { ...preview, scope: { revision: 4, stopped_no_output: true } };
     if (path.endsWith("/resolve")) { writes.push(JSON.parse(String(options.body))); return {}; }
@@ -807,8 +810,9 @@ it("备份计划未保存关闭和离开均须确认，复原后无拦截", asyn
     const name = await screen.findByLabelText("计划名称") as HTMLInputElement;
     const initial = name.value;
     fireEvent.change(name, { target: { value: "暂存计划" } });
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    fireEvent.click(screen.getByRole("button", { name: /返回计划/ }));
+    fireEvent.keyDown(name, { key: "Escape" });
+    expect(confirm).toHaveBeenCalledTimes(2);
     expect(close).not.toHaveBeenCalled();
     expect(window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))).toBe(false);
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);

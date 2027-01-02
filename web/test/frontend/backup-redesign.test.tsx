@@ -60,6 +60,7 @@ it("计划批量选择成员与周日调度保留准确 Cron",async()=>{
    return [];
  });
  render(<PlanEditor api={api} close={()=>{}} saved={()=>{}}/>);
+ expect(screen.getByRole("navigation",{name:"计划配置步骤"})).toBeTruthy();
  fireEvent.change(await screen.findByLabelText("计划名称"),{target:{value:"备份"}});
  fireEvent.change(screen.getByLabelText("执行周期"),{target:{value:"weekly"}});
  fireEvent.change(screen.getByLabelText("星期"),{target:{value:"0"}});
@@ -97,4 +98,50 @@ it("storage cards display filesystem format, not filesystem identity",async()=>{
  expect(await screen.findByText(/50%.*xfs/)).toBeTruthy();
  expect(await screen.findByText(/50%.*ext4/)).toBeTruthy();
  expect(screen.queryByText(/50%.*8:33/)).toBeNull();
+});
+
+it("批次列表显示运行入口和耗时，记录筛选按保存时间提交",async()=>{
+ const paths:string[]=[];
+ const api=mockApi(path=>{
+   paths.push(path);
+   if(path.startsWith("/backup-batches?"))return [{id:"b",status:"running",created_at:new Date().toISOString(),items:[],counts:{}}];
+   return [];
+ });
+ const view=render(<BackupsPage api={api} selectedId="batches" refresh={0}/>);
+ expect(await screen.findByText("查看实时进度")).toBeTruthy();
+ expect(screen.getByText("耗时")).toBeTruthy();
+ view.rerender(<BackupsPage api={api} selectedId="records" refresh={0}/>);
+ fireEvent.change(await screen.findByLabelText("保存时间范围"),{target:{value:"7"}});
+ fireEvent.click(screen.getByRole("button",{name:"筛选"}));
+ await waitFor(()=>expect(paths.some(p=>p.startsWith("/workload-backups?")&&p.includes("from="))).toBe(true));
+});
+
+it("缓存设置只修改选定服务器的缓存字段，保留原有直读选项",async()=>{
+ const writes:unknown[]=[];
+ const api=mockApi((path,options)=>{
+   if(path==="/servers")return [{id:"s",name:"主机",backup_cache_root:"/cache",backup_local_stream:true}];
+   if(options.method==="PATCH")writes.push([path,JSON.parse(String(options.body))]);
+   return {};
+ });
+ render(<BackupsPage api={api} refresh={0} selectedId="storage:cache:s"/>);
+ const root=await screen.findByLabelText("持久缓存根目录");
+ fireEvent.change(root,{target:{value:" /data/cache "}});
+ fireEvent.click(screen.getByRole("button",{name:"保存设置"}));
+ await waitFor(()=>expect(writes).toEqual([["/servers/s",{backup_cache_root:"/data/cache",backup_local_stream:true}]]));
+});
+
+it("批次详情按状态筛选成员，单盘执行不展示复制到主盘的步骤",async()=>{
+ const now=new Date().toISOString();
+ const api=mockApi(path=>path==="/backup-batches/b"?{
+   id:"b",status:"running",storage_mode:"single",items:[
+     {item_id:"a",source:{workload_name:"进行中的实例"},status:"running",attempts:[{attempt_id:"t",progress:{phase:"v4_archive_primary",started_at:now,observed_at:now}}]},
+     {item_id:"b",source:{workload_name:"已成功的实例"},status:"succeeded",attempts:[]}
+   ]
+ }:[]);
+ render(<BackupsPage api={api} refresh={0} selectedId="batches:b"/>);
+ expect(await screen.findByText(/3.*主盘归档/)).toBeTruthy();
+ expect(screen.queryByText(/复制至主盘/)).toBeNull();
+ expect(screen.getByText("已成功的实例")).toBeTruthy();
+ fireEvent.change(screen.getByLabelText("成员状态"),{target:{value:"running"}});
+ expect(screen.queryByText("已成功的实例")).toBeNull();
 });

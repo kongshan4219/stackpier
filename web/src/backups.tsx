@@ -1,3 +1,6 @@
+import { SystemSettingsPage } from "./system-settings";
+import { useDraftGuard } from "./draft-guard";
+import type { Server } from "./types";
 import { useNotify } from "./notifications";
 import { useState } from "react";
 import { BackupAction, PreviewSummary, Progress, backupRoute, describe, mutate, useOperation, type BackupProps, type Preview } from "./backup-common";
@@ -335,6 +338,48 @@ function LegacyConvertDialog({ api, disabled, onDone }: {
   </>;
 }
 
+function ServerCache({api, refresh, readOnly, operationId}: BackupProps) {
+  const servers = useResource<Server[]>(api, "/servers", refresh);
+  const [selected, select] = useState(operationId || "");
+  const [draft, update] = useState<{backup_cache_root: string; backup_local_stream: boolean}>();
+  const [saving, wait] = useState(false);
+  const [error, fail] = useState<unknown>();
+  const notify = useNotify();
+  const guard = useDraftGuard(!!draft, "服务器备份缓存", saving);
+  const server = servers.result?.data?.find(s => s.id === selected);
+  const values = draft ?? {backup_cache_root:server?.backup_cache_root ?? "",backup_local_stream:!!server?.backup_local_stream};
+  const disabled = readOnly || saving || !!servers.error || servers.pending;
+  async function save() {
+    if (!server || !draft || disabled) return;
+    wait(true);
+    fail(undefined);
+    try {
+      await api("/servers/" + encodeURIComponent(server.id), {method:"PATCH", ...jsonBody({...draft, backup_cache_root:draft.backup_cache_root.trim()})});
+      guard.markSaved();
+      update(undefined);
+      notify({title:"备份缓存设置已保存",tone:"green"});
+      location.hash = backupRoute("storage");
+    } catch (cause) { fail(cause); }
+    finally { wait(false); }
+  }
+  return <section className="panel resources-panel backup-stack">
+    <div className="resources-toolbar"><h2>服务器 · 备份缓存</h2><a href={backupRoute("storage")}>← 返回存储状态</a></div>
+    <p className="muted">持久缓存属于目标服务器，归档目录属于管理端。</p>
+    <ErrorNotice error={error ?? servers.error?.cause} />
+    <label className="field">目标服务器<select value={selected} disabled={saving} onChange={e=>{
+      if (guard.allowDiscard()) { select(e.target.value); update(undefined); fail(undefined); }
+    }}><option value="">选择服务器</option>{servers.result?.data?.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+    {server && <>
+      <label className="field">持久缓存根目录<input disabled={disabled} value={values.backup_cache_root}
+        placeholder="/data/stackpier-cache" onChange={e=>update({...values,backup_cache_root:e.target.value})} /></label>
+      <label className="instance-check"><input type="checkbox" disabled={disabled} checked={values.backup_local_stream}
+        onChange={e=>update({...values,backup_local_stream:e.target.checked})} />允许本机安全流式直读（须经同机身份核验）</label>
+      <p className="project-warning">缓存用于增量同步，不能作为可恢复的最终备份。</p>
+      <div className="resources-actions cache-actions"><a className="button" href={backupRoute("storage")}>返回</a><button className="button primary" disabled={disabled || !draft} onClick={()=>void save()}>保存设置</button></div>
+    </>}
+  </section>;
+}
+
 export function StorageSettings({ api, refresh, readOnly, operationId }: BackupProps) {
   const query = useResource<Storage>(api, "/backup-storage", refresh);
   const storage = query.result?.data;
@@ -374,16 +419,8 @@ export function StorageSettings({ api, refresh, readOnly, operationId }: BackupP
       <header className="resources-toolbar"><div><h2>存储设置</h2>
         <p className="muted">修改备份路径请前往系统设置；这里查看空间、磁盘状态并管理现有归档。</p></div>
         <div className="resources-actions">
-          <a className="button" href="#/system-settings">系统设置</a>
-          <MigrateStorageDialog api={api} hasIndependent={!!storage?.independent}
-            disabled={readOnly || query.pending || !storage?.primary || !!query.error}
-            onStarted={opId => { setLastMigrateOp(opId); track(opId); query.reload(); }} />
-          {!!storage?.destinations?.length && <LegacyConvertDialog api={api}
-            disabled={readOnly || query.pending || !!query.error}
-            onDone={res => {
-              notify({ title: "已完成旧备份配置转换", detail: `当前模式：${res.storage_mode === "dual" ? "双盘模式" : "单盘模式"} · 只读旧库：${res.readonly_legacy_ids?.length ?? 0} 个`, tone: "green" });
-              query.reload();
-            }} />}
+          <a className="button" href={backupRoute("storage","cache")}>服务器缓存设置</a>
+          <a className="button" href={backupRoute("storage","settings")}>系统设置中配置</a>
           <BackupAction api={api} label="核对索引" primary confirm="确认核对" previewPath="/backup-storage/reconcile-preview"
             path="/backup-storage/reconcile" disabled={readOnly || query.pending || !storage?.primary || !!query.error}
             done={r => { track(r.operation_id ?? ""); query.reload(); }}>
@@ -399,12 +436,34 @@ export function StorageSettings({ api, refresh, readOnly, operationId }: BackupP
           {storage.path_inspection?.same_physical_disk === "yes" && " · 提示：主目录与独立目录位于同一物理盘，可能影响机械硬盘性能"}
           {storage.path_inspection?.same_physical_disk === "unknown" && " · 物理盘关系：未知"}
         </p>
-        <div className="backup-disk-grid"><StorageRow item={storage.primary} primary title="主备份盘 · 历史归档" inspection={storage.path_inspection?.primary} />
-        {storage.independent && <StorageRow item={storage.independent} title="独立备份盘 · 最新有效恢复点" inspection={storage.path_inspection?.independent} />}</div>
+        <div className="backup-disk-grid">
+          {storage.independent && <StorageRow item={storage.independent} title="独立备份盘 · 最新有效恢复点" inspection={storage.path_inspection?.independent} />}
+          <StorageRow item={storage.primary} primary title="主备份盘 · 历史归档" inspection={storage.path_inspection?.primary} />
+        </div>
+        <h3 className="backup-section">默认限制与保留</h3>
+        {storage.limits && <dl className="backup-stats">
+          <div><dt>单项默认上限</dt><dd>{formatSize(storage.limits.max_item_bytes)}</dd></div>
+          <div><dt>归档超时</dt><dd>{storage.limits.archive_timeout_sec ? storage.limits.archive_timeout_sec + " 秒" : "—"}</dd></div>
+          <div><dt>主盘最低可用</dt><dd>{formatSize(storage.primary.min_free_bytes)}</dd></div>
+          <div><dt>历史保留</dt><dd>按计划规定</dd></div>
+        </dl>}
         {!storage.independent && <p className="muted">未配置独立备份目录，当前使用单盘模式。</p>}
+        <h3 className="backup-section">维护与迁移</h3>
+        <div className="resources-actions">
+          <MigrateStorageDialog api={api} hasIndependent={!!storage?.independent}
+            disabled={readOnly || query.pending || !storage?.primary || !!query.error}
+            onStarted={opId => { setLastMigrateOp(opId); track(opId); query.reload(); }} />
+          {!!storage?.destinations?.length && <LegacyConvertDialog api={api}
+            disabled={readOnly || query.pending || !!query.error}
+            onDone={res => {
+              notify({ title: "已完成旧备份配置转换", detail: `当前模式：${res.storage_mode === "dual" ? "双盘模式" : "单盘模式"} · 只读旧库：${res.readonly_legacy_ids?.length ?? 0} 个`, tone: "green" });
+              query.reload();
+            }} />}
+          <a href="#/system-settings">完整系统设置</a>
+        </div>
         {!!storage.destinations?.length && <details><summary>旧版存储目的地</summary>{storage.destinations.map(d => <StorageRow key={d.destination_id || d.id} item={d} />)}</details>}
         {storage.legacy_readonly && <p className="project-warning">检测到旧版外部目的地配置，已保留为只读历史库以便恢复旧恢复点。</p>}
-        {storage.limits && <p>单项上限 {formatSize(storage.limits.max_item_bytes)} · 最多 {storage.limits.max_entries?.toLocaleString("zh-CN")} 条 · 并发取回 {storage.limits.fetch_concurrency}{storage.limits.archive_timeout_sec ? ` · 归档超时 ${storage.limits.archive_timeout_sec}s` : ""}</p>}
+        {storage.limits && <p>最多 {storage.limits.max_entries?.toLocaleString("zh-CN")} 条 · 并发取回 {storage.limits.fetch_concurrency}</p>}
         <p>Webhook 通知目的地　{storage.webhook_ids?.join("、") || "无"}</p>
       </>}
     </section>
@@ -432,7 +491,9 @@ export function BackupsPage(props: BackupProps) {
       readOnly={props.readOnly}
       onSwitched={res => { notify({ title: "已切换到新版备份模型", detail: res.notice + (res.preserved_archive_paths?.length ? "\n磁盘保留的旧归档路径：" + res.preserved_archive_paths.join("、") : ""), tone: "green", persistent: true }); systemStatus.reload(); }}
     />}
-    {view === "storage" ? <StorageSettings {...resource} />
+    {view === "storage" && id === "cache" ? <ServerCache {...resource} />
+      : view === "storage" && id === "settings" ? <SystemSettingsPage {...resource} backupOnly />
+      : view === "storage" ? <StorageSettings {...resource} />
       : view === "batches" ? id ? <BatchDetail key={id} {...resource} /> : <Batches {...resource} />
       : view === "records" ? id ? <RecordDetail key={id} {...resource} downloadReadOnly={!!props.readOnly} /> : <Records {...resource} />
       : id ? <PlanDetail key={id} {...resource} /> : <Plans {...resource} />}
