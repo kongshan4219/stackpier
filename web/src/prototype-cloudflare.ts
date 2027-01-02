@@ -168,6 +168,11 @@ export function createCloudflare({ scene, getReferences, hasActiveRun }: CreateC
     return item ? toView(item) : undefined;
   }
 
+  function canRead(id: string): boolean {
+    const item = credentials.get(id);
+    return Boolean(item && item.enabled && item.behavior !== "invalid");
+  }
+
   function canWriteChallenge(id: string): boolean {
     const item = credentials.get(id);
     if (!item || !item.enabled) return false;
@@ -323,6 +328,7 @@ export function createCloudflare({ scene, getReferences, hasActiveRun }: CreateC
     get,
     zonesFor,
     findZoneById,
+    canRead,
     canWriteChallenge,
     confirmWritable,
     getReceipt,

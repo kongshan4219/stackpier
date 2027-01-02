@@ -561,7 +561,7 @@ it("覆盖 empty、error、readonly、failed、review 场景与未模拟写拒�
 
   // Unsimulated writes rejected with 501 NOT_SIMULATED.
   for (const [path, method] of [
-    ["/cloudflare/credentials/cf-primary/zones/zone-example-org/records", "POST"],
+    ["/cloudflare/credentials/cf-primary/zones/zone-example-org/unknown", "POST"],
     ["/certificates/cert-edge-gateway/unknown", "POST"],
     ["/certificate-runs", "DELETE"],
   ] as const) {

@@ -6,6 +6,7 @@ import type { WorkloadBackupCfg } from "./backup-workload";
 import { demoApi } from "./demo";
 import { createCertificates, type PrototypeCertificates } from "./prototype-certificates";
 import { createCloudflare } from "./prototype-cloudflare";
+import { createDns } from "./prototype-dns";
 import { createOperations } from "./prototype-operations";
 import { createProjects } from "./prototype-projects";
 import { createServers } from "./prototype-servers";
@@ -130,7 +131,8 @@ export function createBackupApi(scene: string): Api {
       hasActiveRun: (credentialId) => certSim?.hasActiveRunForCredential(credentialId) ?? false,
     });
     certSim = createCertificates({ servers: app.servers, tasks: app.tasks, scene, cloudflare });
-    return { cloudflare, certSim };
+    const dnsSim = createDns({ scene, cloudflare });
+    return { cloudflare, certSim, dnsSim };
   });
   const serverRuntime = Promise.all([runtime, certRuntime]).then(([app, { certSim }]) =>
     createServers({
@@ -235,7 +237,7 @@ export function createBackupApi(scene: string): Api {
       throw new ApiError(503, "UNAVAILABLE", "模拟读取失败，请切换原型场景。");
     const app = await runtime;
     const projectSim = await projectRuntime;
-    const { cloudflare, certSim } = await certRuntime;
+    const { cloudflare, certSim, dnsSim } = await certRuntime;
     const serverSim = await serverRuntime;
     options.signal?.throwIfAborted();
     projectSim.advance();
@@ -249,7 +251,18 @@ export function createBackupApi(scene: string): Api {
     if (pathname === "/system/update" || pathname.startsWith("/system/update/")) {
       return systemUpdate.handle(pathname, method, body, searchParams);
     }
-    if (group === "cloudflare") return cloudflare.handle(pathname, method, body, searchParams, options);
+    if (group === "cloudflare") {
+      if (dnsSim.matches(pathname)) {
+        return dnsSim.handle(
+          pathname,
+          method,
+          body,
+          searchParams,
+          typeof options.body === "string" ? options.body : undefined,
+        );
+      }
+      return cloudflare.handle(pathname, method, body, searchParams, options);
+    }
     if (["certificates", "certificate-accounts", "certificate-runs", "certificate-settings",
       "certificate-requests", "certificate-sync-requests"].includes(group))
       return certSim.handle(pathname, method, body, searchParams, options);
