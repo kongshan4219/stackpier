@@ -31,7 +31,7 @@ it("复用服务器、工作负载和任务数据，启停、部署和探测后�
   expect(stats.getByRole("link", { name: /服务器/ }).textContent).toContain("3 在线 · 1 离线 · 1 待探测");
   expect(stats.getByRole("link", { name: /工作负载/ }).textContent).toContain("6");
   expect(stats.getByRole("link", { name: /工作负载/ }).textContent).toContain("5 运行或启用 · 1 待部署");
-  expect(stats.getByRole("link", { name: /项目模板/ }).textContent).toContain("6");
+  expect(stats.getByRole("link", { name: /项目模板/ }).textContent).toContain("8");
   expect(stats.getByRole("link", { name: /进行中任务/ }).textContent).toContain("1 运行中 · 0 排队中");
 
   const attention = within(screen.getByRole("region", { name: "待处理" }));
@@ -259,7 +259,7 @@ it("partial 场景模拟局部读取失败且不显示虚假零值，重试与�
   const stats = within(screen.getByRole("region", { name: "资源统计" }));
   expect(stats.getByRole("link", { name: /服务器/ }).textContent).toContain("5");
   expect(stats.getByRole("link", { name: /工作负载/ }).textContent).toContain("6");
-  expect(stats.getByRole("link", { name: /项目模板/ }).textContent).toContain("6");
+  expect(stats.getByRole("link", { name: /项目模板/ }).textContent).toContain("8");
   const tasksCard = stats.getByRole("link", { name: /进行中任务/ }).textContent ?? "";
   expect(tasksCard).toContain("—");
   expect(tasksCard).not.toContain("0 运行中");
