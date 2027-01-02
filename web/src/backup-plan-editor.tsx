@@ -220,7 +220,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
   }
   const content = <section className="backup-stack plan-editor" onKeyDown={e=>{if(e.key==="Escape" && !busy && !assignment) closeEditor();}}>
     <div className="resources-toolbar">
-      <div><button type="button" className="button ghost" disabled={busy} onClick={closeEditor}>← 返回计划</button>
+      <div className="backup-title"><button type="button" className="resources-link backup-back" disabled={busy} onClick={closeEditor}>← 返回计划</button>
         <h2>{edit ? "编辑计划" : copy ? "复制计划" : "新建备份计划"}</h2>
         <p className="muted">按备份流程配置，保存不会立即执行。</p></div>
       <div className="resources-actions">
@@ -238,8 +238,9 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
           section?.scrollIntoView({ block:"start" });
         }}>{index + 1}　{label}</button>)}
     </nav>
-    <form className="panel resources-panel" id={form} onSubmit={submit}>
+    <form className="backup-stack" id={form} onSubmit={submit}>
       <fieldset className="backup-stack" disabled={busy}>
+        <section className="panel backup-stack backup-pad">
         <h3 tabIndex={-1} id={form + 0}>基本设置</h3>
         <ErrorNotice error={workloads.error?.cause ?? stores.error?.cause} />
         <div className="plan-schedule">
@@ -255,21 +256,29 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
         </div>
         <label className="instance-check"><input type="checkbox" checked={schedule.catch_up}
           onChange={e => set({ schedule: { ...schedule, catch_up: e.target.checked } })} />恢复后补跑最近一次错过的计划</label></details>
-        <h3 className="backup-section" tabIndex={-1} id={form + 1}>工作负载与顺序</h3>
+        </section>
+        <section className="panel backup-stack backup-pad">
+        <div className="resources-toolbar">
+          <h3 tabIndex={-1} id={form + 1}>工作负载与顺序</h3>
+          <button className="button" type="button" onClick={() => set({ groups: [...groups, newGroup()] })}><Icon name="plus" size={15} />添加分组</button>
+        </div>
         <p className="muted">按组依次执行。并行组里的同机成员仍串行执行，前置条件只能选更早的组。</p>
         {groups.map((g, i) => {
           const updateGroup = (change: Partial<Group>) => set({ groups: replace(groups, i, { ...g, ...change }) });
           const prior = names(groups.slice(0, i).flatMap(g => g.members));
           return <div className="backup-stack backup-section" key={i}>
             <div className="resources-toolbar"><strong>第 {i + 1} 组</strong>
+            <div className="resources-actions"><button className="button" type="button" onClick={() => updateGroup({ members: [...g.members, newMember()] })}>添加成员</button>
+            <button className="button primary" type="button" onClick={()=>{setBulkGroup(i);setBulkIDs([]);setBulkSearch("")}}>批量添加</button></div>
+            </div>
+            <details className="plan-group-options"><summary>执行方式与分组顺序 · {g.mode === "serial" ? "串行" : "并行"}</summary>
               <div className="resources-actions">
                 <Position index={i} length={groups.length} move={delta => set({ groups: swap(groups, i, delta) })} />
                 <button className="button danger" type="button" disabled={groups.length === 1} onClick={() => set({ groups: groups.filter(x => x !== g) })}>移除组</button>
               </div>
-            </div>
             <label className="field">执行方式<select value={g.mode} onChange={e => updateGroup({ mode: e.target.value })}>
               <option value="serial">串行</option><option value="parallel">并行</option>
-            </select></label>
+            </select></label></details>
             <div className="plan-row muted" aria-hidden="true"><span>顺序</span><span>工作负载</span><span>服务器</span><span>有效格式</span><span>失败后</span><span>操作</span></div>
             {g.members.map((m, j) => {
               const instance = instances.find(w => w.id === m.workload_id);
@@ -296,8 +305,6 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
               </div></details>;
               return m.workload_id ? <BackupMemberOptions key={m.member_id} api={api} id={m.workload_id}>{row}</BackupMemberOptions> : row("—", null);
             })}
-            <div className="resources-actions"><button className="button" type="button" onClick={() => updateGroup({ members: [...g.members, newMember()] })}>添加成员</button>
-            <button className="button primary" type="button" onClick={()=>{setBulkGroup(i);setBulkIDs([]);setBulkSearch("")}}>批量添加</button></div>
             {bulkGroup === i && <section className="project-progress backup-stack" aria-label="批量选择工作负载">
               <div className="resources-toolbar"><strong>选择工作负载</strong><button className="button ghost" type="button" onClick={()=>setBulkGroup(null)}>取消</button></div>
               <input type="search" aria-label="搜索可选工作负载" value={bulkSearch} onChange={e=>setBulkSearch(e.target.value)} placeholder="搜索工作负载或服务器"/>
@@ -306,11 +313,14 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
             </section>}
           </div>;
         })}
-        <button className="button" type="button" onClick={() => set({ groups: [...groups, newGroup()] })}><Icon name="plus" size={15} />添加分组</button>
-        <h3 className="backup-section" tabIndex={-1} id={form + 2}>保存与保留</h3>
+        </section>
+        <section className="panel backup-stack backup-pad">
+        <h3 tabIndex={-1} id={form + 2}>保存与保留</h3>
         <PolicyEditor value={draft.retention} set={retention => set({ retention })} />
         <p className="muted">{storage?.storage_mode==="dual" ? "双盘：先归档到独立盘，再复制到主盘；独立盘保留最新有效恢复点。" : "按系统存储配置保存；主盘按日历或指定规则保留历史恢复点。"}</p>
-        <h3 className="backup-section" tabIndex={-1} id={form + 3}>通知与高级选项</h3>
+        </section>
+        <section className="panel backup-stack backup-pad">
+        <h3 tabIndex={-1} id={form + 3}>通知与高级选项</h3>
         <details><summary>旧版归档规则与通知等高级选项</summary>
         <label className="field">归档方式<select value={archive} onChange={e => set({ rules: e.target.value === "default" ? undefined : e.target.value === "original" ? [] : [createRule()] })}>
           <option value="default">按工作负载格式与系统存储设置</option><option value="original">不追加旧版归档规则</option><option value="custom">自定义旧版归档规则</option>
@@ -336,6 +346,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
         <Choices title="Webhook 通知" items={Object.fromEntries((storage?.webhook_ids ?? []).map(id => [id, id]))}
           ids={draft.webhook_ids} set={webhook_ids => set({ webhook_ids })} />
         {!storage?.webhook_ids?.length && <p className="muted">尚未配置通知目的地。</p>}</details>
+        </section>
         <p className="project-warning">{plainRisk}保存计划后，系统更新将阻止回滚到不支持业务备份的版本。</p>
         <ErrorNotice error={error} />
       </fieldset>

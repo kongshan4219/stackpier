@@ -277,7 +277,9 @@ it("工作负载备份设置面板可切换压缩开关、持久缓存与覆写�
   });
 
   render(<WorkloadBackupConfigPanel api={api} id="w-1" />);
-  const compSelect = await screen.findByLabelText("归档压缩");
+  fireEvent.click(await screen.findByText(/高级配置 · 归档压缩/));
+  fireEvent.change(screen.getByRole("combobox", { name: "容量上限" }), { target: { value: "custom" } });
+  const compSelect = screen.getByLabelText("归档压缩");
   fireEvent.change(compSelect, { target: { value: "none" } });
   fireEvent.click(screen.getByLabelText(/启用持久增量缓存/));
   fireEvent.change(screen.getByLabelText(/大小上限覆写/), { target: { value: "10737418240" } });
@@ -292,4 +294,19 @@ it("工作负载备份设置面板可切换压缩开关、持久缓存与覆写�
     export_timeout_sec: 0,
     archive_timeout_sec: 0,
   });
+});
+
+it("恢复默认超时保留自定义容量、压缩和缓存", async () => {
+  const cfg = { revision: 2, compression: "none", cache_enabled: true, max_bytes: 1024, export_timeout_sec: 60, archive_timeout_sec: 120 };
+  let saved: unknown;
+  const api = mockApi((_path, options) => {
+    if (options.method === "PUT") saved = JSON.parse(String(options.body));
+    return cfg;
+  });
+  render(<WorkloadBackupConfigPanel api={api} id="w-1" />);
+  await screen.findByLabelText(/导出超时覆写/);
+  fireEvent.change(screen.getByRole("combobox", { name: "执行超时" }), { target: { value: "inherit" } });
+  expect(screen.queryByLabelText(/归档.复制超时覆写/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "保存备份设置" }));
+  await waitFor(() => expect(saved).toEqual({ ...cfg, export_timeout_sec: 0, archive_timeout_sec: 0 }));
 });

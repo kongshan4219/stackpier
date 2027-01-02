@@ -88,12 +88,12 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 .backup-member-row details > summary { cursor:pointer; color:var(--muted); font-size:13px; }
 
 .backup-disk-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:14px; }
-.backup-disk-grid .backup-store { border:1px solid var(--border); border-radius:var(--control-radius); padding:16px; }
+.backup-disk-grid .backup-store { padding:15px 19px; }
 .backup-restore-flow { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:8px; }
 .backup-restore-flow > div { display:flex; gap:8px; align-items:center; padding:9px; border:1px solid var(--border); border-radius:var(--control-radius); font-size:13px; }
 .backup-restore-flow strong { border-radius:50%; background:var(--accent-soft); color:var(--accent-text); padding:3px 8px; }
 
-.plan-layout { display:grid; grid-template-columns:200px minmax(0,1fr); gap:var(--gutter); align-items:start; }
+.plan-layout { display:grid; grid-template-columns:210px minmax(0,1fr); gap:18px; align-items:start; }
 .plan-layout nav { position:sticky; top:16px; display:grid; gap:6px; }
 .plan-layout nav button { justify-content:flex-start; }
 .plan-layout h3 { scroll-margin-top:80px; }
@@ -116,7 +116,7 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 
 .backup-page .settings-page { width:100%; max-width:none; }
 .backup-page .settings-fields > .settings-field-row { grid-template-columns:minmax(0,1fr); }
-.backup-page .settings-fields .settings-field-row > input { width:100%; max-width:none; }
+.backup-page .settings-fields .settings-field-row > input { grid-column:1; grid-row:auto; width:100%; max-width:none; }
 .backup-page .member-filter { width:auto; min-width:125px; }
 .batch-members .data-table :is(th,td) { padding-block:7px; }
 .batch-members .data-table .button { margin-inline-start:5px; }
@@ -148,4 +148,91 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
   .backup-theme span { display:none; }
   .top-actions .backup-theme { padding-inline:7px; }
   .plan-layout .backup-member-editor, .plan-layout div.plan-row { padding-inline:0; }
+}
+
+/* Page-sized reviews retain the native dialog's focus and Escape handling. */
+html:has(.backup-review[open]) { overflow:hidden; }
+.backup-review {
+  position:fixed; inset:0 auto 0 0; margin:0; height:auto; width:100%; max-width:none; max-height:none;
+  box-sizing:border-box; border:0; padding:20px 0 40px; overflow:auto; overscroll-behavior:contain;
+  color:var(--ink); background:var(--canvas); font-size:14px; text-align:left; overflow-wrap:anywhere;
+}
+.backup-review::backdrop { background:transparent; backdrop-filter:none; }
+.backup-review .panel { margin-top:16px; padding:16px 19px; }
+.backup-review .dialog-actions { margin-top:18px; }
+.backup-review > p, .backup-title p, .backup-storage p, .workload-backups p { margin:3px 0 0; font-size:13px; }
+.backup-back { display:inline-flex; align-items:center; gap:5px; margin-bottom:10px; background:none; border:0; padding:0; cursor:pointer; }
+.backup-review h2, .backup-title h2, .backup-page > .resources-toolbar h2, .backup-storage > header h2,
+.workload-backups > .resources-toolbar h2 { margin:0; font-size:21px; line-height:1.3; }
+.backup-page h3, .backup-page .panel h2, .workload-backups strong { margin:0; font-size:16px; }
+.backup-page .backup-store h2 { font-size:22px; margin-top:3px; }
+.backup-path { display:grid; padding:10px 14px; gap:4px; border-radius:6px; background:var(--soft); }
+.backup-store > div:first-child { border-bottom:1px solid var(--border); padding-bottom:12px; }
+.backup-store small, .plan-group-options summary { color:var(--muted); }
+.backup-pad, .backup-more, .backup-overview > .resources-toolbar, .backup-table-panel > .resources-toolbar { padding:14px 19px; }
+.backup-overview > .backup-stats { border-top:1px solid var(--border); padding:15px 19px; }
+.backup-more > summary, .plan-group-options summary, .backup-grid summary { cursor:pointer; }
+.backup-more[open] > summary, .plan-group-options[open] summary { margin-bottom:14px; }
+.backup-page .backup-grid > section { padding:15px 19px; align-content:start; gap:8px; }
+.backup-page .backup-grid > .resources-panel > header.resources-toolbar { padding-top:0; }
+.backup-table-panel { min-width:0; overflow:hidden; }
+.backup-table-panel > .resources-table { border:0; border-radius:0; margin:0; }
+.backup-table-panel > .resources-toolbar { border-bottom:1px solid var(--border); }
+.backup-table-panel > p { padding:12px 19px; }
+.backup-pill { color:var(--accent-text); padding:3px 8px; background:var(--accent-soft); border-radius:5px; font-size:12px; font-weight:600; }
+.backup-page .data-table :is(th,td) { padding:10px 14px; vertical-align:middle; }
+.backup-page .batch-members .data-table :is(th,td) { padding-block:6px; }
+.backup-page .backup-member-active td { background:var(--blue-soft); }
+.backup-page .backup-member-active .badge, .backup-page .badge[data-value=running] { color:var(--blue); background:var(--blue-soft); }
+.plan-layout div.plan-row { padding-block:9px; background:var(--soft); }
+.plan-layout .plan-row { font-weight:400; }
+.plan-layout summary.plan-row span:last-child { font-weight:600; }
+.plan-layout .backup-section { padding-block:9px 0; }
+.plan-layout .plan-group-options { font-size:13px; }
+.backup-page .backup-stages li { border-top-width:3px; padding:6px 0 0; font-size:12px; }
+.backup-page .backup-stages li[aria-current] { background:none; border-color:var(--blue); color:var(--blue); font-weight:700; }
+.backup-phase-progress progress { display:block; border:none; border-radius:9px; overflow:hidden; }
+.backup-phase-progress progress::-webkit-progress-bar { background:var(--soft); }
+.backup-phase-progress progress::-webkit-progress-value { background:var(--accent); border-radius:9px; }
+.workload-detail:has(.workload-settings, .backup-review[open]) > :is(.workload-heading,.workload-back) { display:none; }
+.workload-settings .backup-scope dd, .backup-review .backup-scope dd { text-align:right; }
+.workload-backups .backup-stats dd { margin-top:5px; }
+.workload-backups .backup-stats { gap:18px; }
+@media(max-width:680px) {
+  .backup-pad, .backup-more, .backup-overview > .resources-toolbar, .backup-table-panel > .resources-toolbar,
+  .backup-review .panel, .backup-disk-grid .backup-store { padding:12px; }
+  .backup-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .backup-page .member-filter { max-width:100%; }
+  .workload-settings .backup-scope dd, .backup-review .backup-scope dd { text-align:left; }
+  .plan-layout .plan-row { grid-template-columns:20px minmax(0,1fr) 44px 36px 28px 40px; }
+}
+
+.backup-page .settings-fields .settings-field-row > :is(.settings-key-row, .settings-readonly-box) { grid-column:1; grid-row:auto; justify-content:flex-start; }
+.backup-page .settings-fields > .settings-field-row { padding-block:12px; }
+.backup-page .settings-summary { align-items:end; }
+.script-files.backup-scope > div { grid-template-columns:minmax(0,1fr) minmax(0,1fr); padding:12px 19px; border-top:1px solid var(--border); border-bottom:0; }
+.script-files dt { display:flex; align-items:center; gap:8px; color:var(--ink); }
+.script-files dt code { overflow-wrap:anywhere; }
+
+.batch-members > summary { display:none; }
+.batch-members.failed-batch > summary { display:list-item; padding:14px 19px; cursor:pointer; }
+.backup-phase-label { font-size:12px; color:var(--blue); background:var(--blue-soft); border-radius:5px; padding:3px 8px; }
+.backup-phase-progress .backup-bytes, .backup-phase-progress .backup-speed { margin-inline-start:auto; color:var(--ink); font-weight:600; }
+.backup-phase-progress .backup-speed { order:1; }
+.backup-page .backup-batch-summary > div { padding-block:0; }
+.backup-page .data-table td > small:empty { display:none; }
+.backup-page > .resources-toolbar, .plan-editor > .resources-toolbar { align-items:flex-end; }
+.backup-page > .resources-toolbar .resources-actions h2 { font-size:21px; }
+.backup-page .backup-filter { gap:10px; }
+.backup-page .plan-layout nav { top:72px; }
+.backup-page .plan-row { min-width:0; }
+.backup-page .settings-fields .settings-field-row > .settings-field-label { grid-area:auto / 1; }
+@media(max-width:760px) {
+  .topbar:has(.backup-theme) { flex-wrap:wrap; padding-block:8px; gap:6px; }
+  .topbar:has(.backup-theme) .breadcrumbs { gap:6px; flex-wrap:wrap; }
+  .topbar:has(.backup-theme) :is(.crumb-group,.breadcrumbs a,.jump-button span,.backup-theme span) { display:inline; }
+  .topbar:has(.backup-theme) :is(.breadcrumbs h1,.crumb-group,.breadcrumbs a) { font-size:13px; font-weight:500; color:var(--muted); }
+  .topbar:has(.backup-theme) :is(.crumb-group,.breadcrumbs a)::after { margin-left:6px; }
+  .topbar:has(.backup-theme) .top-actions { gap:6px; }
+  .backup-page .backup-tabs { gap:8px 14px; }
 }

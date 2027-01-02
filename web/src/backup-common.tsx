@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, type RefObject, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
 import { Dialog } from "./projects";
 import { useResource } from "./resources";
-import { Badge, ErrorNotice, formatDate, formatSize, Icon } from "./ui";
+import { Badge, ErrorNotice, formatDate, formatSize, Icon, useModal } from "./ui";
 import "./backups.css";
 
 export type BackupProps = { api: Api; refresh: number; readOnly?: boolean; selectedId?: string; operationId?: string };
@@ -180,9 +180,52 @@ export function PreviewSummary({ preview }: { preview: Preview }) {
   </>;
 }
 
-export function BackupAction({ api, path, label, confirm, busyLabel, switchChecked, previewPath, previewBody, body, method, repeat, disabled, danger, primary,
+type ReviewPage = { title: string; back: string; description?: string };
+
+// Keep native modal focus isolation while aligning the review with the page's tab bar.
+function PageReview({page, busy, trigger, close, children}: {
+  page: ReviewPage; busy: boolean; trigger: RefObject<HTMLButtonElement | null>;
+  close: () => void; children: ReactNode;
+}) {
+  const ref = useModal(trigger);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    const tabs = trigger.current?.closest(".backup-page, .workload-detail")?.querySelector(".backup-tabs, .workload-tabs");
+    if (!tabs) return;
+    const previousScroll = window.scrollY;
+    if (previousScroll) window.scrollTo(0, 0);
+    const update = () => {
+      const { left, bottom, width } = tabs.getBoundingClientRect();
+      dialog.style.left = left + "px";
+      dialog.style.width = width + "px";
+      dialog.style.top = Math.max(0, Math.min(bottom, innerHeight * 0.32)) + "px";
+    };
+    update();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : undefined;
+    observer?.observe(tabs);
+    window.addEventListener("resize", update);
+    return () => {
+      observer?.disconnect();
+      if (previousScroll) window.scrollTo(0, previousScroll);
+      window.removeEventListener("resize", update);
+    };
+  }, [ref, trigger]);
+  return <dialog className="backup-review" ref={ref} aria-label={page.title} onCancel={event=>{
+    event.preventDefault();
+    if (!busy) close();
+  }}>
+    <button type="button" className="resources-link backup-back" disabled={busy} onClick={close}>
+      <Icon name="arrow-left" size={15}/>{page.back}
+    </button>
+    <h2>{page.title}</h2>
+    {page.description && <p className="muted">{page.description}</p>}
+    <section className="panel">{children}</section>
+  </dialog>;
+}
+
+export function BackupAction({ api, path, label, page, confirm, busyLabel, switchChecked, previewPath, previewBody, body, method, repeat, disabled, danger, primary,
   children, done, submit }: {
-  api: Api; path: string; label: string; confirm: string; busyLabel?: string; switchChecked?: boolean; previewPath?: string; previewBody?: object;
+  api: Api; path: string; label: string; page?: ReviewPage; confirm: string; busyLabel?: string; switchChecked?: boolean; previewPath?: string; previewBody?: object;
   body?: object; method?: string; repeat?: string; disabled?: boolean; danger?: boolean; primary?: boolean;
   children?: ReactNode; done?: (receipt: Receipt) => void; submit?: (token: string, review?: Preview) => Promise<Receipt>;
 }) {
@@ -214,11 +257,7 @@ export function BackupAction({ api, path, label, confirm, busyLabel, switchCheck
       if (!(e instanceof DOMException && e.name === "AbortError")) fail(e);
     } finally { wait(false); }
   }
-  return <>
-    <button ref={trigger} type="button" className={switchChecked !== undefined ? "backup-plan-switch" : "button" + (danger ? " danger" : primary ? " primary" : "")}
-      role={switchChecked !== undefined ? "switch" : undefined} aria-checked={switchChecked} aria-label={switchChecked !== undefined ? label : undefined}
-      disabled={disabled || busy} onClick={preview}>{switchChecked !== undefined ? <span aria-hidden="true" /> : label}</button>
-    {open && <Dialog sheet={!!previewPath} title={label} trigger={trigger} busy={busy} close={() => show(false)}>
+  const content = open && <>
       <div className="dialog-body backup-stack">
         {children}
         {busy && !review && previewPath && <p role="status">正在核对范围…</p>}
@@ -234,7 +273,14 @@ export function BackupAction({ api, path, label, confirm, busyLabel, switchCheck
           {busy ? (busyLabel || "正在处理…") : confirm}
         </button>
       </footer>
-    </Dialog>}
+  </>;
+  return <>
+    <button ref={trigger} type="button" className={switchChecked !== undefined ? "backup-plan-switch" : "button" + (danger ? " danger" : primary ? " primary" : "")}
+      role={switchChecked !== undefined ? "switch" : undefined} aria-checked={switchChecked} aria-label={switchChecked !== undefined ? label : undefined}
+      disabled={disabled || busy} onClick={preview}>{switchChecked !== undefined ? <span aria-hidden="true" /> : label}</button>
+    {open && (page
+      ? <PageReview page={page} trigger={trigger} busy={busy} close={()=>show(false)}>{content}</PageReview>
+      : <Dialog sheet={!!previewPath} title={label} trigger={trigger} busy={busy} close={()=>show(false)}>{content}</Dialog>)}
   </>;
 }
 

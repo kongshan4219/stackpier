@@ -122,10 +122,13 @@ it("批次仅重试选中的失败项，不重跑已有备份", async () => {
     };
   });
   render(<BackupsPage api={api} refresh={0} selectedId="batches:batch" />);
+  fireEvent.click(await screen.findByText(/成员与尝试 · 查看已成功记录/));
   await screen.findByText("远端已封存");
   expect(screen.getAllByRole("checkbox")).toHaveLength(1);
   fireEvent.click(screen.getByRole("checkbox", { name: /失败项/ }));
   await click("重试所选成员");
+  expect(await screen.findByRole("heading", {name:"重试所选成员"})).toBeTruthy();
+  expect(screen.getByRole("button", {name:"返回批次详情"})).toBeTruthy();
   await click("确认重试");
   await waitFor(() => expect(location.hash).toBe("#/backups/batches:next"));
   expect(writes).toEqual([{ scope: "items", item_ids: ["two"], confirm_token: "ticket" }]);
@@ -822,4 +825,24 @@ it("备份计划未保存关闭和离开均须确认，复原后无拦截", asyn
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(close).toHaveBeenCalledTimes(1);
   } finally { confirm.mockRestore(); }
+});
+it("实例整页备份预览保留阻断原因和返回路径，禁止提交被阻断的范围", async () => {
+  const writes: string[] = [];
+  const api = mockApi((path, options) => {
+    if (path.endsWith("/backup-options")) return { supported:true, deployed_version:5 };
+    if (path.startsWith("/workload-backups?") || path === "/servers") return [];
+    if (path.endsWith("/backup-preview")) return {...preview, blockers:[{message:"存储空间不足"}]};
+    if (options.method) writes.push(path);
+    return {id:"w",name:"主库",type:"binary",remote_touched:true,deployed_version:5,spec_json:{}};
+  });
+  render(<WorkloadsPage api={api} refresh={0} selectedId="w"/>);
+  fireEvent.click(await screen.findByRole("tab",{name:"备份"}));
+  const start = await screen.findByRole<HTMLButtonElement>("button",{name:"立即备份"});
+  await waitFor(()=>expect(start.disabled).toBe(false));
+  fireEvent.click(start);
+  await screen.findByText("存储空间不足");
+  expect(screen.getByRole<HTMLButtonElement>("button",{name:"确认备份"}).disabled).toBe(true);
+  await click("返回工作负载备份");
+  expect(screen.queryByText("存储空间不足")).toBeNull();
+  expect(writes).toEqual([]);
 });

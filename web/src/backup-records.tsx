@@ -73,7 +73,6 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
       <div><h2>备份记录</h2><p className="muted">按恢复点或工作负载查看已保存数据，业务恢复和文件校验分别记录。</p></div>
       <button className="button primary" disabled={readOnly} onClick={() => show(true)}><Icon name="upload" size={15} />导入备份</button>
     </div>
-    <input type="search" value={search} onChange={e=>setSearch(e.target.value)} aria-label="搜索本页备份" placeholder="搜索本页工作负载、模板或恢复点" />
     <form className="resources-actions backup-filter" onSubmit={e => {
       e.preventDefault();
       const data = new FormData(e.currentTarget);
@@ -84,6 +83,7 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
       for (const key of ["protected", "status"]) if (data.get(key)) search.set(key, String(data.get(key)));
       select(0); filter(search.size ? "&" + search : "");
     }} onReset={() => { select(0); filter(""); setSearch(""); }}>
+      <input type="search" value={search} onChange={e=>setSearch(e.target.value)} aria-label="搜索本页备份" placeholder="工作负载 / 模板 / 恢复点" />
       <select name="workload_id" aria-label="筛选工作负载"><option value="">所有工作负载</option>{Array.isArray(workloads.result?.data) && workloads.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
       <select name="status" aria-label="备份状态"><option value="">全部状态</option><option value="available">可用</option>
         <option value="quarantined">已隔离</option><option value="deleting">删除中</option><option value="deleted">已删除</option></select>
@@ -102,8 +102,8 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
     {list.pending && !records && <p role="status">正在读取备份…</p>}
     {!list.error && !list.pending && !records?.length && <Empty title={params || term ? "没有匹配的备份" : "暂无业务备份"}
       description={params || term ? "清除筛选条件后重试。" : "导入已有文件，或在工作负载详情中立即备份。"} />}
-    {!!records?.length && recoveryGroups(records).map(([key, group]) => <section className="panel resources-panel backup-record-group" key={key}>
-      <header className="resources-toolbar"><div><h3>恢复点 · {group.title}</h3><small className="muted">本页 {group.records.length} 份备份</small></div>
+    {!!records?.length && recoveryGroups(records).map(([key, group]) => <section className="panel backup-record-group backup-table-panel" key={key}>
+      <header className="resources-toolbar"><div className="resources-actions"><h3>恢复点 · {group.title}</h3>{group.records[0].storage_mode && <span className="backup-pill">{describe(group.records[0].storage_mode)}</span>}<small className="muted">本页 {group.records.length} 份备份</small></div>
         {group.records[0].batch_id && <a href={backupRoute("batches", group.records[0].batch_id)}>查看执行批次</a>}</header>
       <ResourceTable label={"恢复点 "+group.title} columns={["工作负载", "文件状态", "实际归档大小", "归档格式", "独立盘", "主盘", "操作"]}>
         {group.records.map(r => <tr key={r.id}>

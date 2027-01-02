@@ -1185,6 +1185,10 @@ export function SystemSettingsPage({ api, refresh, readOnly, backupOnly }: Props
     </div>}
 
     {/* 浮动保存操作栏 */}
+    {backupOnly && !dirty && <div className="dialog-actions">
+      <a className="button" href="#/backups/storage">返回</a>
+      {server.can_write && !readOnly && <button type="button" className="button primary" disabled>保存设置</button>}
+    </div>}
     {dirty && server.can_write && !readOnly && !isRestarting && <div className="settings-sticky-bar" role="region" aria-label="保存系统设置">
       <p role="status">已修改 {changedKeys.length} 项</p>
       <div className="settings-summary-actions">

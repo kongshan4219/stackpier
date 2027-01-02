@@ -119,8 +119,9 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
   if (editor && plan) return <PlanEditor api={api} plan={plan} copy={editor === "copy"} close={() => edit("")}
         saved={id => { edit(""); if (id === plan.id) query.reload(); else location.hash = backupRoute("plans", id); }} />;
   return <>
-    <div className="resources-toolbar"><h2>{plan?.name || "计划详情"}</h2>
-      <a className="button" href={backupRoute("plans")}><Icon name="arrow-left" size={15} />返回计划</a>
+    <div className="backup-title">
+      <a className="resources-link backup-back" href={backupRoute("plans")}><Icon name="arrow-left" size={15} />返回计划</a>
+      <h2>{plan?.name || "计划详情"}</h2><p className="muted">计划信息与最近执行</p>
     </div>
     <ErrorNotice error={query.error?.cause} />
     {query.pending && !plan && <p role="status">正在读取计划…</p>}
@@ -128,25 +129,26 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
     {plan && <>
       <section className="panel resources-panel">
         <header className="resources-toolbar"><div className="resources-actions">
-          <Badge value={plan.enabled ? "enabled" : "disabled"} /><span className="muted">在备份计划列表快速启停</span>
+          <div><small className="muted">自动执行周期</small>
+            <h3>{scheduleLabel(plan.schedule.cron)} · {plan.schedule.timezone}</h3>
+            <p className="muted">在备份计划列表快速启停，不影响当前批次。手动执行不改变计划状态。</p>
+          </div><Badge value={plan.enabled ? "enabled" : "disabled"} />
           {plan.last_batch_id && <a className="resources-link" href={backupRoute("batches", plan.last_batch_id)}>查看最近批次</a>}
         </div>
           <div className="resources-actions">
             <button className="button" disabled={disabled} onClick={() => edit("edit")}>编辑计划</button>
             <button className="button" disabled={disabled} onClick={() => edit("copy")}>复制计划</button>
-          <BackupAction api={api} label="立即执行" confirm="确认执行" primary disabled={disabled} path={path + "/run"}
+          <BackupAction api={api} label="立即执行" page={{title:"执行" + plan.name, back:"返回计划详情", description:"运行前检查 · " + all.length + " 个工作负载"}} confirm="确认执行" primary disabled={disabled} path={path + "/run"}
             previewPath={path + "/preview"} previewBody={{ action: "run" }} body={revision} done={r => { location.hash = backupRoute("batches", r.batch_id); }}>
+            <h3>将执行 {all.length} 个工作负载</h3>
+            <p>按计划顺序执行，当前运行中的同一工作负载不能重复启动。</p>
+            <div className="backup-grid">{plan.groups.map((group,i)=><div key={i} className="panel backup-pad">
+              <strong>第 {i+1} 组 · {describe(group.mode)}</strong>
+              <p>{group.members.map(m=>name(m.member_id)).join("、")}</p>
+            </div>)}</div>
             <p>只授权本次执行，不会改变定时计划。</p><p className="project-warning">{plainRisk}</p>
           </BackupAction>
           </div></header>
-        <dl className="backup-stats">
-          <div><dt>执行时间 · {plan.schedule.timezone}</dt><dd>{scheduleLabel(plan.schedule.cron)}</dd></div>
-          <div><dt>错过后补跑</dt><dd>{plan.schedule.catch_up ? "最近一次" : "关闭"}</dd></div>
-          <div><dt>自动重试</dt><dd>{plan.retry.max_retries} 次 · 间隔 {plan.retry.interval_sec} 秒</dd></div>
-          <div><dt>默认保留</dt><dd>{policyLabel(plan.retention)}</dd></div>
-        </dl>
-        <details><summary>触发时间与历史</summary><TriggerTimes plan={plan} /></details>
-        <p>通知目的地　{plan.webhook_ids?.join("、") || "无"}</p>
       </section>
       <div className="backup-grid">
         <section className="panel resources-panel">
@@ -181,6 +183,16 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
           <BatchSummary batch={b} /><span>{b.status === "running" ? "查看进度" : "查看详情"} →</span>
         </a>)}
       </section>
+      <details className="panel backup-more"><summary>调度、触发记录与通知</summary>
+        <dl className="backup-stats">
+          <div><dt>执行时间 · {plan.schedule.timezone}</dt><dd>{scheduleLabel(plan.schedule.cron)}</dd></div>
+          <div><dt>错过后补跑</dt><dd>{plan.schedule.catch_up ? "最近一次" : "关闭"}</dd></div>
+          <div><dt>自动重试</dt><dd>{plan.retry.max_retries} 次 · 间隔 {plan.retry.interval_sec} 秒</dd></div>
+          <div><dt>默认保留</dt><dd>{policyLabel(plan.retention)}</dd></div>
+        </dl>
+        <TriggerTimes plan={plan} />
+        <p>通知目的地　{plan.webhook_ids?.join("、") || "无"}</p>
+      </details>
       <div className="resources-toolbar"><p className="muted">删除计划不会自动删除历史备份。</p>
         <div className="resources-actions">
           {plan.enabled && <BackupAction api={api} label="重新确认计划范围" confirm="确认计划" disabled={disabled}
@@ -191,10 +203,12 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
             path={path + "/cleanup"} body={revision} done={r => track(r.operation_id ?? "")}>
             <p>按采集时间逐条核实。共享归档、手动保护或任务正在引用的文件可能无法释放。</p>
           </BackupAction>
-          <BackupAction api={api} label="删除计划" confirm="确认删除" danger disabled={disabled} path={path + "/delete"}
+          <BackupAction api={api} label="删除计划" page={{title:"删除" + plan.name, back:"返回计划详情", description:"危险操作预览"}} confirm="确认删除" danger disabled={disabled} path={path + "/delete"}
             previewPath={path + "/preview"} previewBody={{ action: "delete" }} body={{ ...revision, confirm_name: plan.name }} repeat={plan.name}
             done={() => { location.hash = backupRoute("plans"); }}>
+            <h3>删除前核对</h3>
             <p>历史批次与已保存备份仍会保留，此计划不再自动轮转。</p>
+            <p className="project-warning">将删除计划及将来的定时触发。请核对计划名称后再确认。</p>
           </BackupAction>
         </div>
       </div>
