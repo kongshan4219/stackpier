@@ -36,7 +36,7 @@ type ObjectDetail = {
   backup_ids: string[]; layout?: string; compression?: string; archive_id?: string; members: ObjectMember[];
 };
 type Notification = Result & { event_id: string; destination_id: string; tries: number };
-type Batch = {
+export type Batch = {
   id: string; plan_id?: string; plan_revision: number; trigger: string; status: string; snapshot?: { name: string }; counts?: Record<string, number>;
   created_at: string; started_at?: string; finished_at?: string; scheduled_at?: string; missed_from?: string; origin_id?: string; cancel_requested: boolean;
   recovery_point?: string; storage_mode?: string; stage_metrics?: Record<string, number>;

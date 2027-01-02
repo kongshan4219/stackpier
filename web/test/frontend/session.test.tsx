@@ -27,11 +27,27 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   const root = vi.mocked(createRoot).mock.results.at(-1)?.value;
   act(() => root?.unmount());
   localStorage.clear();
   sessionStorage.clear();
   document.body.replaceChildren();
+});
+
+it("原型入口直接加载备份管理，保留已有密钥且不请求后端", async () => {
+  vi.stubEnv("MODE", "prototype");
+  localStorage.setItem(saved, "legacy");
+  sessionStorage.setItem(saved, "session-key");
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  await loadApp(fetch);
+  await screen.findByRole("link", { name: "每日业务备份" });
+  expect(location.hash).toBe("#/backups/plans");
+  expect(screen.getByRole("combobox", { name: "备份原型场景" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "输入访问密钥" })).toBeNull();
+  expect(localStorage.getItem(saved)).toBe("legacy");
+  expect(sessionStorage.getItem(saved)).toBe("session-key");
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("启动时只删除旧版长期密钥，不用它验证或恢复会话", async () => {

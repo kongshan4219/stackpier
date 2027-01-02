@@ -161,11 +161,14 @@ function AccessKeyDialog({ onDemo, onConnected, sessionExpired }: {
   </dialog>;
 }
 
-function App() {
+type Prototype = { api: Api; readOnly: boolean; controls: React.ReactNode };
+
+function App(props: { prototype?: Prototype }) {
+  const prototype = import.meta.env.MODE === "prototype" ? props.prototype : undefined;
   const [route, setRoute] = useState(readRoute);
   const [theme, setTheme] = useState(initialTheme);
   const [session, setSession] = useState<Session>();
-  const [restoringKey, setRestoringKey] = useState(readSavedKey);
+  const [restoringKey, setRestoringKey] = useState(() => prototype ? undefined : readSavedKey());
   const [restoreError, setRestoreError] = useState<unknown>();
   const [demo, setDemo] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -177,7 +180,7 @@ function App() {
   const activeSession = useRef<Session>(null);
   const connected = Boolean(session);
   const restoring = Boolean(restoringKey);
-  const status = restoring ? "正在验证密钥" : connected ? "密钥已验证" : devDemoApi && demo ? "只读演示" : "等待验证";
+  const status = prototype ? "交互原型 · 合成数据" : restoring ? "正在验证密钥" : connected ? "密钥已验证" : devDemoApi && demo ? "只读演示" : "等待验证";
   const current = pages[route.page];
   const title = route.files !== undefined ? "文件管理" : route.versions ? "版本历史" : route.id ? current.detail : current.title;
 
@@ -245,6 +248,7 @@ function App() {
   }, [activateSession, restoringKey]);
 
   const api = useMemo(() => {
+    if (prototype) return prototype.api;
     if (!session) return demo ? devDemoApi : undefined;
     return makeApi(session.token, () => {
       if (activeSession.current !== session) return;
@@ -254,7 +258,7 @@ function App() {
       setSession(undefined);
       setSessionExpired(true);
     }, session.abort.signal);
-  }, [session, demo]);
+  }, [session, demo, prototype]);
 
   useEffect(() => {
     if (!api) { setJumpOpen(false); return; }
@@ -331,13 +335,13 @@ function App() {
           </button>
           {route.page !== "tasks" && <button className="icon-button" title="刷新" aria-label="刷新" onClick={() => setRefresh(value => value + 1)}><Icon key={refresh} name="refresh" size={17} /></button>}
           <button className={route.page === "backups" ? "button backup-theme" : "icon-button"} title={themeLabel} aria-label={themeLabel} onClick={() => setTheme(theme === "light" ? "dark" : "light")}><Icon name={theme === "light" ? "moon" : "sun"} />{route.page === "backups" && <span>主题</span>}</button>
-          {connected ? <button className="button session-button" title="退出会话" aria-label="退出会话" onClick={stopSession}><Icon name="log-out" size={16} /><span>退出会话</span></button>
+          {prototype ? prototype.controls : connected ? <button className="button session-button" title="退出会话" aria-label="退出会话" onClick={stopSession}><Icon name="log-out" size={16} /><span>退出会话</span></button>
             : <button className="button session-button" title="输入访问密钥" aria-label="输入访问密钥" onClick={() => setDemo(false)}><Icon name="key" size={16} /><span>输入访问密钥</span></button>}
         </div>
       </header>
       <main className="main-content" id="main-content">
         <Suspense fallback={<p role="status">正在加载页面…</p>}>
-          <View key={[route.page, route.id ?? "", route.files ?? "-"].join(":")} api={api} refresh={refresh} selectedId={route.id} files={route.files} versions={route.versions} readOnly={!connected} />
+          <View key={[route.page, route.id ?? "", route.files ?? "-"].join(":")} api={api} refresh={refresh} selectedId={route.id} files={route.files} versions={route.versions} readOnly={prototype ? prototype.readOnly || route.page !== "backups" : !connected} />
         </Suspense>
       </main>
     </div>
@@ -345,4 +349,11 @@ function App() {
   </div></NotificationProvider>;
 }
 
-createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
+const root = createRoot(document.getElementById("root")!);
+if (import.meta.env.MODE === "prototype") {
+  void import("./prototype").then(({ startPrototype }) => {
+    root.render(<StrictMode><App prototype={startPrototype()} /></StrictMode>);
+  });
+} else {
+  root.render(<StrictMode><App /></StrictMode>);
+}

@@ -8,6 +8,12 @@ StackPier 的视觉与交互规范以项目原生 Open Artifacts Design System �
 - [设计系统 README](../artifacts/stackpier-web-design-system/project/README.md) 提供原生 Design System 的规则、令牌、组件和资源入口；[设计资产目录](../artifacts/README.md) 提供交互原型及 Open Artifacts 接入方式。
 - 产品范围、操作条件、确认要求以[产品设计](product/product-design.md)、[API 协议](spec/api-protocol-spec.md)和[术语表](glossary.md)为准；实现复用[CSS 变量](../web/src/styles.css)和[共享组件](../web/src/ui.tsx)，实际业务行为仍以源码与测试为准。
 
+## 共享 UI 原型优先
+
+备份管理以[可运行交互原型](../web/README.md#交互原型)展示现行 UI。已授权的界面开发先在任务分支用 `npm run prototype` 调整共享 React 组件，按需在 [模拟 API](../web/src/prototype-backups.ts) 补充场景和回归测试。复用正式页面、样式、表单校验与交互逻辑，不复制页面。明确的小调整直接在原型模式核对。有实质取舍时先确认方案，再接入真实接口并按[可视化验收](testing.md#可视化验收)复核正式页面。模拟回执不能证明真实操作成功。
+
+Open Artifacts 继续维护设计系统、方案探索和未迁移流程。已覆盖的备份流程无需逐次手工同步同版画板，旧画板仅供参考。其余模块逐步接入。原型优先不扩大设计或实现授权。
+
 ## Open Artifacts 设计探索
 
 已有明确方案的局部改动直接复用现有样式和组件。用户要求先看设计，或布局、信息组织、交互流程存在实质取舍时，才进入设计探索。只读分析不写设计源文件，仅获设计授权不修改产品代码。
@@ -24,4 +30,4 @@ StackPier 的视觉与交互规范以项目原生 Open Artifacts Design System �
 - [官方 Git 方案](https://github.com/openartifactsai/open-artifacts/blob/v0.38.0/docs/settings.md#choosing)用于保存设计源文件、所需资源与安装的设计系统副本。本机运行状态、历史快照、分享凭据、临时导出不入库。Git 记录确认的版本，Open Artifacts 负责编辑、预览和协作；远程共享与 git push 是独立操作。跨设备先核对已有远端作品、权限和本地文件，不重新发布同名作品或盲目覆盖，冲突需处理后再提交。
 - 远程数据由 StackPier 独立备份；备份与恢复遵循实际部署模板及 [Open Artifacts 官方备份说明](https://github.com/openartifactsai/open-artifacts/blob/v0.38.0/docs/hosting-server.md#backup-and-restore)。同步不等于备份，Git 不保存远程账号、权限和分享关系。
 
-- 交互原型的当前画布只维护现行 WebUI。同一用户流程的新版设计原位替换旧画板与链接，必要状态（例如展开、对话框、响应式、离线）按实际模块归类。旧版本和探索稿只通过 Git 历史追踪，不在当前入口并排展示。
+- 对仍由画布维护的流程，同一用户流程的新版设计原位替换旧画板与链接，必要状态（例如展开、对话框、响应式、离线）按实际模块归类。旧版本和探索稿只通过 Git 历史追踪，不在当前入口并排展示。

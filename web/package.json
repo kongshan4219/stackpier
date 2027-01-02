@@ -8,6 +8,8 @@
   },
   "scripts": {
     "dev": "vite",
+    "prototype": "vite --mode prototype",
+    "build:prototype": "npm run check && vite build --mode prototype",
     "check": "tsc --noEmit",
     "test": "cross-env NODE_ENV=test vitest run",
     "test:coverage": "cross-env NODE_ENV=test vitest run --coverage",

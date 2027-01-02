@@ -10,7 +10,7 @@
 
 ## 设计探索
 
-目标明确时直接实施。用户要求设计稿或信息组织、操作流程有实质取舍时，按[Open Artifacts 设计探索](../docs/design-system.md#open-artifacts-设计探索)处理；复用 [项目设计资产](../artifacts/README.md)。只读分析不改画板，只交付设计时不改产品代码。
+已接入[交互原型](README.md#交互原型)的模块（首批为备份管理）优先在原型模式开发和检查共享 UI，再联调正式接口。改动模拟数据或入口还要运行 `npm run build:prototype`。用户要求设计稿或信息组织、操作流程有实质取舍时，按[Open Artifacts 设计探索](../docs/design-system.md#open-artifacts-设计探索)处理。只读分析不改画板，只交付设计时不改产品代码。
 
 ## 验收
 

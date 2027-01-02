@@ -3,7 +3,7 @@ import { makeApi } from "./api";
 const storageKey = "stackpier-master-key";
 
 // Never restore or copy the persistent credential from older consoles.
-try { localStorage.removeItem(storageKey); }
+try { if (import.meta.env.MODE !== "prototype") localStorage.removeItem(storageKey); }
 catch { /* Persistent storage may be disabled independently of session storage. */ }
 
 export function readSavedKey() {

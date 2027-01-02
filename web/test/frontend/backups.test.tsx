@@ -737,7 +737,8 @@ it("备份详情校验文件通过全局 Toast 展示进度与成功结果，不
   await screen.findByText("校验文件进行中");
   expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
   expect(document.querySelector(".backup-page")?.textContent).not.toContain("操作进度");
-  await screen.findByText("校验文件成功");
+  // The successful response arrives on the next 1 s poll, after the default assertion timeout.
+  await screen.findByText("校验文件成功", {}, { timeout: 2500 });
   expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
   await waitFor(() => {
     expect(detailReads).toBeGreaterThanOrEqual(2);
