@@ -43,7 +43,7 @@ it("原型入口直接加载备份管理，保留已有密钥且不请求后端"
   await loadApp(fetch);
   await screen.findByRole("link", { name: "每日业务备份" });
   expect(location.hash).toBe("#/backups/plans");
-  expect(screen.getByRole("combobox", { name: "备份原型场景" })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "原型场景" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "输入访问密钥" })).toBeNull();
   expect(localStorage.getItem(saved)).toBe("legacy");
   expect(sessionStorage.getItem(saved)).toBe("session-key");

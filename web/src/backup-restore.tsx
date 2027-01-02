@@ -184,7 +184,7 @@ export function DraftPicker({ api, template, kind, close, select }: {
   </Dialog>;
 }
 
-type Restore = InitialBackup & {
+export type Restore = InitialBackup & {
   phase: string;
   revision: number;
   systemd_unit?: string;
@@ -196,7 +196,7 @@ type Restore = InitialBackup & {
   file_verified: boolean;
 };
 
-export function RestoreStatus({ api, selectedId, refresh, readOnly }: BackupProps) {
+export function RestoreStatus({ api, selectedId, refresh, readOnly, onReconciled }: BackupProps & { onReconciled: () => void }) {
   const base = "/workloads/" + encodeURIComponent(selectedId!) + "/restore";
   const resource = useResource<Restore>(api, base, refresh);
   const data = resource.result?.data;
@@ -225,7 +225,7 @@ export function RestoreStatus({ api, selectedId, refresh, readOnly }: BackupProp
         : data.phase === "failed" ? <p className="project-warning">恢复失败，系统已阻止自动启动且不会自动重跑。请检查现场后再做处置。</p>
         : data.awaiting_start && <p className="project-warning">等待首次启动。请启动后核验业务。</p>}
       {canReconcile &&
-        <BackupAction api={api} label="核实恢复现场" confirm="开始核实" path={base + "/reconcile"} body={{}} disabled={disabled} done={resource.reload}>
+        <BackupAction api={api} label="核实恢复现场" confirm="开始核实" path={base + "/reconcile"} body={{}} disabled={disabled} done={onReconciled}>
           <p>只核实已有恢复和发布结果，不会自动重跑脚本或覆盖数据。</p>
         </BackupAction>}
       {data.phase === "consumed" && !data.awaiting_start && data.verification !== "passed" && <>

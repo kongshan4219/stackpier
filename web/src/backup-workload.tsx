@@ -116,7 +116,7 @@ export function BackupMemberOptions({ api, id, children }: {
   </>);
 }
 
-type WorkloadBackupCfg = {
+export type WorkloadBackupCfg = {
   workload_id: string;
   revision: number;
   compression: "gzip" | "none";

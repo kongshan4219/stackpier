@@ -62,6 +62,7 @@ it("空数据、读取失败、只读和未支持操作均不发网络请求", a
   expect((await create("empty")("/backup-plans")).data).toEqual([]);
   await expect(create("error")("/backup-plans")).rejects.toMatchObject({ status: 503 });
   await expect(create("readonly")("/backup-plans/daily/disable", { method: "POST" })).rejects.toMatchObject({ status: 403 });
-  await expect(create("normal")("/workload-backups/a/download-ticket", { method: "POST" })).rejects.toThrow(/未模拟/);
+  await expect(create("normal")("/workload-backups/a/download-ticket", { method: "POST" })).rejects.toMatchObject({ status: 409 });
+  await expect(create("normal")("/system/settings/master-key", { method: "POST" })).rejects.toThrow(/未模拟/);
   expect(fetch).not.toHaveBeenCalled();
 });

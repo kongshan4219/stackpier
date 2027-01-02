@@ -2,17 +2,14 @@ import { ApiError, type Api, type Envelope } from "./api";
 import type { Batch } from "./backup-batches";
 import type { Plan } from "./backup-plan-editor";
 import type { BackupRecord } from "./backup-records";
-import type { Storage } from "./backups";
+import type { WorkloadBackupCfg } from "./backup-workload";
 import { demoApi } from "./demo";
-import type { Server, Workload } from "./types";
+import { createOperations } from "./prototype-operations";
+import { createStorage } from "./prototype-storage";
+import { createTransfers } from "./prototype-transfers";
+import { createWorkloads } from "./prototype-workloads";
 
 const mib = 1024 ** 2;
-const storage: Storage = {
-  storage_mode: "single", destinations: [], webhook_ids: [],
-  primary: { id: "primary", kind: "primary", path: "/var/lib/stackpier/workload-backups",
-    status: "ready", free_bytes: 86016 * mib, min_free_bytes: 1024 * mib },
-  limits: { max_item_bytes: 8192 * mib, max_entries: 100000, fetch_concurrency: 3 },
-};
 
 // Preview the editor's common daily/weekly/monthly presets, without running a scheduler.
 function nextRuns({ cron, timezone }: Plan["schedule"]) {
@@ -74,11 +71,16 @@ export function createBackupApi(scene: string): Api {
   const plans = scene === "empty" ? [] : [samplePlan("daily", "每日业务备份", true), samplePlan("weekly", "网关周备份", false)];
   const batches: Batch[] = [];
   const records: BackupRecord[] = [];
-  const checks = new Map<string, { start: number; record: BackupRecord }>();
+  const ops = createOperations();
+  const stores = createStorage(ops, scene);
+  const transfers = createTransfers(records, ops);
+  const configs = new Map<string, WorkloadBackupCfg>();
+  const runtime = createWorkloads(records, ops, scene, configs, stores.storage);
+  const standalone = new Map<string, Plan>();
   let sequence = 0;
 
-  function run(plan: Plan, start = Date.now(), trigger = "manual") {
-    if (batches.some(b => b.plan_id === plan.id && b.status === "running"))
+  function run(plan: Plan, start = Date.now(), trigger = "manual", manual = false) {
+    if (batches.some(b => b.status === "running" && (b.plan_id === plan.id || standalone.get(b.id)?.id === plan.id)))
       throw new ApiError(409, "BUSY", "此计划已有批次正在执行。");
     const id = "batch-" + ++sequence;
     const created = iso(start);
@@ -87,9 +89,10 @@ export function createBackupApi(scene: string): Api {
       source: m.source!, status: "running", attempts: [{ attempt_id: id + "-attempt-" + i, stage: "remote_script",
         updated_at: created, bytes_done: 0, bytes_total: 128 * mib, reconcile_count: 0 }],
     }));
-    batches.unshift({ id, plan_id: plan.id, plan_revision: plan.revision, trigger, status: "running", items,
+    if (manual) standalone.set(id, plan);
+    batches.unshift({ id, plan_id: manual ? undefined : plan.id, plan_revision: plan.revision, trigger, status: "running", items,
       created_at: created, started_at: created, snapshot: { name: plan.name }, cancel_requested: false,
-      storage_mode: "single", recovery_point: created.slice(0,19).replace(/[-:]/g, "").replace("T", "_") + "_" + id,
+      storage_mode: stores.storage.storage_mode, recovery_point: created.slice(0,19).replace(/[-:]/g, "").replace("T", "_") + "_" + id,
       archives: [], notifications: [] });
     plan.last_batch_id = id;
     plan.last_status = "running";
@@ -100,7 +103,8 @@ export function createBackupApi(scene: string): Api {
     if (batch.status !== "running") return;
     const start = Date.parse(batch.created_at);
     const ratio = Math.min(1, (Date.now() - start) / duration);
-    const status = cancel ? "cancelled" : ratio < 1 ? "running" : scene === "failed" ? "failed" : "succeeded";
+    const failed = scene === "failed" && batch.id !== "batch-1";
+    const status = cancel ? "cancelled" : ratio < 1 ? "running" : failed ? "failed" : "succeeded";
     batch.status = status;
     const plan = plans.find(p => p.last_batch_id === batch.id);
     if (plan) plan.last_status = status;
@@ -117,14 +121,25 @@ export function createBackupApi(scene: string): Api {
       if (status !== "succeeded") continue;
       const id = "backup-" + item.item_id;
       item.backup_id = id;
+      const template = item.source.template_name ?? item.workload_id;
+      const format = configs.get(item.workload_id)?.compression ?? "gzip";
+      const object = { id: "object-" + id, kind: "archive", store_id: "primary", storage_tier: "primary", compression: format,
+        layout: "recovery_point_v4", status: "available", size_bytes: (format === "gzip" ? 37 : 128) * mib,
+        digest: "sample-" + id, backup_ids: [id] };
+      const objects = [object];
+      if (batch.storage_mode === "dual") {
+        for (const old of records.filter(r => r.workload_id === item.workload_id))
+          old.objects = old.objects?.filter(o => o.storage_tier !== "independent");
+        objects.push({ ...object, id: "copy-" + id, store_id: "independent", storage_tier: "independent" });
+      }
+      batch.archives.push({ rule_id: item.member_id, status: "succeeded", object_id: object.id, copies: [] });
       records.unshift({ id, batch_id: batch.id, plan_id: batch.plan_id, source_kind: "workload",
         workload_id: item.workload_id, workload_name: item.source.workload_name, server_id: item.server_id,
-        server_name: item.source.server_name, template_id: item.workload_id, template_name: item.workload_id,
+        server_name: item.source.server_name, template_id: template, template_name: template,
         version: item.source.version, revision: 1, manifest_digest: "sample-" + id, size_bytes: 128 * mib,
-        recovery_point: batch.recovery_point, storage_mode: "single", saved_at: attempt.updated_at, data_at: batch.created_at,
-        status: "available", protected: false, source_verified: true, compression: "gzip", entry_count: 245,
-        objects: [{ id: "object-" + id, kind: "archive", store_id: "primary", storage_tier: "primary",
-          layout: "recovery_point_v4", status: "available", size_bytes: 37 * mib, digest: "sample-" + id, backup_ids: [id] }] });
+        recovery_point: batch.recovery_point, storage_mode: batch.storage_mode, saved_at: attempt.updated_at, data_at: batch.created_at,
+        status: "available", protected: false, source_verified: true, compression: format, entry_count: 245,
+        objects });
     }
   }
 
@@ -135,21 +150,53 @@ export function createBackupApi(scene: string): Api {
 
   async function respond(path: string, options: RequestInit): Promise<Envelope<unknown>> {
     const { pathname, searchParams } = new URL(path, "http://prototype.local");
-    const [, group, id, action] = pathname.split("/");
+    const [, group, id, action, detail] = pathname.split("/");
     const method = options.method ?? "GET";
     const read = method === "GET";
     if (!read && scene === "readonly") throw new ApiError(403, "READ_ONLY", "当前场景只读。");
     if (scene === "slow") await new Promise(resolve => setTimeout(resolve, 1500));
     options.signal?.throwIfAborted();
-    if (scene === "error" && ["backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group))
+    if (scene === "error" && (pathname === "/system/settings" ||
+        ["workloads", "tasks", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
       throw new ApiError(503, "UNAVAILABLE", "模拟读取失败，请切换原型场景。");
+    const app = await runtime;
+    app.advance();
+    ops.advance();
     for (const batch of batches) advance(batch);
     const body = typeof options.body === "string" ? JSON.parse(options.body) : {};
     const unsupported = new ApiError(501, "NOT_SIMULATED", "原型未模拟此操作，未连接真实服务。");
     if (read && pathname === "/backup-system/status") return { data: { mode: "v2_active", schema_generation: 2 } };
-    if (read && pathname === "/backup-storage") return { data: storage };
-    if (read && group === "workloads" && action === "backup-options")
-      return { data: { workload_id: id, supported: true, deployed_version: 1, deployed_revision: 1, effective_config: { compression: "gzip" } } };
+    if (read && pathname === "/backup-storage") return { data: stores.snapshot() };
+    if (group === "backup-storage" && method === "POST") return { data: stores.maintain(id, body) };
+    if (pathname === "/system/settings" && (read || method === "PUT")) return { data: await stores.settings(read ? undefined : body) };
+    if (group === "servers" && !action) {
+      if (read) return { data: id ? requireItem(app.servers, id) : app.servers };
+      if (method === "PATCH") {
+        const server = requireItem(app.servers, id);
+        server.backup_cache_root = body.backup_cache_root;
+        server.backup_local_stream = body.backup_local_stream;
+        return { data: server };
+      }
+    }
+    if (group === "backup-imports") return { data: await transfers.imports(id, action, detail, method, body, options) };
+    if (group === "backup-objects" && read) return { data: transfers.archive(id) };
+    if ((group === "workload-backups" || group === "backup-objects") && method === "POST" &&
+        (action === "download-preview" || action === "download-ticket"))
+      return { data: transfers.download(group, id, action, body) };
+    if (read && group === "tasks") return app.taskList(id, searchParams);
+    if (group === "workloads") {
+      if (action === "backups" && method === "POST") {
+        ops.confirm("backup-" + id, body);
+        const w = app.workload(id);
+        const plan = samplePlan("manual-" + id, w.name, false);
+        const member = plan.groups[0].members[0];
+        member.workload_id = id;
+        member.source = { workload_name: w.name, template_name: w.template_name, server_id: w.server_id,
+          server_name: requireItem(app.servers, w.server_id).name, version: w.deployed_version ?? 1, revision: w.deployed_revision };
+        return { data: run(plan, Date.now(), "manual", true) };
+      }
+      return { data: app.handle(id, action, detail, method, body, searchParams) };
+    }
     if (read && pathname === "/project-templates") {
       const { data } = await demoApi<{template_name:string}[]>(path);
       return { data: data.map(t => ({ ...t, template_id: t.template_name })) };
@@ -158,8 +205,10 @@ export function createBackupApi(scene: string): Api {
         group === "workload-backups" && action === "delete-preview" ||
         group === "backup-batches" && action === "retry-preview")) {
       const blocked = group === "workload-backups" && requireItem(records, id).protected;
+      const bound = group === "workload-backups" && app.workloads.some(w =>
+        w.initial_backup?.backup_id === id && w.initial_backup.phase !== "consumed");
       return { data: { scope: { id }, expires_at: iso(Date.now() + 300000), warnings: [],
-        blockers: blocked ? [{ reason: "backup_protected" }] : [], confirm_token: "sample-confirm" } };
+        blockers: blocked ? [{ reason: "backup_protected" }] : bound ? [{ reason: "backup_in_use" }] : [], confirm_token: "sample-confirm" } };
     }
     if (group === "backup-plans") {
       if (read && action) throw unsupported;
@@ -169,12 +218,11 @@ export function createBackupApi(scene: string): Api {
         const plan: Plan = { ...body, id: id || "plan-" + ++sequence, revision: (previous?.revision ?? 0) + 1,
           next_runs: nextRuns(body.schedule),
           enabled: previous?.enabled ?? false, last_batch_id: previous?.last_batch_id, last_status: previous?.last_status };
-        const workloads = (await demoApi<Workload[]>("/workloads")).data;
-        const servers = (await demoApi<Server[]>("/servers")).data;
+        const { workloads, servers } = app;
         for (const member of plan.groups.flatMap(g => g.members)) {
           const w = requireItem(workloads, member.workload_id);
           member.source = { workload_name: w.name, server_name: requireItem(servers, w.server_id).name,
-            server_id: w.server_id, version: 1, revision: 1 };
+            server_id: w.server_id, template_name: w.template_name, version: w.deployed_version ?? 1, revision: w.deployed_revision };
         }
         if (previous) plans.splice(plans.indexOf(previous), 1, plan);
         else plans.unshift(plan);
@@ -196,10 +244,11 @@ export function createBackupApi(scene: string): Api {
       if (method !== "POST") throw unsupported;
       const batch = requireItem(batches, id);
       if (action === "cancel") { advance(batch, true); return { data: {} }; }
-      if (action === "retry") return { data: run(requireItem(plans, batch.plan_id!), Date.now(), "retry") };
+      if (action === "retry") return { data: run(standalone.get(id) ?? requireItem(plans, batch.plan_id!), Date.now(), "retry", standalone.has(id)) };
     }
     if (group === "workload-backups") {
       if (read && !id) return page(records, searchParams);
+      if (read && action === "restore-options") return { data: app.options(requireItem(records, id)) };
       if (read && action === "events") return { data: [], meta: { total: 0 } };
       if (read && action) throw unsupported;
       if (!read && !["protection", "delete", "verify"].includes(action)) throw unsupported;
@@ -210,25 +259,20 @@ export function createBackupApi(scene: string): Api {
         record.revision++;
         return { data: {} };
       }
-      if (method === "POST" && action === "delete" && !record.protected) {
+      if (method === "POST" && action === "delete" && !record.protected &&
+          !app.workloads.some(w => w.initial_backup?.backup_id === id && w.initial_backup.phase !== "consumed")) {
+        const batch = batches.find(b => b.id === record.batch_id);
+        if (batch) batch.archives = batch.archives.filter(a => !record.objects?.some(o => o.id === a.object_id));
         record.status = "deleted";
         record.objects = [];
         return { data: {} };
       }
       if (method === "POST" && action === "verify") {
-        const operation_id = "verify-" + ++sequence;
-        checks.set(operation_id, { start: Date.now(), record });
-        return { data: { operation_id } };
+        return { data: ops.start("verify", 3000, { size: record.objects?.[0]?.size_bytes,
+          finish() { record.verified_at = iso(Date.now()); } }) };
       }
     }
-    if (read && group === "backup-operations") {
-      const check = checks.get(id);
-      if (!check) throw unsupported;
-      const ratio = Math.min(1, (Date.now() - check.start) / 3000);
-      if (ratio === 1) check.record.verified_at = iso(check.start + 3000);
-      return { data: { operation_id: id, kind: "verify", stage: "copy_verify", status: ratio === 1 ? "succeeded" : "running",
-        bytes_done: Math.round(37 * mib * ratio), bytes_total: 37 * mib } };
-    }
+    if (read && group === "backup-operations") return { data: ops.status(id) };
     if (read && !group.startsWith("backup-")) return demoApi(path, options);
     throw unsupported;
   }

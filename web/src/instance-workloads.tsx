@@ -422,10 +422,15 @@ function Detail({ api, refresh, readOnly, id }: Props & { id: string }) {
     {receipt && <p role="status" className="muted">任务执行中 · <a href={"#/tasks/" + encodeURIComponent(receipt.id)}>查看任务进度</a></p>}
     {query.loading && !w && <p role="status">正在读取工作负载…</p>}
     {w && <>
-      {w.initial_backup && <RestoreStatus api={api} refresh={refresh + revision} selectedId={id} readOnly={disabled} />}
+      {w.initial_backup && <RestoreStatus api={api} refresh={refresh + revision} selectedId={id} readOnly={disabled}
+        onReconciled={() => update(v => v + 1)} />}
       {w.start_block_reason && <p className="project-warning" role="alert">
-        {w.start_block_reason === "sync_incomplete" ? "同步未完成" : "无法核实已发布配置"}
-        {w.sync_target_version && " · 目标版本 " + w.sync_target_version}，请重新部署后再{timer ? "启用计划或立即触发" : "启动或重启"}。
+        {w.initial_backup?.phase === "needs_review" ? "请先核实恢复现场，核实前不能启动或重启。"
+          : w.initial_backup?.phase === "failed" ? "恢复失败，启动和重启已阻止。"
+          : <>
+            {w.start_block_reason === "sync_incomplete" ? "同步未完成" : "无法核实已发布配置"}
+            {w.sync_target_version && " · 目标版本 " + w.sync_target_version}，请重新部署后再{timer ? "启用计划或立即触发" : "启动或重启"}。
+          </>}
       </p>}
       {task?.status === "failed" && (task.error_details?.timer_shutdown || task.error_details?.reason === "preview_stale") && <div className="project-progress" role="alert">
         <a className="resources-link" href={"#/tasks/" + encodeURIComponent(task.id)}>查看失败任务及处理原因</a>

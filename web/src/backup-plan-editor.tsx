@@ -13,7 +13,7 @@ import { ErrorNotice, Icon } from "./ui";
 type Policy = { mode: string; count?: number; days?: number };
 type Member = {
   member_id: string; workload_id: string; requires_success: string[];
-  on_failure: string; retention?: Policy; reason?: string; source?: { workload_name: string; server_name: string; server_id: string; version: number; revision: number };
+  on_failure: string; retention?: Policy; reason?: string; source?: { workload_name: string; template_name?: string; server_name: string; server_id: string; version: number; revision: number };
 };
 type Group = { mode: string; members: Member[] };
 type Rule = { rule_id: string; member_ids: string[]; compression: string; destination_ids: string[]; retention: Policy };

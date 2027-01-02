@@ -10,12 +10,12 @@ import { ErrorNotice, formatDate, formatSize, Icon } from "./ui";
 
 type ImportFile = { path: string; type: "file" | "directory"; size: number; sha256?: string };
 type SessionEntry = ImportFile & { index: number; received: boolean; declared_sha256?: string };
-type Session = {
+export type Session = {
   import_id: string; status: string; expires_at: string; entries: SessionEntry[];
   template_id?: string; version?: number; source?: string; data_at?: string;
 };
 type Selection = { entries: ImportFile[]; files: Map<string, File>; size: number };
-type ImportBody = { template_id: string; version: number; source: string; data_at?: string; entries: ImportFile[] };
+export type ImportBody = { template_id: string; version: number; source: string; data_at?: string; entries: ImportFile[] };
 const digestPattern = /^[a-f0-9]{64}$/;
 const mismatch = () => new Error("源文件清单或摘要不一致，请重新选择完整原始备份；未继续上传或提交。");
 

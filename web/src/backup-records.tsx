@@ -180,7 +180,16 @@ export async function nativeBackupDownload(
   api: Api, url: string, body: object, review: Preview | undefined,
   notify: (notice: Notification) => void,
 ): Promise<Receipt> {
-  extractDownloadPreview(review);
+  const preview = extractDownloadPreview(review);
+  if (import.meta.env.MODE === "prototype") {
+    const { data } = await api<{ sample: string }>(url + "-ticket", { ...jsonBody(body), method: "POST" });
+    const link = document.createElement("a");
+    link.download = preview.filename;
+    link.href = URL.createObjectURL(new Blob([data.sample], { type: "text/plain" }));
+    try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+    notify({ title: "已将原型样例交给浏览器", detail: "仅含合成说明，不能用于恢复。", tone: "blue" });
+    return {};
+  }
   const { data } = await api<{ ticket: string }>(url + "-ticket", { ...jsonBody(body), method: "POST" });
   if (!/^[a-f0-9]{64}$/.test(data.ticket)) throw new Error("Invalid download ticket.");
   const frame = document.createElement("iframe");

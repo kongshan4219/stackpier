@@ -85,7 +85,7 @@ type ConfigOperation = {
   message: string;
 };
 
-type SettingsPayload = {
+export type SettingsPayload = {
   config_path: string;
   mode: "managed" | "standalone";
   can_write: boolean;
@@ -726,7 +726,7 @@ export function SystemSettingsPage({ api, refresh, readOnly, backupOnly }: Props
             {server.master_key_changed_pending && <Badge value="pending" label="新密钥待重启生效" />}
           </div>
           <div className="settings-key-row">
-            <button type="button" className="button" disabled={!editable || submitting} onClick={() => setKeyModal(true)}>
+            <button type="button" className="button" disabled={!editable || submitting || import.meta.env.MODE === "prototype"} onClick={() => setKeyModal(true)}>
               <Icon name="key" size={15} />更换访问密钥
             </button>
           </div>

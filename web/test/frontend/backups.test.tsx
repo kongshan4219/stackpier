@@ -632,6 +632,29 @@ it("恢复原版不可用时不默认改选，源实例类型仅作推荐，取�
   await screen.findByRole("button", { name: "从备份新建" });
 });
 
+it.each(["failed", "needs_review"])("恢复 %s 时不引导重复部署，核实后更新工作负载状态", async phase => {
+  let reconciled = false;
+  const api = mockApi(path => {
+    if (path.endsWith("/reconcile")) { reconciled = true; return {}; }
+    const binding = { backup_id: "record", target_version: 5, restore_mode: "script", phase: reconciled ? "consumed" : phase };
+    if (path.endsWith("/restore")) return { ...binding, published: reconciled };
+    if (path === "/workloads/instance") return { id: "instance", name: "恢复演练", type: "docker_compose",
+      spec_json: {}, initial_backup: binding, remote_touched: true, observed_state: reconciled ? "running" : "unknown",
+      start_block_reason: reconciled ? null : "unconfirmed" };
+    if (path.includes("/logs")) return { content: "示例" };
+    return [];
+  });
+  render(<WorkloadsPage api={api} selectedId="instance" refresh={0} />);
+  await screen.findByText("初始数据与四步恢复状态");
+  expect(screen.queryByText(/请重新部署后再/)).toBeNull();
+  if (phase === "needs_review") {
+    await click("核实恢复现场");
+    await click("开始核实");
+    await screen.findByText("发布完成");
+    await waitFor(() => expect(screen.getByRole("button", { name: "启动" }).hasAttribute("disabled")).toBe(false));
+  }
+});
+
 it.each([true, false])("首次恢复部署预览校验绑定（匹配=%s）", async matches => {
   const initial = { id: "binding", backup_id: "record", target_version: 5, restore_mode: "extract", extract_subdir: "restored-data", phase: "bound" };
   const api = mockApi(path => {
