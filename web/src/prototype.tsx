@@ -18,7 +18,7 @@ export function startPrototype() {
         const next = event.target.value;
         const module = location.hash.split("/")[1];
         const target = next === "legacy" ? "#/backups/storage" :
-          ["workloads", "tasks", "system-settings"].includes(module) ? "#/" + module : "#/backups/plans";
+          ["servers", "workloads", "tasks", "system-settings"].includes(module) ? "#/" + module : "#/backups/plans";
         if (next === "reset") {
           history.replaceState(null, "", target);
           location.reload();

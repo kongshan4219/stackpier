@@ -5,6 +5,7 @@ import type { BackupRecord } from "./backup-records";
 import type { WorkloadBackupCfg } from "./backup-workload";
 import { demoApi } from "./demo";
 import { createOperations } from "./prototype-operations";
+import { createServers } from "./prototype-servers";
 import { createStorage } from "./prototype-storage";
 import { createTransfers } from "./prototype-transfers";
 import { createWorkloads } from "./prototype-workloads";
@@ -76,6 +77,9 @@ export function createBackupApi(scene: string): Api {
   const transfers = createTransfers(records, ops);
   const configs = new Map<string, WorkloadBackupCfg>();
   const runtime = createWorkloads(records, ops, scene, configs, stores.storage);
+  const serverRuntime = runtime.then((app) =>
+    createServers({ servers: app.servers, workloads: app.workloads, tasks: app.tasks, records, plans, batches, scene }),
+  );
   const standalone = new Map<string, Plan>();
   let sequence = 0;
 
@@ -150,17 +154,20 @@ export function createBackupApi(scene: string): Api {
 
   async function respond(path: string, options: RequestInit): Promise<Envelope<unknown>> {
     const { pathname, searchParams } = new URL(path, "http://prototype.local");
-    const [, group, id, action, detail] = pathname.split("/");
+    const [, group, rawId = "", action = "", detail = ""] = pathname.split("/");
+    const id = rawId && decodeURIComponent(rawId);
     const method = options.method ?? "GET";
     const read = method === "GET";
     if (!read && scene === "readonly") throw new ApiError(403, "READ_ONLY", "当前场景只读。");
     if (scene === "slow") await new Promise(resolve => setTimeout(resolve, 1500));
     options.signal?.throwIfAborted();
     if (scene === "error" && (pathname === "/system/settings" ||
-        ["workloads", "tasks", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
+        ["servers", "server-deletions", "workloads", "tasks", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
       throw new ApiError(503, "UNAVAILABLE", "模拟读取失败，请切换原型场景。");
     const app = await runtime;
+    const serverSim = await serverRuntime;
     app.advance();
+    serverSim.advance();
     ops.advance();
     for (const batch of batches) advance(batch);
     const body = typeof options.body === "string" ? JSON.parse(options.body) : {};
@@ -169,15 +176,8 @@ export function createBackupApi(scene: string): Api {
     if (read && pathname === "/backup-storage") return { data: stores.snapshot() };
     if (group === "backup-storage" && method === "POST") return { data: stores.maintain(id, body) };
     if (pathname === "/system/settings" && (read || method === "PUT")) return { data: await stores.settings(read ? undefined : body) };
-    if (group === "servers" && !action) {
-      if (read) return { data: id ? requireItem(app.servers, id) : app.servers };
-      if (method === "PATCH") {
-        const server = requireItem(app.servers, id);
-        server.backup_cache_root = body.backup_cache_root;
-        server.backup_local_stream = body.backup_local_stream;
-        return { data: server };
-      }
-    }
+    if (group === "servers") return serverSim.handleServer(id, action, detail, method, body, searchParams, options);
+    if (group === "server-deletions") return serverSim.handleDeletion(id, method);
     if (group === "backup-imports") return { data: await transfers.imports(id, action, detail, method, body, options) };
     if (group === "backup-objects" && read) return { data: transfers.archive(id) };
     if ((group === "workload-backups" || group === "backup-objects") && method === "POST" &&
@@ -277,6 +277,8 @@ export function createBackupApi(scene: string): Api {
     throw unsupported;
   }
 
-  return async <T>(path: string, options: RequestInit = {}) =>
-    structuredClone(await respond(path, options)) as Envelope<T>;
+  return async <T>(path: string, options: RequestInit = {}) => {
+    const result = await respond(path, options);
+    return (result.data instanceof Response ? result : structuredClone(result)) as Envelope<T>;
+  };
 }

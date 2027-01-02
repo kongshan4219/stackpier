@@ -14,7 +14,7 @@ type Changes = Partial<ProjectWorkload> & { clear_initial_backup?: boolean; depl
 export async function createWorkloads(records: BackupRecord[], ops: Operations, scene: string,
   configs: Map<string, WorkloadBackupCfg>, storage: Storage) {
   const workloads = structuredClone((await demoApi<ProjectWorkload[]>("/workloads")).data);
-  const servers = structuredClone((await demoApi<Server[]>("/servers")).data);
+  const servers = scene === "empty" ? [] : structuredClone((await demoApi<Server[]>("/servers")).data);
   const tasks = structuredClone((await demoApi<Task[]>("/tasks")).data);
   const restores = new Map<string, Restore>();
   const pending = new Map<Task, { w: ProjectWorkload; full: boolean }>();
@@ -206,5 +206,5 @@ export async function createWorkloads(records: BackupRecord[], ops: Operations, 
     const start = Number(params.get("offset"));
     return { data: rows.slice(start, start + Number(params.get("limit") ?? rows.length)), meta: { total: rows.length } };
   }
-  return { handle, workloads, workload, servers, taskList, advance, options };
+  return { handle, workloads, workload, servers, tasks, taskList, advance, options };
 }
