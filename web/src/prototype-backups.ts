@@ -4,8 +4,14 @@ import type { Plan } from "./backup-plan-editor";
 import type { BackupRecord } from "./backup-records";
 import type { WorkloadBackupCfg } from "./backup-workload";
 import { demoApi } from "./demo";
+import { createCertificates, type PrototypeCertificates } from "./prototype-certificates";
+import { createCloudflare } from "./prototype-cloudflare";
+import { createDns } from "./prototype-dns";
 import { createOperations } from "./prototype-operations";
+import { createProjects } from "./prototype-projects";
+import { createServers } from "./prototype-servers";
 import { createStorage } from "./prototype-storage";
+import { createSystemUpdate } from "./prototype-system-update";
 import { createTransfers } from "./prototype-transfers";
 import { createWorkloads } from "./prototype-workloads";
 
@@ -73,10 +79,75 @@ export function createBackupApi(scene: string): Api {
   const records: BackupRecord[] = [];
   const ops = createOperations();
   const stores = createStorage(ops, scene);
+  const systemUpdate = createSystemUpdate(scene);
   const transfers = createTransfers(records, ops);
   const configs = new Map<string, WorkloadBackupCfg>();
   const runtime = createWorkloads(records, ops, scene, configs, stores.storage);
+  const projectRuntime = runtime.then((app) => {
+    const projectSim = createProjects({
+      workloads: app.workloads,
+      tasks: app.tasks,
+      records,
+      plans,
+      batches,
+      scene,
+    });
+    app.bindProjects(projectSim);
+    // Align initial synthetic plans, batches, and records to registered template versions.
+    for (const plan of plans) {
+      for (const member of plan.groups.flatMap((g) => g.members)) {
+        const w = app.workloads.find((item) => item.id === member.workload_id);
+        const version = w?.deployed_version ?? projectSim.latestVersion(member.source?.template_name ?? member.workload_id);
+        if (member.source && version != null) {
+          member.source.template_name = w?.template_name ?? member.source.template_name ?? member.workload_id;
+          member.source.version = version;
+        }
+      }
+    }
+    for (const batch of batches) {
+      for (const item of batch.items) {
+        const w = app.workloads.find((row) => row.id === item.workload_id);
+        const version = w?.deployed_version ?? projectSim.latestVersion(item.source.template_name ?? item.workload_id);
+        if (version != null) {
+          item.source.template_name = w?.template_name ?? item.source.template_name ?? item.workload_id;
+          item.source.version = version;
+        }
+      }
+    }
+    for (const record of records) {
+      const w = record.workload_id ? app.workloads.find((row) => row.id === record.workload_id) : undefined;
+      const version = w?.deployed_version ?? projectSim.latestVersion(record.template_id);
+      if (version != null) record.version = version;
+      if (w?.template_id) record.template_id = w.template_id;
+      if (w?.template_name) record.template_name = w.template_name;
+    }
+    return projectSim;
+  });
+  const certRuntime = runtime.then((app) => {
+    let certSim: PrototypeCertificates | undefined;
+    const cloudflare = createCloudflare({
+      scene,
+      getReferences: (credentialId) => certSim?.getReferencesForCredential(credentialId) ?? [],
+      hasActiveRun: (credentialId) => certSim?.hasActiveRunForCredential(credentialId) ?? false,
+    });
+    certSim = createCertificates({ servers: app.servers, tasks: app.tasks, scene, cloudflare });
+    const dnsSim = createDns({ scene, cloudflare });
+    return { cloudflare, certSim, dnsSim };
+  });
+  const serverRuntime = Promise.all([runtime, certRuntime]).then(([app, { certSim }]) =>
+    createServers({
+      servers: app.servers,
+      workloads: app.workloads,
+      tasks: app.tasks,
+      records,
+      plans,
+      batches,
+      scene,
+      getCertificateSyncTargets: (serverId) => certSim.syncTargetsForServer(serverId),
+    }),
+  );
   const standalone = new Map<string, Plan>();
+  const partialFailed = new Set<string>();
   let sequence = 0;
 
   function run(plan: Plan, start = Date.now(), trigger = "manual", manual = false) {
@@ -150,39 +221,76 @@ export function createBackupApi(scene: string): Api {
 
   async function respond(path: string, options: RequestInit): Promise<Envelope<unknown>> {
     const { pathname, searchParams } = new URL(path, "http://prototype.local");
-    const [, group, id, action, detail] = pathname.split("/");
+    const [, group, rawId = "", action = "", detail = ""] = pathname.split("/");
+    const id = rawId && decodeURIComponent(rawId);
     const method = options.method ?? "GET";
     const read = method === "GET";
     if (!read && scene === "readonly") throw new ApiError(403, "READ_ONLY", "当前场景只读。");
     if (scene === "slow") await new Promise(resolve => setTimeout(resolve, 1500));
     options.signal?.throwIfAborted();
     if (scene === "error" && (pathname === "/system/settings" ||
-        ["workloads", "tasks", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
+        pathname === "/system/update" || pathname.startsWith("/system/update/") ||
+        ["servers", "server-deletions", "workloads", "tasks", "project-templates", "template-operations",
+          "certificates", "certificate-accounts", "certificate-runs", "certificate-settings",
+          "certificate-requests", "certificate-sync-requests", "cloudflare",
+          "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
       throw new ApiError(503, "UNAVAILABLE", "模拟读取失败，请切换原型场景。");
     const app = await runtime;
+    const projectSim = await projectRuntime;
+    const { cloudflare, certSim, dnsSim } = await certRuntime;
+    const serverSim = await serverRuntime;
+    options.signal?.throwIfAborted();
+    projectSim.advance();
+    certSim.advance();
     app.advance();
+    serverSim.advance();
     ops.advance();
     for (const batch of batches) advance(batch);
     const body = typeof options.body === "string" ? JSON.parse(options.body) : {};
     const unsupported = new ApiError(501, "NOT_SIMULATED", "原型未模拟此操作，未连接真实服务。");
+    if (pathname === "/system/update" || pathname.startsWith("/system/update/")) {
+      return systemUpdate.handle(pathname, method, body, searchParams);
+    }
+    if (group === "cloudflare") {
+      if (dnsSim.matches(pathname)) {
+        return dnsSim.handle(
+          pathname,
+          method,
+          body,
+          searchParams,
+          typeof options.body === "string" ? options.body : undefined,
+        );
+      }
+      return cloudflare.handle(pathname, method, body, searchParams, options);
+    }
+    if (["certificates", "certificate-accounts", "certificate-runs", "certificate-settings",
+      "certificate-requests", "certificate-sync-requests"].includes(group))
+      return certSim.handle(pathname, method, body, searchParams, options);
     if (read && pathname === "/backup-system/status") return { data: { mode: "v2_active", schema_generation: 2 } };
     if (read && pathname === "/backup-storage") return { data: stores.snapshot() };
     if (group === "backup-storage" && method === "POST") return { data: stores.maintain(id, body) };
     if (pathname === "/system/settings" && (read || method === "PUT")) return { data: await stores.settings(read ? undefined : body) };
-    if (group === "servers" && !action) {
-      if (read) return { data: id ? requireItem(app.servers, id) : app.servers };
-      if (method === "PATCH") {
-        const server = requireItem(app.servers, id);
-        server.backup_cache_root = body.backup_cache_root;
-        server.backup_local_stream = body.backup_local_stream;
-        return { data: server };
+    if (read && group === "servers" && id === "edge" && action === "metrics" && !detail && scene === "partial") {
+      const key = "metrics:" + id;
+      if (!partialFailed.has(key)) {
+        partialFailed.add(key);
+        throw new ApiError(503, "UNAVAILABLE", "模拟监控历史读取失败，请点击重新读取。");
       }
     }
+    if (group === "servers") return serverSim.handleServer(id, action, detail, method, body, searchParams, options);
+    if (group === "server-deletions") return serverSim.handleDeletion(id, method);
     if (group === "backup-imports") return { data: await transfers.imports(id, action, detail, method, body, options) };
     if (group === "backup-objects" && read) return { data: transfers.archive(id) };
     if ((group === "workload-backups" || group === "backup-objects") && method === "POST" &&
         (action === "download-preview" || action === "download-ticket"))
       return { data: transfers.download(group, id, action, body) };
+    if (read && group === "tasks" && !id && scene === "partial") {
+      const key = pathname + "?" + searchParams.toString();
+      if (!partialFailed.has(key)) {
+        partialFailed.add(key);
+        throw new ApiError(503, "UNAVAILABLE", "模拟任务数据局部读取失败，请点击刷新重试。");
+      }
+    }
     if (read && group === "tasks") return app.taskList(id, searchParams);
     if (group === "workloads") {
       if (action === "backups" && method === "POST") {
@@ -197,10 +305,8 @@ export function createBackupApi(scene: string): Api {
       }
       return { data: app.handle(id, action, detail, method, body, searchParams) };
     }
-    if (read && pathname === "/project-templates") {
-      const { data } = await demoApi<{template_name:string}[]>(path);
-      return { data: data.map(t => ({ ...t, template_id: t.template_name })) };
-    }
+    if (group === "project-templates") return projectSim.handleTemplate(id, action, detail, method, searchParams, options);
+    if (group === "template-operations") return projectSim.handleOperation(id, method);
     if (method === "POST" && (group === "backup-plans" && action === "preview" ||
         group === "workload-backups" && action === "delete-preview" ||
         group === "backup-batches" && action === "retry-preview")) {
@@ -277,6 +383,8 @@ export function createBackupApi(scene: string): Api {
     throw unsupported;
   }
 
-  return async <T>(path: string, options: RequestInit = {}) =>
-    structuredClone(await respond(path, options)) as Envelope<T>;
+  return async <T>(path: string, options: RequestInit = {}) => {
+    const result = await respond(path, options);
+    return (result.data instanceof Response ? result : structuredClone(result)) as Envelope<T>;
+  };
 }

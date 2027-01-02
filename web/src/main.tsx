@@ -341,7 +341,7 @@ function App(props: { prototype?: Prototype }) {
       </header>
       <main className="main-content" id="main-content">
         <Suspense fallback={<p role="status">正在加载页面…</p>}>
-          <View key={[route.page, route.id ?? "", route.files ?? "-"].join(":")} api={api} refresh={refresh} selectedId={route.id} files={route.files} versions={route.versions} readOnly={prototype ? prototype.readOnly || !["backups", "workloads", "system-settings"].includes(route.page) : !connected} />
+          <View key={[route.page, route.id ?? "", route.files ?? "-"].join(":")} api={api} refresh={refresh} selectedId={route.id} files={route.files} versions={route.versions} readOnly={prototype ? prototype.readOnly || !["servers", "project-templates", "backups", "workloads", "certificates", "dns", "system-settings", "system-update"].includes(route.page) : !connected} />
         </Suspense>
       </main>
     </div>
