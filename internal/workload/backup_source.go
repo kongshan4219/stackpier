@@ -32,22 +32,25 @@ func recordPublication(ctx context.Context, tx *sql.Tx, w Workload, desired stri
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO backup_publications(workload_id,version,revision,task_id,release_digest,spec_json,env_json,desired_state)
         SELECT ?,?,?,?,?,?,?,?
-        WHERE EXISTS(SELECT 1 FROM backup_template_configs WHERE template_id=? AND enabled=1)
+        WHERE true
         ON CONFLICT(workload_id) DO UPDATE SET version=excluded.version,revision=excluded.revision,task_id=excluded.task_id,release_digest=excluded.release_digest,
         spec_json=excluded.spec_json,env_json=excluded.env_json,desired_state=excluded.desired_state`,
-		w.ID, version(w.Deployed), w.DeployedRevision, w.Runtime.ReleaseTask, w.Runtime.ReleaseHash, string(w.Spec), string(env), desired, w.TemplateID)
+		w.ID, version(w.Deployed), w.DeployedRevision, w.Runtime.ReleaseTask, w.Runtime.ReleaseHash, string(w.Spec), string(env), desired)
 	return err
 }
 
 type publishedInputs struct {
-	work                 Workload
-	ref                  driver.WorkloadRef
-	release              *driver.Release
-	source               backup.Source
-	backupScriptSHA      string
-	legacyApprovalDigest string
-	maxEntries           int
-	backfill             bool
+	work                     Workload
+	ref                      driver.WorkloadRef
+	release                  *driver.Release
+	source                   backup.Source
+	backupScriptSHA          string
+	legacyApprovalDigest     string
+	legacyTemplateDigest     string
+	legacyTemplateRootDigest string
+	legacyConfig             backup.TemplateBackupConfig
+	maxEntries               int
+	backfill                 bool
 }
 
 func (o *Operations) limits() config.BackupLimits {
@@ -109,9 +112,9 @@ func (o *Operations) published(ctx context.Context, w Workload) (publishedInputs
 	if err != nil {
 		return p, cfg, st, err
 	}
-	if !cfg.Enabled {
-		return p, cfg, st, projectConflict("config_disabled")
-	}
+	p.legacyConfig = cfg
+	cfg = backup.EffectiveTemplateExecution(cfg)
+	cfg.ContainerAccess = w.Type == TypeDockerCompose
 	if st.Status != "available" {
 		reason := "script_missing"
 		if len(st.Reasons) > 0 {
@@ -205,6 +208,10 @@ func (o *Operations) resolveBackup(ctx context.Context, workloadID string, check
 	p.source.ExportTimeoutSec = eff.ExportTimeoutSec
 	p.source.ArchiveTimeoutSec = eff.ArchiveTimeoutSec
 	p.source.ApprovalDigest = backupApproval(w, p.ref, st.SecurityConfigDigest, cfg)
+	legacyDigest := backup.LegacyTemplateSecurityDigest(w.TemplateID, *w.Deployed, chain[len(chain)-1].Entries, p.legacyConfig)
+	if p.legacyConfig.Enabled && legacyDigest != "" {
+		p.legacyTemplateDigest = backupApproval(w, p.ref, legacyDigest, p.legacyConfig)
+	}
 	// An existing sealed attempt may use the old approval scope. Derive it
 	// only from the recorded, verified root migration on the identical host
 	// and trust fingerprint. This digest is never used for new backup jobs.
@@ -216,6 +223,9 @@ func (o *Operations) resolveBackup(ctx context.Context, workloadID string, check
 		prior.Target.Username = oldUser
 		prior.Target.UseSudo = oldSudo
 		p.legacyApprovalDigest = backupApproval(w, prior, st.SecurityConfigDigest, cfg)
+		if p.legacyConfig.Enabled && legacyDigest != "" {
+			p.legacyTemplateRootDigest = backupApproval(w, prior, legacyDigest, p.legacyConfig)
+		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return empty, err
 	}
@@ -310,12 +320,10 @@ func (o *Operations) deploymentImpact(ctx context.Context, w Workload, ref drive
 	var impact deploymentBackupImpact
 	for i, plan := range plans {
 		switch {
-		case cfgErr != nil || stErr != nil || !cfg.Enabled || !st.HasBackupScript || ref.Target.HostKeyFingerprint == "":
+		case cfgErr != nil || stErr != nil || !st.HasBackupScript || ref.Target.HostKeyFingerprint == "":
 			plan.Reason = "source_unverified"
 		case st.Status != "available" || sources[i].ServerID != w.ServerID || sources[i].TemplateID != w.TemplateID:
 			plan.Reason = "source_unverified"
-		case cfg.ContainerAccess && w.Type != TypeDockerCompose:
-			plan.Reason = "method_changed"
 		case slices.ContainsFunc(cfg.EnvNames, func(k string) bool { _, ok := w.Env[k]; return !ok }):
 			plan.Reason = "missing_credentials"
 		default:
@@ -373,6 +381,11 @@ func (o *Operations) BackupOptions(ctx context.Context, id string) (map[string]a
 	data["supported"] = true
 	data["config"] = cfg
 	data["script_status"] = st
+	wlCfg, err := backup.LoadWorkloadBackupConfig(ctx, o.workloads.db, id)
+	if err != nil {
+		return nil, err
+	}
+	data["effective_config"] = backup.ResolveEffectiveWorkloadBackupConfig(wlCfg, cfg, o.limits())
 	data["source"] = p.source
 	return data, nil
 }

@@ -361,6 +361,12 @@ func (l *Library) IngestStreamV4(ctx context.Context, p StreamV4Params, emitter 
 	}()
 
 	archStart := time.Now()
+	phase := "v4_archive_primary"
+	if dual {
+		phase = "v4_archive_independent"
+	}
+	// Source bytes, not compressed output or manifest bytes: known from the sealed export.
+	archiveProgress := newV4PhaseProgress(ctx, phase, p.EstimatedSize)
 	buf := make([]byte, streamBufSize)
 	hasher := sha256.New()
 	counter := &v4CountingWriter{
@@ -423,7 +429,7 @@ func (l *Library) IngestStreamV4(ctx context.Context, p StreamV4Params, emitter 
 				return err
 			}
 			fh := sha256.New()
-			n, copyErr := io.CopyBuffer(io.MultiWriter(tw, fh), &contextReader{ctx: ctx, r: io.LimitReader(r, e.Size+1)}, buf)
+			n, copyErr := io.CopyBuffer(progressWriter{dst: io.MultiWriter(tw, fh), onWrite: archiveProgress.add}, &contextReader{ctx: ctx, r: io.LimitReader(r, e.Size+1)}, buf)
 			if copyErr != nil {
 				return copyErr
 			}
@@ -469,6 +475,7 @@ func (l *Library) IngestStreamV4(ctx context.Context, p StreamV4Params, emitter 
 	if err = pf.Close(); err != nil {
 		return nil, err
 	}
+	archiveProgress.finish()
 	archDur := time.Since(archStart).Milliseconds()
 
 	payloadSize := counter.n
@@ -528,7 +535,7 @@ func (l *Library) IngestStreamV4(ctx context.Context, p StreamV4Params, emitter 
 	}
 
 	verifyStart := time.Now()
-	if err = verifyV4MemberDir(ctx, stageDir, manifestDigest, payloadName, payloadSize, payloadSHA, p.Compression); err != nil {
+	if err = verifyV4MemberDirObserved(ctx, stageDir, manifestDigest, payloadName, payloadSize, payloadSHA, p.Compression, "v4_verify_"+targetTier); err != nil {
 		return nil, err
 	}
 	verifyDur := time.Since(verifyStart).Milliseconds()
@@ -549,6 +556,7 @@ func (l *Library) IngestStreamV4(ctx context.Context, p StreamV4Params, emitter 
 		RecoveryPoint: p.RecoveryPoint,
 		Path:          objRel,
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "v4_publish_" + targetTier})
 	if err = l.publish(ctx, targetRoot, p.OperationID, obj, &rec); err != nil {
 		return nil, err
 	}
@@ -721,7 +729,8 @@ func (l *Library) CopyV4ToPrimary(ctx context.Context, independentObjectID strin
 	}
 	h := sha256.New()
 	buf := make([]byte, streamBufSize)
-	n, copyErr := io.CopyBuffer(io.MultiWriter(&v4CountingWriter{w: dstPayload, res: res}, h), &contextReader{ctx: ctx, r: io.LimitReader(srcPayload, m.PayloadSize+1)}, buf)
+	copyProgress := newV4PhaseProgress(ctx, "v4_copy_primary", m.PayloadSize)
+	n, copyErr := io.CopyBuffer(progressWriter{dst: io.MultiWriter(&v4CountingWriter{w: dstPayload, res: res}, h), onWrite: copyProgress.add}, &contextReader{ctx: ctx, r: io.LimitReader(srcPayload, m.PayloadSize+1)}, buf)
 	syncErr := dstPayload.Sync()
 	closeErr := dstPayload.Close()
 	if copyErr != nil || syncErr != nil || closeErr != nil {
@@ -730,13 +739,14 @@ func (l *Library) CopyV4ToPrimary(ctx context.Context, independentObjectID strin
 	if n != m.PayloadSize || hex.EncodeToString(h.Sum(nil)) != m.PayloadSHA256 {
 		return nil, incompatibleLibrary("copy_checksum_mismatch")
 	}
+	copyProgress.finish()
 	if err = writePrivate(stageDir, "manifest.json", rawManifest); err != nil {
 		return nil, err
 	}
 	if err = writePrivate(stageDir, "SHA256SUMS", rawSums); err != nil {
 		return nil, err
 	}
-	if err = verifyV4MemberDir(ctx, stageDir, srcObj.Digest, m.PayloadName, m.PayloadSize, m.PayloadSHA256, m.Compression); err != nil {
+	if err = verifyV4MemberDirObserved(ctx, stageDir, srcObj.Digest, m.PayloadName, m.PayloadSize, m.PayloadSHA256, m.Compression, "v4_verify_primary"); err != nil {
 		return nil, err
 	}
 
@@ -756,6 +766,7 @@ func (l *Library) CopyV4ToPrimary(ctx context.Context, independentObjectID strin
 		RecoveryPoint: srcObj.RecoveryPoint,
 		Path:          srcObj.Path,
 	}
+	ReportProgress(ctx, ProgressObservation{Phase: "v4_publish_primary"})
 	if err = l.publish(ctx, l.primary, op, primObj, nil); err != nil {
 		return nil, err
 	}
@@ -788,7 +799,53 @@ func (l *Library) CopyV4ToPrimary(ctx context.Context, independentObjectID strin
 	return &primObj, nil
 }
 
+// v4PhaseProgress measures real bytes for a single stage. ReportProgress already
+// throttles DB writes; the observer does not participate in authorization.
+type v4PhaseProgress struct {
+	ctx   context.Context
+	phase string
+	done  int64
+	total *int64
+	last  time.Time
+}
+
+func newV4PhaseProgress(ctx context.Context, phase string, total int64) *v4PhaseProgress {
+	p := &v4PhaseProgress{ctx: ctx, phase: phase}
+	if total > 0 {
+		p.total = ptr64(total)
+	}
+	p.publish(true)
+	return p
+}
+func (p *v4PhaseProgress) publish(force bool) {
+	if p.phase == "" {
+		return
+	}
+	if !force && time.Since(p.last) < time.Second {
+		return
+	}
+	p.last = time.Now()
+	reportProgress(p.ctx, ProgressObservation{Phase: p.phase, BytesDone: ptr64(p.done), BytesTotal: p.total}, force)
+}
+func (p *v4PhaseProgress) add(n int64) { p.done += n; p.publish(false) }
+func (p *v4PhaseProgress) finish()     { p.publish(true) }
+
+type v4ObservedReader struct {
+	r io.Reader
+	p *v4PhaseProgress
+}
+
+func (r v4ObservedReader) Read(b []byte) (int, error) {
+	n, e := r.r.Read(b)
+	if n > 0 {
+		r.p.add(int64(n))
+	}
+	return n, e
+}
 func verifyV4MemberDir(ctx context.Context, dir, wantManifestDigest, payloadName string, wantSize int64, wantSHA, compression string) error {
+	return verifyV4MemberDirObserved(ctx, dir, wantManifestDigest, payloadName, wantSize, wantSHA, compression, "")
+}
+func verifyV4MemberDirObserved(ctx context.Context, dir, wantManifestDigest, payloadName string, wantSize int64, wantSHA, compression, phase string) error {
 	rawManifest, err := readPrivate(dir, "manifest.json", maxLibraryManifest)
 	if err != nil || libraryDigest(rawManifest) != wantManifestDigest {
 		return incompatibleLibrary("source_unverified")
@@ -808,14 +865,24 @@ func verifyV4MemberDir(ctx context.Context, dir, wantManifestDigest, payloadName
 	}
 	h := sha256.New()
 	buf := make([]byte, streamBufSize)
-	n, err := io.CopyBuffer(h, &contextReader{ctx: ctx, r: io.LimitReader(f, wantSize+1)}, buf)
+	hashPhase, structurePhase := "", ""
+	if phase != "" {
+		hashPhase = phase + "_hash"
+		structurePhase = phase + "_structure"
+	}
+	hashProgress := newV4PhaseProgress(ctx, hashPhase, wantSize)
+	n, err := io.CopyBuffer(progressWriter{dst: h, onWrite: hashProgress.add}, &contextReader{ctx: ctx, r: io.LimitReader(f, wantSize+1)}, buf)
 	if err != nil || n != wantSize || hex.EncodeToString(h.Sum(nil)) != wantSHA {
 		return incompatibleLibrary("source_unverified")
 	}
+	hashProgress.finish()
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	var src io.Reader = &contextReader{ctx: ctx, r: f}
+	// TAR parsing can stop before padding/trailer; report real bytes read, not
+	// a fictional 100% of the archive. The prior SHA pass covered every byte.
+	structureProgress := newV4PhaseProgress(ctx, structurePhase, 0)
+	var src io.Reader = v4ObservedReader{r: &contextReader{ctx: ctx, r: f}, p: structureProgress}
 	if compression == "gzip" {
 		gz, e := gzip.NewReader(src)
 		if e != nil {
@@ -837,6 +904,7 @@ func verifyV4MemberDir(ctx context.Context, dir, wantManifestDigest, payloadName
 			return incompatibleLibrary("unsafe_entry")
 		}
 	}
+	structureProgress.finish()
 	return nil
 }
 

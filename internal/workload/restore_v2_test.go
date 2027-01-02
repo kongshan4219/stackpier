@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/kongshan4219/stackpier/internal/apperr"
 	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/remote"
 	"github.com/kongshan4219/stackpier/internal/task"
@@ -112,20 +110,14 @@ func TestRestoreV2DraftBindingValidation(t *testing.T) {
 
 	svc := env.ops.workloads
 
-	// Script mode without approval must be rejected.
+	// Script mode needs no template-level backup configuration.
 	w := Workload{
 		ID: uuid.NewString(), ServerID: env.srvID, Slug: "r1", Type: TypeBinary,
 		ProjectStatus: ProjectStatus{TemplateID: tplID, InitialBackup: &InitialBackup{BackupID: saved.ID, Target: ver, RestoreMode: "script"}},
 	}
-	checkReason := func(want string) {
-		t.Helper()
-		_, err := svc.planDraftBinding(ctx, w, chain, true)
-		var app *apperr.AppError
-		if !errors.As(err, &app) || app.Status != 409 || app.Details.(map[string]any)["reason"] != want {
-			t.Fatalf("want %s, got %#v", want, err)
-		}
+	if _, err := svc.planDraftBinding(ctx, w, chain, true); err != nil {
+		t.Fatalf("script restore requires no template config: %v", err)
 	}
-	checkReason("config_disabled")
 	cfg, err := env.lib.SaveTemplateBackupConfig(ctx, tplID, backup.TemplateBackupConfigInput{Enabled: true, RunAs: "root"})
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +126,7 @@ func TestRestoreV2DraftBindingValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.lib.SaveTemplateBackupConfig(ctx, tplID, backup.TemplateBackupConfigInput{Revision: cfg.Revision, Enabled: true, RunAs: "nobody"}); err != nil {
+	if _, err := env.lib.SaveTemplateBackupConfig(ctx, tplID, backup.TemplateBackupConfigInput{Revision: cfg.Revision, Enabled: true, RunAs: "nobody", EnvNames: []string{"APP_TOKEN"}}); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := svc.planDraftBinding(ctx, w, chain, true)

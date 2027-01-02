@@ -201,6 +201,20 @@ func TestTemplateBackupConfigWithoutApproval(t *testing.T) {
 		"app.conf":   "v1",
 	}, 0644)
 
+	// A valid backup.sh is sufficient without manual configuration.
+	st, err = lib.CheckTemplateVersion(t.Context(), tmplID, v1)
+	if err != nil || st.Status != "available" || !st.HasBackupScript {
+		t.Fatalf("script alone must enable backup: %+v %v", st, err)
+	}
+	legacy := EffectiveTemplateExecution(TemplateBackupConfig{
+		Enabled: false, RunAs: "app", RequiresRunning: true, ContainerAccess: true,
+		EnvNames: []string{"MYSQL_PWD"}, TimeoutSec: 500, MaxBytes: 100,
+	})
+	if !legacy.Enabled || legacy.RunAs != "root" || legacy.RequiresRunning || legacy.ContainerAccess ||
+		!slices.Equal(legacy.EnvNames, []string{"MYSQL_PWD"}) || legacy.TimeoutSec != 500 || legacy.MaxBytes != 100 {
+		t.Fatalf("legacy execution policy not normalized: %+v", legacy)
+	}
+
 	// Reject forbidden env var.
 	_, err = lib.SaveTemplateBackupConfig(t.Context(), tmplID, TemplateBackupConfigInput{
 		Enabled: true, RunAs: "app", EnvNames: []string{"LD_PRELOAD"},

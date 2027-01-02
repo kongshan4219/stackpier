@@ -5,6 +5,7 @@ import { backupRoute, describe, mutate, plainRisk, requestKey } from "./backup-c
 import { BackupOptionsSummary } from "./backup-workload";
 import type { Storage } from "./backups";
 import type { ProjectWorkload } from "./instance-editor";
+import type { Server } from "./types";
 import { Dialog } from "./projects";
 import { useResource } from "./resources";
 import { ErrorNotice, Icon } from "./ui";
@@ -42,7 +43,46 @@ const initialDraft = (plan?: Plan, copy?: boolean): Draft => plan ? {
 const toggle = (ids: string[], id: string) => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id];
 const replace = <T,>(items: T[], index: number, value: T) => items.map((t, i) => i === index ? value : t);
 const swap = <T,>(items: T[], index: number, delta: number) => replace(replace(items, index + delta, items[index]), index, items[index + delta]);
-export const policyLabel = (p: Policy) => p.mode === "calendar" ? "日历" : p.mode === "count" ? "最近 " + p.count + " 份" : "最近 " + p.days + " 天";
+export const policyLabel = (p: Policy) => p.mode === "calendar" ? "按日历保留" : p.mode === "count" ? "最近 " + p.count + " 份" : "最近 " + p.days + " 天";
+type Frequency = "daily" | "weekly" | "monthly" | "custom";
+const days = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
+function parseSchedule(cron: string) {
+  const [m,h,dom,month,dow,...extra] = cron.trim().split(/\s+/);
+  const valid = (value: string, max: number, min = 0) => /^\d+$/.test(value || "") && Number(value) >= min && Number(value) <= max;
+  const time = valid(m,59) && valid(h,23) ? String(Number(h)).padStart(2,"0") + ":" + String(Number(m)).padStart(2,"0") : "05:00";
+  const simple = !extra.length && month === "*" && valid(m,59) && valid(h,23);
+  const frequency: Frequency = simple && dom === "*" && dow === "*" ? "daily" :
+    simple && dom === "*" && valid(dow,6) ? "weekly" :
+    simple && valid(dom,31,1) && dow === "*" ? "monthly" : "custom";
+  return {frequency,time,day: frequency === "monthly" ? Number(dom) : frequency === "weekly" ? Number(dow) : 1};
+}
+export function scheduleLabel(cron:string) {
+  const {frequency,time,day} = parseSchedule(cron);
+  return frequency === "daily" ? "每天 " + time : frequency === "weekly" ? "每周" + days[day].slice(2) + " " + time :
+    frequency === "monthly" ? "每月 " + day + " 日 " + time : "自定义 · " + cron;
+}
+function scheduleCron(frequency:Frequency,time:string,day:number) {
+  const [h,m] = time.split(":").map(Number);
+  return m + " " + h + " " + (frequency === "monthly" ? day : "*") + " * " + (frequency === "weekly" ? day : "*");
+}
+function ScheduleEditor({value,set}:{value:Draft["schedule"];set:(value:Draft["schedule"])=>void}) {
+  const parsed = parseSchedule(value.cron);
+  const [custom, chooseCustom] = useState(parsed.frequency === "custom");
+  const freq = custom ? "custom" : parsed.frequency;
+  const change = (frequency:Frequency, time=parsed.time, day=parsed.day) => {
+    chooseCustom(frequency === "custom");
+    if (frequency !== "custom") set({...value, cron:scheduleCron(frequency,time,frequency === "monthly" ? Math.max(1,day) : day)});
+  };
+  return <div className="backup-grid">
+    <label className="field">执行周期<select value={freq} onChange={e => change(e.target.value as Frequency)}><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="custom">自定义 Cron</option></select></label>
+    {freq === "custom" ? <label className="field">五段 Cron<input required value={value.cron} onChange={e=>set({...value,cron:e.target.value})}/></label> :
+      <label className="field">执行时间<input type="time" required value={parsed.time} onChange={e=>{if(e.target.value)change(freq,e.target.value)}}/></label>}
+    {freq === "weekly" && <label className="field">星期<select value={parsed.day} onChange={e=>change(freq,parsed.time,Number(e.target.value))}>{days.map((day,i)=><option value={i} key={i}>{day}</option>)}</select></label>}
+    {freq === "monthly" && <label className="field">日期<select value={parsed.day} onChange={e=>change(freq,parsed.time,Number(e.target.value))}>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1} 日</option>)}</select></label>}
+    <label className="field">时区<input required value={value.timezone} onChange={e=>set({...value,timezone:e.target.value})}/></label>
+    <p className="muted wide">启用后按所选时区执行。每月所选日期不存在时，当月不会触发。</p>
+  </div>;
+}
 
 export function AssignmentDialog({ api, assignment, close }: { api: Api; assignment: Assignment; close: () => void }) {
   const list = useResource<Plan[]>(api, "/backup-plans", 0);
@@ -67,8 +107,8 @@ export function AssignmentDialog({ api, assignment, close }: { api: Api; assignm
   </Dialog>;
 }
 
-function MemberPicker({ instances, member, all, select }: {
-  instances: ProjectWorkload[]; member: Member; all: Member[]; select: (id: string) => void;
+function MemberPicker({ instances, serverNames, member, all, select }: {
+  instances: ProjectWorkload[]; serverNames: Map<string,string>; member: Member; all: Member[]; select: (id: string) => void;
 }) {
   const [server, onServer] = useState("");
   const [template, onTemplate] = useState("");
@@ -79,7 +119,7 @@ function MemberPicker({ instances, member, all, select }: {
     <div className="backup-grid">
       <label className="field">按服务器选择<select value={server} onChange={e => { onServer(e.target.value); select(""); }}>
         <option value="">全部服务器</option>
-        {servers.map(id => <option key={id} value={id}>{id}</option>)}
+        {servers.map(id => <option key={id} value={id}>{serverNames.get(id) || id}</option>)}
       </select></label>
       <label className="field">按模板选择<select value={template} onChange={e => { onTemplate(e.target.value); select(""); }}>
         <option value="">全部模板</option>
@@ -90,7 +130,7 @@ function MemberPicker({ instances, member, all, select }: {
       <option value="">选择已部署实例</option>
       {member.workload_id && !filtered.some(w => w.id === member.workload_id) && <option value={member.workload_id}>{member.workload_id}（请核实来源）</option>}
       {filtered.map(w => <option value={w.id} key={w.id} disabled={!w.deployed_version || w.uninstalled || w.server_deleting || all.some(x => x !== member && x.workload_id === w.id)}>
-        {w.name} · {w.server_id} · {w.deployed_version || "未部署"}
+        {w.name} · {serverNames.get(w.server_id) || w.server_id} · {w.deployed_version || "未部署"}
       </option>)}
     </select></label>
   </>;
@@ -132,6 +172,11 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
 }) {
   const workloads = useResource<ProjectWorkload[]>(api, "/workloads", 0);
   const stores = useResource<Storage>(api, "/backup-storage", 0);
+  const serverQuery = useResource<Server[]>(api, "/servers", 0);
+  const serverNames = new Map((Array.isArray(serverQuery.result?.data) ? serverQuery.result!.data : []).map(w=>[w.id,w.name]));
+  const [bulkGroup, setBulkGroup] = useState<number | null>(null);
+  const [bulkIDs, setBulkIDs] = useState<string[]>([]);
+  const [bulkSearch, setBulkSearch] = useState("");
   const [draft, setDraft] = useState(() => {
     const d = initialDraft(plan, copy);
     if (assignment) d.groups = [...(plan ? d.groups : []), { mode: "serial", members: [{ ...newMember(), ...assignment }] }];
@@ -151,7 +196,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
   const storage = stores.result?.data;
   const names = (members: Member[]) => Object.fromEntries(members.map((m, i) => {
     const w = instances.find(w => w.id === m.workload_id);
-    return [m.member_id, w ? w.name + " · " + w.server_id : m.workload_id || "待选择的成员 " + (i + 1)];
+    return [m.member_id, w ? w.name + " · " + (serverNames.get(w.server_id) || w.server_id) : m.workload_id || "待选择的成员 " + (i + 1)];
   }));
   const labels = names(all);
   const set = (partial: Partial<Draft>) => setDraft({ ...draft, ...partial });
@@ -177,16 +222,16 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
       <fieldset className="backup-stack" disabled={busy}>
         <ErrorNotice error={workloads.error?.cause ?? stores.error?.cause} />
         <label className="field">计划名称<input value={draft.name} required onChange={e => set({ name: e.target.value })} /></label>
+        <ScheduleEditor value={schedule} set={schedule=>set({schedule})}/>
+        <details><summary>高级调度设置</summary>
         <div className="backup-grid">
-          <label className="field">五段 Cron<input required value={schedule.cron} onChange={e => set({ schedule: { ...schedule, cron: e.target.value } })} /></label>
-          <label className="field">时区<input required value={schedule.timezone} onChange={e => set({ schedule: { ...schedule, timezone: e.target.value } })} /></label>
           <label className="field">自动重试次数<input type="number" min={0} max={5} required value={retry.max_retries}
             onChange={e => set({ retry: { ...retry, max_retries: Number(e.target.value) } })} /></label>
           <label className="field">重试间隔（秒）<input type="number" min={30} max={3600} required value={retry.interval_sec}
             onChange={e => set({ retry: { ...retry, interval_sec: Number(e.target.value) } })} /></label>
         </div>
         <label className="instance-check"><input type="checkbox" checked={schedule.catch_up}
-          onChange={e => set({ schedule: { ...schedule, catch_up: e.target.checked } })} />恢复后补跑最近一次错过的计划</label>
+          onChange={e => set({ schedule: { ...schedule, catch_up: e.target.checked } })} />恢复后补跑最近一次错过的计划</label></details>
         <PolicyEditor value={draft.retention} set={retention => set({ retention })} />
         <h3 className="backup-section">成员与顺序</h3>
         <p className="muted">按组依次执行。并行组里的同机成员仍串行执行，前置条件只能选更早的组。</p>
@@ -205,15 +250,16 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
             </select></label>
             {g.members.map((m, j) => {
               const update = (change: Partial<Member>) => updateGroup({ members: replace(g.members, j, { ...m, ...change }) });
-              return <div className="project-progress" key={m.member_id}>
-                <div className="resources-toolbar"><strong>成员 {i + 1}.{j + 1}</strong>
+              return <details className="backup-member-editor" key={m.member_id} open={!plan || undefined}>
+                <summary><span>{j+1}. {labels[m.member_id]}</span><small>{m.on_failure === "stop" ? "失败后停止" : "失败后继续"} · {policyLabel(m.retention ?? draft.retention)}</small></summary>
+                <div className="project-progress"><div className="resources-toolbar"><strong>成员 {i + 1}.{j + 1}</strong>
                   <div className="resources-actions">
                     <Position index={j} length={g.members.length} move={delta => updateGroup({ members: swap(g.members, j, delta) })} />
                     <button className="button danger" type="button" disabled={g.members.length === 1}
                       onClick={() => updateGroup({ members: g.members.filter(x => x !== m) })}>移除成员</button>
                   </div>
                 </div>
-                <MemberPicker instances={instances} member={m} all={all} select={id => update({ workload_id: id })} />
+                <MemberPicker instances={instances} serverNames={serverNames} member={m} all={all} select={id => update({ workload_id: id })} />
                 {m.workload_id && <BackupOptionsSummary key={m.workload_id} api={api} id={m.workload_id} />}
                 <label className="field">失败处理<select value={m.on_failure} onChange={e => update({ on_failure: e.target.value })}>
                   <option value="continue">继续其他成员</option><option value="stop">停止派发</option></select></label>
@@ -221,17 +267,26 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
                 <label className="instance-check"><input type="checkbox" checked={!!m.retention}
                   onChange={e => update({ retention: e.target.checked ? draft.retention : undefined })} />单独设置保留规则</label>
                 {m.retention && <PolicyEditor value={m.retention} set={retention => update({ retention })} />}
-              </div>;
+              </div></details>;
             })}
-            <button className="button" type="button" onClick={() => updateGroup({ members: [...g.members, newMember()] })}>添加成员</button>
+            <div className="resources-actions"><button className="button" type="button" onClick={() => updateGroup({ members: [...g.members, newMember()] })}>添加成员</button>
+            <button className="button primary" type="button" onClick={()=>{setBulkGroup(i);setBulkIDs([]);setBulkSearch("")}}>批量添加</button></div>
+            {bulkGroup === i && <section className="project-progress backup-stack" aria-label="批量选择工作负载">
+              <div className="resources-toolbar"><strong>选择工作负载</strong><button className="button ghost" type="button" onClick={()=>setBulkGroup(null)}>取消</button></div>
+              <input type="search" aria-label="搜索可选工作负载" value={bulkSearch} onChange={e=>setBulkSearch(e.target.value)} placeholder="搜索工作负载或服务器"/>
+              <div className="backup-bulk-list">{instances.filter(w=>w.deployed_version && !w.uninstalled && !w.server_deleting && !all.some(m=>m.workload_id===w.id) && (w.name+" "+(serverNames.get(w.server_id)||w.server_id)).toLowerCase().includes(bulkSearch.toLowerCase())).map(w=><label className="instance-check" key={w.id}><input type="checkbox" checked={bulkIDs.includes(w.id)} onChange={()=>setBulkIDs(toggle(bulkIDs,w.id))}/>{w.name} · {serverNames.get(w.server_id)||w.server_id}</label>)}</div>
+              <button className="button primary" type="button" disabled={!bulkIDs.length} onClick={()=>{updateGroup({members:[...g.members.filter(m=>m.workload_id),...bulkIDs.filter(id=>!all.some(m=>m.workload_id===id)).map(id=>({...newMember(),workload_id:id}))]});setBulkGroup(null)}}>添加已选 {bulkIDs.length} 个</button>
+            </section>}
           </div>;
         })}
         <button className="button" type="button" onClick={() => set({ groups: [...groups, newGroup()] })}><Icon name="plus" size={15} />添加分组</button>
-        <h3 className="backup-section">归档与通知</h3>
+        <h3 className="backup-section">保存与保留</h3>
+        <p className="muted">{storage?.storage_mode==="dual" ? "双盘：先归档到独立盘，再复制到主盘；独立盘保留最新有效恢复点。" : "按系统存储配置保存；主盘按日历或指定规则保留历史恢复点。"}</p>
+        <details><summary>旧版归档规则与通知等高级选项</summary>
         <label className="field">归档方式<select value={archive} onChange={e => set({ rules: e.target.value === "default" ? undefined : e.target.value === "original" ? [] : [createRule()] })}>
-          <option value="default">全部成员 · 本地 gzip</option><option value="original">仅保留原件</option><option value="custom">自定义归档规则</option>
+          <option value="default">按工作负载格式与系统存储设置</option><option value="original">不追加旧版归档规则</option><option value="custom">自定义旧版归档规则</option>
         </select></label>
-        {archive === "default" && <p className="muted">包含所有成员，不排除任何成员，不复制到其他位置。</p>}
+        {archive === "default" && <p className="muted">每个成员按工作负载设置归档，双盘由系统存储配置决定。</p>}
         {rules?.map((r, i) => {
           const update = (value: Partial<Rule>) => set({ rules: replace(rules, i, { ...r, ...value }) });
           return <div key={r.rule_id} className="project-progress">
@@ -251,7 +306,7 @@ export function PlanEditor({ api, plan, copy, assignment, close, saved }: {
         {archive === "custom" && <button className="button" type="button" onClick={() => set({ rules: [...rules!, createRule()] })}>添加规则</button>}
         <Choices title="Webhook 通知" items={Object.fromEntries((storage?.webhook_ids ?? []).map(id => [id, id]))}
           ids={draft.webhook_ids} set={webhook_ids => set({ webhook_ids })} />
-        {!storage?.webhook_ids?.length && <p className="muted">尚未配置通知目的地。</p>}
+        {!storage?.webhook_ids?.length && <p className="muted">尚未配置通知目的地。</p>}</details>
         <p className="project-warning">{plainRisk}保存计划后，系统更新将阻止回滚到不支持业务备份的版本。</p>
         <ErrorNotice error={error} />
       </fieldset>

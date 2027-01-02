@@ -202,15 +202,16 @@ func snapshotScriptsAndDigest(entries []artifact.Entry) (hasBackup, hasRestore b
 
 func defaultTemplateBackupConfig(templateID string, limits config.BackupLimits) TemplateBackupConfig {
 	timeout := DefaultTemplateTimeoutSec
-	if limits.ExportTimeoutSec > 0 && timeout > limits.ExportTimeoutSec {
+	if limits.ExportTimeoutSec > 0 {
 		timeout = limits.ExportTimeoutSec
 	}
 	maxBytes := DefaultTemplateMaxBytes
-	if limits.MaxItemBytes > 0 && maxBytes > limits.MaxItemBytes {
+	if limits.MaxItemBytes > 0 {
 		maxBytes = limits.MaxItemBytes
 	}
 	return TemplateBackupConfig{
 		TemplateID: templateID,
+		Enabled:    true,
 		RunAs:      DefaultTemplateRunAs,
 		EnvNames:   []string{},
 		TimeoutSec: timeout,
@@ -241,6 +242,17 @@ func LoadTemplateBackupConfig(ctx context.Context, db *sql.DB, templateID string
 	return cfg, nil
 }
 
+// EffectiveTemplateExecution ignores obsolete template toggles and identities.
+// Existing operational limits and allowlisted environment names remain usable
+// for templates deployed before the script-only model.
+func EffectiveTemplateExecution(cfg TemplateBackupConfig) TemplateBackupConfig {
+	cfg.Enabled = true
+	cfg.RunAs = DefaultTemplateRunAs
+	cfg.RequiresRunning = false
+	cfg.ContainerAccess = false // Compose access derives from workload type.
+	return cfg
+}
+
 func (l *Library) effectiveLimits() config.BackupLimits {
 	if l != nil && l.cfg.BackupLimits.MaxEntries > 0 {
 		return l.cfg.BackupLimits
@@ -261,12 +273,7 @@ func evaluateTemplateVersion(templateID string, version int64, entries []artifac
 		st.Reasons = []string{"script_missing"}
 		return st
 	}
-	st.SecurityConfigDigest = SecurityConfigDigest(templateID, version, snapDigest, cfg)
-	if !cfg.Enabled {
-		st.Status = "disabled"
-		st.Reasons = []string{"config_disabled"}
-		return st
-	}
+	st.SecurityConfigDigest = SecurityConfigDigest(templateID, version, snapDigest, EffectiveTemplateExecution(cfg))
 	st.Status = "available"
 	return st
 }
@@ -292,6 +299,16 @@ func (l *Library) CheckTemplateVersion(ctx context.Context, templateID string, v
 		return st, err
 	}
 	return evaluateTemplateVersion(templateID, version, snap.Entries, cfg), nil
+}
+
+// LegacyTemplateSecurityDigest accepts verified snapshot entries only, and
+// reconstructs the historical scope for sealed-attempt reconciliation.
+func LegacyTemplateSecurityDigest(templateID string, version int64, entries []artifact.Entry, cfg TemplateBackupConfig) string {
+	hasBackup, _, snapDigest, reason := snapshotScriptsAndDigest(entries)
+	if !hasBackup || reason != "" {
+		return ""
+	}
+	return SecurityConfigDigest(templateID, version, snapDigest, cfg)
 }
 
 func (l *Library) TemplateBackupConfig(ctx context.Context, templateID string) (TemplateBackupConfigView, error) {

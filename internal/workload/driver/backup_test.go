@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kongshan4219/stackpier/internal/backup"
 	"github.com/kongshan4219/stackpier/internal/remote"
 )
 
@@ -790,4 +792,81 @@ func TestBackupPreflightRequiresRunningAndTimerExclusion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStreamRemoteV4ConsumesPhysicalTarPadding(t *testing.T) {
+	ref, req := sampleBackupFixture()
+	fetchReq := BackupFetchRequest{
+		AttemptID: req.AttemptID, RequestID: req.RequestID, Identity: req.Identity,
+		ApprovalDigest: req.ApprovalDigest, ReleaseTask: req.ReleaseTask,
+		Version: req.Version, Revision: req.Revision, RunAs: req.RunAs,
+		ArchiveSHA: strings.Repeat("a", 64), MaxBytes: req.MaxBytes,
+	}
+	root, err := fetchReq.validate(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, _, _, source, _, _ := backupAttemptPaths(root, req.AttemptID)
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	if err := tw.WriteHeader(&tar.Header{Name: "./marker.txt", Mode: 0600, Size: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	padded := append(append([]byte{}, archive.Bytes()...), make([]byte, 10240-archive.Len())...)
+	bad := append([]byte{}, padded...)
+	bad[len(bad)-512] = 1
+	for _, idle := range []time.Duration{0, time.Second} {
+		for _, tc := range []struct {
+			name   string
+			data   []byte
+			code   int
+			wantOK bool
+		}{
+			{"logical_end", archive.Bytes(), 0, true},
+			{"gnu_record", padded, 0, true},
+			{"nonzero_padding", bad, 0, false},
+			{"partial_block", append(append([]byte{}, padded...), 0), 0, false},
+			{"too_much_padding", append(append([]byte{}, padded...), make([]byte, 1<<20)...), 0, false},
+			{"remote_nonzero_exit", padded, 2, false},
+		} {
+			t.Run(idle.String()+"/"+tc.name, func(t *testing.T) {
+				fake := &fakeBackupExecutor{stream: func(_ context.Context, _ string, out, _ io.Writer) (int, error) {
+					_, err := out.Write(tc.data)
+					return tc.code, err
+				}}
+				var got bytes.Buffer
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				err := NewSystemdDriver(fake, nil).StreamRemoteV4(ctx, ref, fetchReq, []backup.Entry{{Path: "marker.txt", Type: "file", Size: 4}}, source, idle, func(_ backup.Entry, r io.Reader) error {
+					_, err := io.Copy(&got, r)
+					return err
+				})
+				if (err == nil) != tc.wantOK {
+					t.Fatalf("unexpected result: %v", err)
+				}
+				if tc.wantOK && got.String() != "test" {
+					t.Fatalf("payload %q", got.String())
+				}
+			})
+		}
+	}
+	t.Run("idle_during_padding", func(t *testing.T) {
+		fake := &fakeBackupExecutor{stream: func(ctx context.Context, _ string, out, _ io.Writer) (int, error) {
+			if _, err := out.Write(archive.Bytes()); err != nil {
+				return 0, err
+			}
+			<-ctx.Done()
+			return 0, ctx.Err()
+		}}
+		err := NewSystemdDriver(fake, nil).StreamRemoteV4(t.Context(), ref, fetchReq, []backup.Entry{{Path: "marker.txt", Type: "file", Size: 4}}, source, 50*time.Millisecond, func(_ backup.Entry, r io.Reader) error { _, err := io.Copy(io.Discard, r); return err })
+		if err == nil {
+			t.Fatal("stalled physical stream accepted")
+		}
+	})
 }

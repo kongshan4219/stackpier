@@ -201,9 +201,7 @@ func TestBackupPublicationUsesDeployedInputs(t *testing.T) {
 	writeV2Scripts(t, b.templatePath("one"), false)
 	b.add("one", "v2")
 	w := b.call("POST", "workloads", binaryDraft, 201)
-	if _, err := b.db.Exec(`INSERT INTO backup_template_configs(template_id,revision,enabled,run_as,requires_running,container_access,env_names_json,timeout_sec,max_bytes,updated_at) VALUES(?,1,1,'root',0,0,'[]',600,1048576,'')`, w["template_id"]); err != nil {
-		t.Fatal(err)
-	}
+
 	path := "workloads/" + w["id"].(string)
 	preview := b.call("POST", path+"/deploy-preview", "", 200)
 	id := b.call("POST", path+"/actions/deploy", fmt.Sprintf(`{"deploy_token":"%v"}`, preview["deploy_token"]), 202)["task_id"].(string)
@@ -308,11 +306,17 @@ func TestM7TemplateBackupConfigWithoutApproval(t *testing.T) {
 	}
 	base := "project-templates/" + id
 
-	// Initial GET returns defaults and unavailable/required status for versions.
+	// Initial GET returns script-only defaults without requiring a saved config.
 	view := b.call("GET", base+"/backup-config", "", 200)
 	cfg := view["config"].(map[string]any)
-	if cfg["enabled"] != false || cfg["run_as"] != "root" {
+	if cfg["enabled"] != true || cfg["run_as"] != "root" {
 		t.Fatalf("unexpected defaults: %v", cfg)
+	}
+	for _, item := range view["versions"].([]any) {
+		m := item.(map[string]any)
+		if int64(m["template_version"].(float64)) == version && m["status"] != "available" {
+			t.Fatalf("backup.sh requires no configuration: %v", m)
+		}
 	}
 
 	// Forbidden env names must be rejected with 400 env_forbidden.
@@ -342,7 +346,9 @@ func TestM7TemplateBackupConfigWithoutApproval(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		b.handler.ServeHTTP(w, req)
-		if w.Code != 404 { t.Fatalf("retired route %s: %d %s", suffix, w.Code, w.Body) }
+		if w.Code != 404 {
+			t.Fatalf("retired route %s: %d %s", suffix, w.Code, w.Body)
+		}
 	}
 	var approvals int
 	if err := b.db.QueryRow("SELECT count(*) FROM backup_template_approvals").Scan(&approvals); err != nil || approvals != 0 {

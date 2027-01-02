@@ -27,8 +27,15 @@ func inspectDiskPlatform(target string) (PathDiskInfo, error) {
 				if len(fields) < 9 || fields[0] != mntID {
 					continue
 				}
-				info.Device = decode.Replace(fields[len(fields)-2])
-				info.MountPoint = decode.Replace(fields[4])
+				// mountinfo has optional fields before the separator.
+				for i := 6; i+3 < len(fields); i++ {
+					if fields[i] == "-" {
+						info.FilesystemType = fields[i+1]
+						info.Device = decode.Replace(fields[i+2])
+						info.MountPoint = decode.Replace(fields[4])
+						break
+					}
+				}
 				break
 			}
 		}

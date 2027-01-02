@@ -141,6 +141,61 @@ func TestBackupLibraryHTTPDownloadHeadersAndProdMiddleware(t *testing.T) {
 		t.Fatalf("single body mismatch: %q", string(gotBody))
 	}
 
+	// Native form POST follows the same authenticated, confirmed path and
+	// delegates Content-Disposition and stream integrity to the browser.
+	ticketResp := doReq("POST", "workload-backups/"+singleRec.ID+"/download-ticket", `{"confirm_token":"`+singlePrev.Data.Token+`"}`, false)
+	var issued struct {
+		Data struct {
+			Ticket string `json:"ticket"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(ticketResp.Body).Decode(&issued); err != nil || ticketResp.StatusCode != 200 || len(issued.Data.Ticket) != 64 {
+		t.Fatalf("ticket issue: status=%d err=%v", ticketResp.StatusCode, err)
+	}
+	ticketResp.Body.Close()
+	native := func(site string) *http.Response {
+		req, err := http.NewRequest("POST", srv.URL+nativeDownloadPath, strings.NewReader("ticket="+issued.Data.Ticket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Sec-Fetch-Site", site)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	cross := native("cross-site")
+	if cross.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cross-site native request: %d", cross.StatusCode)
+	}
+	cross.Body.Close()
+	handoff := native("same-origin")
+	nativeBody, nativeErr := io.ReadAll(handoff.Body)
+	handoff.Body.Close()
+	if handoff.StatusCode != 200 || nativeErr != nil || !bytes.Equal(nativeBody, singleData) || handoff.Header.Get("Content-Disposition") != dlResp.Header.Get("Content-Disposition") {
+		t.Fatalf("native attachment mismatch: status=%d err=%v", handoff.StatusCode, nativeErr)
+	}
+	replay := native("same-origin")
+	if replay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ticket replay: %d", replay.StatusCode)
+	}
+	replay.Body.Close()
+	unauthenticated, err := http.NewRequest("POST", srv.URL+"/api/v1/workload-backups/"+singleRec.ID+"/download-ticket", strings.NewReader(`{"confirm_token":"`+singlePrev.Data.Token+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthenticated.Header.Set("Content-Type", "application/json")
+	forbidden, err := srv.Client().Do(unauthenticated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forbidden.Body.Close()
+	if forbidden.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated issuance: %d", forbidden.StatusCode)
+	}
+
 	// 2. Multi-file backup: application/gzip, no Content-Encoding, no Content-Length, valid tar.gz.
 	aBytes := []byte("alpha-data")
 	bBytes := []byte("beta-data")

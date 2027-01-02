@@ -76,7 +76,7 @@ func TestDeployPreviewDoesNotRequireScriptReapproval(t *testing.T) {
 	b.waitBackupTask(id, "succeeded")
 }
 
-func TestBackupOptionsWithoutTemplateApproval(t *testing.T) {
+func TestBackupOptionsWithoutTemplateConfiguration(t *testing.T) {
 	host := &deadlineHost{site: driver.Site{Unit: "absent"}, deadline: map[string]time.Time{}, attempts: map[string]int{}}
 	b := projectFixtureWithHost(t, host, config.Config{TaskMaxConcurrency: 1})
 	b.registerBackupAPI()
@@ -90,21 +90,22 @@ func TestBackupOptionsWithoutTemplateApproval(t *testing.T) {
 	tplID := w["template_id"].(string)
 	path := "workloads/" + wid
 
-	// Deploy before approving template.
+	// Deploy with only the script; a template configuration is not required.
 	preview := b.call("POST", path+"/deploy-preview", "", 200)
 	id := b.call("POST", path+"/actions/deploy", fmt.Sprintf(`{"deploy_token":"%v"}`, preview["deploy_token"]), 202)["task_id"].(string)
 	b.waitBackupTask(id, "succeeded")
 
 	opts := b.call("GET", path+"/backup-options", "", 200)
-	if opts["supported"] != false {
-		t.Fatalf("expected unsupported before template config+approval: %v", opts)
+	if opts["supported"] != true || opts["script_status"].(map[string]any)["status"] != "available" || opts["config"].(map[string]any)["run_as"] != "root" {
+		t.Fatalf("script-only template must be supported as root: %v", opts)
 	}
 
 	b.call("PUT", "project-templates/"+tplID+"/backup-config", `{"revision":0,"enabled":true,"run_as":"root","env_names":[],"timeout_sec":300,"max_bytes":1048576}`, 200)
 	opts = b.call("GET", path+"/backup-options", "", 200)
 	if opts["supported"] != true || opts["source"] == nil {
-		t.Fatalf("expected supported after configuration: %v", opts)
+		t.Fatalf("legacy limits must stay supported: %v", opts)
 	}
+	boundDigest := opts["script_status"].(map[string]any)["security_config_digest"]
 	view := b.call("POST", path+"/backup-preview", "{}", 200)
 	if view["confirm_token"] == nil {
 		t.Fatalf("missing preview token: %v", view)
@@ -116,10 +117,12 @@ func TestBackupOptionsWithoutTemplateApproval(t *testing.T) {
 	}
 	b.call("PUT", "project-templates/"+tplID+"/backup-config", `{"revision":1,"enabled":true,"run_as":"nobody","env_names":[],"timeout_sec":300,"max_bytes":1048576}`, 200)
 	opts = b.call("GET", path+"/backup-options", "", 200)
-	if opts["supported"] != true || opts["script_status"].(map[string]any)["status"] != "available" {
-		t.Fatalf("expected supported after run_as change: %v", opts)
+	if opts["supported"] != true || opts["script_status"].(map[string]any)["status"] != "available" || opts["config"].(map[string]any)["run_as"] != "root" || opts["script_status"].(map[string]any)["security_config_digest"] != boundDigest {
+		t.Fatalf("obsolete run_as must not change execution scope: %v", opts)
 	}
-	// A pre-change confirmation is not valid for a new execution binding.
+	// Actual operational limits remain bound to the confirmation.
+	b.call("PUT", "project-templates/"+tplID+"/backup-config", `{"revision":2,"enabled":false,"run_as":"nobody","env_names":[],"timeout_sec":300,"max_bytes":2097152}`, 200)
+	// A pre-change confirmation is not valid for the changed limit.
 	failure := b.call("POST", path+"/backups", fmt.Sprintf(`{"confirm_token":"%v"}`, view["confirm_token"]), 409)
 	if failure["details"].(map[string]any)["reason"] != "preview_stale" {
 		t.Fatal(failure)

@@ -1,13 +1,23 @@
 package backup
 
 import (
+	"runtime"
 	"testing"
 	"time"
 )
 
 func planFixture(t *testing.T) (*Controller, *testRunner, Plan, *time.Time) {
+	return planFixtureWithStorage(t, false)
+}
+
+func planFixtureWithStorage(t *testing.T, dual bool) (*Controller, *testRunner, Plan, *time.Time) {
 	t.Helper()
 	db, cfg := libraryFixture(t)
+	if dual {
+		cfg.BackupIndependentDir = cfg.BackupDestinations[0].Path
+		cfg.BackupDestinations = nil
+		cfg.BackupIndependentMinFreeBytes = 1
+	}
 	lib, err := OpenLibrary(t.Context(), db, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -204,5 +214,63 @@ func TestScheduledPlanPicksUpdatedVersionWithoutApproval(t *testing.T) {
 	after, err := loadPlan(ctx, c.db, p.ID)
 	if err != nil || !after.Enabled || after.Revision != p.Revision || after.Groups[0].Members[0].Approved != before {
 		t.Fatal(after, err)
+	}
+}
+
+func TestBatchStorageModeAtQueueAndStart(t *testing.T) {
+	for _, dual := range []bool{false, true} {
+		want := "single"
+		if dual {
+			want = "dual"
+		}
+		for _, scheduled := range []bool{false, true} {
+			name := want + "/manual"
+			if scheduled {
+				name = want + "/schedule"
+			}
+			t.Run(name, func(t *testing.T) {
+				c, _, p, now := planFixtureWithStorage(t, dual)
+				ctx := t.Context()
+				if scheduled {
+					*now = now.Add(time.Hour)
+					if err := c.due(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if _, err := c.manual(ctx, frozenPlan{Plan: p}, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var id, mode string
+				if err := c.db.QueryRow("SELECT id,storage_mode FROM backup_batches").Scan(&id, &mode); err != nil || mode != want {
+					t.Fatal(id, mode, err)
+				}
+				// Simulate a queue persisted by an older build.
+				if _, err := c.db.Exec("UPDATE backup_batches SET storage_mode='single' WHERE id=?", id); err != nil {
+					t.Fatal(err)
+				}
+				b, err := c.Batch(ctx, id)
+				if err != nil || b.Status != "queued" || b.StorageMode != want {
+					t.Fatal(b.Status, b.StorageMode, err)
+				}
+				if _, err = c.advance(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				b, err = c.Batch(ctx, id)
+				if err != nil || b.Status != "running" || b.StorageMode != want {
+					t.Fatal(b.Status, b.StorageMode, err)
+				}
+			})
+		}
+	}
+}
+
+func TestInspectLinuxFilesystemType(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux mountinfo")
+	}
+	info := InspectBackupPaths(t.TempDir(), "").Primary
+	if info.Error != "" || info.Filesystem == "" || info.FilesystemType == "" || info.FilesystemType == info.Filesystem {
+		t.Fatalf("filesystem identity and format must be distinct: %+v", info)
 	}
 }

@@ -175,7 +175,7 @@ func (c *Controller) advance(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	if b.Status == "queued" {
-		if _, err = c.db.ExecContext(ctx, "UPDATE backup_batches SET status='running',started_at=? WHERE id=? AND status='queued'", at(c.now()), id); err != nil {
+		if _, err = c.db.ExecContext(ctx, "UPDATE backup_batches SET status='running',started_at=?,storage_mode=? WHERE id=? AND status='queued'", at(c.now()), c.lib.storageMode(), id); err != nil {
 			return false, err
 		}
 	}

@@ -11,7 +11,7 @@ import { jsonBody } from "./api";
 
 type Store = { id: string; path: string; kind: string; destination_id?: string; device?: string; mount_point?: string;
   free_bytes?: number; min_free_bytes: number; status: string; reason?: string; applied_sequence?: number; readonly?: boolean };
-type DiskInspectInfo = { path: string; exists: boolean; mount_point: string; device: string; filesystem: string; free_bytes: number; total_bytes: number; physical_disk: string; error?: string };
+type DiskInspectInfo = { path: string; exists: boolean; mount_point: string; device: string; filesystem: string; filesystem_type?: string; free_bytes: number; total_bytes: number; physical_disk: string; error?: string };
 type PathInspection = { storage_mode: "single" | "dual"; primary: DiskInspectInfo; independent?: DiskInspectInfo; same_physical_disk: "yes" | "no" | "unknown" | "n/a"; warnings: string[] };
 export type Storage = {
   storage_mode?: "single" | "dual";
@@ -126,7 +126,10 @@ function FrozenLegacyBanner({ api, status, readOnly, onSwitched }: {
   </section>;
 }
 
-function StorageRow({ item, primary, title }: { item: Store; primary?: boolean; title?: string }) {
+function StorageRow({ item, primary, title, inspection }: { item: Store; primary?: boolean; title?: string; inspection?: DiskInspectInfo }) {
+  const total = inspection?.total_bytes;
+  const free = inspection?.free_bytes ?? item.free_bytes;
+  const usage = total != null && total > 0 && free != null && free >= 0 && free <= total ? total-free : undefined;
   return <div className="backup-store">
     <div className="resources-actions">
       <Icon name={primary ? "database" : "hard-drive"} />
@@ -138,12 +141,12 @@ function StorageRow({ item, primary, title }: { item: Store; primary?: boolean; 
     <code>{item.path}</code>
     {item.reason && <p className="project-warning">{describe(item.reason)}</p>}
     <dl className="backup-stats">
-      <div><dt>可用空间</dt><dd>{formatSize(item.free_bytes)}</dd></div>
+      <div><dt>总容量</dt><dd>{formatSize(total)}</dd></div><div><dt>已用空间</dt><dd>{formatSize(usage)}</dd></div><div><dt>可用空间</dt><dd>{formatSize(free)}</dd></div>
       <div><dt>最低保留空间</dt><dd>{formatSize(item.min_free_bytes)}</dd></div>
-      <div><dt>设备 · 挂载点</dt><dd>{item.device || "—"} · {item.mount_point || "—"}</dd></div>
-      {primary && <div><dt>已应用日志序号</dt><dd>{item.applied_sequence ?? "—"}</dd></div>}
+      <div><dt>设备 · 挂载点</dt><dd>{inspection?.device || item.device || "—"} · {inspection?.mount_point || item.mount_point || "—"}</dd></div>
+
     </dl>
-    <small className="muted">库 ID　{item.id || "尚未绑定"}</small>
+    {usage != null && total != null && <div className="backup-phase-progress"><progress aria-label="磁盘使用量" max={total} value={usage}/><small className="muted">{Math.round(usage/total*100)}% 已使用 · {inspection?.filesystem_type || "文件系统未知"}</small></div>}<details><summary>技术信息</summary><small className="muted">库 ID　{item.id || "尚未绑定"}{primary && " · 已应用日志序号 "+(item.applied_sequence??"—")}</small></details>
   </div>;
 }
 
@@ -369,8 +372,9 @@ export function StorageSettings({ api, refresh, readOnly, operationId }: BackupP
     </section>}
     <section className="panel resources-panel">
       <header className="resources-toolbar"><div><h2>存储设置</h2>
-        <p className="muted">管理机通过 config.json 配置存储。系统更新快照与业务备份分别保管。</p></div>
+        <p className="muted">修改备份路径请前往系统设置；这里查看空间、磁盘状态并管理现有归档。</p></div>
         <div className="resources-actions">
+          <a className="button" href="#/system-settings">系统设置</a>
           <MigrateStorageDialog api={api} hasIndependent={!!storage?.independent}
             disabled={readOnly || query.pending || !storage?.primary || !!query.error}
             onStarted={opId => { setLastMigrateOp(opId); track(opId); query.reload(); }} />
@@ -395,10 +399,10 @@ export function StorageSettings({ api, refresh, readOnly, operationId }: BackupP
           {storage.path_inspection?.same_physical_disk === "yes" && " · 提示：主目录与独立目录位于同一物理盘，可能影响机械硬盘性能"}
           {storage.path_inspection?.same_physical_disk === "unknown" && " · 物理盘关系：未知"}
         </p>
-        <StorageRow item={storage.primary} primary title="主备份目录（历史归档）" />
-        {storage.independent && <StorageRow item={storage.independent} title="独立备份目录（最新有效恢复点）" />}
+        <div className="backup-disk-grid"><StorageRow item={storage.primary} primary title="主备份盘 · 历史归档" inspection={storage.path_inspection?.primary} />
+        {storage.independent && <StorageRow item={storage.independent} title="独立备份盘 · 最新有效恢复点" inspection={storage.path_inspection?.independent} />}</div>
         {!storage.independent && <p className="muted">未配置独立备份目录，当前使用单盘模式。</p>}
-        {storage.destinations?.map(d => <StorageRow key={d.destination_id || d.id} item={d} />)}
+        {!!storage.destinations?.length && <details><summary>旧版存储目的地</summary>{storage.destinations.map(d => <StorageRow key={d.destination_id || d.id} item={d} />)}</details>}
         {storage.legacy_readonly && <p className="project-warning">检测到旧版外部目的地配置，已保留为只读历史库以便恢复旧恢复点。</p>}
         {storage.limits && <p>单项上限 {formatSize(storage.limits.max_item_bytes)} · 最多 {storage.limits.max_entries?.toLocaleString("zh-CN")} 条 · 并发取回 {storage.limits.fetch_concurrency}{storage.limits.archive_timeout_sec ? ` · 归档超时 ${storage.limits.archive_timeout_sec}s` : ""}</p>}
         <p>Webhook 通知目的地　{storage.webhook_ids?.join("、") || "无"}</p>

@@ -28,8 +28,29 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 .backup-stack .project-progress { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
 .backup-page .resources-pagination { justify-content: flex-end; }
 .backup-filter :is(input, select) { padding: 6px 9px; border: 1px solid var(--interactive-border); background: var(--surface); border-radius: var(--control-radius); max-width: 100%; font-size: 13px; }
+/* Keep list filters compact; global form fields default to full width. */
+.backup-page .backup-filter :is(select, input[type=search]) {
+  width: auto;
+  flex: 0 1 auto;
+  min-width: 130px;
+  max-width: min(100%, 260px);
+}
+.backup-page .backup-filter input[type=search] { width: 210px; }
+.backup-filter > details[open] { flex-basis: 100%; }
+.backup-filter > details[open] > .resources-actions { margin-top: 8px; }
+.backup-record-group .resources-table { min-width: 0; max-width: 100%; }
+.backup-record-group .resources-table .data-table { min-width: 760px; }
+.backup-record-group .data-table td:nth-child(n+3) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 @media(max-width: 680px) {
   .backup-grid { grid-template-columns: minmax(0,1fr); }
+  .backup-page .backup-filter :is(select, input[type=search]) {
+    flex: 1 1 130px;
+    width: auto;
+    max-width: 100%;
+  }
   .backup-tabs { column-gap: 12px; font-size: 13px; }
   .backup-scope > div { display: block; }
 }
@@ -37,3 +58,35 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 .backup-phase-progress { display: grid; gap: 6px; min-width: 0; font-variant-numeric: tabular-nums; }
 .backup-phase-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .backup-phase-progress progress:indeterminate { animation: none; } }
+
+/* Backup plan status is a real keyboard-operable switch. */
+.backup-switch-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.backup-plan-switch { display:inline-flex; align-items:center; width:42px; height:24px; flex:none; padding:3px; background:var(--surface); border:1px solid var(--interactive-border); border-radius:999px; cursor:pointer; }
+.backup-plan-switch > span { width:16px; height:16px; border-radius:50%; background:var(--muted); }
+.backup-plan-switch[aria-checked=true] { background:var(--accent); border-color:var(--accent); justify-content:flex-end; }
+.backup-plan-switch[aria-checked=true] > span { background:var(--surface); }
+.backup-plan-switch:focus-visible { outline:2px solid var(--accent-text); outline-offset:3px; }
+.backup-plan-switch:disabled { opacity:.5; cursor:not-allowed; }
+
+.backup-member-editor { border:1px solid var(--border); border-radius:var(--control-radius); padding:9px 12px; }
+.backup-member-editor summary { cursor:pointer; font-weight:600; }
+.backup-member-editor summary small { color:var(--muted); font-weight:400; margin-inline-start:12px; }
+.backup-member-editor[open] .project-progress { margin-top:10px; }
+.backup-bulk-list { display:grid; gap:8px; max-height:260px; overflow:auto; }
+
+.backup-alert-panel { border:1px solid var(--border); border-radius:var(--control-radius); padding:10px 14px; background:var(--surface); }
+.backup-alert-panel summary { cursor:pointer; }
+.backup-alert-panel[open] > div { margin-top:12px; }
+.backup-batch-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr)); gap:10px; }
+.backup-batch-summary > div { border:1px solid var(--border); border-radius:var(--control-radius); padding:12px; display:grid; gap:6px; }
+.backup-batch-summary strong { font-size:22px; font-variant-numeric:tabular-nums; }
+.backup-batch-summary span { color:var(--muted); font-size:12px; }
+.backup-member-row { border-radius:var(--control-radius); padding:12px; }
+.backup-member-active { border:1px solid var(--interactive-border); background:var(--soft); }
+.backup-member-row details > summary { cursor:pointer; color:var(--muted); font-size:13px; }
+
+.backup-disk-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:14px; }
+.backup-disk-grid .backup-store { border:1px solid var(--border); border-radius:var(--control-radius); padding:16px; }
+.backup-restore-flow { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:8px; }
+.backup-restore-flow > div { display:flex; gap:8px; align-items:center; padding:9px; border:1px solid var(--border); border-radius:var(--control-radius); font-size:13px; }
+.backup-restore-flow strong { border-radius:50%; background:var(--accent-soft); color:var(--accent-text); padding:3px 8px; }

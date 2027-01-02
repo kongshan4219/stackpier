@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNotify, type Notification } from "./notifications";
 import { jsonBody, type Api } from "./api";
 import { BackupAction, Pagination, Progress, backupRoute, describe, plainRisk, requestKey, useOperation, type BackupProps, type Preview, type Receipt } from "./backup-common";
 import { ImportDialog } from "./backup-import";
@@ -21,11 +22,46 @@ export type BackupRecord = {
 };
 type BackupEvent = { operation_id: string; sequence: number; kind: string; reason?: string; created_at: string };
 const path = "/workload-backups";
-const filters = { workload_id: "实例 ID", server_id: "服务器 ID", template_id: "模板 ID", plan_id: "计划 ID", batch_id: "批次 ID" };
+
+
+// Use recorded member archive bytes, never the uncompressed export or a
+// shared legacy group's total as though it were an individual archive.
+function archiveObject(r: BackupRecord): StoredObject | undefined {
+  const archives = (r.objects ?? []).filter(o => o.kind !== "original" && o.status === "available" &&
+    (o.member_size_bytes != null || o.layout === "recovery_point_v4" && o.backup_ids?.length === 1));
+  return archives.find(o => o.storage_tier === "primary") ?? archives[0];
+}
+function archiveSize(r: BackupRecord): string {
+  const o = archiveObject(r);
+  return o ? formatSize(o.member_size_bytes ?? o.size_bytes) : "—";
+}
+function archiveFormat(r: BackupRecord): string {
+  const mode = archiveObject(r)?.compression ?? r.compression;
+  return mode === "none" ? "tar" : mode === "gzip" ? "tar.gz" : "—";
+}
+function tierStatus(r: BackupRecord, tier: "primary" | "independent"): string {
+  const objects = (r.objects ?? []).filter(o => o.storage_tier === tier);
+  if (objects.some(o => o.status === "available")) return "可用";
+  if (objects.length) return objects.map(o => describe(o.status)).join("、");
+  return "—";
+}
+function recoveryGroups(records: BackupRecord[]) {
+  const groups = new Map<string, { title: string; records: BackupRecord[] }>();
+  for (const record of records) {
+    const key = record.recovery_point ? "point:"+record.recovery_point : record.batch_id ? "batch:"+record.batch_id : "record:"+record.id;
+    if (!groups.has(key)) groups.set(key,{ title: record.recovery_point?.replace(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})$/,"$1-$2-$3 $4:$5:$6") || formatDate(record.data_at ?? record.saved_at),records:[] });
+    groups.get(key)!.records.push(record);
+  }
+  return [...groups.entries()];
+}
 
 export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
   const [page, select] = useState(0);
   const [params, filter] = useState("");
+  const workloads = useResource<{id:string;name:string}[]>(api,"/workloads",refresh);
+  const servers = useResource<{id:string;name:string}[]>(api,"/servers",refresh);
+  const plans = useResource<{id:string;name:string}[]>(api,"/backup-plans",refresh);
+  const templates = useResource<{template_id:string;template_name:string}[]>(api,"/project-templates",refresh);
   const [importing, show] = useState(false);
   const [operation, track] = useOperation("records", "", operationId);
   const list = useResource<BackupRecord[]>(api, path + "?limit=20&offset=" + page * 20 + params, refresh);
@@ -39,12 +75,17 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
       e.preventDefault();
       const data = new FormData(e.currentTarget);
       const search = new URLSearchParams();
-      if (data.get("query")) search.set(String(data.get("field")), String(data.get("query")).trim());
+      for (const key of ["workload_id","server_id","plan_id","template_id","batch_id"]) if (data.get(key)) search.set(key,String(data.get(key)).trim());
       for (const key of ["protected", "status"]) if (data.get(key)) search.set(key, String(data.get(key)));
       select(0); filter(search.size ? "&" + search : "");
     }} onReset={() => { select(0); filter(""); }}>
-      <select name="field" aria-label="筛选字段">{Object.entries(filters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
-      <input name="query" type="search" aria-label="筛选值" placeholder="输入完整 ID" />
+      <select name="workload_id" aria-label="筛选工作负载"><option value="">所有工作负载</option>{Array.isArray(workloads.result?.data) && workloads.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+      <select name="server_id" aria-label="筛选服务器"><option value="">所有服务器</option>{Array.isArray(servers.result?.data) && servers.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+      <select name="plan_id" aria-label="筛选计划"><option value="">所有计划</option>{Array.isArray(plans.result?.data) && plans.result.data.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select>
+      <details><summary>更多筛选</summary><div className="resources-actions">
+        <select name="template_id" aria-label="筛选项目模板"><option value="">所有模板</option>{Array.isArray(templates.result?.data) && templates.result.data.filter(t=>t.template_id).map(t=><option key={t.template_id} value={t.template_id}>{t.template_name}</option>)}</select>
+        <input name="batch_id" type="search" aria-label="批次 ID" placeholder="按历史批次 ID查找"/>
+      </div></details>
       <select name="protected" aria-label="保护状态"><option value="">全部保护状态</option><option value="true">已保护</option><option value="false">未保护</option></select>
       <select name="status" aria-label="备份状态"><option value="">全部状态</option><option value="available">可用</option>
         <option value="quarantined">已隔离</option><option value="deleting">删除中</option><option value="deleted">已删除</option></select>
@@ -55,27 +96,27 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
     {list.pending && !records && <p role="status">正在读取备份…</p>}
     {!list.error && !list.pending && !records?.length && <Empty title={params ? "没有匹配的备份" : "暂无业务备份"}
       description={params ? "清除筛选条件后重试。" : "导入已有文件，或在工作负载详情中立即备份。"} />}
-    {!!records?.length && <ResourceTable label="备份记录" columns={["来源", "项目模板 · 版本", "条目", "采集 / 保存时间", "大小", "状态"]}>
-      {records.map(r => <tr key={r.id}>
-        <td><a className="resources-link" href={backupRoute("records", r.id)}>{r.workload_name || (r.source_kind === "import" ? "手动导入" : r.workload_id)}</a>
-          <small>{r.server_name || r.id}</small></td>
-        <td>{r.template_name || r.template_id}<small>{r.version}</small></td>
-        <td>{r.entry_count != null ? `${r.entry_count} 项` : "—"}<small>{describe(r.source_kind)}</small></td>
-        <td>{formatDate(r.data_at)}<small>{formatDate(r.saved_at)}</small></td>
-        <td>{formatSize(r.size_bytes)}</td>
-        <td><Badge value={r.status} />{r.protected && <small>已保护</small>}</td>
-      </tr>)}
-    </ResourceTable>}
+    {!!records?.length && recoveryGroups(records).map(([key, group]) => <section className="panel resources-panel backup-record-group" key={key}>
+      <header className="resources-toolbar"><div><h3>恢复点 · {group.title}</h3><small className="muted">本页 {group.records.length} 份备份</small></div>
+        {group.records[0].batch_id && <a href={backupRoute("batches", group.records[0].batch_id)}>查看执行批次</a>}</header>
+      <ResourceTable label={"恢复点 "+group.title} columns={["工作负载", "项目模板 · 版本", "归档", "主盘", "独立盘", "保存时间", "状态"]}>
+        {group.records.map(r => <tr key={r.id}>
+          <td><a className="resources-link" href={backupRoute("records", r.id)}>{r.workload_name || (r.source_kind === "import" ? "手动导入" : r.template_name || "未命名工作负载")}</a>
+            <small>{r.server_name || "—"}</small></td>
+          <td>{r.template_name || "—"}<small>{r.version}</small></td>
+          <td>{archiveSize(r)}<small>{archiveFormat(r)}</small></td>
+          <td>{tierStatus(r,"primary")}</td><td>{tierStatus(r,"independent")}</td>
+          <td>{formatDate(r.saved_at)}</td>
+          <td><Badge value={r.status} />{r.protected && <small>已保护</small>}</td>
+        </tr>)}
+      </ResourceTable>
+    </section>)}
     <Pagination page={page} select={select} total={list.result?.meta?.total} />
     {importing && <ImportDialog api={api} close={() => show(false)} done={id => { show(false); track(id); }} />}
   </>;
 }
 
 export type DownloadFormat = "raw" | "tar_gz" | "tar";
-type SavePickerType = { description: string; accept: Record<string, string[]> };
-type SavePickerOptions = { suggestedName: string; types?: SavePickerType[] };
-type DownloadProgress = { key: string; format: DownloadFormat; bytesDone: number; totalBytes?: number };
-
 function isSafeFilename(name: string): boolean {
   if (!name || name === "." || name === "..") return false;
   for (let i = 0; i < name.length; i++) {
@@ -128,153 +169,60 @@ function extractDownloadPreview(review: Preview | undefined): { filename: string
   return { filename, format, sizeBytes };
 }
 
-function pickerTypes(filename: string, format: DownloadFormat): SavePickerType[] | undefined {
-  if (format === "tar_gz") {
-    return [{ description: "Gzip TAR 归档", accept: { "application/gzip": [".gz"] } }];
-  }
-  if (format === "tar") {
-    return [{ description: "TAR 归档", accept: { "application/x-tar": [".tar"] } }];
-  }
-  const ext = filename.match(/(\.[a-zA-Z0-9]{1,16})$/)?.[1];
-  if (ext) {
-    return [{ description: "备份文件", accept: { "application/octet-stream": [ext] } }];
-  }
-  return undefined;
-}
-
-export async function streamBackupDownload(
-  api: Api,
-  url: string,
-  body: object,
-  fallbackSize: number,
-  review: Preview | undefined,
-  onProgress: (format: DownloadFormat, bytesDone: number, totalBytes?: number) => void,
-) {
-  const { filename, format, sizeBytes } = extractDownloadPreview(review);
-  const expectedMime = format === "tar_gz" ? "application/gzip" : format === "tar" ? "application/x-tar" : "application/octet-stream";
-  const picker = (window as Window & { showSaveFilePicker?: (opts: SavePickerOptions) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
-  const limit = 32 * 1024 * 1024;
-  const tooLarge = new Error("此浏览器无法流式保存大文件。请在 HTTPS 或本机地址使用支持文件保存选择器的浏览器。");
-  if (!picker && (sizeBytes ?? fallbackSize) > limit) throw tooLarge;
-
-  const types = pickerTypes(filename, format);
-  const handle = await picker?.call(window, types ? { suggestedName: filename, types } : { suggestedName: filename });
-  onProgress(format, 0, sizeBytes);
-
-  let writable: FileSystemWritableFileStream | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  try {
-    const request = jsonBody(body);
-    const headers = new Headers(request.headers);
-    headers.set("Accept", "application/gzip, application/x-tar, application/octet-stream");
-    headers.set("Idempotency-Key", requestKey());
-    const { data } = await api<Response>(url, { ...request, headers, method: "POST" });
-    if (!data.body) throw new Error("下载中断，请检查审计记录。");
-
-    const encoding = data.headers.get("Content-Encoding")?.trim().toLowerCase();
-    if (encoding && encoding !== "identity") {
-      await data.body.cancel().catch(() => undefined);
-      throw new Error("下载响应包含异常的内容编码，已中止保存，请重新预览后重试。");
+// The browser owns the attachment stream; a protected exchange supplies a
+// short-lived, single-use form POST ticket instead of the master key.
+export async function nativeBackupDownload(
+  api: Api, url: string, body: object, review: Preview | undefined,
+  notify: (notice: Notification) => void,
+): Promise<Receipt> {
+  extractDownloadPreview(review);
+  const { data } = await api<{ ticket: string }>(url + "-ticket", { ...jsonBody(body), method: "POST" });
+  if (!/^[a-f0-9]{64}$/.test(data.ticket)) throw new Error("Invalid download ticket.");
+  const frame = document.createElement("iframe");
+  frame.name = "backup-download-" + requestKey();
+  frame.hidden = true;
+  frame.title = "备份下载";
+  // Attachments do not load a document. A JSON error before streaming does.
+  frame.addEventListener("load", () => {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc || doc.URL === "about:blank") return;
+      const response = JSON.parse(doc.body?.textContent ?? "{}");
+      notify({ title: "无法开始下载", detail: response.error?.message || "请重新预览后重试。", tone: "red" });
+    } catch {
+      notify({ title: "无法开始下载", detail: "请重新预览后重试。", tone: "red" });
+    } finally {
+      try { if (frame.contentDocument?.URL !== "about:blank") frame.remove(); } catch { frame.remove(); }
     }
-    const actualFilename = parseContentDispositionFilename(data.headers.get("Content-Disposition"));
-    if (!actualFilename || actualFilename !== filename) {
-      await data.body.cancel().catch(() => undefined);
-      throw new Error("下载响应文件名与预览不一致，已中止保存，请重新预览后重试。");
-    }
-    const mediaType = data.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
-    if (mediaType !== expectedMime) {
-      await data.body.cancel().catch(() => undefined);
-      throw new Error("下载响应格式与预览不一致，已中止保存，请重新预览后重试。");
-    }
-    const contentLength = data.headers.get("Content-Length")?.trim();
-    if (sizeBytes != null && contentLength && contentLength !== String(sizeBytes)) {
-      await data.body.cancel().catch(() => undefined);
-      throw new Error("下载响应长度与预览不一致，已中止保存，请重新预览后重试。");
-    }
-
-    reader = data.body.getReader();
-    if (handle) {
-      writable = await handle.createWritable();
-      let bytesDone = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          await writable.write(value as BufferSource);
-          bytesDone += value.byteLength;
-          onProgress(format, bytesDone, sizeBytes);
-        }
-      }
-      if (sizeBytes != null && bytesDone !== sizeBytes) {
-        throw new Error("下载流提前结束，文件不完整，已中止保存。");
-      }
-      await writable.close();
-      writable = undefined;
-    } else {
-      const blocks: BlobPart[] = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          total += value.byteLength;
-          if (total > limit) throw tooLarge;
-          blocks.push(value.slice());
-          onProgress(format, total, sizeBytes);
-        }
-      }
-      if (sizeBytes != null && total !== sizeBytes) {
-        throw new Error("下载流提前结束，文件不完整，已中止保存。");
-      }
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob(blocks, { type: expectedMime }));
-      link.download = actualFilename;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    }
-    return {};
-  } catch (err) {
-    if (writable) await writable.abort().catch(() => undefined);
-    if (reader) await reader.cancel().catch(() => undefined);
-    if (handle && !(err instanceof DOMException && err.name === "AbortError")) {
-      const base = err instanceof Error ? err.message : "下载中断，请检查审计记录。";
-      throw new Error(`${base} 未写入完整文件；若浏览器在目标位置创建了空占位文件，请删除后重新预览再试。`);
-    }
-    throw err;
-  }
+  });
+  document.body.appendChild(frame);
+  const form = document.createElement("form");
+  form.method = "POST";
+  form.action = "/api/v1/backup-native-download";
+  form.target = frame.name;
+  form.hidden = true;
+  const field = document.createElement("input");
+  field.type = "hidden";
+  field.name = "ticket";
+  field.value = data.ticket;
+  form.appendChild(field);
+  document.body.appendChild(form);
+  try { form.submit(); } catch (e) { frame.remove(); throw e; } finally { form.remove(); }
+  notify({ title: "下载已交给浏览器", detail: "请在浏览器下载列表查看进度或取消。", tone: "blue" });
+  return {};
 }
 
 function Objects({ record, api, disabled, done }: { record: BackupRecord; api: Api; disabled: boolean; done: () => void }) {
   const root = path + "/" + encodeURIComponent(record.id);
-  const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const notify = useNotify();
   const renderDownloadAction = (o: StoredObject, mode: "files" | "archive_member", label: string, primary = false) => {
     const key = o.id + ":" + mode;
-    const activeProgress = progress?.key === key ? progress : null;
-    const isDynamic = activeProgress && activeProgress.totalBytes == null;
-    const busyLabel = activeProgress ? (isDynamic ? "正在打包并下载…" : "正在下载…") : undefined;
     const previewBody = mode === "archive_member" ? { object_id: o.id, mode } : { object_id: o.id };
-    const fallbackSize = mode === "archive_member" ? (o.member_size_bytes || o.size_bytes || record.size_bytes) : (o.size_bytes || record.size_bytes);
     return <BackupAction key={key} api={api} path={root + "/download"} previewPath={root + "/download-preview"} previewBody={previewBody}
-      label={label} confirm="确认下载" busyLabel={busyLabel} primary={primary} disabled={disabled || o.status !== "available"}
-      done={done} submit={async (token, review) => {
-        try {
-          return await streamBackupDownload(
-            api,
-            root + "/download",
-            { ...previewBody, confirm_token: token },
-            fallbackSize,
-            review,
-            (format, bytesDone, totalBytes) => setProgress({ key, format, bytesDone, totalBytes }),
-          );
-        } finally {
-          setProgress(current => (current?.key === key ? null : current));
-        }
-      }}>
+      label={label} confirm="确认下载" primary={primary} disabled={disabled || o.status !== "available"}
+      done={done} submit={(token, review) => nativeBackupDownload(api, root + "/download", { ...previewBody, confirm_token: token }, review, notify)}>
       <p className="project-warning">{plainRisk}</p>
-      {activeProgress && <p role="status">
-        {isDynamic ? "正在打包并下载…" : "正在下载…"} 已传输 {formatSize(activeProgress.bytesDone)}
-        {activeProgress.totalBytes != null ? ` / ${formatSize(activeProgress.totalBytes)}` : ""}
-      </p>}
+      <p className="muted">确认后交给浏览器下载，进度与取消由浏览器管理。</p>
     </BackupAction>;
   };
   return <section className="panel resources-panel"><header className="resources-toolbar"><h2>文件与副本</h2></header>
@@ -295,8 +243,8 @@ function Objects({ record, api, disabled, done }: { record: BackupRecord; api: A
             {renderDownloadAction(o, "files", "下载业务文件")}
           </div>
         </div>
-        <small>存储 ID　{o.store_id} · 共 {o.backup_ids?.length ?? 1} 份备份{independent ? ` · 组总大小 ${formatSize(o.size_bytes)}` : ""}</small>
-        <code className="muted">{independent && o.member_sha256 ? `成员 SHA-256　${o.member_sha256}` : `SHA-256　${o.digest}`}</code>
+        <details><summary className="muted">技术信息</summary><small>存储 ID　{o.store_id} · 共 {o.backup_ids?.length ?? 1} 份备份{independent ? ` · 组总大小 ${formatSize(o.size_bytes)}` : ""}</small>
+        <code className="muted">{independent && o.member_sha256 ? `成员 SHA-256　${o.member_sha256}` : `SHA-256　${o.digest}`}</code></details>
       </div>;
     })}
     {!record.objects?.length && <p className="muted">没有可读取的文件。</p>}
@@ -321,14 +269,14 @@ export function RecordDetail({ api, refresh, readOnly, downloadReadOnly, selecte
     {operation && <Progress api={api} id={operation} refresh={refresh} finished={() => { query.reload(); events.reload(); }} />}
     {r && <>
       <section className="panel resources-panel">
-        <header className="resources-toolbar"><div><h2>{r.workload_name || r.template_name || "手动导入"}</h2><p className="muted">{r.id}</p></div>
+        <header className="resources-toolbar"><div><h2>{r.workload_name || r.template_name || "手动导入"}</h2><p className="muted">{r.server_name || "—"}</p></div>
           <div className="resources-actions"><Badge value={r.status} />{r.protected && <Badge value="enabled" label="已保护" />}</div>
         </header>
         <dl className="backup-stats">
           <div><dt>模板与登记版本</dt><dd>{r.template_name || r.template_id} · {r.version}</dd></div>
           <div><dt>条目数</dt><dd>{r.entry_count != null ? `${r.entry_count} 项` : "—"}</dd></div>
           <div><dt>来源 / 发布修订</dt><dd>{r.source_verified ? "已核实" : "未核实"} · {r.deployed_revision ?? "—"}</dd></div>
-          <div><dt>大小</dt><dd>{formatSize(r.size_bytes)}</dd></div>
+          <div><dt>归档大小</dt><dd>{archiveSize(r)}</dd></div><div><dt>原始数据大小</dt><dd>{formatSize(r.size_bytes)}</dd></div>
           <div><dt>采集时间</dt><dd>{formatDate(r.data_at)}</dd></div>
           <div><dt>保存时间</dt><dd>{formatDate(r.saved_at)}</dd></div>
           {r.recovery_point && <div><dt>恢复点</dt><dd className="mono">{r.recovery_point}</dd></div>}
@@ -337,8 +285,8 @@ export function RecordDetail({ api, refresh, readOnly, downloadReadOnly, selecte
           <div><dt>文件校验</dt><dd>{r.verified_at ? formatDate(r.verified_at) : "未校验"}</dd></div>
           <div><dt>业务验证</dt><dd><Badge value={r.verification || "unverified"} /> {formatDate(r.business_verified_at)}</dd></div>
         </dl>
-        <code className="muted">清单 SHA-256　{r.manifest_digest}</code>
-        {r.archive_digest && <code className="muted">归档 SHA-256　{r.archive_digest}</code>}
+        <details><summary className="muted">技术信息</summary><p>备份 ID　<code>{r.id}</code></p><p>模板 ID　<code>{r.template_id}</code></p><code className="muted">清单 SHA-256　{r.manifest_digest}</code>
+        {r.archive_digest && <code className="muted">归档 SHA-256　{r.archive_digest}</code>}</details>
         {!!r.external_dependencies?.length && <p>外部依赖　{r.external_dependencies.join("、")}</p>}
         <div className="resources-actions">
           {r.batch_id && <a className="button" href={backupRoute("batches", r.batch_id)}>查看批次</a>}

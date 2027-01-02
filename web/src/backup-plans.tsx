@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { BackupAction, Progress, backupRoute, describe, plainRisk, useOperation, utcTime, type BackupProps } from "./backup-common";
+import { BackupAction, Progress, backupRoute, describe, mutate, plainRisk, useOperation, utcTime, type BackupProps } from "./backup-common";
 import { BackupAlerts } from "./backup-batches";
-import { PlanEditor, policyLabel, type Plan } from "./backup-plan-editor";
+import { PlanEditor, policyLabel, scheduleLabel, type Plan } from "./backup-plan-editor";
+import { useNotify } from "./notifications";
 import { ResourceTable, useResource } from "./resources";
 import { Badge, Empty, ErrorNotice, Icon } from "./ui";
 
@@ -28,37 +29,66 @@ function TriggerTimes({ plan }: { plan: Plan }) {
   </>;
 }
 
+function PlanSwitch({api,plan,disabled,reload}:{api:BackupProps["api"];plan:Plan;disabled:boolean;reload:()=>void}) {
+  const [busy,wait]=useState(false);
+  const notify=useNotify();
+  const path=plans+"/"+encodeURIComponent(plan.id);
+  async function disable() {
+    if(busy||disabled)return;
+    wait(true);
+    try {
+      await mutate(api,path+"/disable",{revision:plan.revision});
+      notify({title:"已停用备份计划",detail:"正在执行的批次不受影响。",tone:"green"});
+      reload();
+    } catch(e) {
+      notify({title:"停用失败",detail:e instanceof Error?e.message:"请刷新计划后重试。",tone:"red"});
+      reload();
+    } finally {wait(false);}
+  }
+  return plan.enabled ? <button type="button" role="switch" aria-checked="true" aria-label={"停用 "+plan.name} className="backup-plan-switch" disabled={disabled||busy} onClick={()=>void disable()}><span aria-hidden="true"/></button> :
+    <BackupAction api={api} label={"启用 "+plan.name} confirm="确认启用" switchChecked={false} path={path+"/enable"} previewPath={path+"/preview"} previewBody={{action:"enable"}}
+      body={{revision:plan.revision}} disabled={disabled||busy} done={()=>{notify({title:"已启用备份计划",tone:"green"});reload();}}>
+      <p>核实成员范围、执行身份和存储位置，启用后按计划自动备份。</p><p className="project-warning">{plainRisk}</p>
+    </BackupAction>;
+}
 export function Plans({ api, refresh, readOnly }: BackupProps) {
-  const [filters, filter] = useState("");
+  const [filters, filter] = useState({ name: "", enabled: "", server: "", workload: "" });
   const [open, create] = useState(false);
-  const query = useResource<Plan[]>(api, plans + filters, refresh);
-  const list = query.result?.data;
+  const query = useResource<Plan[]>(api, plans, refresh);
+  const all = query.result?.data;
+  const sources = (all ?? []).flatMap(members);
+  const servers = [...new Map(sources.filter(m => m.source?.server_id).map(m => [m.source!.server_id, m.source!.server_name || "未命名服务器"])).entries()];
+  const workloads = [...new Map(sources.map(m => [m.workload_id, m.source?.workload_name || "未命名工作负载"])).entries()];
+  const filtering = Object.values(filters).some(Boolean);
+  const list = all?.filter(p =>
+    (!filters.name || p.name.toLocaleLowerCase().includes(filters.name.toLocaleLowerCase())) &&
+    (!filters.enabled || String(p.enabled) === filters.enabled) &&
+    (!filters.server || members(p).some(m => m.source?.server_id === filters.server)) &&
+    (!filters.workload || members(p).some(m => m.workload_id === filters.workload)));
   return <>
     <div className="resources-toolbar"><h2>备份计划</h2>
       <button className="button primary" disabled={readOnly} onClick={() => create(true)}><Icon name="plus" size={15} />新建计划</button>
     </div>
     <BackupAlerts api={api} refresh={refresh} />
-    <form className="resources-actions backup-filter" onSubmit={e => {
-      e.preventDefault();
-      const params = new URLSearchParams();
-      new FormData(e.currentTarget).forEach((value, key) => { if (value) params.set(key, String(value).trim()); });
-      filter(params.size ? "?" + params : "");
-    }} onReset={() => filter("")}>
-      <select name="enabled" aria-label="计划状态"><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select>
-      <input name="server_id" type="search" aria-label="服务器 ID" placeholder="服务器 ID" />
-      <input name="workload_id" type="search" aria-label="实例 ID" placeholder="实例 ID" />
-      <button className="button" type="submit">筛选</button><button className="button ghost" type="reset">清除</button>
-    </form>
+    <div className="resources-actions backup-filter">
+      <input type="search" aria-label="搜索计划名称" placeholder="搜索计划名称" value={filters.name} onChange={e => filter({...filters, name:e.target.value})} />
+      <select aria-label="计划状态" value={filters.enabled} onChange={e => filter({...filters, enabled:e.target.value})}><option value="">全部状态</option><option value="true">已启用</option><option value="false">已停用</option></select>
+      <select aria-label="服务器" value={filters.server} onChange={e => filter({...filters, server:e.target.value})}><option value="">所有服务器</option>{servers.map(([id,name]) => <option key={id} value={id}>{name}</option>)}</select>
+      <select aria-label="筛选工作负载" value={filters.workload} onChange={e => filter({...filters, workload:e.target.value})}><option value="">所有工作负载</option>{workloads.map(([id,name]) => <option key={id} value={id}>{name}</option>)}</select>
+      <button className="button ghost" disabled={!filtering} onClick={() => filter({name:"",enabled:"",server:"",workload:""})}>清除筛选</button>
+    </div>
     <ErrorNotice error={query.error?.cause} />
     {query.pending && !list && <p role="status">正在读取备份计划…</p>}
-    {list?.length === 0 && <Empty title={filters ? "没有匹配的计划" : "暂无备份计划"}
-      description={filters ? "请清除筛选条件。" : "在模板中配置并部署包含 backup.sh 的版本后，可集中安排定时备份。"} />}
-    {!!list?.length && <ResourceTable label="备份计划" columns={["计划", "状态", "成员", "下次执行", "最近批次"]}>
+    {list?.length === 0 && <Empty title={filtering ? "没有匹配的计划" : "暂无备份计划"}
+      description={filtering ? "请清除筛选条件。" : "部署包含 backup.sh 的版本后，可集中安排定时备份。"} />}
+    {!!list?.length && <ResourceTable label="备份计划" columns={["计划名称", "计划状态", "执行周期", "成员", "最近执行"]}>
       {list.map(p => <tr key={p.id}>
-        <td><a className="resources-link" href={backupRoute("plans", p.id)}>{p.name}</a><small>修订 {p.revision}</small></td>
-        <td><Badge value={p.enabled ? "enabled" : "disabled"} />{members(p).some(m => m.reason) && <small className="project-warning">有成员待核实</small>}</td>
-        <td>{members(p).length} 项 · {p.groups.length} 组</td>
-        <td>{p.enabled && p.next_runs?.[0] ? localTime(p.next_runs[0]) : "—"}<small>{p.schedule.cron} · {p.schedule.timezone}</small></td>
+        <td><a className="resources-link" href={backupRoute("plans", p.id)}>{p.name}</a><small>{policyLabel(p.retention)}</small></td>
+        <td><div className="backup-switch-row"><PlanSwitch api={api} plan={p} disabled={!!readOnly || query.pending || !!query.error} reload={query.reload}/><Badge value={p.enabled ? "enabled" : "disabled"} /></div>
+        <small>{p.enabled && p.next_runs?.[0] ? "下次 " + localTime(p.next_runs[0]) : "不会自动执行"}</small>
+        {members(p).some(m => m.reason) && <small className="project-warning">有成员待核实</small>}</td>
+        <td>{scheduleLabel(p.schedule.cron)}<small>{p.schedule.timezone}</small></td>
+        <td>{members(p).length} 个工作负载 · {p.groups.length} 组</td>
         <td>{p.last_batch_id ? <a href={backupRoute("batches", p.last_batch_id)}><Badge value={p.last_status ?? ""} /></a> : "—"}</td>
       </tr>)}
     </ResourceTable>}
@@ -86,7 +116,7 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
     {plan && <>
       <section className="panel resources-panel">
         <header className="resources-toolbar"><div className="resources-actions">
-          <Badge value={plan.enabled ? "enabled" : "disabled"} />修订 {plan.revision}
+          <Badge value={plan.enabled ? "enabled" : "disabled"} /><span className="muted">在备份计划列表快速启停</span>
           {plan.last_batch_id && <a className="resources-link" href={backupRoute("batches", plan.last_batch_id)}>查看最近批次</a>}
         </div>
           <div className="resources-actions">
@@ -94,7 +124,7 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
             <button className="button" disabled={disabled} onClick={() => edit("copy")}>复制计划</button>
           </div></header>
         <dl className="backup-stats">
-          <div><dt>执行时间 · {plan.schedule.timezone}</dt><dd>{plan.schedule.cron}</dd></div>
+          <div><dt>执行时间 · {plan.schedule.timezone}</dt><dd>{scheduleLabel(plan.schedule.cron)}</dd></div>
           <div><dt>错过后补跑</dt><dd>{plan.schedule.catch_up ? "最近一次" : "关闭"}</dd></div>
           <div><dt>自动重试</dt><dd>{plan.retry.max_retries} 次 · 间隔 {plan.retry.interval_sec} 秒</dd></div>
           <div><dt>默认保留</dt><dd>{policyLabel(plan.retention)}</dd></div>
@@ -106,12 +136,10 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
             previewPath={path + "/preview"} previewBody={{ action: "run" }} body={revision} done={r => { location.hash = backupRoute("batches", r.batch_id); }}>
             <p>只授权本次执行，不会改变定时计划。</p><p className="project-warning">{plainRisk}</p>
           </BackupAction>
-          <BackupAction api={api} label={plan.enabled ? "确认计划范围" : "启用计划"} confirm="确认计划" disabled={disabled}
+          {plan.enabled && <BackupAction api={api} label="重新确认计划范围" confirm="确认计划" disabled={disabled}
             path={path + "/enable"} previewPath={path + "/preview"} previewBody={{ action: "enable" }} body={revision} done={query.reload}>
-            <p>请逐项核实读取范围、执行用户、容量和副本位置。确认后可按计划自动执行。</p><p className="project-warning">{plainRisk}</p>
-          </BackupAction>
-          {plan.enabled && <BackupAction api={api} label="停用计划" confirm="确认停用" disabled={disabled}
-            path={path + "/disable"} body={revision} done={query.reload}><p>停用后不再自动触发新批次。现有批次保留。</p></BackupAction>}
+            <p>部署版本或执行范围变化后，按当前状态重新确认。</p><p className="project-warning">{plainRisk}</p>
+          </BackupAction>}
           <BackupAction api={api} label="按规则清理" confirm="确认清理" danger disabled={disabled} previewPath={path + "/cleanup-preview"}
             path={path + "/cleanup"} body={revision} done={r => track(r.operation_id ?? "")}>
             <p>按采集时间逐条核实。共享归档、手动保护或任务正在引用的文件可能无法释放。</p>
@@ -136,7 +164,7 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
         </div>)}
       </section>
       <section className="panel resources-panel"><header className="resources-toolbar"><h2>归档与副本</h2></header>
-        {!plan.rules?.length && <p>仅保留原件。</p>}
+        {!plan.rules?.length && <p>按工作负载的归档格式与系统存储设置保存；独立盘配置后先归档到独立盘，再复制至主盘。</p>}
         {plan.rules?.map((r, i) => <div className="backup-section" key={r.rule_id}>
           <strong>规则 {i + 1} · {r.compression === "gzip" ? "gzip" : "不压缩"} · {policyLabel(r.retention)}</strong>
           <p>包含　{r.member_ids.map(name).join("、")}</p>

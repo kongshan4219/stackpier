@@ -96,6 +96,11 @@ func (c *Controller) Batch(ctx context.Context, id string) (b Batch, err error) 
 	if err != nil {
 		return b, planRead(err)
 	}
+	// A queued batch has not started writing yet. Report the current
+	// configured policy, including queues created before storage_mode was set.
+	if b.Status == "queued" {
+		b.StorageMode = c.lib.storageMode()
+	}
 	if err = json.Unmarshal([]byte(raw), &b.Snapshot); err != nil {
 		return
 	}

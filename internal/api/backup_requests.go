@@ -54,7 +54,7 @@ func requiresKey(r *http.Request) bool {
 		return false
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/")
-	if strings.HasSuffix(path, "/preview") || strings.HasSuffix(path, "-preview") {
+	if strings.HasSuffix(path, "/preview") || strings.HasSuffix(path, "-preview") || strings.HasSuffix(path, "/download-ticket") {
 		return false
 	}
 	if strings.HasPrefix(path, "backup-imports/") && strings.Contains(path, "/files/") {

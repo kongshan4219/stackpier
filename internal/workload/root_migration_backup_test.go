@@ -37,3 +37,27 @@ func TestFreshRunRejectsChangedOperationalLimits(t *testing.T) {
 		t.Fatal("changed runtime condition accepted")
 	}
 }
+
+func TestLegacyTemplateScopeResumeOnly(t *testing.T) {
+	p := publishedInputs{
+		work:                 Workload{ServerID: "s", ProjectStatus: ProjectStatus{TemplateID: "t"}},
+		source:               backup.Source{ApprovalDigest: "new", Version: 3, Revision: 2, RunAs: "root"},
+		legacyTemplateDigest: "old", legacyConfig: backup.TemplateBackupConfig{RunAs: "app"},
+	}
+	r := backup.Run{Source: backup.Source{ServerID: "s", TemplateID: "t", Version: 3, Revision: 2, ApprovalDigest: "old", RunAs: "app"}}
+	if frozenSource(p, r, false) || !frozenSource(p, r, true) {
+		t.Fatal("historical scope must only permit resume")
+	}
+	r.Source.RunAs = "other"
+	if frozenSource(p, r, true) {
+		t.Fatal("historical source accepted wrong owner")
+	}
+	r.Source.ApprovalDigest = "new"
+	if frozenSource(p, r, false) {
+		t.Fatal("new export accepted non-root owner")
+	}
+	r.Source.RunAs = "root"
+	if !frozenSource(p, r, false) {
+		t.Fatal("new root source rejected")
+	}
+}

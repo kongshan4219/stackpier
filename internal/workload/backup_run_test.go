@@ -829,11 +829,25 @@ func TestBackupRunCleanupReconcileClearsItemReason(t *testing.T) {
 	}
 }
 
-func TestBackupRunBlockedWhenUnapprovedOrFrozen(t *testing.T) {
+func TestBackupRunScriptOnlyAndFrozenMode(t *testing.T) {
 	ctx := context.Background()
-	envUnapproved := setupBackupRunEnv(t, false)
-	if _, err := envUnapproved.ops.PlannedSource(ctx, envUnapproved.wlID); err == nil {
-		t.Fatalf("expected unapproved template backup to be blocked")
+	env := setupBackupRunEnv(t, false)
+	src, err := env.ops.PlannedSource(ctx, env.wlID)
+	if err != nil || src.RunAs != "root" || src.RequiresRunning || src.ContainerAccess || src.MaxBytes != env.cfg.BackupLimits.MaxItemBytes {
+		t.Fatalf("backup.sh must suffice with root and global limits: %+v %v", src, err)
+	}
+	// Old disabled/non-root settings no longer gate backup. Keep the approved
+	// allowlist and operational bounds so existing scripts need not be edited.
+	_, err = env.lib.SaveTemplateBackupConfig(ctx, env.tplID, backup.TemplateBackupConfigInput{
+		Enabled: false, RunAs: "app", RequiresRunning: true, ContainerAccess: true,
+		EnvNames: []string{"DB_PASS"}, TimeoutSec: 60, MaxBytes: 1 << 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err = env.ops.PlannedSource(ctx, env.wlID)
+	if err != nil || src.RunAs != "root" || src.RequiresRunning || src.ContainerAccess || src.TimeoutSec != 60 || src.MaxBytes != 1<<20 || !slices.Equal(src.EnvNames, []string{"DB_PASS"}) {
+		t.Fatalf("obsolete template config must not gate new execution: %+v %v", src, err)
 	}
 
 	envFrozen := setupBackupRunEnv(t, true)

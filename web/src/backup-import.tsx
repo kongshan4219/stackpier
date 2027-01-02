@@ -206,7 +206,7 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
       <p className="muted">导入已有备份文件或目录并绑定到项目模板版本。管理机保留已传完的文件，24 小时无进度后清理未提交内容。</p>
       <fieldset className="backup-stack" disabled={busy} onChange={() => { setReview(undefined); setCheckedSession(false); fail(undefined); }}>
         {!session && <>
-          <label className="field">续传会话 ID（可选）<input value={resume} onChange={e => setResume(e.target.value.trim())} placeholder="首次导入留空" /></label>
+          <details open={resume ? true : undefined}><summary>继续未完成的导入（首次导入无需展开）</summary><label className="field">续传会话 ID（可选）<input value={resume} onChange={e => setResume(e.target.value.trim())} placeholder="填入之前的会话 ID" /></label><p className="muted">重新选择同一源文件或目录；会核对完整清单与摘要，已上传的正确文件不会重复上传。</p></details>
           {!resume && <div className="backup-grid">
             <label className="field wide">项目模板<select value={template} onChange={e => {
               choose(e.target.value); withVersion(projects.result?.data.find(p => p.template_id === e.target.value)?.latest_version ?? 0);
@@ -238,19 +238,20 @@ export function ImportDialog({ api, close, done }: { api: Api; close: () => void
       {session && <section className="project-progress backup-stack">
         <strong>续传会话</strong>
         <dl className="backup-stats">
-          <div><dt>会话 ID</dt><dd><code>{session.import_id}</code></dd></div>
+
           <div><dt>目标模板版本</dt><dd>{projects.result?.data.find(p => p.template_id === session.template_id)?.template_name || session.template_id || "—"} · {session.version ?? "—"}</dd></div>
           <div><dt>来源说明</dt><dd>{session.source || "—"}</dd></div>
           <div><dt>采集时间</dt><dd>{formatDate(session.data_at)}</dd></div>
           <div><dt>有效至</dt><dd>{formatDate(session.expires_at)}</dd></div>
           <div><dt>已接收文件</dt><dd>{session.entries?.filter(e => e.type === "file" && e.received).length ?? 0} / {session.entries?.filter(e => e.type === "file").length ?? 0}</dd></div>
         </dl>
+        <details><summary>会话技术信息</summary><code>{session.import_id}</code></details>
         {checkedSession && !busy && <p role="status">完整源文件已校验，请核对会话身份后确认继续上传。</p>}
         {!busy && <button type="button" className="button" onClick={startFresh}>新建会话（保留旧暂存）</button>}
       </section>}
       {retainedSession && <p className="muted">旧会话 <code>{retainedSession}</code> 未删除；仍受原会话有效期限制。</p>}
       {review && <><p className="project-warning">{plainRisk}</p><PreviewSummary preview={review.preview} /></>}
-      {progress && <p role="status">{progress}</p>}
+      {progress && <section className="project-progress backup-stack" aria-label="导入执行进度"><p role="status">{progress}</p>{phase==="upload" && session ? <progress aria-label="已确认上传的文件数" max={Math.max(1,session.entries.filter(e=>e.type==="file").length)} value={session.entries.filter(e=>e.type==="file"&&e.received).length}/> : <progress aria-label="处理中，进度总量未知"/>}</section>}
       <ErrorNotice error={error ?? projects.error?.cause} />
     </div>
     <footer className="dialog-actions">

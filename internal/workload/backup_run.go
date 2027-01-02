@@ -60,7 +60,14 @@ func frozenSource(p publishedInputs, r backup.Run, resume bool) bool {
 	if !resume && (p.source.TimeoutSec != s.TimeoutSec || p.source.MaxBytes != s.MaxBytes || p.source.RequiresRunning != s.RequiresRunning) {
 		return false
 	}
-	return (p.source.ApprovalDigest == s.ApprovalDigest || resume && p.legacyApprovalDigest != "" && p.legacyApprovalDigest == s.ApprovalDigest) &&
+	current := p.source.ApprovalDigest == s.ApprovalDigest
+	legacyRoot := p.legacyApprovalDigest != "" && p.legacyApprovalDigest == s.ApprovalDigest
+	legacyTemplate := (p.legacyTemplateDigest != "" && p.legacyTemplateDigest == s.ApprovalDigest) ||
+		(p.legacyTemplateRootDigest != "" && p.legacyTemplateRootDigest == s.ApprovalDigest)
+	// Historical owners are only accepted for an exactly matching verified
+	// historical source; non-resume exports always use the current root policy.
+	return ((current || resume && legacyRoot) && s.RunAs == p.source.RunAs ||
+		resume && legacyTemplate && s.RunAs == p.legacyConfig.RunAs) &&
 		p.source.Version == s.Version &&
 		p.source.Revision == s.Revision &&
 		p.work.ServerID == s.ServerID &&
@@ -277,21 +284,21 @@ func (a *exportAttempt) exportRequest() driver.BackupExportRequest {
 		composeProject = driver.ManagedComposeProjectName(a.pub.work.Slug)
 	}
 	return driver.BackupExportRequest{
-		AttemptID:       a.Run.AttemptID,
-		RequestID:       a.evidence.RequestID,
-		Identity:        identity(a.pub.work),
-		ApprovalDigest:  s.ApprovalDigest,
-		ReleaseTask:     a.pub.work.Runtime.ReleaseTask,
-		Release:         a.pub.release,
-		EnvSHA:          a.pub.work.Runtime.EnvSHA,
-		Version:         s.Version,
-		Revision:        s.Revision,
-		BackupScriptSHA: a.pub.backupScriptSHA,
-		RunAs:           a.pub.source.RunAs,
-		RequiresRunning: a.pub.source.RequiresRunning,
-		ContainerAccess: a.pub.source.ContainerAccess,
-		ComposeProject:  composeProject,
-		Env:             env,
+		AttemptID:         a.Run.AttemptID,
+		RequestID:         a.evidence.RequestID,
+		Identity:          identity(a.pub.work),
+		ApprovalDigest:    s.ApprovalDigest,
+		ReleaseTask:       a.pub.work.Runtime.ReleaseTask,
+		Release:           a.pub.release,
+		EnvSHA:            a.pub.work.Runtime.EnvSHA,
+		Version:           s.Version,
+		Revision:          s.Revision,
+		BackupScriptSHA:   a.pub.backupScriptSHA,
+		RunAs:             a.pub.source.RunAs,
+		RequiresRunning:   a.pub.source.RequiresRunning,
+		ContainerAccess:   a.pub.source.ContainerAccess,
+		ComposeProject:    composeProject,
+		Env:               env,
 		TimeoutSec:        a.pub.source.TimeoutSec,
 		MaxBytes:          a.pub.source.MaxBytes,
 		MaxEntries:        a.pub.maxEntries,
@@ -438,6 +445,11 @@ func (a *exportAttempt) execute(ctx context.Context) error {
 	}
 	if !frozenSource(p, a.Run, a.Resume) {
 		return projectConflict("method_changed")
+	}
+	// A resumed historical attempt reads the output with its original bound
+	// owner. It never launches or grants privileges to a legacy script.
+	if a.Resume && s.ApprovalDigest != p.source.ApprovalDigest {
+		p.source.RunAs = s.RunAs
 	}
 	a.pub = p
 	unitName := driver.BackupSystemdUnitName(a.Run.AttemptID)

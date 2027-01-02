@@ -30,6 +30,9 @@ func NewManagementRouter(db *sql.DB, masterKey string, logger *slog.Logger, regi
 	if register != nil {
 		register(mux)
 	}
+	tickets := &nativeDownloadTickets{grants: make(map[string]nativeDownloadGrant)}
+	mux.HandleFunc("POST /api/v1/workload-backups/{id}/download-ticket", func(w http.ResponseWriter, r *http.Request) { tickets.issue(w, r, mux, false) })
+	mux.HandleFunc("POST /api/v1/backup-objects/{id}/download-ticket", func(w http.ResponseWriter, r *http.Request) { tickets.issue(w, r, mux, true) })
 	handler := wrapMuxWithJSONNotFound(mux)
 	if db != nil {
 		mux.HandleFunc("GET /api/v1/backup-requests/{key}", func(w http.ResponseWriter, r *http.Request) { readBackupRequest(w, r, db, r.PathValue("key")) })
@@ -39,7 +42,7 @@ func NewManagementRouter(db *sql.DB, masterKey string, logger *slog.Logger, regi
 		updates[0].register(mux)
 		handler = updates[0].guard(handler)
 	}
-	return auth.Middleware(masterKey, logger)(handler)
+	return tickets.wrap(auth.Middleware(masterKey, logger)(handler), handler)
 }
 
 // RegisterSystemdRoutes mounts only the current project-template runtime.
