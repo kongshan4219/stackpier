@@ -27,7 +27,7 @@ export function startPrototype() {
           module === "system-update" ? "#/system-update" :
           next === "legacy" ? "#/backups/storage" :
           next === "partial" ? "#/overview" :
-          ["overview", "servers", "workloads", "project-templates", "certificates", "tasks", "system-settings"].includes(module) ? "#/" + module : "#/backups/plans";
+          ["overview", "servers", "workloads", "project-templates", "certificates", "dns", "tasks", "system-settings"].includes(module) ? "#/" + module : "#/backups/plans";
         try {
           for (const key of Object.keys(localStorage)) {
             if (key.startsWith("stackpier.template-operation")) localStorage.removeItem(key);
