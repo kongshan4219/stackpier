@@ -291,7 +291,8 @@ it("按备份 ID 复述确认，页面不把 202 当作删除完成", async () =
   expect((await screen.findByRole("button", { name: "确认删除" })).hasAttribute("disabled")).toBe(true);
   fireEvent.change(await screen.findByLabelText(/输入 example-id/), { target: { value: "example-id" } });
   await click("确认删除");
-  await screen.findByText("排队中");
+  await screen.findByText("删除排队中");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
   expect(writes).toEqual([{ revision: 4, confirm_id: "example-id", confirm_token: "ticket" }]);
 });
 
@@ -692,7 +693,88 @@ it("按地址恢复操作进度，终态刷新清单且不重发请求", async (
   });
   render(<BackupsPage api={api} refresh={0} selectedId="records::recovered" />);
   await screen.findByText("查看备份");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
   await waitFor(() => expect(reads).toBe(2));
+});
+
+it("备份详情校验文件通过全局 Toast 展示进度与成功结果，不插入正文卡片且完成后刷新并清理地址", async () => {
+  let detailReads = 0;
+  let eventReads = 0;
+  let opReads = 0;
+  history.replaceState(null, "", "/#/backups/records:rec-1");
+  const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
+    if (path === "/workload-backups/rec-1") {
+      detailReads++;
+      return {
+        id: "rec-1", source_kind: "manual", workload_name: "nginx", server_name: "local-root",
+        template_id: "tpl-1", template_name: "nginx-website", manifest_digest: "abc",
+        status: "available", version: 1, revision: 1, size_bytes: 1024, protected: false,
+        source_verified: true, saved_at: "2027-01-01T13:18:00Z",
+        verified_at: detailReads > 1 ? "2027-01-02T07:43:00Z" : undefined,
+        objects: [],
+      };
+    }
+    if (path.startsWith("/workload-backups/rec-1/events")) {
+      eventReads++;
+      return eventReads > 1 ? [{ operation_id: "op-verify-1", sequence: 1, kind: "verify", created_at: "2027-01-02T07:43:00Z" }] : [];
+    }
+    if (path === "/workload-backups/rec-1/verify" && options.method === "POST") {
+      return { operation_id: "op-verify-1" };
+    }
+    if (path === "/backup-operations/op-verify-1") {
+      opReads++;
+      return opReads === 1
+        ? { operation_id: "op-verify-1", kind: "verify", status: "running", stage: "verify", bytes_done: 0 }
+        : { operation_id: "op-verify-1", kind: "verify", status: "succeeded", stage: "completed", bytes_done: 0 };
+    }
+    return [];
+  });
+  render(<BackupsPage api={api} refresh={0} selectedId="records:rec-1" />);
+  await screen.findByRole("heading", { name: "nginx" });
+  await click("校验文件");
+  await click("开始校验");
+  await screen.findByText("校验文件进行中");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
+  expect(document.querySelector(".backup-page")?.textContent).not.toContain("操作进度");
+  await screen.findByText("校验文件成功");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
+  await waitFor(() => {
+    expect(detailReads).toBeGreaterThanOrEqual(2);
+    expect(eventReads).toBeGreaterThanOrEqual(2);
+    expect(location.hash).toBe("#/backups/records:rec-1");
+  });
+});
+
+it("备份详情操作失败时弹出红色持久告警 Toast 且不插入正文卡片", async () => {
+  const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
+    if (path === "/workload-backups/rec-fail") {
+      return {
+        id: "rec-fail", source_kind: "manual", workload_name: "nginx", server_name: "local-root",
+        template_id: "tpl-1", template_name: "nginx-website", manifest_digest: "abc",
+        status: "available", version: 1, revision: 1, size_bytes: 1024, protected: false,
+        source_verified: true, saved_at: "2027-01-01T13:18:00Z", objects: [],
+      };
+    }
+    if (path.startsWith("/workload-backups/rec-fail/events")) return [];
+    if (path === "/workload-backups/rec-fail/verify" && options.method === "POST") {
+      return { operation_id: "op-verify-fail" };
+    }
+    if (path === "/backup-operations/op-verify-fail") {
+      return { operation_id: "op-verify-fail", kind: "verify", status: "failed", stage: "verify", reason: "manifest_digest_mismatch", bytes_done: 0 };
+    }
+    return [];
+  });
+  render(<BackupsPage api={api} refresh={0} selectedId="records:rec-fail" />);
+  await screen.findByRole("heading", { name: "nginx" });
+  await click("校验文件");
+  await click("开始校验");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("校验文件失败");
+  expect(alert.textContent).toContain("版本清单摘要与索引不一致");
+  expect(alert.textContent).toContain("op-verify-fail");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
 });
 
 it("预览展示容量与前置采集证据，隐藏配置和凭据", () => {

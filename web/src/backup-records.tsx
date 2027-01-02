@@ -97,7 +97,7 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
       </div></details>
       <button className="button" type="submit">筛选</button><button className="button ghost" type="reset">清除</button>
     </form>
-    {operation && <Progress api={api} id={operation} refresh={refresh} finished={list.reload} />}
+    {operation && <Progress api={api} id={operation} refresh={refresh} finished={list.reload} clear={() => track("")} />}
     <ErrorNotice error={list.error?.cause} />
     {list.pending && !records && <p role="status">正在读取备份…</p>}
     {!list.error && !list.pending && !records?.length && <Empty title={params || term ? "没有匹配的备份" : "暂无业务备份"}
@@ -271,7 +271,7 @@ export function RecordDetail({ api, refresh, readOnly, downloadReadOnly, selecte
   return <>
     <div className="resources-toolbar"><h2>备份详情</h2><a className="button" href={backupRoute("records")}><Icon name="arrow-left" size={15} />返回记录</a></div>
     <ErrorNotice error={query.error?.cause} />
-    {operation && <Progress api={api} id={operation} refresh={refresh} finished={() => { query.reload(); events.reload(); }} />}
+    {operation && <Progress api={api} id={operation} refresh={refresh} finished={() => { query.reload(); events.reload(); }} clear={() => track("")} />}
     {r && <>
       <section className="panel resources-panel">
         <header className="resources-toolbar"><div><h2>{r.workload_name || r.template_name || "手动导入"}</h2><p className="muted">{r.server_name || "—"}</p></div>

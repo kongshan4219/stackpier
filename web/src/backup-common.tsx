@@ -1,8 +1,9 @@
 import { useLayoutEffect, type RefObject, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, jsonBody, type Api } from "./api";
+import { useNotify } from "./notifications";
 import { Dialog } from "./projects";
 import { useResource } from "./resources";
-import { Badge, ErrorNotice, formatDate, formatSize, Icon, useModal } from "./ui";
+import { ErrorNotice, formatDate, formatSize, Icon, useModal } from "./ui";
 import "./backups.css";
 
 export type BackupProps = { api: Api; refresh: number; readOnly?: boolean; selectedId?: string; operationId?: string };
@@ -114,6 +115,7 @@ const labels: Record<string, string> = {
   recovery_point: "恢复点", storage_mode: "存储模式", storage_tier: "存储层级",
   dual_sync_status: "双盘同步", cleanup_state: "临时清理",
   retry: "重试", reconcile: "核对索引", verify: "校验文件", import: "导入", cleanup: "清理", download: "下载",
+  migrate_storage: "迁移存储目录", recover_template: "恢复项目模板",
   prepared: "已准备", dispatched: "已派发", exporting: "远端导出中", sealed: "远端已封存", fetching: "正在取回归档", receiving: "取回中", verified: "已校验",
   published: "文件已发布", indexed: "已登记", acknowledged: "已确认取回", running: "进行中", cancelled: "已取消",
   bound: "已绑定", preparing: "准备中", deploying_files: "部署模板文件", uploading: "上传并校验备份", restoring: "执行恢复中",
@@ -285,30 +287,118 @@ export function BackupAction({ api, path, label, page, confirm, busyLabel, switc
 }
 
 type Operation = { operation_id: string; kind: string; status: string; stage: string; bytes_done: number; bytes_total?: number; reason?: string; result_id?: string };
+const operationStages: Record<string, string> = {
+  copy_precheck: "核验源归档",
+  copying: "复制到备份盘",
+  copy_verify: "校验副本",
+  copy_publish: "发布副本",
+};
 export function active(value: { status: string }) { return ["queued", "running", "pending"].includes(value.status); }
-export function Progress({ api, id, refresh, finished }: { api: Api; id: string; refresh: number; finished?: () => void }) {
+export function Progress({ api, id, refresh, finished, clear }: { api: Api; id: string; refresh: number; finished?: () => void; clear?: () => void }) {
+  const notify = useNotify();
   const progress = useResource<Operation>(api, "/backup-operations/" + encodeURIComponent(id), refresh, active, 1_000);
   const data = progress.result?.data;
+  const error = progress.error?.cause;
   const notified = useRef("");
+  const finishedRef = useRef(finished);
+  const clearRef = useRef(clear);
+  finishedRef.current = finished;
+  clearRef.current = clear;
+
   useEffect(() => {
-    if (data && !active(data) && notified.current !== id) {
-      notified.current = id;
-      finished?.();
+    const replaceKey = "backup-op:" + id;
+    if (notified.current === id) return;
+    if (error) {
+      const status = error instanceof ApiError ? error.status : 0;
+      if (status === 401) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (status >= 400 && status < 500 && status !== 429) {
+        notified.current = id;
+        notify({
+          title: "无法获取操作进度",
+          detail: `${message}\n${id}`,
+          tone: "red",
+          persistent: true,
+          replaceKey,
+          onceKey: "backup-op:" + id + ":error",
+        });
+        clearRef.current?.();
+        return;
+      }
+      const kindLabel = data?.kind ? describe(data.kind) : "备份操作";
+      notify({
+        title: `${kindLabel}进度查询受阻`,
+        detail: `${message}（正在重试）\n${id}`,
+        tone: "amber",
+        persistent: true,
+        replaceKey,
+        skipIfDismissed: true,
+      });
+      return;
     }
-  }, [id, data, finished]);
-  return <section className="panel resources-panel">
-    <div className="resources-toolbar"><h2>操作进度</h2>
-      <button className="button" disabled={progress.pending} onClick={progress.reload}><Icon name="refresh" size={14} />刷新进度</button></div>
-    <ErrorNotice error={progress.error?.cause} />
-    {data && <div className="resources-actions" role="status">
-      <Badge value={data.status} /><strong>{describe(data.kind)}</strong><span>{({copy_precheck:"核验源归档",copying:"复制到备份盘",copy_verify:"校验副本",copy_publish:"发布副本"} as Record<string,string>)[data.stage] || describe(data.stage)}</span>
-      {data.bytes_total != null && <span>{formatSize(data.bytes_done)} / {formatSize(data.bytes_total)}</span>}
-      {data.reason && <span className="project-warning">{describe(data.reason)}</span>}
-      {data.kind === "import" && data.result_id && <a href={backupRoute("records", data.result_id)}>查看备份</a>}
-      {data.kind === "recover_template" && data.result_id && <a href={"#/project-templates/" + encodeURIComponent(data.result_id)}>审核新模板</a>}
-    </div>}
-    <code className="muted">{id}</code>
-  </section>;
+    if (!data) {
+      if (progress.pending) {
+        notify({
+          title: "操作已受理",
+          detail: `正在查询进度…\n${id}`,
+          tone: "blue",
+          persistent: true,
+          replaceKey,
+          skipIfDismissed: true,
+        });
+      }
+      return;
+    }
+    const kindLabel = data.kind ? describe(data.kind) : "备份操作";
+    const stageLabel = operationStages[data.stage] || describe(data.stage);
+    const bytesLabel = data.bytes_total != null ? `${formatSize(data.bytes_done)} / ${formatSize(data.bytes_total)}` : "";
+    if (active(data)) {
+      const stateText = data.status === "queued" || data.status === "pending" ? "排队中" : "进行中";
+      const summary = [stageLabel !== "—" && stageLabel !== kindLabel ? stageLabel : "", bytesLabel].filter(Boolean).join(" · ");
+      notify({
+        title: `${kindLabel}${stateText}`,
+        detail: summary ? `${summary}\n${id}` : id,
+        tone: "blue",
+        persistent: true,
+        replaceKey,
+        skipIfDismissed: true,
+      });
+      return;
+    }
+    notified.current = id;
+    const succeeded = data.status === "succeeded";
+    const failed = data.status === "failed";
+    const reasonText = data.reason ? describe(data.reason) : "";
+    const detailParts = [
+      reasonText,
+      succeeded && stageLabel !== "—" && stageLabel !== "已完成" && stageLabel !== kindLabel ? stageLabel : "",
+      bytesLabel,
+    ].filter(Boolean);
+    const href = data.kind === "import" && data.result_id
+      ? backupRoute("records", data.result_id)
+      : data.kind === "recover_template" && data.result_id
+        ? "#/project-templates/" + encodeURIComponent(data.result_id)
+        : undefined;
+    const linkLabel = data.kind === "import" && data.result_id
+      ? "查看备份"
+      : data.kind === "recover_template" && data.result_id
+        ? "审核新模板"
+        : undefined;
+    notify({
+      title: `${kindLabel}${succeeded ? "成功" : failed ? "失败" : describe(data.status)}`,
+      detail: detailParts.length ? `${detailParts.join(" · ")}\n${id}` : id,
+      tone: succeeded ? "green" : failed ? "red" : "amber",
+      persistent: !succeeded,
+      href,
+      linkLabel,
+      replaceKey,
+      onceKey: "backup-op:" + id + ":terminal",
+    });
+    finishedRef.current?.();
+    clearRef.current?.();
+  }, [id, data, error, progress.pending, notify]);
+
+  return null;
 }
 
 export function Pagination({ page, total, select }: { page: number; total?: number; select: (page: number) => void }) {

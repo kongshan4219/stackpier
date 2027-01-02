@@ -76,7 +76,8 @@ it("从备份管理查看挂载状态，仅在核对范围并确认后发起操�
   const confirm = await screen.findByRole("button", { name: "确认核对" });
   expect(requests).toHaveLength(0);
   fireEvent.click(confirm);
-  await screen.findByText("成功");
+  await screen.findByText("核对索引成功");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
   expect(requests).toHaveLength(1);
 });
 

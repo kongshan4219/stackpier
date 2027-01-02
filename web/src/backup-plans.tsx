@@ -125,7 +125,7 @@ export function PlanDetail({ api, refresh, selectedId, readOnly, operationId }: 
     </div>
     <ErrorNotice error={query.error?.cause} />
     {query.pending && !plan && <p role="status">正在读取计划…</p>}
-    {operation && <Progress api={api} id={operation} refresh={refresh} finished={query.reload} />}
+    {operation && <Progress api={api} id={operation} refresh={refresh} finished={query.reload} clear={() => track("")} />}
     {plan && <>
       <section className="panel resources-panel">
         <header className="resources-toolbar"><div className="resources-actions">

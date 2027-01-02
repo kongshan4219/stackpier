@@ -383,7 +383,7 @@ export function BatchDetail({ api, refresh, readOnly, selectedId, operationId }:
     <ErrorNotice error={query.error?.cause} />
     {query.error && batch && <p className="project-warning">暂时无法更新 · 上次读取 {query.updatedAt ? formatDate(new Date(query.updatedAt).toISOString()) : "—"}</p>}
     {query.pending && !batch && <p role="status">正在读取批次…</p>}
-    {operation && <Progress api={api} id={operation} refresh={refresh} finished={query.reload} />}
+    {operation && <Progress api={api} id={operation} refresh={refresh} finished={query.reload} clear={() => track("")} />}
     {batch && <>
       <section className="panel backup-pad backup-stack">
         {batch.missed_from && batch.scheduled_at && batch.missed_from !== batch.scheduled_at &&

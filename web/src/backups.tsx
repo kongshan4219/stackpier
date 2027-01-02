@@ -415,7 +415,7 @@ export function StorageSettings({ api, refresh, readOnly, operationId }: BackupP
   }
 
   return <>
-    {operation && <Progress api={api} refresh={refresh} id={operation} finished={query.reload} />}
+    {operation && <Progress api={api} refresh={refresh} id={operation} finished={query.reload} clear={() => track("")} />}
     {lastMigrateOp && <section className="panel resources-panel">
       <div className="resources-toolbar">
         <span>最近一次存储迁移已完成（源目录已保留），如需恢复可回滚切换。</span>
