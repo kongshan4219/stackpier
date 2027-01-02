@@ -55,8 +55,14 @@ publish:
 	  --jq ".[] | select(.tag_name == \"$$tag\") | .id")
 	[[ -z $$release_id ]] || { echo "Release $$tag already exists" >&2; exit 1; }
 	mkdir -p bin/releases
-	work=$$(mktemp -d "$$root/bin/releases/.build-XXXXXXXX")
+	out="$$root/bin/releases/$$tag"
+	[[ ! -e $$out && ! -L $$out ]] || { echo "Package path already exists: $$out" >&2; exit 1; }
+	# Keep snapshots outside release inputs even if the process cannot run EXIT.
+	work=$$(mktemp -d "$$root/bin/.build-XXXXXXXX")
 	trap 'cd "$$root" && rm -rf -- "$$work"' EXIT
+	# A cross-device mv would copy files into the release directory one by one.
+	stage_device=$$(stat -c %d "$$work")
+	[[ $$stage_device == $$(stat -Lc %d bin/releases) ]] || { echo 'Release staging requires the same filesystem' >&2; exit 1; }
 	# Keep UTF-8 release notes out of the Windows Make shell command line.
 	notes=()
 	if [[ $$tag == v0.6.0 || $$tag == v0.7.0 || $$tag == v0.7.1 || $$tag == v0.7.2 || $$tag == v0.8.0 || $$tag == v0.8.1 || $$tag == v0.8.2 || $$tag == v0.9.0 || $$tag == v0.10.0 || $$tag == v0.10.1 || $$tag == v0.10.2 || $$tag == v0.10.3 || $$tag == v0.10.4 || $$tag == v0.11.0 ]]; then
@@ -76,6 +82,8 @@ publish:
 	sed "s/^release_version=''$$/release_version='$$tag'/" "$$work/src/scripts/install.sh" > "$$work/assets/install.sh"
 	grep -Fxq "release_version='$$tag'" "$$work/assets/install.sh"
 	(cd "$$work/assets" && sha256sum $(ASSET) install.sh > SHA256SUMS && sha256sum -c SHA256SUMS)
+	# Keep uploads and verification independent of the local package after publication.
+	cp -R -- "$$work/assets" "$$work/package"
 	git tag -a "$$tag" "$$commit" -m "StackPier $$tag"
 	tag_oid=$$(git rev-parse --verify "$$ref^{tag}")
 	tagged_commit=$$(git rev-parse --verify "$$tag_oid^{commit}")
@@ -85,9 +93,9 @@ publish:
 	  awk -F '\t' '{print} $$1 == "*" { created = 1 } END { exit !created }'
 	remote_oid=$$(remote_tag_oid)
 	[[ $$remote_oid == "$$tag_oid" ]] || { echo "Remote tag $$tag changed after push" >&2; exit 1; }
-	out="$$root/bin/releases/$$tag"
-	mkdir -p "$$out"
-	cp "$$work/assets/$(ASSET)" "$$work/assets/install.sh" "$$work/assets/SHA256SUMS" "$$out/"
+	# Never merge into a directory created during the build. mv -n may skip with success.
+	mv -Tn -- "$$work/package" "$$out"
+	[[ ! -d $$work/package ]] || { echo "Package path already exists: $$out" >&2; exit 1; }
 	printf 'Package ready: %s\n' "$$out"
 	cd "$$work/assets"
 	gh release create "$$tag" $(ASSET) install.sh SHA256SUMS --repo $(RELEASE_REPO) \
