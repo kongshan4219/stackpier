@@ -5,6 +5,7 @@ import type { BackupRecord } from "./backup-records";
 import type { WorkloadBackupCfg } from "./backup-workload";
 import { demoApi } from "./demo";
 import { createOperations } from "./prototype-operations";
+import { createProjects } from "./prototype-projects";
 import { createServers } from "./prototype-servers";
 import { createStorage } from "./prototype-storage";
 import { createTransfers } from "./prototype-transfers";
@@ -77,6 +78,46 @@ export function createBackupApi(scene: string): Api {
   const transfers = createTransfers(records, ops);
   const configs = new Map<string, WorkloadBackupCfg>();
   const runtime = createWorkloads(records, ops, scene, configs, stores.storage);
+  const projectRuntime = runtime.then((app) => {
+    const projectSim = createProjects({
+      workloads: app.workloads,
+      tasks: app.tasks,
+      records,
+      plans,
+      batches,
+      scene,
+    });
+    app.bindProjects(projectSim);
+    // Align initial synthetic plans, batches, and records to registered template versions.
+    for (const plan of plans) {
+      for (const member of plan.groups.flatMap((g) => g.members)) {
+        const w = app.workloads.find((item) => item.id === member.workload_id);
+        const version = w?.deployed_version ?? projectSim.latestVersion(member.source?.template_name ?? member.workload_id);
+        if (member.source && version != null) {
+          member.source.template_name = w?.template_name ?? member.source.template_name ?? member.workload_id;
+          member.source.version = version;
+        }
+      }
+    }
+    for (const batch of batches) {
+      for (const item of batch.items) {
+        const w = app.workloads.find((row) => row.id === item.workload_id);
+        const version = w?.deployed_version ?? projectSim.latestVersion(item.source.template_name ?? item.workload_id);
+        if (version != null) {
+          item.source.template_name = w?.template_name ?? item.source.template_name ?? item.workload_id;
+          item.source.version = version;
+        }
+      }
+    }
+    for (const record of records) {
+      const w = record.workload_id ? app.workloads.find((row) => row.id === record.workload_id) : undefined;
+      const version = w?.deployed_version ?? projectSim.latestVersion(record.template_id);
+      if (version != null) record.version = version;
+      if (w?.template_id) record.template_id = w.template_id;
+      if (w?.template_name) record.template_name = w.template_name;
+    }
+    return projectSim;
+  });
   const serverRuntime = runtime.then((app) =>
     createServers({ servers: app.servers, workloads: app.workloads, tasks: app.tasks, records, plans, batches, scene }),
   );
@@ -163,11 +204,13 @@ export function createBackupApi(scene: string): Api {
     if (scene === "slow") await new Promise(resolve => setTimeout(resolve, 1500));
     options.signal?.throwIfAborted();
     if (scene === "error" && (pathname === "/system/settings" ||
-        ["servers", "server-deletions", "workloads", "tasks", "project-templates", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
+        ["servers", "server-deletions", "workloads", "tasks", "project-templates", "template-operations", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
       throw new ApiError(503, "UNAVAILABLE", "模拟读取失败，请切换原型场景。");
     const app = await runtime;
+    const projectSim = await projectRuntime;
     const serverSim = await serverRuntime;
     options.signal?.throwIfAborted();
+    projectSim.advance();
     app.advance();
     serverSim.advance();
     ops.advance();
@@ -213,11 +256,8 @@ export function createBackupApi(scene: string): Api {
       }
       return { data: app.handle(id, action, detail, method, body, searchParams) };
     }
-    if (read && pathname === "/project-templates") {
-      if (scene === "empty") return { data: [], meta: { total: 0 } };
-      const { data } = await demoApi<{template_name:string}[]>(path);
-      return { data: data.map(t => ({ ...t, template_id: t.template_name })) };
-    }
+    if (group === "project-templates") return projectSim.handleTemplate(id, action, detail, method, searchParams, options);
+    if (group === "template-operations") return projectSim.handleOperation(id, method);
     if (method === "POST" && (group === "backup-plans" && action === "preview" ||
         group === "workload-backups" && action === "delete-preview" ||
         group === "backup-batches" && action === "retry-preview")) {
