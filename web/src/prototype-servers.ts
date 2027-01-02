@@ -66,6 +66,7 @@ type CreateServersOptions = {
   plans: Plan[];
   batches: Batch[];
   scene: string;
+  getCertificateSyncTargets?: (serverId: string) => SyncTarget[];
 };
 
 function fieldError(field: string, reason: string, message = "输入参数无效。"): never {
@@ -162,7 +163,7 @@ function makeFingerprint(seed: string): string {
   return "SHA256:prototype-" + seed.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
 }
 
-export function createServers({ servers, workloads, tasks, records, plans, batches, scene }: CreateServersOptions) {
+export function createServers({ servers, workloads, tasks, records, plans, batches, scene, getCertificateSyncTargets }: CreateServersOptions) {
   let seq = 0;
   let tokenSeq = 0;
   let keySeq = 0;
@@ -177,31 +178,6 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
     if (s.last_seen_at && s.monitor_enabled) {
       sampledServers.add(s.id);
     }
-  }
-
-  const certSyncTargets = new Map<string, SyncTarget[]>();
-  const edge = servers.find((s) => s.id === "edge");
-  if (edge) {
-    certSyncTargets.set(edge.id, [
-      {
-        id: "sync-edge-demo",
-        revision: 1,
-        certificate_id: "cert-demo-edge",
-        certificate_name: "edge.prototype.local",
-        server_id: edge.id,
-        server_name: edge.name,
-        directory: "/etc/ssl/stackpier/edge-demo",
-        auto_sync: true,
-        current_version_id: "ver-20260101",
-        not_after: new Date(Date.now() + 60 * 86400_000).toISOString(),
-        verified_version_id: "ver-20260101",
-        verified_at: new Date(Date.now() - 3600_000).toISOString(),
-        state: "synced",
-        last_task_id: null,
-        last_attempt_at: null,
-        reason: null,
-      },
-    ]);
   }
 
   const files = createServerFiles({ workloads, scene });
@@ -248,7 +224,7 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
   function computeDeletePreview(server: Server) {
     const hosted = serverWorkloads(server.id);
     const active = activeTasksFor(server.id);
-    const syncTargets = certSyncTargets.get(server.id) ?? [];
+    const syncTargets = getCertificateSyncTargets?.(server.id) ?? [];
     const impact = backupImpactFor(server.id, hosted);
     const blockers: { reason: string; message: string }[] = [];
     if (server.deletion?.status === "running") {
@@ -284,7 +260,6 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
       if (workloads[i].server_id === serverId) workloads.splice(i, 1);
     }
     pendingFingerprints.delete(serverId);
-    certSyncTargets.delete(serverId);
     sampledServers.delete(serverId);
     files.removeServer(serverId);
   }
@@ -626,7 +601,7 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
     if (action === "trust-host-key" && method === "POST") return { data: trustHostKey(server, body) };
     if (action === "metrics" && method === "GET") return metricsFor(server, detail, searchParams);
     if (action === "certificate-sync-targets" && method === "GET") {
-      return { data: certSyncTargets.get(server.id) ?? [] };
+      return { data: getCertificateSyncTargets?.(server.id) ?? [] };
     }
     if (action === "delete-preview" && method === "POST") {
       const { hosted, active, impact, blockers, scopeKey } = computeDeletePreview(server);
