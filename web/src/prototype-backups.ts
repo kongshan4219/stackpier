@@ -10,6 +10,7 @@ import { createOperations } from "./prototype-operations";
 import { createProjects } from "./prototype-projects";
 import { createServers } from "./prototype-servers";
 import { createStorage } from "./prototype-storage";
+import { createSystemUpdate } from "./prototype-system-update";
 import { createTransfers } from "./prototype-transfers";
 import { createWorkloads } from "./prototype-workloads";
 
@@ -77,6 +78,7 @@ export function createBackupApi(scene: string): Api {
   const records: BackupRecord[] = [];
   const ops = createOperations();
   const stores = createStorage(ops, scene);
+  const systemUpdate = createSystemUpdate(scene);
   const transfers = createTransfers(records, ops);
   const configs = new Map<string, WorkloadBackupCfg>();
   const runtime = createWorkloads(records, ops, scene, configs, stores.storage);
@@ -225,6 +227,7 @@ export function createBackupApi(scene: string): Api {
     if (scene === "slow") await new Promise(resolve => setTimeout(resolve, 1500));
     options.signal?.throwIfAborted();
     if (scene === "error" && (pathname === "/system/settings" ||
+        pathname === "/system/update" || pathname.startsWith("/system/update/") ||
         ["servers", "server-deletions", "workloads", "tasks", "project-templates", "template-operations",
           "certificates", "certificate-accounts", "certificate-runs", "certificate-settings",
           "certificate-requests", "certificate-sync-requests", "cloudflare",
@@ -243,6 +246,9 @@ export function createBackupApi(scene: string): Api {
     for (const batch of batches) advance(batch);
     const body = typeof options.body === "string" ? JSON.parse(options.body) : {};
     const unsupported = new ApiError(501, "NOT_SIMULATED", "原型未模拟此操作，未连接真实服务。");
+    if (pathname === "/system/update" || pathname.startsWith("/system/update/")) {
+      return systemUpdate.handle(pathname, method, body, searchParams);
+    }
     if (group === "cloudflare") return cloudflare.handle(pathname, method, body, searchParams, options);
     if (["certificates", "certificate-accounts", "certificate-runs", "certificate-settings",
       "certificate-requests", "certificate-sync-requests"].includes(group))
