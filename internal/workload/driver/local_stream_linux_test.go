@@ -75,6 +75,49 @@ func snapshotModes(t *testing.T, root string) map[string]fs.FileMode {
 	return modes
 }
 
+func TestWaitForLocalFIFOOpenWriterFinishesFirst(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	openCh := make(chan fifoOpenResult)
+	writerCh := make(chan error)
+	type result struct {
+		opened  fifoOpenResult
+		pending <-chan error
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		opened, pending, err := waitForLocalFIFOOpen(ctx, openCh, writerCh)
+		done <- result{opened, pending, err}
+	}()
+	// The unbuffered send ensures writer success is observed before open.
+	select {
+	case writerCh <- nil:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	f, err := os.CreateTemp(t.TempDir(), "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	select {
+	case openCh <- fifoOpenResult{file: f}:
+	case early := <-done:
+		t.Fatalf("writer success discarded the reader: %+v", early)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case got := <-done:
+		if got.err != nil || got.pending != nil || got.opened.file != f {
+			t.Fatalf("unexpected open result: %+v", got)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func TestStreamLocalViaFIFOPreservesModesAndAvoidsDeadlock(t *testing.T) {
 	tmp := t.TempDir()
 	attemptDir := filepath.Join(tmp, "attempt")
@@ -91,7 +134,7 @@ func TestStreamLocalViaFIFOPreservesModesAndAvoidsDeadlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"secret.bin":                "alpha-secret-content",
+		"secret.bin":        "alpha-secret-content",
 		"思源笔记 测试/数据 文件.bin": "chinese-space-content",
 	}
 	entries := []backup.Entry{

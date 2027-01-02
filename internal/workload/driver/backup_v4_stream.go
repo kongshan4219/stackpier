@@ -542,6 +542,25 @@ type fifoOpenResult struct {
 	err  error
 }
 
+// A successful writer can finish before the reader goroutine publishes its
+// open result. Keep waiting for the reader in that case, rather than dropping
+// buffered archive bytes. Return the writer channel only if it is still pending.
+func waitForLocalFIFOOpen(ctx context.Context, openCh <-chan fifoOpenResult, writerCh <-chan error) (fifoOpenResult, <-chan error, error) {
+	for {
+		select {
+		case res := <-openCh:
+			return res, writerCh, nil
+		case err := <-writerCh:
+			if err != nil {
+				return fifoOpenResult{}, nil, err
+			}
+			writerCh = nil
+		case <-ctx.Done():
+			return fifoOpenResult{}, writerCh, ctx.Err()
+		}
+	}
+}
+
 func waitUnblockFIFOOpen(fifoLocal string, openCh <-chan fifoOpenResult) {
 	deadline := time.NewTimer(2 * time.Second)
 	defer deadline.Stop()
@@ -607,57 +626,53 @@ func streamLocalViaFIFO(ctx context.Context, r *systemdProjectRunner, attemptDir
 		openCh <- fifoOpenResult{file: f, err: openErr}
 	}()
 
-	select {
-	case res := <-openCh:
-		if res.err != nil {
-			cancel()
-			<-sshErrCh
-			return res.err
+	res, pendingWriter, openErr := waitForLocalFIFOOpen(streamCtx, openCh, sshErrCh)
+	waitWriter := func() error {
+		if pendingWriter == nil {
+			return nil
 		}
-		fifoFile := res.file
-		stopWatch := make(chan struct{})
-		watchDone := make(chan struct{})
-		go func() {
-			defer close(watchDone)
-			select {
-			case <-streamCtx.Done():
-				_ = fifoFile.Close()
-			case <-stopWatch:
-			}
-		}()
-		consumeErr := consumeTarStreamV4(streamCtx, fifoFile, expected, seen, emit)
-		if consumeErr != nil {
-			cancel()
-		}
-		_ = fifoFile.Close()
-		close(stopWatch)
-		<-watchDone
-		sshErr := <-sshErrCh
-		if consumeErr != nil {
-			return consumeErr
-		}
-		if sshErr != nil {
-			return sshErr
-		}
-		if len(seen) != len(expected) {
-			return errInvalidBackupArchive
-		}
-		return nil
-
-	case sshErr := <-sshErrCh:
-		cancel()
-		waitUnblockFIFOOpen(fifoLocal, openCh)
-		if sshErr != nil {
-			return sshErr
-		}
-		return errInvalidBackupArchive
-
-	case <-streamCtx.Done():
-		cancel()
-		waitUnblockFIFOOpen(fifoLocal, openCh)
-		<-sshErrCh
-		return streamCtx.Err()
+		return <-pendingWriter
 	}
+	if openErr != nil {
+		cancel()
+		waitUnblockFIFOOpen(fifoLocal, openCh)
+		_ = waitWriter()
+		return openErr
+	}
+	if res.err != nil {
+		cancel()
+		_ = waitWriter()
+		return res.err
+	}
+	fifoFile := res.file
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-streamCtx.Done():
+			_ = fifoFile.Close()
+		case <-stopWatch:
+		}
+	}()
+	consumeErr := consumeTarStreamV4(streamCtx, fifoFile, expected, seen, emit)
+	if consumeErr != nil {
+		cancel()
+	}
+	_ = fifoFile.Close()
+	close(stopWatch)
+	<-watchDone
+	sshErr := waitWriter()
+	if consumeErr != nil {
+		return consumeErr
+	}
+	if sshErr != nil {
+		return sshErr
+	}
+	if len(seen) != len(expected) {
+		return errInvalidBackupArchive
+	}
+	return nil
 }
 
 // StreamLocalV4 verifies via a random SSH challenge and exact device:inode
