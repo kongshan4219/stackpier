@@ -81,6 +81,7 @@ export function createBackupApi(scene: string): Api {
     createServers({ servers: app.servers, workloads: app.workloads, tasks: app.tasks, records, plans, batches, scene }),
   );
   const standalone = new Map<string, Plan>();
+  const partialFailed = new Set<string>();
   let sequence = 0;
 
   function run(plan: Plan, start = Date.now(), trigger = "manual", manual = false) {
@@ -162,10 +163,11 @@ export function createBackupApi(scene: string): Api {
     if (scene === "slow") await new Promise(resolve => setTimeout(resolve, 1500));
     options.signal?.throwIfAborted();
     if (scene === "error" && (pathname === "/system/settings" ||
-        ["servers", "server-deletions", "workloads", "tasks", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
+        ["servers", "server-deletions", "workloads", "tasks", "project-templates", "backup-plans", "workload-backups", "backup-batches", "backup-storage"].includes(group)))
       throw new ApiError(503, "UNAVAILABLE", "模拟读取失败，请切换原型场景。");
     const app = await runtime;
     const serverSim = await serverRuntime;
+    options.signal?.throwIfAborted();
     app.advance();
     serverSim.advance();
     ops.advance();
@@ -176,6 +178,13 @@ export function createBackupApi(scene: string): Api {
     if (read && pathname === "/backup-storage") return { data: stores.snapshot() };
     if (group === "backup-storage" && method === "POST") return { data: stores.maintain(id, body) };
     if (pathname === "/system/settings" && (read || method === "PUT")) return { data: await stores.settings(read ? undefined : body) };
+    if (read && group === "servers" && id === "edge" && action === "metrics" && !detail && scene === "partial") {
+      const key = "metrics:" + id;
+      if (!partialFailed.has(key)) {
+        partialFailed.add(key);
+        throw new ApiError(503, "UNAVAILABLE", "模拟监控历史读取失败，请点击重新读取。");
+      }
+    }
     if (group === "servers") return serverSim.handleServer(id, action, detail, method, body, searchParams, options);
     if (group === "server-deletions") return serverSim.handleDeletion(id, method);
     if (group === "backup-imports") return { data: await transfers.imports(id, action, detail, method, body, options) };
@@ -183,6 +192,13 @@ export function createBackupApi(scene: string): Api {
     if ((group === "workload-backups" || group === "backup-objects") && method === "POST" &&
         (action === "download-preview" || action === "download-ticket"))
       return { data: transfers.download(group, id, action, body) };
+    if (read && group === "tasks" && !id && scene === "partial") {
+      const key = pathname + "?" + searchParams.toString();
+      if (!partialFailed.has(key)) {
+        partialFailed.add(key);
+        throw new ApiError(503, "UNAVAILABLE", "模拟任务数据局部读取失败，请点击刷新重试。");
+      }
+    }
     if (read && group === "tasks") return app.taskList(id, searchParams);
     if (group === "workloads") {
       if (action === "backups" && method === "POST") {
@@ -198,6 +214,7 @@ export function createBackupApi(scene: string): Api {
       return { data: app.handle(id, action, detail, method, body, searchParams) };
     }
     if (read && pathname === "/project-templates") {
+      if (scene === "empty") return { data: [], meta: { total: 0 } };
       const { data } = await demoApi<{template_name:string}[]>(path);
       return { data: data.map(t => ({ ...t, template_id: t.template_name })) };
     }

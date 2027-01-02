@@ -100,10 +100,16 @@ function hashSeed(id: string): number {
   return acc;
 }
 
-function makeMetricSample(server: Server, collectedAtMs: number, index: number): Metric {
+function makeMetricSample(
+  server: Server,
+  collectedAtMs: number,
+  index: number,
+  options?: { missingMemory?: boolean },
+): Metric {
   const seed = hashSeed(server.id);
   const phase = index + seed;
-  const totalMem = server.memory_total_bytes || 8 * gib;
+  const hasMemory = !options?.missingMemory && server.memory_total_bytes > 0;
+  const totalMem = hasMemory ? server.memory_total_bytes : 0;
   const cpu = 22 + 12 * Math.sin(phase / 3) + 8 * Math.sin(phase * 1.6) + 28 * Math.max(0, Math.cos(phase / 2.9)) ** 6;
   const memRatio = 0.48 + 0.1 * Math.sin(phase / 6) + 0.04 * Math.cos(phase / 2.5);
   const rootTotal = 120 * gib;
@@ -118,7 +124,7 @@ function makeMetricSample(server: Server, collectedAtMs: number, index: number):
     load_1: Number((0.45 + (cpu / 100) * 1.8).toFixed(2)),
     load_5: Number((0.42 + (cpu / 100) * 1.5).toFixed(2)),
     load_15: Number((0.39 + (cpu / 100) * 1.2).toFixed(2)),
-    mem_used_bytes: Math.round(totalMem * Math.min(0.95, Math.max(0.1, memRatio))),
+    mem_used_bytes: hasMemory ? Math.round(totalMem * Math.min(0.95, Math.max(0.1, memRatio))) : 0,
     mem_total_bytes: totalMem,
     disk_used_bytes: rootUsed,
     disk_total_bytes: rootTotal,
@@ -162,9 +168,14 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
   let keySeq = 0;
   let deleteSeq = 0;
 
+  const sampledServers = new Set<string>();
+
   for (const s of servers) {
     if (s.last_seen_at && !s.host_key_fingerprint) {
       s.host_key_fingerprint = makeFingerprint(s.id + "-initial");
+    }
+    if (s.last_seen_at && s.monitor_enabled) {
+      sampledServers.add(s.id);
     }
   }
 
@@ -274,6 +285,7 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
     }
     pendingFingerprints.delete(serverId);
     certSyncTargets.delete(serverId);
+    sampledServers.delete(serverId);
     files.removeServer(serverId);
   }
 
@@ -445,6 +457,9 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
         pendingFingerprints.set(server.id, makeFingerprint(server.id + "-rot-" + ++keySeq));
       }
     }
+    if (server.status === "online" && server.monitor_enabled && server.last_seen_at) {
+      sampledServers.add(server.id);
+    }
     server.updated_at = nowIso();
     return server;
   }
@@ -477,6 +492,7 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
     server.status = "online";
     server.last_error = "";
     server.last_seen_at = nowIso();
+    if (server.monitor_enabled) sampledServers.add(server.id);
     if (!server.os_info) server.os_info = "Debian 12 (prototype)";
     if (!server.arch) server.arch = "x86_64";
     if (!server.cpu_cores) server.cpu_cores = 4;
@@ -503,20 +519,26 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
     const observed = pendingFingerprints.get(server.id) ?? makeFingerprint("trusted-" + server.id);
     server.host_key_fingerprint = observed;
     pendingFingerprints.delete(server.id);
+    if (server.status === "online" && server.monitor_enabled && server.last_seen_at) {
+      sampledServers.add(server.id);
+    }
     server.updated_at = nowIso();
     return server;
   }
 
   function metricsFor(server: Server, detail: string, searchParams: URLSearchParams): Envelope<unknown> {
-    if (!server.last_seen_at) {
+    if (!server.last_seen_at || !sampledServers.has(server.id)) {
       return detail === "latest" ? { data: null } : { data: [], meta: { total: 0 } };
     }
-    const anchor = Date.now() - (server.status === "offline" ? 28 : 1) * 60_000;
+    const offline = server.status === "offline";
+    const anchor = Date.now() - (offline ? 28 : 1) * 60_000;
     if (detail === "latest") {
-      return { data: makeMetricSample(server, anchor, 168) };
+      return { data: makeMetricSample(server, anchor, 168, { missingMemory: offline }) };
     }
-    const from = new Date(searchParams.get("from") ?? new Date(anchor - 3600_000).toISOString()).getTime();
-    const to = new Date(searchParams.get("to") ?? new Date(anchor).toISOString()).getTime();
+    const parsedFrom = new Date(searchParams.get("from") ?? "").getTime();
+    const parsedTo = new Date(searchParams.get("to") ?? "").getTime();
+    const from = Number.isFinite(parsedFrom) ? parsedFrom : anchor - 3600_000;
+    const to = Number.isFinite(parsedTo) ? parsedTo : anchor;
     const stepSec = Math.max(60, Number.parseInt(searchParams.get("step") ?? "60", 10) || 60);
     const stepMs = stepSec * 1000;
     const count = Math.min(169, Math.max(1, Math.ceil((to - from) / stepMs)));
@@ -524,7 +546,7 @@ export function createServers({ servers, workloads, tasks, records, plans, batch
     for (let i = 0; i < count; i++) {
       const ts = anchor - (count - 1 - i) * stepMs;
       if (ts >= from && ts <= to + 60_000) {
-        samples.push(makeMetricSample(server, ts, 169 - count + i));
+        samples.push(makeMetricSample(server, ts, 169 - count + i, { missingMemory: offline && i === count - 1 }));
       }
     }
     return { data: samples, meta: { total: samples.length } };

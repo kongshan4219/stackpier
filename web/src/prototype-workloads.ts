@@ -1,3 +1,4 @@
+import { ApiError } from "./api";
 import type { BackupRecord } from "./backup-records";
 import type { Restore } from "./backup-restore";
 import type { WorkloadBackupCfg } from "./backup-workload";
@@ -13,9 +14,9 @@ type Changes = Partial<ProjectWorkload> & { clear_initial_backup?: boolean; depl
 
 export async function createWorkloads(records: BackupRecord[], ops: Operations, scene: string,
   configs: Map<string, WorkloadBackupCfg>, storage: Storage) {
-  const workloads = structuredClone((await demoApi<ProjectWorkload[]>("/workloads")).data);
+  const workloads = scene === "empty" ? [] : structuredClone((await demoApi<ProjectWorkload[]>("/workloads")).data);
   const servers = scene === "empty" ? [] : structuredClone((await demoApi<Server[]>("/servers")).data);
-  const tasks = structuredClone((await demoApi<Task[]>("/tasks")).data);
+  const tasks = scene === "empty" ? [] : structuredClone((await demoApi<Task[]>("/tasks")).data);
   const restores = new Map<string, Restore>();
   const pending = new Map<Task, { w: ProjectWorkload; full: boolean }>();
   let serial = 0;
@@ -122,7 +123,7 @@ export async function createWorkloads(records: BackupRecord[], ops: Operations, 
     }
     if (name === "remove" && body.remove_mode === "full") ops.confirm("remove-" + w.id, { confirm_token: body.confirm_token });
     const task: Task = { id: "task-sample-" + ++serial, action: name, status: "running", workload_id: w.id,
-      server_id: w.server_id, payload_json: { workload_name: w.name, workload_slug: w.slug, config_revision: w.config_revision },
+      server_id: w.server_id, template_name: w.template_name, payload_json: { workload_name: w.name, workload_slug: w.slug, config_revision: w.config_revision },
       target_version: w.validated_version ?? w.latest_version ?? 1, output: "模拟执行中…", error_code: "", error_message: "",
       created_at: now(), started_at: now(), finished_at: null };
     tasks.unshift(task);
@@ -201,7 +202,11 @@ export async function createWorkloads(records: BackupRecord[], ops: Operations, 
   }
 
   function taskList(id: string, params: URLSearchParams) {
-    if (id) return { data: tasks.find(t => t.id === id) ?? conflict("未找到此任务。") };
+    if (id) {
+      const task = tasks.find(t => t.id === id);
+      if (!task) throw new ApiError(404, "NOT_FOUND", "当前场景中没有此任务。");
+      return { data: task };
+    }
     const rows = tasks.filter(t => (["server_id", "workload_id", "status"] as const).every(k => !params.get(k) || params.get(k) === t[k]));
     const start = Number(params.get("offset"));
     return { data: rows.slice(start, start + Number(params.get("limit") ?? rows.length)), meta: { total: rows.length } };
