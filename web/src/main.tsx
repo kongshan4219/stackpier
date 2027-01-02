@@ -305,6 +305,9 @@ function App() {
   </main>;
 
   const toggleLabel = collapsed ? "展开侧栏" : "收起侧栏";
+  const backupSection = route.page === "backups" && route.id?.includes(":")
+    ? ({plans:"备份计划", batches:"执行批次", records:"备份记录", storage:"存储设置"} as Record<string,string>)[route.id.split(":")[0]]
+    : undefined;
   const themeLabel = theme === "light" ? "切换深色主题" : "切换浅色主题";
   return <NotificationProvider key={connected ? "authenticated" : "demo"}><div className="console" data-collapsed={collapsed}>
     <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); heading.current?.focus(); }}>跳到主要内容</a>
@@ -319,14 +322,15 @@ function App() {
           <button className="icon-button sidebar-toggle" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon name="panel" size={19} /></button>
           <span className="crumb-group">{navigation.find(group => group.pages.includes(route.page))?.label}</span>
           {route.id && route.page !== "backups" && route.page !== "certificates" && route.page !== "dns" && <a href={"#/" + route.page}>{current.title}</a>}
-          <h1 ref={heading} tabIndex={-1}>{title}</h1>
+          {backupSection && <a href="#/backups">备份管理</a>}
+          <h1 ref={heading} tabIndex={-1}>{backupSection || title}</h1>
         </div>
         <div className="top-actions">
           <button className="jump-button" aria-label="快速跳转" aria-keyshortcuts="Control+k Meta+k" onClick={() => setJumpOpen(true)}>
             <Icon name="search" size={15} /><span>快速跳转</span><kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
           </button>
           {route.page !== "tasks" && <button className="icon-button" title="刷新" aria-label="刷新" onClick={() => setRefresh(value => value + 1)}><Icon key={refresh} name="refresh" size={17} /></button>}
-          <button className="icon-button" title={themeLabel} aria-label={themeLabel} onClick={() => setTheme(theme === "light" ? "dark" : "light")}><Icon name={theme === "light" ? "moon" : "sun"} /></button>
+          <button className={route.page === "backups" ? "button backup-theme" : "icon-button"} title={themeLabel} aria-label={themeLabel} onClick={() => setTheme(theme === "light" ? "dark" : "light")}><Icon name={theme === "light" ? "moon" : "sun"} />{route.page === "backups" && <span>主题</span>}</button>
           {connected ? <button className="button session-button" title="退出会话" aria-label="退出会话" onClick={stopSession}><Icon name="log-out" size={16} /><span>退出会话</span></button>
             : <button className="button session-button" title="输入访问密钥" aria-label="输入访问密钥" onClick={() => setDemo(false)}><Icon name="key" size={16} /><span>输入访问密钥</span></button>}
         </div>

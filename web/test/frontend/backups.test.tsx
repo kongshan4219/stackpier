@@ -94,6 +94,7 @@ it("计划按偏移和 UTC 区分夏令时切换前后，保留错过、重叠�
 
 it("批次显示错过的完整时间区间和 systemd_unit", async () => {
   const api = mockApi(path => {
+    if (path.startsWith("/workload-backups?")) return [];
     if (path === "/backup-system/status") return v2Active;
     return {
       id: "batch", status: "succeeded", trigger: "catch_up",
@@ -110,6 +111,7 @@ it("批次仅重试选中的失败项，不重跑已有备份", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
     if (path === "/backup-system/status") return v2Active;
+    if (path.startsWith("/workload-backups?")) return [];
     if (path.endsWith("/retry-preview")) return preview;
     if (path.endsWith("/retry")) { writes.push(JSON.parse(String(options.body))); return { batch_id: "next" }; }
     return {
@@ -120,10 +122,13 @@ it("批次仅重试选中的失败项，不重跑已有备份", async () => {
     };
   });
   render(<BackupsPage api={api} refresh={0} selectedId="batches:batch" />);
+  fireEvent.click(await screen.findByText(/成员与尝试 · 查看已成功记录/));
   await screen.findByText("远端已封存");
   expect(screen.getAllByRole("checkbox")).toHaveLength(1);
   fireEvent.click(screen.getByRole("checkbox", { name: /失败项/ }));
   await click("重试所选成员");
+  expect(await screen.findByRole("heading", {name:"重试所选成员"})).toBeTruthy();
+  expect(screen.getByRole("button", {name:"返回批次详情"})).toBeTruthy();
   await click("确认重试");
   await waitFor(() => expect(location.hash).toBe("#/backups/batches:next"));
   expect(writes).toEqual([{ scope: "items", item_ids: ["two"], confirm_token: "ticket" }]);
@@ -132,6 +137,7 @@ it("批次仅重试选中的失败项，不重跑已有备份", async () => {
 it("结果未知仅核实或凭证据按本次修订登记失败", async () => {
   const writes: unknown[] = [];
   const api = mockApi((path, options) => {
+    if (path.startsWith("/workload-backups?")) return [];
     if (path === "/backup-system/status") return v2Active;
     if (path.endsWith("/resolve-preview")) return { ...preview, scope: { revision: 4, stopped_no_output: true } };
     if (path.endsWith("/resolve")) { writes.push(JSON.parse(String(options.body))); return {}; }
@@ -285,7 +291,8 @@ it("按备份 ID 复述确认，页面不把 202 当作删除完成", async () =
   expect((await screen.findByRole("button", { name: "确认删除" })).hasAttribute("disabled")).toBe(true);
   fireEvent.change(await screen.findByLabelText(/输入 example-id/), { target: { value: "example-id" } });
   await click("确认删除");
-  await screen.findByText("排队中");
+  await screen.findByText("删除排队中");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
   expect(writes).toEqual([{ revision: 4, confirm_id: "example-id", confirm_token: "ticket" }]);
 });
 
@@ -686,7 +693,88 @@ it("按地址恢复操作进度，终态刷新清单且不重发请求", async (
   });
   render(<BackupsPage api={api} refresh={0} selectedId="records::recovered" />);
   await screen.findByText("查看备份");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
   await waitFor(() => expect(reads).toBe(2));
+});
+
+it("备份详情校验文件通过全局 Toast 展示进度与成功结果，不插入正文卡片且完成后刷新并清理地址", async () => {
+  let detailReads = 0;
+  let eventReads = 0;
+  let opReads = 0;
+  history.replaceState(null, "", "/#/backups/records:rec-1");
+  const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
+    if (path === "/workload-backups/rec-1") {
+      detailReads++;
+      return {
+        id: "rec-1", source_kind: "manual", workload_name: "nginx", server_name: "local-root",
+        template_id: "tpl-1", template_name: "nginx-website", manifest_digest: "abc",
+        status: "available", version: 1, revision: 1, size_bytes: 1024, protected: false,
+        source_verified: true, saved_at: "2027-01-01T13:18:00Z",
+        verified_at: detailReads > 1 ? "2027-01-02T07:43:00Z" : undefined,
+        objects: [],
+      };
+    }
+    if (path.startsWith("/workload-backups/rec-1/events")) {
+      eventReads++;
+      return eventReads > 1 ? [{ operation_id: "op-verify-1", sequence: 1, kind: "verify", created_at: "2027-01-02T07:43:00Z" }] : [];
+    }
+    if (path === "/workload-backups/rec-1/verify" && options.method === "POST") {
+      return { operation_id: "op-verify-1" };
+    }
+    if (path === "/backup-operations/op-verify-1") {
+      opReads++;
+      return opReads === 1
+        ? { operation_id: "op-verify-1", kind: "verify", status: "running", stage: "verify", bytes_done: 0 }
+        : { operation_id: "op-verify-1", kind: "verify", status: "succeeded", stage: "completed", bytes_done: 0 };
+    }
+    return [];
+  });
+  render(<BackupsPage api={api} refresh={0} selectedId="records:rec-1" />);
+  await screen.findByRole("heading", { name: "nginx" });
+  await click("校验文件");
+  await click("开始校验");
+  await screen.findByText("校验文件进行中");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
+  expect(document.querySelector(".backup-page")?.textContent).not.toContain("操作进度");
+  await screen.findByText("校验文件成功");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
+  await waitFor(() => {
+    expect(detailReads).toBeGreaterThanOrEqual(2);
+    expect(eventReads).toBeGreaterThanOrEqual(2);
+    expect(location.hash).toBe("#/backups/records:rec-1");
+  });
+});
+
+it("备份详情操作失败时弹出红色持久告警 Toast 且不插入正文卡片", async () => {
+  const api = mockApi((path, options) => {
+    if (path === "/backup-system/status") return v2Active;
+    if (path === "/workload-backups/rec-fail") {
+      return {
+        id: "rec-fail", source_kind: "manual", workload_name: "nginx", server_name: "local-root",
+        template_id: "tpl-1", template_name: "nginx-website", manifest_digest: "abc",
+        status: "available", version: 1, revision: 1, size_bytes: 1024, protected: false,
+        source_verified: true, saved_at: "2027-01-01T13:18:00Z", objects: [],
+      };
+    }
+    if (path.startsWith("/workload-backups/rec-fail/events")) return [];
+    if (path === "/workload-backups/rec-fail/verify" && options.method === "POST") {
+      return { operation_id: "op-verify-fail" };
+    }
+    if (path === "/backup-operations/op-verify-fail") {
+      return { operation_id: "op-verify-fail", kind: "verify", status: "failed", stage: "verify", reason: "manifest_digest_mismatch", bytes_done: 0 };
+    }
+    return [];
+  });
+  render(<BackupsPage api={api} refresh={0} selectedId="records:rec-fail" />);
+  await screen.findByRole("heading", { name: "nginx" });
+  await click("校验文件");
+  await click("开始校验");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("校验文件失败");
+  expect(alert.textContent).toContain("版本清单摘要与索引不一致");
+  expect(alert.textContent).toContain("op-verify-fail");
+  expect(screen.queryByRole("heading", { name: "操作进度" })).toBeNull();
 });
 
 it("预览展示容量与前置采集证据，隐藏配置和凭据", () => {
@@ -807,8 +895,9 @@ it("备份计划未保存关闭和离开均须确认，复原后无拦截", asyn
     const name = await screen.findByLabelText("计划名称") as HTMLInputElement;
     const initial = name.value;
     fireEvent.change(name, { target: { value: "暂存计划" } });
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    fireEvent.click(screen.getByRole("button", { name: /返回计划/ }));
+    fireEvent.keyDown(name, { key: "Escape" });
+    expect(confirm).toHaveBeenCalledTimes(2);
     expect(close).not.toHaveBeenCalled();
     expect(window.dispatchEvent(new Event("stackpier:before-navigate", { cancelable: true }))).toBe(false);
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
@@ -818,4 +907,24 @@ it("备份计划未保存关闭和离开均须确认，复原后无拦截", asyn
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(close).toHaveBeenCalledTimes(1);
   } finally { confirm.mockRestore(); }
+});
+it("实例整页备份预览保留阻断原因和返回路径，禁止提交被阻断的范围", async () => {
+  const writes: string[] = [];
+  const api = mockApi((path, options) => {
+    if (path.endsWith("/backup-options")) return { supported:true, deployed_version:5 };
+    if (path.startsWith("/workload-backups?") || path === "/servers") return [];
+    if (path.endsWith("/backup-preview")) return {...preview, blockers:[{message:"存储空间不足"}]};
+    if (options.method) writes.push(path);
+    return {id:"w",name:"主库",type:"binary",remote_touched:true,deployed_version:5,spec_json:{}};
+  });
+  render(<WorkloadsPage api={api} refresh={0} selectedId="w"/>);
+  fireEvent.click(await screen.findByRole("tab",{name:"备份"}));
+  const start = await screen.findByRole<HTMLButtonElement>("button",{name:"立即备份"});
+  await waitFor(()=>expect(start.disabled).toBe(false));
+  fireEvent.click(start);
+  await screen.findByText("存储空间不足");
+  expect(screen.getByRole<HTMLButtonElement>("button",{name:"确认备份"}).disabled).toBe(true);
+  await click("返回工作负载备份");
+  expect(screen.queryByText("存储空间不足")).toBeNull();
+  expect(writes).toEqual([]);
 });

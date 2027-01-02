@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -52,6 +53,22 @@ func TestLibraryAPIStreamingAndAudit(t *testing.T) {
 	r, err := l.Save(ctx, backup.Record{AttemptID: uuid.NewString(), BatchID: uuid.NewString(), WorkloadID: uuid.NewString(), ServerID: uuid.NewString(), TemplateID: uuid.NewString(), Version: 1}, []backup.Entry{{Type: "file", Path: "all_databases.sql", Size: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}, func(section string, index int, w io.Writer) error { _, err := io.WriteString(w, "abc"); return err })
 	if err != nil {
 		t.Fatal(err)
+	}
+	call("GET", "workload-backups?from=invalid", "", 400)
+	for _, delta := range []time.Duration{-time.Hour, 0, time.Hour} {
+		from := r.SavedAt.Add(delta).UTC().Format(time.RFC3339Nano)
+		response := call("GET", "workload-backups?limit=1&from="+from, "", 200)
+		var page struct {
+			Data []backup.Record
+			Meta struct{ Total int }
+		}
+		want := 1
+		if delta > 0 {
+			want = 0
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Data) != want || page.Meta.Total != want {
+			t.Fatalf("saved_at >= %s: expected %d, got %s", from, want, response.Body.String())
+		}
 	}
 	path := "workload-backups/" + r.ID
 	preview := call("POST", path+"/download-preview", "{}", 200)

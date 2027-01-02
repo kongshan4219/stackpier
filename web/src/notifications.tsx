@@ -13,6 +13,10 @@ export type Notification = {
   linkLabel?: string;
   // Persistent outcome keys deduplicate terminal receipts for the entire session.
   onceKey?: string;
+  // In-place update key for live operation polling.
+  replaceKey?: string;
+  // When true, skip recreating a dismissed replaceKey toast (for non-terminal updates).
+  skipIfDismissed?: boolean;
   persistent?: boolean;
 };
 type Item = Notification & {
@@ -49,16 +53,48 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Item[]>([]);
   const nextId = useRef(0);
   const delivered = useRef(new Set<string>());
+  const dismissedReplaceKeys = useRef(new Set<string>());
   const notify = useCallback((n: Notification) => {
     if (n.onceKey) {
-      if (delivered.current.has(n.onceKey)) return;
+      if (delivered.current.has(n.onceKey)) {
+        if (n.replaceKey) {
+          setItems(current => current.some(item => item.replaceKey === n.replaceKey)
+            ? startVisible(current.filter(item => item.replaceKey !== n.replaceKey), Date.now())
+            : current);
+        }
+        return;
+      }
       delivered.current.add(n.onceKey);
     }
+    if (n.replaceKey) {
+      if (n.skipIfDismissed && dismissedReplaceKeys.current.has(n.replaceKey)) return;
+      if (!n.skipIfDismissed) dismissedReplaceKeys.current.delete(n.replaceKey);
+    }
     const id = ++nextId.current;
+    const isPersistent = Boolean(n.persistent || n.tone === "red");
+    const nextRemaining = isPersistent ? 0 : DURATION;
     setItems(current => {
+      if (n.replaceKey) {
+        const index = current.findIndex(item => item.replaceKey === n.replaceKey);
+        if (index !== -1) {
+          const existing = current[index];
+          const existingPersistent = Boolean(existing.persistent || existing.tone === "red");
+          if (fingerprint(existing) === fingerprint(n) && existingPersistent === isPersistent) return current;
+          const updated: Item = {
+            ...n,
+            id: existing.id,
+            hovered: existing.hovered,
+            focused: existing.focused,
+            remaining: nextRemaining,
+            deadline: undefined,
+          };
+          const next = current.slice();
+          next[index] = updated;
+          return startVisible(next, Date.now());
+        }
+      }
       if (current.some(item => n.onceKey || item.onceKey ? item.onceKey === n.onceKey : fingerprint(item) === fingerprint(n))) return current;
-      return startVisible([...current, { ...n, id,
-        remaining: n.persistent || n.tone === "red" ? 0 : DURATION }], Date.now());
+      return startVisible([...current, { ...n, id, remaining: nextRemaining }], Date.now());
     });
   }, []);
   // One GET watcher per accepted task for the authenticated console lifetime.
@@ -128,7 +164,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       return startVisible([...current.slice(LIMIT), ...visible], now);
     });
   }, []);
-  const dismiss = useCallback((id: number) => {
+  const dismiss = useCallback((id: number, replaceKey?: string) => {
+    if (replaceKey) dismissedReplaceKeys.current.add(replaceKey);
     setItems(current => startVisible(current.filter(item => item.id !== id), Date.now()));
   }, []);
   const pause = useCallback((id: number, reason: "hovered" | "focused", value: boolean) => {
@@ -194,9 +231,9 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
               <strong className="sp-toast-title">{item.title}</strong>
               {item.detail && <p>{item.detail}</p>}
             </div>
-            {item.href && <a href={item.href} onClick={() => dismiss(item.id)}>{item.linkLabel ?? "查看任务"}</a>}
+            {item.href && <a href={item.href} onClick={() => dismiss(item.id, item.replaceKey)}>{item.linkLabel ?? "查看任务"}</a>}
           </div>
-          <button className="sp-toast-close" type="button" aria-label="关闭通知" onClick={() => dismiss(item.id)}>
+          <button className="sp-toast-close" type="button" aria-label="关闭通知" onClick={() => dismiss(item.id, item.replaceKey)}>
             <Icon name="x" size={16} />
           </button>
         </div>;

@@ -506,8 +506,23 @@ export function ProjectsPage(props: Props) {
     : <ProjectList key={props.selectedId} {...props} />;
 }
 
+function ScriptFiles({api, refresh, id}: {api: Api; refresh: number; id: string}) {
+  const query = useQuery(useCallback((signal: AbortSignal) => api<string[]>(project(id) + "/files", {signal}), [api,id]), refresh);
+  const files = query.data?.data;
+  return <>
+    <ErrorNotice error={query.error} />
+    {query.loading && <p role="status">正在读取工作目录…</p>}
+    <dl className="backup-scope script-files">{files?.filter(file=>!file.includes("/")).map(file=><div key={file}>
+      <dt><Icon name="file-text" size={15}/> <code>{file}</code></dt>
+      <dd>{file==="backup.sh" ? <span className="backup-pill">备份脚本</span> : file==="restore.sh" ? "恢复脚本（可选）" : "文件"}</dd>
+    </div>)}</dl>
+    {files && !files.includes("backup.sh") && <p className="project-warning">当前工作目录未找到 backup.sh。已登记版本的能力以版本状态为准。</p>}
+  </>;
+}
+
 function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
   const [search, setSearch] = useState("");
+  const [scripts, showScripts] = useState(false);
   const [updatesOnly, setUpdatesOnly] = useState(false);
   const [upload, setUpload] = useState(false);
   const [editing, setEditing] = useState<{ item: Project; initialPath?: string }>();
@@ -552,6 +567,22 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
     items?.find(item => item.template_name === selectedId) : undefined;
   const visible = selectedId ? (selected ? [selected] : []) : items?.filter(item => (!updatesOnly || item.has_updates) && item.template_name.toLowerCase().includes(term));
   const disabled = busy || operation.active;
+  if (scripts && selected?.latest_version) return <div className="resources-page projects">
+    <div className="backup-title">
+      <button className="backup-back resources-link" onClick={() => showScripts(false)}>← 返回项目模板</button>
+      <div className="resources-toolbar"><h2>{selected.template_name}</h2>
+        <BackupDefinition api={api} refresh={refresh} version={selected.latest_version} selectedId={selectedId} readOnly={readOnly} /></div>
+      <p className="muted">最新登记版 {selected.latest_version}</p>
+    </div>
+    <section className="panel backup-table-panel">
+      <h3 className="backup-pad">工作目录</h3>
+      <ScriptFiles api={api} refresh={refresh} id={selected.template_id ?? selected.template_name} />
+    </section>
+    <div className="muted">
+      <p>在模板根目录添加 backup.sh，登记并部署对应版本后即可备份。执行时复用服务器 root SSH 连接，停机、容器操作及数据导出由脚本处理。</p>
+      <a className="resources-link" href={"#" + project(selectedId!) + "/versions"}>核对历史版本 →</a>
+    </div>
+  </div>;
   return <div className="resources-page projects">
     <section className="collection">
       {selectedId ? <header className="page-heading">
@@ -597,6 +628,7 @@ function ProjectList({ api, refresh, readOnly, selectedId }: Props) {
                 await api(url, { method: "PATCH", ...jsonBody({ auto_scan: !item.auto_scan }) }); reload();
               })} /> 每日检查</label>
             <a className="button ghost" href={"#" + url + "/versions"}><Icon name="clock" size={16} />版本历史</a>
+            {selectedId && !!item.latest_version && <button className="button ghost" onClick={()=>showScripts(true)}>备份脚本</button>}
             {selectedId && !!item.latest_version &&
               <BackupDefinition api={api} refresh={refresh} version={item.latest_version} selectedId={ref} readOnly={readOnly} />}
             {!readOnly && <>

@@ -386,12 +386,12 @@ function fieldErrorOf(err: unknown, field: string): string | undefined {
   return undefined;
 }
 
-export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
+export function SystemSettingsPage({ api, refresh, readOnly, backupOnly }: Props & {backupOnly?: boolean}) {
   const query = useQuery(useCallback(async (signal: AbortSignal) =>
     (await api<SettingsPayload>(endpoint, { signal })).data, [api]), refresh);
   const server = query.data;
   const pageRef = useRef<HTMLDivElement>(null);
-  const [category, setCategory] = useState<Category>("服务与安全");
+  const [category, setCategory] = useState<Category>(backupOnly ? "存储路径" : "服务与安全");
   const [showRecord, setShowRecord] = useState(false);
   const [draft, setDraft] = useState<SettingsDraft>();
   const [base, setBase] = useState<{ revision: string; settings: EditableSettings }>();
@@ -662,7 +662,8 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     </div>}
     <div className="settings-summary">
       <div>
-        <h1>系统设置</h1>
+        {backupOnly && <a href="#/backups/storage">← 返回存储状态</a>}
+        <h1>{backupOnly ? "系统设置 · 备份" : "系统设置"}</h1>
         <code className="settings-path">{server.config_path}</code>
       </div>
       <div className="settings-mode">
@@ -672,7 +673,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         <span>{mode}</span>
       </div>
     </div>
-    <nav className="settings-tabs" aria-label="设置分类">
+    <nav hidden={backupOnly} className="settings-tabs" aria-label="设置分类">
       {categories.map(name => <button type="button" key={name} aria-pressed={category === name}
         data-changed={changedCategories.has(name)} aria-description={changedCategories.has(name) ? "有未保存的更改" : undefined}
         onClick={() => setCategory(name)}>{name}</button>)}
@@ -856,6 +857,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         </div>
       </div>
       <div className="settings-fields">
+        {!backupOnly && <>
         <div className="settings-field-row">
           <span className="settings-field-label"><span>数据目录</span><span className="settings-unit">只读</span></span>
           <div className="settings-readonly-box">
@@ -884,6 +886,7 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
           {fieldErrorOf(error, "artifact_dir") && <span className="settings-field-error">{fieldErrorOf(error, "artifact_dir")}</span>}
         </div>
 
+        </>}
         <div className="settings-field-row" data-invalid={Boolean(fieldErrorOf(error, "workload_backup_dir"))}>
           <label className="settings-field-label" htmlFor="setting-backup-dir">
             <span>主备份目录（必填，历史归档） <span className="settings-risk">高风险</span></span>
@@ -945,6 +948,8 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
         </div>
       </div>
     </section>
+
+    {backupOnly && <p className="settings-warning">修改目录不会自动搬迁历史数据。如需迁移，请返回存储设置预览并校验。</p>}
 
     {/* 5. 业务备份限制 */}
     <section className="panel" hidden={category !== "业务备份"}>
@@ -1180,6 +1185,10 @@ export function SystemSettingsPage({ api, refresh, readOnly }: Props) {
     </div>}
 
     {/* 浮动保存操作栏 */}
+    {backupOnly && !dirty && <div className="dialog-actions">
+      <a className="button" href="#/backups/storage">返回</a>
+      {server.can_write && !readOnly && <button type="button" className="button primary" disabled>保存设置</button>}
+    </div>}
     {dirty && server.can_write && !readOnly && !isRestarting && <div className="settings-sticky-bar" role="region" aria-label="保存系统设置">
       <p role="status">已修改 {changedKeys.length} 项</p>
       <div className="settings-summary-actions">

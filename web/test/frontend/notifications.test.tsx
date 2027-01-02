@@ -95,3 +95,35 @@ it("exposes pending persistent failures with keyboard-accessible queue navigatio
   expect(within(region()).getAllByRole("link").some(link => link.getAttribute("href") === "#/tasks/4")).toBe(true);
   expect(within(region()).getAllByRole("alert")).toHaveLength(3);
 });
+
+function ReplaceableActions() {
+  const notify = useNotify();
+  return <>
+    <button onClick={() => notify({ title: "校验文件进行中", detail: "op-1", tone: "blue", persistent: true, replaceKey: "backup-op:op-1", skipIfDismissed: true })}>开始</button>
+    <button onClick={() => notify({ title: "校验文件进行中", detail: "校验副本\nop-1", tone: "blue", persistent: true, replaceKey: "backup-op:op-1", skipIfDismissed: true })}>更新进度</button>
+    <button onClick={() => notify({ title: "校验文件成功", detail: "op-1", tone: "green", persistent: false, replaceKey: "backup-op:op-1", onceKey: "backup-op:op-1:terminal" })}>完成</button>
+  </>;
+}
+it("updates replaceKey toasts in place, respects dismissal for active updates, and still shows terminal results", () => {
+  vi.useFakeTimers();
+  render(<NotificationProvider><ReplaceableActions /></NotificationProvider>);
+  click("开始");
+  expect(within(region()).getAllByRole("button", { name: "关闭通知" })).toHaveLength(1);
+  click("更新进度");
+  expect(within(region()).getAllByRole("button", { name: "关闭通知" })).toHaveLength(1);
+  expect(within(region()).getByText(/校验副本/)).toBeTruthy();
+  fireEvent.click(within(region()).getByRole("button", { name: "关闭通知" }));
+  expect(within(region()).queryByText("校验文件进行中")).toBeNull();
+  click("更新进度");
+  expect(within(region()).queryByText("校验文件进行中")).toBeNull();
+  click("完成");
+  expect(within(region()).getByText("校验文件成功")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(4000));
+  expect(within(region()).queryByText("校验文件成功")).toBeNull();
+  // Re-opening the same operation ID must not leave a stale in-progress toast stuck after onceKey deduplication.
+  click("开始");
+  expect(within(region()).getByText("校验文件进行中")).toBeTruthy();
+  click("完成");
+  expect(within(region()).queryByText("校验文件进行中")).toBeNull();
+  expect(within(region()).queryByText("校验文件成功")).toBeNull();
+});
