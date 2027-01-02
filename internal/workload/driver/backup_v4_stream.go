@@ -447,7 +447,10 @@ func consumeTarStreamV4(ctx context.Context, r io.Reader, expected map[string]ba
 		}
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			// archive/tar stops at the logical end marker, but GNU tar pads
+			// the final physical record. Consume it before the SSH/FIFO
+			// writer is closed, and reject any non-padding trailing data.
+			return drainTarPaddingV4(ctx, r)
 		}
 		if err != nil {
 			return err
@@ -480,6 +483,39 @@ func consumeTarStreamV4(ctx context.Context, r io.Reader, expected map[string]ba
 			}
 		default:
 			return errInvalidBackupArchive
+		}
+	}
+}
+
+// drainTarPaddingV4 consumes the remaining physical stream with bounded
+// memory. Accept only whole zero-filled tar blocks, not a second archive or
+// arbitrary trailing data. GNU tar's default record size is 10 KiB.
+func drainTarPaddingV4(ctx context.Context, r io.Reader) error {
+	var buf [32 * 1024]byte
+	var total int
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := r.Read(buf[:])
+		total += n
+		// Allow up to 1 MiB of record padding (well beyond the default).
+		if total > 1<<20 {
+			return errInvalidBackupArchive
+		}
+		for _, b := range buf[:n] {
+			if b != 0 {
+				return errInvalidBackupArchive
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if total%512 != 0 {
+					return errInvalidBackupArchive
+				}
+				return ctx.Err()
+			}
+			return err
 		}
 	}
 }

@@ -11,7 +11,7 @@ import { jsonBody } from "./api";
 
 type Store = { id: string; path: string; kind: string; destination_id?: string; device?: string; mount_point?: string;
   free_bytes?: number; min_free_bytes: number; status: string; reason?: string; applied_sequence?: number; readonly?: boolean };
-type DiskInspectInfo = { path: string; exists: boolean; mount_point: string; device: string; filesystem: string; free_bytes: number; total_bytes: number; physical_disk: string; error?: string };
+type DiskInspectInfo = { path: string; exists: boolean; mount_point: string; device: string; filesystem: string; filesystem_type?: string; free_bytes: number; total_bytes: number; physical_disk: string; error?: string };
 type PathInspection = { storage_mode: "single" | "dual"; primary: DiskInspectInfo; independent?: DiskInspectInfo; same_physical_disk: "yes" | "no" | "unknown" | "n/a"; warnings: string[] };
 export type Storage = {
   storage_mode?: "single" | "dual";
@@ -146,7 +146,7 @@ function StorageRow({ item, primary, title, inspection }: { item: Store; primary
       <div><dt>设备 · 挂载点</dt><dd>{inspection?.device || item.device || "—"} · {inspection?.mount_point || item.mount_point || "—"}</dd></div>
 
     </dl>
-    {usage != null && total != null && <div className="backup-phase-progress"><progress aria-label="磁盘使用量" max={total} value={usage}/><small className="muted">{Math.round(usage/total*100)}% 已使用 · {inspection?.filesystem || "文件系统未知"}</small></div>}<details><summary>技术信息</summary><small className="muted">库 ID　{item.id || "尚未绑定"}{primary && " · 已应用日志序号 "+(item.applied_sequence??"—")}</small></details>
+    {usage != null && total != null && <div className="backup-phase-progress"><progress aria-label="磁盘使用量" max={total} value={usage}/><small className="muted">{Math.round(usage/total*100)}% 已使用 · {inspection?.filesystem_type || "文件系统未知"}</small></div>}<details><summary>技术信息</summary><small className="muted">库 ID　{item.id || "尚未绑定"}{primary && " · 已应用日志序号 "+(item.applied_sequence??"—")}</small></details>
   </div>;
 }
 

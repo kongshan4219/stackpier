@@ -151,7 +151,7 @@ func (c *Controller) previewPlan(ctx context.Context, p *Plan, action string) (m
 			targets = append(targets, map[string]any{"id": IndependentDestinationID, "kind": "independent", "path": c.cfg.BackupIndependentDir})
 		}
 	}
-	scope["storage_mode"] = map[bool]string{true: "dual", false: "single"}[c.lib.DualDisk()]
+	scope["storage_mode"] = c.lib.storageMode()
 	scope["destinations"] = targets
 	scope["max_bytes"] = dests
 	warnings = append(warnings, map[string]any{"reason": "plaintext_backup"})
@@ -256,7 +256,7 @@ func (c *Controller) manual(ctx context.Context, p frozenPlan, origin string) (a
 		trigger = "retry"
 	}
 	id := uuid.NewString()
-	if err = insertBatch(ctx, tx, p, id, trigger, "", origin, at(c.now())); err != nil {
+	if err = c.insertBatch(ctx, tx, p, id, trigger, "", origin, at(c.now())); err != nil {
 		return nil, err
 	}
 	if err = RecordRequestTx(ctx, tx, "batch", id); err != nil {
@@ -265,9 +265,9 @@ func (c *Controller) manual(ctx context.Context, p frozenPlan, origin string) (a
 	return map[string]string{"batch_id": id}, tx.Commit()
 }
 
-func insertBatch(ctx context.Context, tx *sql.Tx, p frozenPlan, id, trigger, scheduled, origin, now string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO backup_batches(id,plan_id,plan_revision,trigger,scheduled_at,origin_id,status,snapshot_json,created_at)
- VALUES(?,NULLIF(?,''),?,?,NULLIF(?,''),NULLIF(?,''),'queued',?,?)`, id, p.ID, p.Revision, trigger, scheduled, origin, jsonText(p), now)
+func (c *Controller) insertBatch(ctx context.Context, tx *sql.Tx, p frozenPlan, id, trigger, scheduled, origin, now string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO backup_batches(id,plan_id,plan_revision,trigger,scheduled_at,origin_id,status,snapshot_json,created_at,storage_mode)
+ VALUES(?,NULLIF(?,''),?,?,NULLIF(?,''),NULLIF(?,''),'queued',?,?,?)`, id, p.ID, p.Revision, trigger, scheduled, origin, jsonText(p), now, c.lib.storageMode())
 	if err != nil {
 		return err
 	}
@@ -361,7 +361,7 @@ func (c *Controller) trigger(ctx context.Context, id string, now time.Time) erro
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 1 && batch != "" {
-		if err = insertBatch(ctx, tx, frozenPlan{Plan: p}, batch, trigger, at(latest), "", at(now)); err != nil {
+		if err = c.insertBatch(ctx, tx, frozenPlan{Plan: p}, batch, trigger, at(latest), "", at(now)); err != nil {
 			return err
 		}
 	}

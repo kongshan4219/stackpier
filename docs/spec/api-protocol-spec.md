@@ -799,7 +799,8 @@ GET /api/v1/workloads/{id}/logs?service=api&lines=200
 **下载合同与归档布局。** 新版双盘/单盘统一采用恢复点目录布局（`format_version=4`、`layout=recovery_point_v4`）：`<YYYYMMDD_HHMMSS>/<member_dir>/` 下存放 `payload.tar.gz`（压缩开启，默认）或 `payload.tar`（压缩关闭）、`manifest.json` 及 `SHA256SUMS`，顶层存放恢复点 `manifest.json`。双盘模式先流式直写独立备份目录再原字节复制回主备份目录（零二次压缩、SHA-256 完全一致）；独立盘仅保留每工作负载最新一份双盘均有效的恢复点，主盘按计划及工作负载覆盖策略保留历史。同时兼容旧版独立成员归档（`format_version=3`、`layout=independent_members`）和旧版组合归档（`format_version=1/2`、`layout=combined_legacy`）的查询、校验、恢复、复制与下载。
 
 **双盘存储与工作负载备份配置接口。**
-- `POST /backup-storage/inspect-paths`：无副作用检测 `workload_backup_dir` 与可选 `backup_independent_dir` 的挂载点、可用空间、物理盘及同盘性能风险（`same_physical_disk: "yes" | "no" | "unknown" | "n/a"`；同物理盘仅警告不拦截）。
+- `POST /backup-storage/inspect-paths`：无副作用检测 `workload_backup_dir` 与可选 `backup_independent_dir` 的挂载点、可用空间、物理盘及同盘性能风险（`same_physical_disk: "yes" | "no" | "unknown" | "n/a"`；同物理盘仅警告不拦截）。 `filesystem` 保留文件系统标识（如 major:minor），新增可选字段 `filesystem_type` 表示实际类型（如 `xfs` / `ext4`）；无法确认时省略。
+- `GET /backup-batches` / `GET /backup-batches/{id}`：排队状态的 `storage_mode` 返回当前存储配置，启动时记录实际模式，不将尚未开始的双盘任务误标为单盘。
 - `POST /backup-storage/migrate-preview`、`POST /backup-storage/migrate`：受控将主库或独立目录逐文件 SHA-256 校验复制到空目标目录（禁止覆盖、不先删源）。
 - `POST /backup-storage/legacy-convert-preview`：分析既有 `backup_destinations` 与多规则计划并给出 `none` / `auto_single` / `manual_select` 转换建议。
 - `GET /workloads/{id}/backup-config`、`PUT /workloads/{id}/backup-config`（带 `Idempotency-Key` 与乐观锁 `revision`）：管理工作负载级 `compression`（`gzip` | `none`）、`cache_enabled`、`max_bytes`（`0`=继承，支持超普通默认上限至 64 TiB）、`export_timeout_sec` 与 `archive_timeout_sec`。

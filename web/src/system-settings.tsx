@@ -42,6 +42,7 @@ type DiskInspectInfo = {
   mount_point: string;
   device: string;
   filesystem: string;
+  filesystem_type?: string;
   free_bytes: number;
   total_bytes: number;
   physical_disk: string;

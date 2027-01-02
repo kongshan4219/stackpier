@@ -9,25 +9,26 @@ import (
 // PathDiskInfo describes the filesystem, free space, and resolved physical
 // block device for a backup storage directory.
 type PathDiskInfo struct {
-	Path         string `json:"path"`
-	Exists       bool   `json:"exists"`
-	MountPoint   string `json:"mount_point"`
-	Device       string `json:"device"`
-	Filesystem   string `json:"filesystem"`
-	FreeBytes    int64  `json:"free_bytes"`
-	TotalBytes   int64  `json:"total_bytes"`
-	PhysicalDisk string `json:"physical_disk"`
-	Error        string `json:"error,omitempty"`
+	Path           string `json:"path"`
+	Exists         bool   `json:"exists"`
+	MountPoint     string `json:"mount_point"`
+	Device         string `json:"device"`
+	Filesystem     string `json:"filesystem"` // filesystem identity, not its format
+	FilesystemType string `json:"filesystem_type,omitempty"`
+	FreeBytes      int64  `json:"free_bytes"`
+	TotalBytes     int64  `json:"total_bytes"`
+	PhysicalDisk   string `json:"physical_disk"`
+	Error          string `json:"error,omitempty"`
 }
 
 // PathInspectionReport summarizes storage readiness and physical-disk overlap
 // risk between the primary and optional independent backup directories.
 type PathInspectionReport struct {
-	StorageMode      string       `json:"storage_mode"` // "single" | "dual"
-	Primary          PathDiskInfo `json:"primary"`
+	StorageMode      string        `json:"storage_mode"` // "single" | "dual"
+	Primary          PathDiskInfo  `json:"primary"`
 	Independent      *PathDiskInfo `json:"independent,omitempty"`
-	SamePhysicalDisk string       `json:"same_physical_disk"` // "yes" | "no" | "unknown" | "n/a"
-	Warnings         []string     `json:"warnings"`
+	SamePhysicalDisk string        `json:"same_physical_disk"` // "yes" | "no" | "unknown" | "n/a"
+	Warnings         []string      `json:"warnings"`
 }
 
 // InspectBackupPaths inspects the primary and optional independent backup
@@ -105,6 +106,7 @@ func inspectPathInfo(raw string) PathDiskInfo {
 	info.MountPoint = filled.MountPoint
 	info.Device = filled.Device
 	info.Filesystem = filled.Filesystem
+	info.FilesystemType = filled.FilesystemType
 	info.FreeBytes = filled.FreeBytes
 	info.TotalBytes = filled.TotalBytes
 	if filled.PhysicalDisk != "" {

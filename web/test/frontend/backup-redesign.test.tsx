@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { render } from "./render-notifications";
 import { expect, it } from "vitest";
+import { BackupsPage } from "../../src/backups";
 import { Plans } from "../../src/backup-plans";
 import { PlanEditor, scheduleLabel } from "../../src/backup-plan-editor";
 import { BackupPhaseProgress } from "../../src/backup-batches";
@@ -81,4 +82,19 @@ it("双盘校验阶段真实字节与未知总量不混用、历史不继续动�
  expect(screen.getByRole("progressbar").hasAttribute("value")).toBe(false);
  rerender(<BackupPhaseProgress live={false} progress={{...common,phase:"v4_verify_independent_structure",bytes_done:50}}/>);
  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+it("storage cards display filesystem format, not filesystem identity",async()=>{
+ const primary={id:"p",path:"/data/backup",kind:"primary",status:"ready",min_free_bytes:1,free_bytes:100};
+ const independent={...primary,id:"i",path:"/data-backup/backup",kind:"independent"};
+ const api=mockApi(path=>path==="/backup-storage"?{
+   storage_mode:"dual",primary,independent,destinations:[],limits:{max_item_bytes:100,max_entries:100,fetch_concurrency:1},
+   path_inspection:{storage_mode:"dual",same_physical_disk:"no",warnings:[],
+     primary:{path:primary.path,exists:true,mount_point:"/data",device:"/dev/sdc1",filesystem:"8:33",filesystem_type:"xfs",free_bytes:100,total_bytes:200,physical_disk:"sdc"},
+     independent:{path:independent.path,exists:true,mount_point:"/data-backup",device:"/dev/sda1",filesystem:"8:1",filesystem_type:"ext4",free_bytes:100,total_bytes:200,physical_disk:"sda"}}
+ }:[]);
+ render(<BackupsPage api={api} refresh={0} selectedId="storage"/>);
+ expect(await screen.findByText(/50%.*xfs/)).toBeTruthy();
+ expect(await screen.findByText(/50%.*ext4/)).toBeTruthy();
+ expect(screen.queryByText(/50%.*8:33/)).toBeNull();
 });

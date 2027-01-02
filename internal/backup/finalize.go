@@ -230,10 +230,7 @@ func (c *Controller) finish(ctx context.Context, id string) error {
 	if len(b.StageMetrics) > 0 {
 		metricsJSON = jsonText(b.StageMetrics)
 	}
-	storageMode := "single"
-	if c.lib.DualDisk() {
-		storageMode = "dual"
-	}
+	storageMode := c.lib.storageMode()
 	res, err := tx.ExecContext(ctx, `UPDATE backup_batches SET status=?,summary_json=?,finished_at=?,stage_metrics_json=?,storage_mode=? WHERE id=? AND cancelled=? AND status='running'`, b.Status, jsonText(b.Results), stamp, metricsJSON, storageMode, id, b.Cancelled)
 	if err != nil {
 		return err

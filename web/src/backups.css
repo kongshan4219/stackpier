@@ -28,8 +28,29 @@ ol.backup-scope { padding-inline-start: 1.3rem; }
 .backup-stack .project-progress { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
 .backup-page .resources-pagination { justify-content: flex-end; }
 .backup-filter :is(input, select) { padding: 6px 9px; border: 1px solid var(--interactive-border); background: var(--surface); border-radius: var(--control-radius); max-width: 100%; font-size: 13px; }
+/* Keep list filters compact; global form fields default to full width. */
+.backup-page .backup-filter :is(select, input[type=search]) {
+  width: auto;
+  flex: 0 1 auto;
+  min-width: 130px;
+  max-width: min(100%, 260px);
+}
+.backup-page .backup-filter input[type=search] { width: 210px; }
+.backup-filter > details[open] { flex-basis: 100%; }
+.backup-filter > details[open] > .resources-actions { margin-top: 8px; }
+.backup-record-group .resources-table { min-width: 0; max-width: 100%; }
+.backup-record-group .resources-table .data-table { min-width: 760px; }
+.backup-record-group .data-table td:nth-child(n+3) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 @media(max-width: 680px) {
   .backup-grid { grid-template-columns: minmax(0,1fr); }
+  .backup-page .backup-filter :is(select, input[type=search]) {
+    flex: 1 1 130px;
+    width: auto;
+    max-width: 100%;
+  }
   .backup-tabs { column-gap: 12px; font-size: 13px; }
   .backup-scope > div { display: block; }
 }

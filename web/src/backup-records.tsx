@@ -96,7 +96,7 @@ export function Records({ api, refresh, readOnly, operationId }: BackupProps) {
     {list.pending && !records && <p role="status">正在读取备份…</p>}
     {!list.error && !list.pending && !records?.length && <Empty title={params ? "没有匹配的备份" : "暂无业务备份"}
       description={params ? "清除筛选条件后重试。" : "导入已有文件，或在工作负载详情中立即备份。"} />}
-    {!!records?.length && recoveryGroups(records).map(([key, group]) => <section className="panel resources-panel" key={key}>
+    {!!records?.length && recoveryGroups(records).map(([key, group]) => <section className="panel resources-panel backup-record-group" key={key}>
       <header className="resources-toolbar"><div><h3>恢复点 · {group.title}</h3><small className="muted">本页 {group.records.length} 份备份</small></div>
         {group.records[0].batch_id && <a href={backupRoute("batches", group.records[0].batch_id)}>查看执行批次</a>}</header>
       <ResourceTable label={"恢复点 "+group.title} columns={["工作负载", "项目模板 · 版本", "归档", "主盘", "独立盘", "保存时间", "状态"]}>

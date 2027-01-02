@@ -30,23 +30,23 @@ type Library struct {
 	templates     *artifact.Projects
 	configUpdater func(context.Context, func(*config.EditableSettings) error) error
 	primary       *libraryRoot
-	independent *libraryRoot
-	roots       map[string]*libraryRoot
-	serial      sync.Mutex // durable journal order and destructive admission
-	sequence    int64
-	head        string
-	review      atomic.Bool
-	migrating   atomic.Bool
-	staleReads  bool // guarded by serial until the first complete replay
-	space       sync.Mutex
-	reserved    map[string]int64
-	fetching    chan struct{}
-	uploads     sync.Map
-	ctx         context.Context
-	cancel      context.CancelFunc
-	stop        sync.Mutex
-	jobs        sync.WaitGroup
-	closed      atomic.Bool
+	independent   *libraryRoot
+	roots         map[string]*libraryRoot
+	serial        sync.Mutex // durable journal order and destructive admission
+	sequence      int64
+	head          string
+	review        atomic.Bool
+	migrating     atomic.Bool
+	staleReads    bool // guarded by serial until the first complete replay
+	space         sync.Mutex
+	reserved      map[string]int64
+	fetching      chan struct{}
+	uploads       sync.Map
+	ctx           context.Context
+	cancel        context.CancelFunc
+	stop          sync.Mutex
+	jobs          sync.WaitGroup
+	closed        atomic.Bool
 }
 
 type rootIdentity struct {
@@ -83,6 +83,14 @@ func (l *Library) StoreID() string {
 
 func (l *Library) DualDisk() bool {
 	return l != nil && l.cfg.BackupIndependentDir != ""
+}
+
+// storageMode is the configured storage policy, independent of disk readiness.
+func (l *Library) storageMode() string {
+	if l.DualDisk() {
+		return "dual"
+	}
+	return "single"
 }
 
 func (l *Library) IndependentReady() error {
