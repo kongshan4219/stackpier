@@ -44,6 +44,7 @@ cat > "$scratch/tools/npm" <<'SH'
 set -eu
 printf 'npm %s\n' "$*" >> "$PUBLISH_STATE/events"
 if [[ $1 == ci ]]; then
+    (cd ../.. && pwd -P) >> "$PUBLISH_STATE/workdirs"
     [[ $# == 2 && $2 == --include=dev && ! -e node_modules ]]
     grep -Fxq '{"name":"fixture","version":"1.0.0"}' package.json
     grep -Fxq '{"name":"fixture","lockfileVersion":3}' package-lock.json
@@ -64,8 +65,17 @@ case $1 in
     test)
         grep -Fxq 'package main' cmd/stackpier/main.go
         test -s internal/webui/dist/index.html
+        if [[ -f $PUBLISH_STATE/interrupt ]]; then
+            echo 'interrupt test' >> "$PUBLISH_STATE/events"
+            kill -TERM "$$"
+        fi
         ;;
     build)
+        if [[ -f $PUBLISH_STATE/competing-package ]]; then
+            pkg=$(< "$PUBLISH_STATE/competing-package")
+            mkdir -p "$pkg/evidence"
+            echo verified > "$pkg/evidence/check.log"
+        fi
         while (($#)) && [[ $1 != -o ]]; do shift; done
         cp internal/webui/dist/index.html "${2:?missing go build -o}"
         ;;
@@ -161,6 +171,33 @@ upgrade_notes() {
     fi
 }
 
+interrupted_test() {
+    touch "$PUBLISH_STATE/interrupt"
+    reject "$version"
+    event interrupt test
+    no_release_writes
+    [[ ! -e bin/releases/$version && -z $(refs) && -z $(refs --git-dir="$PUBLISH_REMOTE") ]] || fail 'published incomplete build'
+}
+
+competing_package() {
+    local pkg="$PWD/bin/releases/$version"
+    echo "$pkg" > "$PUBLISH_STATE/competing-package"
+    reject "$version"
+    [[ $(< "$pkg/evidence/check.log") == verified && ! -e $pkg/$asset && ! -e $pkg/assets ]] || fail 'merged into competing directory'
+    no_release_writes
+}
+
+existing_package() {
+    local pkg=bin/releases/$version
+    mkdir -p "$pkg/evidence"
+    echo original > "$pkg/$asset"
+    echo verified > "$pkg/evidence/check.log"
+    reject "$version"
+    [[ $(< "$pkg/$asset") == original && $(< "$pkg/evidence/check.log") == verified ]] || fail 'changed existing package'
+    [[ -z $(refs) && -z $(refs --git-dir="$PUBLISH_REMOTE") ]] || fail 'tagged over existing package'
+    no_release_writes
+}
+
 missing_lockfile() {
     # A lockfile in the working tree cannot repair an incomplete commit.
     git rm -q --cached -f web/package-lock.json
@@ -175,6 +212,7 @@ corrupt_download() {
     printf '%s\n' "$2" > "$PUBLISH_STATE/corrupt"
     reject "$tag"
     event corrupted "$tag"
+    (cd "bin/releases/$tag" && sha256sum -c SHA256SUMS) || fail 'lost verified local package'
     [[ $(< "$PUBLISH_STATE/releases/$tag/draft") == true ]] || fail 'corrupt release became public'
     if grep -q '^edit ' "$PUBLISH_STATE/events"; then fail 'attempted to publish damaged assets'; fi
 }
@@ -283,7 +321,14 @@ run_case() {
     export PUBLISH_STATE="$case_dir/state" PUBLISH_REMOTE="$case_dir/remote.git"
     # A subshell keeps errexit active inside each case while allowing the suite to continue.
     set +e
-    (set -e; fixture; "$@")
+    (set -e; fixture; "$@"
+        if [[ -f $PUBLISH_STATE/workdirs ]]; then
+            while IFS= read -r work; do
+                [[ $work != "$(pwd -P)/bin/releases/"* ]] || fail 'build snapshot inside release inputs'
+                [[ ! -e $work ]] || fail "left build snapshot: $work"
+            done < "$PUBLISH_STATE/workdirs"
+        fi
+    )
     result=$?
     set -e
     if [[ -s $PUBLISH_STATE/mock-error ]]; then cat "$PUBLISH_STATE/mock-error" >&2; result=1; fi
@@ -298,6 +343,9 @@ run_case() {
     fi
 }
 
+run_case interrupted-test interrupted_test
+run_case existing-package existing_package
+run_case competing-package competing_package
 run_case upgrade-notes upgrade_notes v0.6.0 '不允许回滚到 v0.6.0 之前的版本'
 run_case backup-upgrade-notes upgrade_notes v0.7.0 '不能手动回滚到 v0.6.0'
 run_case directory-browser-notes upgrade_notes v0.7.1 '点击面包屑可直接返回任意上级目录'
